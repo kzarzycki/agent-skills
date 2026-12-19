@@ -519,7 +519,7 @@ def claim_holder(issue: dict[str, Any]) -> tuple[str, str] | None:
     return kept[-1]
 
 
-def held_claims(issues: list[dict[str, Any]], loop: str | None = None) -> list[str]:
+def held_claims(issues: list[dict[str, Any]]) -> list[str]:
     """`claim --pr`'s refusal, a line per issue another session holds an unreleased claim on, naming the holder.
     ponytail: only for a run that names its own session: a run with no session reads no claim and is not refused,
     so a single-user project changes nothing, and without a link there is no one to tell apart."""
@@ -615,7 +615,7 @@ def claim_pr(number: int) -> int:
     pull = gatekeeper.pull_request(number)
     issues = gatekeeper.closing_issues(pull)
     policy = gatekeeper.project()[1]
-    if found := held_claims(issues, policy):
+    if found := held_claims(issues):
         print("\n".join(found))
         return 1
     said = claim(pull, issues, policy)

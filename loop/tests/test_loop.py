@@ -128,19 +128,15 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
     posted: list[str] = []
     monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
     monkeypatch.setattr(gk, "issue_node", lambda n: issue(n, comments=(claim,)))
-    assert (
-        loop.held_claims([issue(1, comments=(claim,))], None) == []
-    )  # the holder itself is not refused
+    assert loop.held_claims([issue(1, comments=(claim,))]) == []  # the holder itself is not refused
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
-    assert (
-        len(loop.held_claims([issue(1, comments=(claim,))], None)) == 1
-    )  # before parking: refused
+    assert len(loop.held_claims([issue(1, comments=(claim,))])) == 1  # before parking: refused
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     assert loop.main(["release", "1"]) == 0
     assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
     after = issue(1, comments=(claim, note(posted[0])))
-    assert loop.held_claims([after], None) == []  # after parking: passes
+    assert loop.held_claims([after]) == []  # after parking: passes
     assert "#1: released" in capsys.readouterr().out
 
 
