@@ -9462,13 +9462,20 @@ def reaches(sid: str, ids: set[str], by_id: dict[str, dict]) -> bool:
 
 
 # the session a gatekeeper record names, in its folded details: `Session: <server>/c/<32-hex id>`
-RECORD_SESSION = re.compile(r"^Session:[ \t]*\S*/c/([0-9a-f]{32})(?![0-9A-Za-z_-])", re.MULTILINE)
+RECORD_SESSION = re.compile(
+    r"^Session:[ \t]*(\S*?)/c/([0-9a-f]{32})(?![0-9A-Za-z_-])", re.MULTILINE
+)
+HOLD_LABEL = (
+    "loop:hold"  # an owner's hold: the supervisor raises no build for an issue carrying it (#4721)
+)
 
 
-def record_sessions(comments: list[dict]) -> set[str]:
-    """The session ids an issue's REST ``comments`` name as its owner's mark (#3970): the newest `Approved: spec`
-    record's, and the standing claim's (the last `Assigned:` or `Handover:` record, which a later `Released:` ends).
-    A record written outside Omnigent names no session, so it marks no one."""
+def record_marks(comments: list[dict]) -> tuple[bool, list[tuple[str, str]]]:
+    """What an issue's REST ``comments`` say of who owns it (#3970, #4721): whether a standing claim is active (the
+    last `Assigned:` or `Handover:` record, which a later `Released:` ends), and the ``(server origin, session id)``
+    each of the newest `Approved: spec` record and the standing claim names, the origin without a trailing slash
+    (empty when the link has none). A record written outside Omnigent names no session, so it marks no one, but an
+    active claim still holds the issue."""
     approval = claim = ""
     for comment in comments:
         body = str(comment.get("body") or "")
@@ -9479,7 +9486,15 @@ def record_sessions(comments: list[dict]) -> set[str]:
             claim = body
         elif first.startswith("Released: @"):
             claim = ""
-    return {m[1] for m in (RECORD_SESSION.search(b) for b in (approval, claim)) if m}
+    marks = [
+        (m[1].rstrip("/"), m[2]) for m in (RECORD_SESSION.search(b) for b in (approval, claim)) if m
+    ]
+    return bool(claim), marks
+
+
+def record_sessions(comments: list[dict]) -> set[str]:
+    """The session ids an issue's REST ``comments`` name as its owner's mark (``record_marks``), on any server."""
+    return {sid for _, sid in record_marks(comments)[1]}
 
 
 def approved_specs(
@@ -9509,6 +9524,7 @@ def approved_specs(
         if not row.get("pull_request")
         and APPROVED_SPEC_LABEL in issue_labels(row)
         and not is_epic_container(row)
+        and HOLD_LABEL not in {lbl.lower() for lbl in issue_labels(row)}
     ]
     mine = sorted(row["number"] for row in approved if builds(row))
     memo["others"] = sorted({row["number"] for row in approved} - set(mine))
@@ -15506,23 +15522,29 @@ def supervise_registry(
         return found
 
     def lead_owned(repo: str) -> Callable[[int], bool]:
-        """Whether issue ``n`` of ``repo`` is an active lead's by its records (#3970): the session its newest spec
-        approval or its standing claim names (``record_sessions``) is a lead of ``active_leads`` or in one's tree. A
-        lead can approve an issue it queued before its report names it, so the report alone misses it. Asked only of
-        an issue about to be raised, its comments read with their ETag; the session listing is read once a poll,
-        only for a session that is not itself a lead. With no active lead nothing is read, since no record can name
-        one. An issue whose records or listing can't be read waits for a later poll, logged, so the watch still raises
-        the rest and never raises an issue its lead may hold."""
+        """Whether issue ``n`` of ``repo`` is owned by its records (#3970, #4721), so it is not raised: a standing claim
+        (`Assigned:` or `Handover:` not ended by a `Released:`) holds it, even naming no session or a foreign
+        server's, with no local lead; so does a `Session:` link of the newest spec approval or the claim on another
+        Omnigent server than this one's, which this supervisor can't read. A session on this server holds it when it
+        is a lead of ``active_leads`` or in one's tree. A lead can approve an issue it queued before its report names
+        it, so the report alone misses it. Asked only of an issue about to be raised, its comments read with their
+        ETag; the session listing is read once a poll, only for a local session that is not itself a lead. An issue
+        whose records or listing can't be read waits for a later poll, logged, so the watch still raises the rest
+        and never raises an issue its owner may hold."""
         leads = set(active_leads())
-        if not leads:
-            return lambda n: False
+        here = og.base.rstrip("/")
         listing: list[dict[str, dict] | Exception] = []  # once per poll, a failure too
 
         def owned(n: int) -> bool:
             try:
-                named = record_sessions(rest_pages(f"repos/{repo}/issues/{n}/comments"))
-                if not named or named & leads:
-                    return bool(named)
+                claimed, marks = record_marks(rest_pages(f"repos/{repo}/issues/{n}/comments"))
+                if claimed or any(origin and origin != here for origin, _ in marks):
+                    return True
+                named = {sid for _, sid in marks}
+                if not leads or not named:
+                    return False
+                if named & leads:
+                    return True
                 if not listing:
                     try:
                         listing.append({str(s.get("id")): s for s in every_session()})
@@ -15537,7 +15559,7 @@ def supervise_registry(
             except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
                 log(
                     ("approved-spec-owner", repo),
-                    f"{repo}: #{n} not raised yet, its lead not read: {reason(e)}",
+                    f"{repo}: #{n} not raised yet, its owner not read: {reason(e)}",
                 )
                 return True
             sessions = listing[0]

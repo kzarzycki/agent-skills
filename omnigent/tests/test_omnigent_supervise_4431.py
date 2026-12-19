@@ -133,6 +133,9 @@ def test_the_watch_skips_merged_draft_and_multi_issue_lead_cases_and_raises_the_
 ) -> None:
     registry = base.follows(tmp_path, "lead1")
     og = base.Leads(lead1=[base.told("brief", 60)])
+    og.base = (
+        "https://omnigent.test"  # lead_owned compares a `Session:` link's server to it (#4721)
+    )
     og.snaps["lead1"] = {"title": "Lead: o/r#103/#104 & #105"}
     # the lead works in another checkout, so a bare `#N` alone would not count for o/r
     monkeypatch.setattr(omnigent_agent, "workspace_repo", lambda _og, _sid: "o/other")

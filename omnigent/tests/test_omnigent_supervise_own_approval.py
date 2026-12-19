@@ -17,7 +17,7 @@ QUIET = [told("brief", 9000), ending("STILL WORKING: waiting on CI\nWaits: CI", 
 
 def record(first: str, session: str = "", *details: str) -> dict:
     """A gatekeeper record as its comment carries it: the heading, then the folded details."""
-    lines = [*details, *([f"Session: https://omnigent.example/c/{session}"] if session else [])]
+    lines = [*details, *([f"Session: https://omnigent.test/c/{session}"] if session else [])]
     body = (
         f"{first}\nA record.\n\n<details><summary>Details</summary>\n\n"
         + "\n".join(lines)
@@ -133,10 +133,11 @@ class FailingComments(RepoGitHub):
         return super().gh(*args, timeout=timeout)
 
 
-def test_with_no_active_lead_nothing_is_read_so_no_outage_holds_an_issue(
+def test_with_no_active_lead_the_records_are_still_read_so_an_outage_holds_an_issue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A registry of a direct thread only: no record can name an active lead, so failing reads change nothing."""
+    """A registry of a direct thread only: a claim or another server's approval (#4721) can still hold an issue, so
+    its records are read, and an issue whose read fails waits for a later poll while the rest are raised."""
     registry, og = fleet(tmp_path)
     registry.write_text(f"{LEAD}={tmp_path / 'lead.md'}\tdirect\n")
     og.unlisted = 99
@@ -145,7 +146,7 @@ def test_with_no_active_lead_nothing_is_read_so_no_outage_holds_an_issue(
     gh.issues = [_issue(1, labels=SPEC), _issue(2, labels=SPEC)]
     gh.pr_comments = {2: [approved(OUTSIDER)]}
     run(og, registry, monkeypatch, 1)
-    assert raised(og) == [1, 2]
+    assert raised(og) == [2]
 
 
 @pytest.mark.parametrize("recovers", [False, True], ids=["down", "recovers"])
@@ -171,7 +172,7 @@ def test_an_issue_whose_records_cannot_be_read_waits_and_the_rest_are_raised(
     out = capsys.readouterr()
     routed = re.findall(r"approved-spec:o/r#(\d+):\d+: rule: act", out.out)
     assert routed == (["2", "1"] if recovers else ["2"])
-    assert "o/r: #1 not raised yet, its lead not read: GET repos/o/r/issues/1/comments" in out.err
+    assert "o/r: #1 not raised yet, its owner not read: GET repos/o/r/issues/1/comments" in out.err
 
 
 def test_a_failed_session_listing_is_not_repeated_for_each_issue_that_needs_it(
