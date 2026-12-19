@@ -20,7 +20,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py land [<pr>... [--only|--all]] [--wait] [--json]  # land named PR(s) (default --only) or every landable PR (bare or --all); exit 0, 1 or 3
     uv run scripts/gatekeeper.py auto-land <pr> [--dry-run]  # opt-in forge auto-land: squash-merge <pr> pinned to its head when origin/<base> sets land.auto_land: true, no land.queue is set, and check merge passes with merge: gates; exit 0 when merged or safely skipped
     uv run scripts/approvals.py approve <spec|plan> <issue> [--withdraw]  # on a person's word; --withdraw supersedes the approval, removes approved:<point> and restores needs-owner
-    uv run scripts/approvals.py approve merge <pr> --head <sha> [--question-id <id>] [--withdraw]  # an approver's go on that head
+    uv run scripts/approvals.py approve merge <pr> --head <sha> [--withdraw]  # an approver's go on that head
     uv run scripts/approvals.py approve breakglass <pr> --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
     uv run scripts/approvals.py verdict <pr> <report>      # post a verifier report as a PR review
     uv run scripts/approvals.py report <report> [--prior <report>]  # check a verifier report as verdict reads it; posts nothing
@@ -129,16 +129,8 @@ stands as the go alone on a head with no `owner` status: the newest such record,
 that head and written by such a person decides, still pinned to its head; over a status on
 the head only such a record written after it decides (so a withdrawal recorded from the cloud takes back a host's
 go), and a record without the line still needs its status. `check merge` and `land` print that a head whose level asks a go has
-an approver's. `--question-id <id>` makes the go card-verified (#4454): before it writes a word it reads the owner's
-Omnigent question card (`sys_ask_user_question`) through the omnigent-agents skill's `omnigent_agent.py question <id>`
-(`GET /v1/sessions/<sid>/questions/<id>`, the session from `$OMNIGENT_SESSION_ID`), and refuses, writing nothing, unless Omnigent reads it `answered` (never
-`resolved_by_session`, `waiting`, `dismissed` or `unknown`), the card names `#<pr>` and the head (its first 12
-characters at least), and every answer the owner chose opens with `Approve`, after at most an `ok` or `yes`; a card it can't read refuses too, so ask
-on the card about the PR's number and head, with an approving option labelled `Approve`. The record then carries
-`Question: <id>` and `Card: answered`. A level whose merge asks `approval` (by default a `risk.critical_paths` change)
-takes only a card-verified go: the newest `Approved: merge` or `Withdrawn: merge` record naming the head must be one
-with both lines, so a go recorded without a card, which may be a delegate's word, still holds the merge. A level
-asking `go` takes either. Into the default branch these are the only go: a
+an approver's. A level whose merge asks `approval` (by default a `risk.critical_paths` change) takes that go on the
+head alone, into any branch, and no `approved:merge` label. Into the default branch it is the only go at any level: a
 label is anyone's with triage rights, so `approved:merge` there is no go, nor is
 an `owner` status an older gate wrote from the label (marked as from it). On a change whose level asks no go the
 label means nothing. Risk is a rating, and the policy's `levels` say what each level asks (rating, levels): `high` is
@@ -679,8 +671,8 @@ A rule (`risk`, `plan`, `signoff`) is a section of terms, any one of which match
 label names matched exactly on the PR and its issues; `paths`, globs matched on the PR's files; and in `risk` alone
 `verifier: true`. `risk.critical_paths` (deprecated name `merge_paths`, read with a `deprecated:` line; both set is
 refused), globs matched on the PR's files as `paths` are, is no term of the rule: a PR touching one rates `critical`
-whatever its labels, `spec.auto` and the verifier's `Risk:` line say, and by default only the owner's card-verified go
-on its head (`approve merge --question-id`) lets it merge, into any branch, so `check merge` and `land` wait for it, and the label is no go; files it can't read hold. A list holds strings. The gate reads the keys, never the words of a rule, so a path or
+whatever its labels, `spec.auto` and the verifier's `Risk:` line say, and by default only an approver's go
+on its head (`approve merge <pr> --head <sha>`) lets it merge, into any branch, so `check merge` and `land` wait for it, and the label is no go; files it can't read hold. A list holds strings. The gate reads the keys, never the words of a rule, so a path or
 label can never read as a term. A glob matches every path the PR touches on either side of the change: a
 deleted file's, and a renamed or copied file's old name as well as its new one. Paths it can't judge, past the one
 page of files it reads or an old name GitHub won't give, hold. The `plan` rule asks
