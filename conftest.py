@@ -51,6 +51,7 @@ from approvals_harness import (  # noqa: F401
     repo_template,
     required,
     reran,
+    unborn_dir,
 )
 
 # No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed
@@ -408,8 +409,8 @@ def _own_cache(
     """approvals.py's tests keep a cache and config home of their own, so a host's never changes what they check
     (#940)."""
     if request.module.__name__.startswith("test_approvals"):
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(unborn_dir(tmp_path_factory, "cache")))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(unborn_dir(tmp_path_factory, "config")))
 
 
 @pytest.fixture(autouse=True)
@@ -419,15 +420,34 @@ def _no_run_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GATEKEEPER_RUN_PREFIX", raising=False)
 
 
+@pytest.fixture(scope="session")
+def shared_git_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """One read-only folder per worker holding what every test's git reads and none writes: an empty global config and
+    a template directory with an empty `hooks/` and `info/exclude` (so `git init` copies none of the 14 sample hooks). Read-only, so a test that
+    writes through git's global config fails loudly instead of leaking into the next test (#4748)."""
+    root = tmp_path_factory.mktemp("shared-git")
+    (root / "gitconfig").touch()
+    templates = root / "templates"
+    (templates / "hooks").mkdir(parents=True)  # tests write their hooks here
+    (templates / "info").mkdir()
+    (templates / "info/exclude").touch()
+    shared = (root / "gitconfig", templates / "info/exclude")
+    for path in shared:
+        path.chmod(0o444)
+    # read-only, so a test can't edit the shared copy; git makes its own writable copy in each repo
+    for folder in (templates / "hooks", templates / "info", templates, root):
+        folder.chmod(0o555)
+    yield root
+    for folder in (root, templates, templates / "hooks", templates / "info"):
+        folder.chmod(0o755)
+
+
 @pytest.fixture(autouse=True)
-def _no_user_git_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch, shared_git_env: Path) -> None:
     """Git reads no global or system config, so a host's signing program or identity can't change a test's outcome."""
-    empty = tmp_path_factory.mktemp("git-config") / "gitconfig"
-    empty.touch()
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(shared_git_env / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(shared_git_env / "templates"))
 
 
 @pytest.fixture(autouse=True)
@@ -515,18 +535,3 @@ def _own_checkout_policy_is_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         return found
 
     monkeypatch.setattr(approvals, "policy_base", policy_base)
-
-
-@pytest.fixture(autouse=True)
-def _child_scripts_read_the_working_tree_policy(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The tests that run the pack's scripts as child processes in this checkout read its policy from the working tree:
-    a child can't take the in-process stub of _own_checkout_policy_is_heads, and `origin/<base>` keeps the keys an open
-    PR renames until it lands."""
-    if request.module.__name__ in (
-        "test_approvals_gate_slots",
-        "test_approvals_heavy_wrapper",
-        "test_approvals_heavy_wrapper_slot",
-    ):
-        monkeypatch.setenv("GATEKEEPER_POLICY_FROM_WORKING_TREE", "1")

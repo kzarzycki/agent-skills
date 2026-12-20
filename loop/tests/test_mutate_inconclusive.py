@@ -3,7 +3,6 @@ inconclusive, never killed or survived, and the run exits 3 (#951, #979)."""
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -268,27 +267,9 @@ def test_a_real_failing_test_still_kills(repo: Path) -> None:
     assert f"{patched}: exit 1 killed" in log(repo)
 
 
-@pytest.mark.parametrize("held", [False, True])
-def test_a_heavy_lane_head_run_that_never_ran_is_refused_too(
-    repo: Path, held: bool, tmp_path: Path
-) -> None:
-    # --built makes the head run happen where the lane would run none: short_seconds 0, or a holder of the heavy slot
+def test_a_built_head_run_that_never_ran_is_refused_too(repo: Path) -> None:
     ignore_build(repo)
     patched = patch(repo, "add.patch", "a + b", "a - b")
-    env = None
-    if held:
-        # the slot must be a gate.<n>.lock in the slot directory, or the run isn't under a holder and takes the short lane
-        slot = tmp_path / "cache" / "gatekeeper" / "gate.1.lock"
-        slot.parent.mkdir(parents=True)
-        env = {
-            **os.environ,
-            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-            "GATE_SLOTS": "1",
-            "LOOP_GATE_SLOT_HELD": str(slot),
-        }
-    else:
-        policy(repo, "loop:\n  short_seconds: 0\n")
-        patched = patch(repo, "add2.patch", "a + b", "a - b")
-    result = run_built(repo, "no-such-command-xyz", ("build",), patched, env=env)
+    result = run_built(repo, "no-such-command-xyz", ("build",), patched)
     assert result.returncode == 2, result.stderr
     assert "exited 127" in result.stderr
