@@ -5375,11 +5375,12 @@ def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
     """Return once host ``host_id`` (``name``) has room for a start (``host_capacity``; a cloud start judged on memory
     alone), else a ``Fail`` after ``CAPACITY_WAIT_SECONDS`` over capacity. A host that had to wait has room only on
     two readings in a row, since one short CPU sample on a saturated host can show room it hasn't, and the start it
-    let through then missed its brief (#4778). A host whose load can't be read is started unchecked."""
+    let through then missed its brief (#4778). A host whose load can't be read is started unchecked, unless it was
+    over capacity first: then an unread reading is no room, so losing the reading never releases a waiting start."""
     deadline, waited, held = time.monotonic() + CAPACITY_WAIT_SECONDS, False, 0
     while True:
         ok, line = host_capacity(og, host_id, name, cpu=not cloud)
-        if ok is None:
+        if ok is None and not waited:
             print(unchecked(name, line), file=sys.stderr)
             return
         held = held + 1 if ok else 0
@@ -5390,7 +5391,8 @@ def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
         if not ok:
             if time.monotonic() >= deadline:
                 raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
-            print(f"{name} over capacity, waiting: {line}", file=sys.stderr)
+            state = "over capacity" if ok is False else "not readable since it was over capacity"
+            print(f"{name} {state}, waiting: {line}", file=sys.stderr)
             waited = True
         time.sleep(POLL_SECONDS * 6)
 
