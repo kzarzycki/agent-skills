@@ -263,6 +263,7 @@ SCHEMA: dict[str, Any] = {
 }
 # keys that left `loop:` for a file of their own (#4756), each refused where it was, naming where it is now
 MOVED_LOOP_KEYS = {
+    "cap": ".agents/loop.yml's `workflow.max_passes` (#4832), the loop's pass budget",
     "ignore_branches": ".agents/guards.yml's `ignore_branches` (and .agents/guards.local.yml); the guards package reads it",
 }
 LOOP_OPERATIONAL = tuple(
@@ -427,6 +428,7 @@ def _int(where: str, value: Any) -> str | None:
 # `--stalled-after-hours`), and whether a claim needs a session URL and the issue field it writes one to (loop.py)
 SCHEMA["workflow"].update(
     stalled_after_hours=_int,
+    max_passes=_int,
     session_required=_bool,
     session_field_id=_int,
 )
@@ -542,7 +544,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     "verifier": {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
-        "max_passes": _int,
     },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
@@ -628,7 +629,6 @@ RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("loop", "head_proof"): ("land", "head_proof"),
     ("loop", "spec_required"): ("spec", "required"),
     ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
-    ("loop", "cap"): ("verifier", "max_passes"),
 }
 # the loop's workflow keys the policy held, whose home is this config's `workflow:` (gatekeeper.py's TO_WORKFLOW)
 TO_WORKFLOW = ("stalled_after_hours", "session_required", "session_field_id")
@@ -646,6 +646,15 @@ def old_spellings(data: Any, where: str) -> list[str]:
             said, now = (f"{old}.{old_key}", f"{new}.{new_key}") if old_key else (old, new)
             errors.append(f"{where}: {said}: is renamed (#4755): write it as {now}")
     loop = data.get("loop")
+    verifier = data.get("verifier")
+    errors += [
+        f"{where}: {old}: is the loop's pass budget, not a merge rule (#4832): move it to .agents/loop.yml as workflow.max_passes"
+        for old, section, key in (
+            ("verifier.max_passes", verifier, "max_passes"),
+            ("loop.cap", loop, "cap"),
+        )
+        if isinstance(section, dict) and key in section
+    ]
     errors += [
         f"{where}: loop.{key}: is the loop's, not a merge rule (#4755): move it to .agents/loop.yml as workflow.{key}"
         for key in TO_WORKFLOW

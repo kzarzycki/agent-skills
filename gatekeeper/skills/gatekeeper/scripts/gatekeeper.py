@@ -134,16 +134,6 @@ OUTSIDE = 4
 # a verifier pass's PR review starts with this; same-family included, as `Verifier (claude, same-family), pass 2`
 PASS = re.compile(r"Verifier \((.+?)\), pass (\d+)")
 SAME_FAMILY = re.compile(r"(?<![^\s,])same-family(?![^\s,])", re.IGNORECASE)
-# The cap, the last pass the loop runs on its own (a core finding open after it is the lead's call), is defined once:
-# its default in SKILL.md § The cap, a project's own in .gatekeeper.yml's `cap` setting.
-CAP_DEFAULT = re.compile(r"^The cap is (\d+) passes\b", re.MULTILINE)
-# the lead's decision at the cap to land with majors open, filed as a follow-up issue, as a PR body line of its own:
-# `Cap: #<follow-up>` (SKILL.md § The cap); a quoted line (`>`, a code span or block) is an example, not the record. ponytail: the gate trusts the number the lead names; fetch the issue and
-# check its `Found while` line if a lead ever names one it never filed.
-# at most 3 spaces before it, since 4 or a tab make the line an indented code block: an example, not the decision
-CAP_DECISION = re.compile(
-    r"^ {0,3}(?:[*-][ \t]+)?\**Cap\**:?\**[ \t]*#\d+\b", re.MULTILINE | re.IGNORECASE
-)
 # GitHub's closing keywords, plus two links that leave the issue open: `Part of` for a spec the PR builds on but
 # leaves unfinished, and `Implements` for one the owner signs off after landing (`signoff`). ponytail: same-repo `#n`
 # only, add owner/repo#n and issue URLs when a PR here uses one.
@@ -521,8 +511,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "verifier": {
         "cross_family": Choice(CROSS_FAMILY),
         "same_family": Choice(SAME_FAMILY_LIMITS),
-        # the pass cap (cap): past it plus one scoped pass, a PR needs a `Cap:` line
-        "max_passes": int,
     },
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
@@ -709,7 +697,6 @@ RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("loop", "head_proof"): ("land", "head_proof"),
     ("loop", "spec_required"): ("spec", "required"),
     ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
-    ("loop", "cap"): ("verifier", "max_passes"),
 }
 # the loop's workflow keys the policy held, whose home is .agents/loop.yml's `workflow:` (#4755), which the gatekeeper
 # never reads: `check stalled` takes the idle limit as `--stalled-after-hours`
@@ -728,6 +715,12 @@ def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
         if old in parsed and (not old_key or (isinstance(section, dict) and old_key in section)):
             return f"{file}'s `{said_key(old, old_key)}` is renamed (#4755): write it as `{said_key(new, new_key)}`"
     loop = parsed.get("loop")
+    for old, section in (("verifier.max_passes", parsed.get("verifier")), ("loop.cap", loop)):
+        if isinstance(section, dict) and old.split(".")[1] in section:
+            return (
+                f"{file}'s `{old}` is the loop's pass budget, not a merge rule (#4832): move it to .agents/loop.yml as"
+                " `workflow.max_passes`"
+            )
     for key in TO_WORKFLOW:
         if isinstance(loop, dict) and key in loop:
             return (
@@ -1359,7 +1352,6 @@ FLAT_KEYS = {
     },
     "spec": {"required": "spec_required"},
     "risk": {"rerun_pusher": "rerun_pusher"},
-    "verifier": {"max_passes": "cap"},
 }
 # `loop.` keys that said what a host is, which the host itself now says (#4040), with what to write instead
 MOVED_TO_HOSTS = {
@@ -4475,62 +4467,6 @@ def held(lines: dict[str, str]) -> bool:
     return lines.get("SATISFIED", "").lower().split()[:1] == ["yes"] and counts(lines) == (0, 0)
 
 
-def unlandable_passes(pull: dict[str, Any], loop: str | None, only: set[int] | None = None) -> int:
-    """How many verifier passes (#4589) the repo's family policy cannot land, which the cap does not count: a pass whose
-    every verdict is the author's own family (kindred), under `verifier.cross_family: required` (legacy `same_family:
-    never`). A risk-level limit (legacy `low`, `high`), an omitted setting
-    and a pass of another family land as the cap counts them, so they count. With `only`, just those pass numbers."""
-    limit = cross_family_limit(settings(loop).get("verifier", {}))
-    verdicts = passes(pull)
-    if limit != "never" or isinstance(verdicts, str):
-        return 0
-    author = author_family(pull)
-    by_number: dict[int, list[dict[str, str]]] = {}
-    for _, number, lines in verdicts:
-        if only is None or number in only:
-            by_number.setdefault(number, []).append(lines)
-    held = 0
-    for in_pass in by_number.values():
-        if not all(kindred(lines["Family"], author) for lines in in_pass):
-            continue
-        held += 1
-    return held
-
-
-def contained_passes(pull: dict[str, Any]) -> tuple[set[int], set[int]]:
-    """The verifier pass numbers on the PR, and those among them with a verdict on a commit the head contains (the head
-    itself, or an ancestor by GitHub's compare). Fail-closed for the cap: a commit GitHub can't compare counts as contained."""
-    verdicts = passes(pull)
-    if isinstance(verdicts, str):
-        return set(), set()
-    head, every, kept = pull["headRefOid"].lower(), set(), set()
-    for commit, number, _ in verdicts:
-        every.add(number)
-        try:
-            inside = commit == head or compare(commit, head)["behind_by"] == 0
-        except Exception:  # noqa: BLE001 - any forge failure keeps the pass counted
-            inside = True
-        if inside:
-            kept.add(number)
-    return every, kept
-
-
-def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
-    """Why pass `number` may not start: past the cap's one pass (the lead's fix-the-open-items option), it needs the lead's
-    `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on.
-    Passes the family policy cannot land (unlandable_passes) and passes on a commit the head no longer contains (a force-push,
-    as Renovate does onto a reused PR, replaced the change they reviewed) are not counted; the numbering stays as it is."""
-    if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
-        return None
-    every, kept = contained_passes(pull)
-    if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= cap(loop) + 1:
-        return None
-    return (
-        f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
-        "(the follow-up for the open findings, or the owner's exception), else park or close it (SKILL.md, The cap)"
-    )
-
-
 # a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`, optionally `: <reason>`
 UNRUN_SIBLING = re.compile(
     r"^Siblings?:(?:.*:)?\s*[`*_]*not run(?![-\w])(?::?[^:]*)$", re.IGNORECASE
@@ -4552,19 +4488,6 @@ def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str])
             )
 
 
-def cap(loop: str | None) -> int:
-    """The project's cap: .gatekeeper.yml's `cap` setting, else this skill's SKILL.md's default."""
-    if (own := settings(loop).get("cap")) is not None:
-        return own
-    skill = Path(__file__).resolve().parents[1] / "SKILL.md"
-    found = CAP_DEFAULT.search(skill.read_text())
-    if found is None:
-        raise Refused(
-            "the gatekeeper skill's SKILL.md § The cap names no default (`The cap is <n> passes`)"
-        )
-    return int(found[1])
-
-
 def reviewed(
     where: str,
     pull: dict[str, Any],
@@ -4578,8 +4501,7 @@ def reviewed(
     rebase (catch_up), with no setting needed; it prints the proof's line when it carries and nothing when it doesn't,
     so a head that doesn't needs a verdict of its own), or on its commit the highest pass (a mixed PR's two
     verifiers share one, and a later pass on the same commit supersedes an earlier one) is not satisfied, or has a
-    blocker or a major open; majors or minors with no blocker at the cap or later pass once the PR body records the
-    lead's decision (CAP_DECISION). A triage or comment is no verdict. An allow-listed bot's lock- or manifest-only PR
+    blocker or a major open. A triage or comment is no verdict. An allow-listed bot's lock- or manifest-only PR
     needs none (exempt). A verdict that is not satisfied lands when a spec approval newer than it closes each of its
     findings by name (closing): the spec was missing a line and the code is right, so no new pass runs.
     `verdicts` is passes()'s, when the caller has read it; `issues` the PR's linked ones, which hold those approvals."""
@@ -4598,29 +4520,12 @@ def reviewed(
         ]
     pairs = [pair for pair in map(counts, same) if pair is not None]
     blocker, major = sum(pair[0] for pair in pairs), sum(pair[1] for pair in pairs)
-    minor = sum(
-        int(found[1])
-        for lines in same
-        if (found := re.search(r"(\d+)\s+minors?\b", lines["VERDICT"]))
-    )
-    # at the cap the lead decides: majors or minors filed as a follow-up (CAP_DECISION) land on this verdict, since a
-    # verifier writes `SATISFIED: no` for any open finding; a blocker never does, nothing open is no decision, and a
-    # verdict naming a run never made (`Not run:`, an acceptance line not run) stays unsatisfied
-    decided = (
-        not blocker
-        and (major or minor)
-        and not any("Not run" in lines for lines in same)
-        and last >= cap(loop)
-        and CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")) is not None
-    )
     found = []
     if pull["headRefOid"].lower() != head and not carries(where, pull, loop, head):
         found.append(
             f"{where}: the newest verifier review is on {head}, not on the head {pull['headRefOid']}:"
             " every commit after a verdict needs a verdict of its own"
         )
-    if decided:
-        return found
     # a not-satisfied verdict whose every finding a newer spec approval names lands without another pass
     ids = [word for lines in same for word in lines.get("Findings", "").split()]
     shared = {word for word in ids if ids.count(word) > 1}
@@ -10901,7 +10806,7 @@ def stalled() -> int:
     a satisfied verdict) and that its base's queue does not hold: under `land.queue: mergify` not queued at its head
     (QUEUED and a `land` success there newer than land's last eviction at it, queued_here); where the base's rules
     require GitHub's merge queue, not in it; on a base `land` merges itself, still open, so not landed. A `land` that was stopped, died or never ran left it.
-    Also each one `land` refuses whose newest pass on its head is satisfied (or at the cap) but that lacks the go or
+    Also each one `land` refuses whose newest pass on its head is satisfied but that lacks the go or
     the gate record it needs and has waited past the idle limit (stalled_limit) with no go, record or new head
     (idle_stall), its line naming what is missing: a hand-back that lived only in a session's prose left it.
     One line each, and exit 1 when any is listed, so a sweep can land it (`land <n> --only`) or flag it; judged as
@@ -10978,7 +10883,7 @@ STALLED_GIVEN: list[int] = []
 
 def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     """`check stalled`'s line for a PR `landable` refuses that waits only on a person or a record: its newest verifier
-    pass on the head (passes) is satisfied with no blocker or major (held), or is at the cap or past it (cap), and it
+    pass on the head (passes) is satisfied with no blocker or major (held), and it
     still lacks the go its rating asks (owner_waits) or the gate record `land.head_proof` asks on the head (proved), while its
     head was pushed, and its newest verdict there posted, more than `--stalled-after-hours` (the loop's
     `workflow.stalled_after_hours`), else STALLED_HOURS,
@@ -10992,7 +10897,7 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
         return None
     last = max(number for number, _ in on_head)
     satisfied = all(held(lines) for number, lines in on_head if number == last)
-    if not satisfied and last < cap(loop):
+    if not satisfied:
         return None
     missing = ["go"] if owner_waits(pull, rated_issues(pull), loop) else []
     if (proof := head_proof(loop)) and not proved(head, proof["status"]):
@@ -11016,7 +10921,7 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     limit = STALLED_GIVEN[-1] if STALLED_GIVEN else STALLED_HOURS
     if hours <= limit:
         return None
-    verdict = "a satisfied verdict" if satisfied else f"its pass {last} verdict, at the cap,"
+    verdict = "a satisfied verdict"
     return (
         f"PR #{pull['number']} has {verdict} at {head} and no go, gate record or new head for {hours:.0f}h:"
         f" missing: {', '.join(missing)}"
@@ -12553,7 +12458,7 @@ def parse_report(
             if stripped.startswith(f"{HARNESSES_LINE}:"):
                 harnesses_named.append(stripped)
                 break
-    # a `Not run:` line stays in the posted verdict, since the cap decision must not waive a run never made (reviewed)
+    # a `Not run:` line stays in the posted verdict, since a run never made is no satisfied verdict (reviewed)
     closing = [
         verdicts[-1],
         satisfied[-1],
@@ -17201,7 +17106,7 @@ def main(argv: list[str]) -> int:
     checking = commands.add_parser(
         "check",
         help="Check that a point's proofs are on GitHub: one line per missing proof, exit 1 (waiting: exit 3; `rerun`: exit 0 once it has printed a state, 1 for a missing PR or an unloadable policy).",
-        description="Check the proofs a point needs. Points: build (the issue's spec approval and labels; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past --stalled-after-hours (the loop's workflow.stalled_after_hours, default 4) with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
+        description="Check the proofs a point needs. Points: build (the issue's spec approval and labels; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past --stalled-after-hours (the loop's workflow.stalled_after_hours, default 4) with no go or gate record, where verified is a satisfied verdict on the head) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
     )
     checking.add_argument(
         "point",
