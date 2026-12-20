@@ -155,3 +155,21 @@ def test_a_start_whose_session_came_first_keeps_the_head_beside_a_later_briefed_
     monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
     assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0] == "s1"
     assert og.archived == []
+
+
+@pytest.mark.parametrize("role", [VERIFIER, WORKER])
+def test_start_through_main_starts_a_child_in_a_repo_whose_land_needs_no_host_offers(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], role: str
+) -> None:
+    """The CLI a lead runs: no --host, no --needs, in a checkout whose policy needs what no host offers."""
+    og = og_with(row("h1", "here", 1, ["os:linux"]))
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(repo)
+    (repo / "brief.md").write_text(
+        "do X\n- Budget: 50 tool calls\n"
+    )  # a verifier brief names its budget
+    (repo / role).parent.mkdir(parents=True)
+    (repo / role).write_text("# role")
+    argv = ["start", "claude", "t", "brief.md", "r.md", "--role", role, "--confirm-seconds", "0"]
+    assert omnigent_agent.main(argv) == 0, capsys.readouterr().err
+    assert list(og.sessions) == ["s0"]
