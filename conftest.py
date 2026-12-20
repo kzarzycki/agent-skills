@@ -428,7 +428,12 @@ def shared_git_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     a template directory with an empty `hooks/` and `info/exclude` (so `git init` copies none of the 14 sample hooks). Read-only, so a test that
     writes through git's global config fails loudly instead of leaking into the next test (#4748)."""
     root = tmp_path_factory.mktemp("shared-git")
-    (root / "gitconfig").touch()
+    # no reflogs (one `logs/` tree per repo), no auto-gc, no `.rev` file beside a pack, refs in one reftable instead of a
+    # file per ref (an older git ignores that), and fetched or pushed objects stay in one pack instead of one file each:
+    # a test's repo costs fewer paths and no test reads these (#4748)
+    (root / "gitconfig").write_text(
+        "[core]\n\tlogAllRefUpdates = false\n[gc]\n\tauto = 0\n[transfer]\n\tunpackLimit = 1\n[pack]\n\twriteReverseIndex = false\n[maintenance]\n\tauto = false\n[init]\n\tdefaultRefFormat = reftable\n"
+    )
     templates = root / "templates"
     (templates / "hooks").mkdir(parents=True)  # tests write their hooks here
     (templates / "info").mkdir()
