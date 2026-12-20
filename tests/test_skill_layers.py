@@ -516,7 +516,9 @@ def test_no_exception_points_at_closed_4235():
 # the repo's loop config, the loop's workflow (#4755): the gatekeeper (enforcement) and a guard never open it, so a
 # team that installs them without the loop keeps every merge rule in .gatekeeper.yml alone. heavy_run_guard reads
 # `cloud.worker` there to send a heavy run to the cloud, and leaves the guards with the cloud-run package (#4758).
-LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml"})
+# the checkout's own layer over it too; a bare `loop.local.yml` is also the machine layer's name, whose `host:` map is a
+# host's config the gatekeeper reads for `land.needs` (~/.agents/loop.local.yml), not the loop's workflow
+LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml", ".agents/loop.local.yml"})
 READS_THE_LOOP_CONFIG_UNTIL_4758 = frozenset({"guards-hooks/hooks/heavy_run_guard.py"})
 
 
@@ -528,7 +530,9 @@ def loop_config_reads(path: Path) -> list[str]:
     found = []
     for node in ast.walk(ast.parse(path.read_text(), str(path))):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value in LOOP_CONFIG_NAMES or node.value.endswith(":.agents/loop.yml"):
+            if node.value in LOOP_CONFIG_NAMES or node.value.endswith(
+                (":.agents/loop.yml", ":.agents/loop.local.yml")
+            ):
                 found.append(f"{path.relative_to(REPOSITORY)}:{node.lineno}: {node.value!r}")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             named = [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]
