@@ -12,8 +12,8 @@ from test_omnigent_agent import FakeOmnigent, no_model, no_sleep, omnigent_agent
 @pytest.mark.parametrize(
     ("harness", "model", "effort", "agent_name", "expected"),
     [
-        ("acp:agy-cloud", "gemini-4-hydrogen-medium", None, "", "agy/gemini-4-hydrogen-medium/med"),
-        ("acp", "gemini-4-hydrogen-medium", None, "agy-cloud", "agy/gemini-4-hydrogen-medium/med"),
+        ("acp:agy-cloud", "gemini-helium-medium", None, "", "agy/gemini-helium-medium/med"),
+        ("acp", "gemini-helium-medium", None, "agy-cloud", "agy/gemini-helium-medium/med"),
         ("acp", "gemini-4-neon-high", None, "agy", "agy/gemini-4-neon-high/high"),
         ("acp", "claude-opus-5-5", "high", "claude-cloud", "cc/opus-5.5/high"),
         ("acp:claude-cloud", "claude-opus-5-5", "high", "", "cc/opus-5.5/high"),
@@ -127,10 +127,10 @@ def test_start_signs_agy_cloud_and_acp_sessions_with_family_prefix(
         tmp_path / "r2.md",
         role_file("verifier.md"),
         0,
-        model="gemini-4-hydrogen-medium",
+        model="gemini-helium-medium",
     )
     assert sid2 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n" in "\n".join(sent2)
+    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in "\n".join(sent2)
 
     # Server's recorded `agent_name` takes precedence over a generic alias passed to start() (F3)
     og3 = FakeOmnigent()
@@ -159,10 +159,10 @@ def test_start_signs_agy_cloud_and_acp_sessions_with_family_prefix(
         tmp_path / "r3.md",
         role_file("verifier.md"),
         0,
-        model="gemini-4-hydrogen-medium",
+        model="gemini-helium-medium",
     )
     assert sid3 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n" in "\n".join(sent3)
+    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in "\n".join(sent3)
 
 
 def test_start_agy_cloud_verifier_missing_effort_hints_model_id(
@@ -196,7 +196,7 @@ def test_running_signature_reads_an_agy_record_with_only_model_3784(tmp_path: Pa
 
 _AGY_OPTIONS = [
     {"id": "gemini-4-neon", "model": "gemini-4-neon", "displayName": "Gemini 4 Neon"},
-    {"id": "gemini-4-hydrogen", "model": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen"},
+    {"id": "gemini-helium", "model": "gemini-helium", "displayName": "Gemini Helium"},
 ]
 
 
@@ -208,7 +208,7 @@ _AGY_OPTIONS = [
             "agy/gemini-4-neon-medium/med",
         ),
         ({"llm_model": "Gemini 4 Neon (Medium)"}, "agy/gemini-4-neon-medium/med"),
-        ({"llm_model": "Gemini 4 Hydrogen (High)"}, "agy/gemini-4-hydrogen-high/high"),
+        ({"llm_model": "Gemini Helium (High)"}, "agy/gemini-helium-high/high"),
     ],
 )
 def test_running_signature_reads_a_live_agy_record_3784(

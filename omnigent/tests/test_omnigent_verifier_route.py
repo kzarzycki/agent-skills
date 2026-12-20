@@ -82,8 +82,8 @@ def test_claude_start_on_the_author_s_own_model_starts_a_child(
 
 def test_signature_names_agy() -> None:
     assert (
-        omnigent_agent.signature("antigravity-native", "gemini-4-hydrogen-medium", None)
-        == "agy/gemini-4-hydrogen-medium/med"
+        omnigent_agent.signature("antigravity-native", "gemini-helium-medium", None)
+        == "agy/gemini-helium-medium/med"
     )
 
 
@@ -121,7 +121,7 @@ def test_harness_agy_on_the_callers_own_host_starts_a_child(
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
     argv += ["--role", role_file("verifier.md"), "--harness", "agy", "--host", "host"]
-    argv += ["--model", "gemini-4-hydrogen-medium"]  # an id that carries agy's effort
+    argv += ["--model", "gemini-helium-medium"]  # an id that carries agy's effort
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"]
 
@@ -328,7 +328,7 @@ def test_harness_agy_on_a_far_host_starts_agy(
         "--workspace",
         "/w",
         "--model",
-        "gemini-4-hydrogen-medium",
+        "gemini-helium-medium",
         "--harness",
         "agy",
     ]
@@ -472,7 +472,7 @@ def test_agy_run_records_its_verdict_like_every_harness(
     argv = ["run", "codex", "t", "b.md", str(tmp_path / "r.md"), "--confirm-seconds", "0"]
     argv += ["--role", role_file("verifier.md"), "--pr", "7"]
     argv += ["--harness", "agy", "--host", "host"]
-    argv += ["--model", "gemini-4-hydrogen-medium"]
+    argv += ["--model", "gemini-helium-medium"]
     assert omnigent_agent.main(argv) == 0
     assert calls.read_text() == f"record verdict 7 {tmp_path / 'r.md'}"
 

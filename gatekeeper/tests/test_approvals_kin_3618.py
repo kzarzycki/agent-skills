@@ -96,7 +96,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     # 3. agy/gemini author verified by agy/gemini -> same family (refused)
     found_gem = _merge_proofs(
         "agy/gemini-4-neon-high/high",
-        "agy/gemini-4-hydrogen-medium/med",
+        "agy/gemini-helium-medium/med",
         monkeypatch,
     )
     assert any("verifier.same_family: never" in line for line in found_gem)
@@ -104,7 +104,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     assert (
         _merge_proofs(
             "codex/terra-6.1/med",
-            "agy/gemini-4-hydrogen-medium/med",
+            "agy/gemini-helium-medium/med",
             monkeypatch,
         )
         == []
