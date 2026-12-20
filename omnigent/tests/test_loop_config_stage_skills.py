@@ -787,20 +787,40 @@ jobs:
     assert code == 0, said
 
 
+@pytest.mark.parametrize("skill", ["pbt", "vendor/pbt", "My-Property-Checks"])
 def test_a_developer_s_own_test_skill_turns_the_contract_on_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], skill: str
 ) -> None:
-    """The highest layer that names a test skill wins: a setup file's PBT skill holds the repo's PR CI to it."""
+    """The highest layer that names a test skill wins: a setup file's PBT skill holds the repo's PR CI to it. A PBT
+    skill is one named `pbt`, ending `/pbt`, or holding `property`, in any case."""
     workflow = (
         "on: pull_request\njobs:\n  t:\n    steps:\n      - run: pytest --hypothesis-seed=random\n"
     )
     repo = repo_with(tmp_path, monkeypatch, {".github/workflows/ci.yml": workflow})
     (Path(os.environ["HOME"]) / ".agents").mkdir()
     (Path(os.environ["HOME"]) / ".agents" / "loop.yml").write_text(
-        stage_skills_yml("    test: pbt\n")
+        stage_skills_yml(f"    test: {skill}\n")
     )
     code, said = run_check(repo, capsys)
     assert code == 1 and "--hypothesis-seed=random" in said
+
+
+def test_stage_skills_takes_each_stage_from_the_highest_layer_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout's file swaps one stage's skill and keeps the repo's others; a stage it lists bare sets nothing, so
+    it never hides the repo's skill."""
+    repo = repo_with(
+        tmp_path,
+        monkeypatch,
+        {
+            ".agents/loop.yml": stage_skills_yml("    plan: writing-plans\n    test: tdd\n"),
+            ".agents/loop.local.yml": stage_skills_yml("    test: property-testing\n    plan:\n"),
+        },
+    )
+    config = loop_config.load_config(repo)
+    assert loop_config.stage_skills(config) == {"plan": "writing-plans", "test": "property-testing"}
+    assert loop_config.stage_skills(loop_config.load_config(None)) == {}
 
 
 def test_the_check_runs_as_pre_commit_and_the_lint_task_run_it(tmp_path: Path) -> None:
