@@ -10,7 +10,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "guards" / "hooks" / "push_merge_guard.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "guards"
+    / "skills"
+    / "guards"
+    / "scripts"
+    / "push_merge_guard.py"
+)
 spec = importlib.util.spec_from_file_location("push_merge_guard", SCRIPT)
 assert spec and spec.loader
 guard = importlib.util.module_from_spec(spec)

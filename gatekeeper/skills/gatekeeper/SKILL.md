@@ -82,7 +82,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's
   `approvals.py` command keeps working.
-- The push guards (hold, push-merge) are the `guards` package's; Push guards below points to it.
+- The push guards (hold, push-merge) are the pack's separate guards package's; Push guards below points to it.
 - `scripts/hook_sync.py`: run by a project's agent sync after `apm install` (stdlib, no `uv`), it rewrites or drops, in
   one pass, each entry in `.claude/settings.json`, `.claude/apm-hooks.json` and `.pre-commit-config.yaml` naming a
   pack hook or skill script the install moved (a package rename) or pruned, so a missing PreToolUse script refuses no
@@ -91,7 +91,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 
 ## Push guards
 
-The push guards (`push_merge_guard`, `hold_guard`, `heavy_run_guard`, `secret_env_guard`, `approve_guard`) are the `guards` package's, not the gatekeeper's: they are not merge decisions, and the gatekeeper ships no guard script (#4756). A hold is the `loop:hold` label that `hold <n>` sets; `guards`' `hold_guard` reads it itself, with no import of `gatekeeper.py`. Install `guards` for them; its README has their rules, the git `pre-push` wiring and `.agents/guards.yml`.
+The push guards (`push_merge_guard`, `hold_guard`, `heavy_run_guard`, `secret_env_guard`, `approve_guard`) are the pack's separate guards package's, not the gatekeeper's: they are not merge decisions, and the gatekeeper ships no guard script (#4756). A hold is the `loop:hold` label that `hold <n>` sets; the push guard `hold_guard` reads it itself, with no import of `gatekeeper.py`. Install the guards package for them; its SKILL.md has their rules, the git `pre-push` wiring and `.agents/guards.yml`.
 
 ## Host config
 

@@ -16,7 +16,7 @@ import yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/gatekeeper/scripts/hook_sync.py"
 GUARDS = ("heavy_run_guard.py", "secret_env_guard.py", "push_merge_guard.py", "hold_guard.py")
-NEW = ".claude/hooks/guards/hooks"
+NEW = ".claude/hooks/guards-hooks/hooks"
 OLD = ".claude/hooks/engineering-hooks/hooks"
 PRUNED = ".claude/hooks/engineering/hooks/heavy_run_guard.py"
 BASH_CALL = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
@@ -43,7 +43,7 @@ def group(commands: list[str], source: str | None = None) -> dict:
 OWN_HOOK = "python3 tools/own_hook.py"  # the project's own, outside the pack's trees
 HOME_HOOK = "python3 ~/.claude/hooks/mine/guard.py"  # the user's, under their home
 RENAMED = [fail_open(f"{OLD}/{g}", "engineering-hooks") for g in GUARDS]
-CURRENT = [fail_open(f"{NEW}/{g}", "guards") for g in GUARDS]
+CURRENT = [fail_open(f"{NEW}/{g}", "guards-hooks") for g in GUARDS]
 
 PRE_COMMIT = f"""\
 repos:
@@ -85,7 +85,7 @@ def consumer(tmp_path: Path, *, beside: bool = True) -> Path:
     apm.append(group(RENAMED, "kzarzycki/agent-skills/engineering-hooks"))
     if beside:
         settings.append(group(CURRENT))
-        apm.append(group(CURRENT, "kzarzycki/agent-skills/guards"))
+        apm.append(group(CURRENT, "kzarzycki/agent-skills/guards-hooks"))
     (root / ".claude/settings.json").write_text(
         json.dumps({"permissions": {"allow": []}, "hooks": {"PreToolUse": settings}}, indent=2)
         + "\n"
@@ -156,7 +156,7 @@ def test_the_projects_own_and_the_users_hooks_and_other_settings_stay(tmp_path: 
 def test_a_renamed_entry_names_the_package_that_runs_it(tmp_path: Path) -> None:
     root = consumer(tmp_path, beside=False)
     assert sync(root).returncode == 0
-    assert fail_open(f"{NEW}/hold_guard.py", "guards") in pack_commands(root)
+    assert fail_open(f"{NEW}/hold_guard.py", "guards-hooks") in pack_commands(root)
 
 
 def test_pre_commit_paths_are_rewritten_and_a_pruned_hook_is_removed(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ reads the tool call's JSON on stdin and refuses (exit 2, the reason on stderr, a
 takes it) a command one of whose segments runs the gatekeeper's ``approve`` verb, ``gatekeeper.py approve``,
 ``approvals.py approve`` or ``record approval`` (any kind: spec, plan, merge, breakglass), while the role is ``land``,
 ``worker`` or ``verifier`` (any case): the session's own ``AGENT_ROLE``, or the last one the segment assigns itself. It matches
-the verb on the command line as ``hold_guard.py`` matches its verbs, with the gatekeeper skill's shell parsing
+the verb on the command line as ``hold_guard.py`` matches its verbs, with the guards skill's shell parsing
 (``heavy_run_guard``'s imports), through ``bash -c`` strings too. An unset role, or any other, passes: the owner's
 shell has none. Anything it can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
 subprocess: it runs on every Bash call. Its rule is in this package's README, Scope.
@@ -27,7 +27,7 @@ try:
     from heavy_run_guard import SHELL_DEPTH, segments, shell_string, strip_leading
 except (
     ImportError
-) as missing:  # the shell parser is the gatekeeper skill's: fail open without it, saying so
+) as missing:  # the shell parser is the guards skill's: fail open without it, saying so
     if __name__ != "__main__":
         raise
     print(missing, file=sys.stderr)
@@ -76,7 +76,7 @@ def judge(command: str, role: str, depth: int = 0) -> str:
             continue
         if refused and approves(rest):
             return (
-                f"guards: refused for {ROLE}={refused}: a {refused.lower()} session must not record"
+                f"guards-hooks: refused for {ROLE}={refused}: a {refused.lower()} session must not record"
                 " approvals; an approval is the owner's go, which their lead records on their word"
             )
     return ""

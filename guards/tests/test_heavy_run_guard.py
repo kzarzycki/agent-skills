@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[2] / "guards" / "hooks"
+HOOKS = Path(__file__).resolve().parents[2] / "guards-hooks" / "hooks"
 SCRIPT = HOOKS / "heavy_run_guard.py"
 spec = importlib.util.spec_from_file_location("heavy_run_guard", SCRIPT)
 assert spec and spec.loader
@@ -289,7 +289,7 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
         (approvals, "approve_guard.py"),
     ):
         script = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"'
-        warn = f'echo "guards: hooks/{name} is missing, so its guard is off" >&2'
+        warn = f'echo "guards-hooks: hooks/{name} is missing, so its guard is off" >&2'
         assert (
             entry["command"]
             == f"[ -f {script} ] || {warn}; [ -f {script} ] || exit 0; python3 {script}"

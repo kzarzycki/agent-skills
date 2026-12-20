@@ -42,6 +42,13 @@
       "tags": ["gatekeeper", "merge-gate", "approvals", "ci", "required-check"]
     },
     {
+      "name": "guards",
+      "description": "The pack's push guards: refuse a push of a clean merge of the base into a PR branch and a push or PR for a held issue, as git's pre-push hook for any agent or person, with settings in .agents/guards.yml. Depends on nothing.",
+      "source": "./guards",
+      "category": "development",
+      "tags": ["guards", "pre-push", "hold", "push-guard"]
+    },
+    {
       "name": "loop",
       "description": "The engineering loop: a lead, workers and an independent verifier take a change from intent through a spec, build, gates and proof to a landed PR.",
       "source": "./loop",

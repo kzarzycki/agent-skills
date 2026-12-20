@@ -2,8 +2,8 @@
 
 A release that moves its hooks to another package leaves, after one install, the new entries beside the old ones in
 `.claude/settings.json`, whose scripts the same install deleted. The fixture is the pack before such a move (its
-hooks in `gatekeeper-hooks`, wired with the pack's fail-open commands) and after it (the hooks in `guards`, which
-depends on nothing and carries every guard script, #4756). Every hook command the consumer then holds, stale or new,
+hooks in `gatekeeper-hooks`, wired with the pack's fail-open commands) and after it (the hooks in `guards-hooks`, which
+depends on the `guards` skill that carries the push guards' scripts, #4756). Every hook command the consumer then holds, stale or new,
 must let a Bash call through, and the new ones run their scripts, so none is off."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from engineering.tests.test_consumer_e2e import (
     _isolated_env,
     _run,
 )
-from engineering.tests.test_two_target_install import HOOKS_PACKAGE, _apm
+from engineering.tests.test_two_target_install import GUARDS_PACKAGE, HOOKS_PACKAGE, _apm
 
 pytestmark = pytest.mark.slow
 
@@ -94,26 +94,33 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     source.mkdir()
     engineering = _copy_package(source)
 
-    # before the move (9.0.0): the hooks are the `gatekeeper-hooks` package, which loop and engineering pull in
+    # before the move (9.0.0): the hooks are the `gatekeeper-hooks` package, which loop and engineering pull in, and
+    # no `guards` skill exists
     old = source / "gatekeeper-hooks"
-    shutil.move(source / "guards", old)
+    shutil.move(source / "guards-hooks", old)
+    shutil.rmtree(source / "guards", ignore_errors=True)
+    data = yaml.safe_load((old / "apm.yml").read_text())
+    data["name"] = "gatekeeper-hooks"
+    data["dependencies"]["apm"] = []
+    (old / "apm.yml").write_text(yaml.safe_dump(data, sort_keys=False))
     _set_version(old / "apm.yml", "9.0.0")
-    (old / "apm.yml").write_text(
-        (old / "apm.yml").read_text().replace("name: guards", "name: gatekeeper-hooks")
-    )
     hooks_json = old / "hooks" / "hooks-claude.json"
-    hooks_json.write_text(hooks_json.read_text().replace("guards:", "gatekeeper-hooks:"))
-    _set_version(source / "loop" / "apm.yml", "9.0.0", rename=("guards", "gatekeeper-hooks"))
-    _set_version(engineering / "apm.yml", "9.0.0", rename=("guards", "gatekeeper-hooks"))
+    hooks_json.write_text(hooks_json.read_text().replace("guards-hooks:", "gatekeeper-hooks:"))
+    _set_version(source / "loop" / "apm.yml", "9.0.0", rename=("guards-hooks", "gatekeeper-hooks"))
+    _set_version(engineering / "apm.yml", "9.0.0", rename=("guards-hooks", "gatekeeper-hooks"))
     _repin_all(source, "9.0.0")
     _run(["git", "init", "-q"], cwd=source, env=env)
     _run(["git", "add", "."], cwd=source, env=env)
     _run(["git", "commit", "-q", "-m", "before the move"], cwd=source, env=env)
     _tag_new(source, env)
 
-    # after the move (9.1.0): the package is `guards`, loop and engineering name it, every sibling pin advances together
+    # after the move (9.1.0): `guards-hooks` and the `guards` skill it depends on, loop and engineering name the hooks,
+    # every sibling pin advances together
     shutil.rmtree(old)
-    shutil.copytree(HOOKS_PACKAGE, source / "guards", ignore=shutil.ignore_patterns("__pycache__"))
+    for package in (HOOKS_PACKAGE, GUARDS_PACKAGE):
+        shutil.copytree(
+            package, source / package.name, ignore=shutil.ignore_patterns("__pycache__", "tests")
+        )
     shutil.copy(REPOSITORY / "loop" / "apm.yml", source / "loop" / "apm.yml")
     shutil.copy(PACKAGE / "apm.yml", engineering / "apm.yml")
     _repin_all(source, "9.1.0")
@@ -155,7 +162,7 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
 
     settings = json.loads((consumer / ".claude" / "settings.json").read_text())
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    new = [c for c in commands if "/.claude/hooks/guards/" in c]
+    new = [c for c in commands if "/.claude/hooks/guards-hooks/" in c]
     assert len(new) == 5
     assert not (
         consumer / ".claude" / "hooks" / "gatekeeper-hooks" / "hooks" / "heavy_run_guard.py"

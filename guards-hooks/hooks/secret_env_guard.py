@@ -48,7 +48,7 @@ try:
     )
 except (
     ImportError
-) as missing:  # the shell parser is the gatekeeper skill's: fail open without it, saying so
+) as missing:  # the shell parser is the guards skill's: fail open without it, saying so
     if __name__ != "__main__":
         raise
     print(missing, file=sys.stderr)

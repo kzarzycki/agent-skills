@@ -11,7 +11,7 @@ import yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/gatekeeper/scripts/hook_sync.py"
 OLD = ".agents/skills/gatekeeper/scripts"
-NEW = ".claude/hooks/guards/hooks"
+NEW = ".agents/skills/guards/scripts"
 CONFIG = """\
 repos:
   - repo: local

@@ -111,6 +111,7 @@ skills:
   operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
+  guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   update-delta-audit: {plane: tooling}
 
 exceptions:
@@ -132,7 +133,8 @@ exceptions:
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
 | `engineering` | `craft` | every craft skill above under `engineering/`, `orchestrating-agents` with its native backend, `browsing` |
-| `guards` | `adapters` | no skill: the pack's guards (push-merge, hold, heavy-run, secret, approve), as git `pre-push` hooks and Claude Code hooks, settings in `.agents/guards.yml`; renamed from `gatekeeper-hooks` in #4756, an APM-only package (`target: claude`) that depends on nothing |
+| `guards` | `adapters` | `guards`: the push guards (`push_merge_guard`, `hold_guard`) and their shell parser, git's pre-push hook for any agent or person, settings in `.agents/guards.yml`; ships to every target and depends on nothing (#4756) |
+| `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, heavy-run, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
 | `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |

@@ -34,7 +34,7 @@ def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
                 "ref": f"{name}-v{apm_manifest['version']}-dev",
                 **({"skills": skills} if (skills := _skills(REPOSITORY / name)) else {}),
             }
-            for name in (*pulled, "guards")
+            for name in (*pulled, "guards-hooks")
         ],
         "mcp": [],
     }

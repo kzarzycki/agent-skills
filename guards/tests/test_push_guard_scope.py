@@ -29,7 +29,7 @@ from guards.tests.test_git_pre_push import (  # noqa: F401  (isolated_git is an 
     run_hook,
 )
 
-WRAPPERS = GATEKEEPER
+WRAPPERS = GATEKEEPER.parents[3] / "guards-hooks" / "hooks"
 COMMANDS = {
     hook["command"].split("hooks/")[1].split('"')[0]: hook["command"]
     for entry in json.loads((WRAPPERS / "hooks-claude.json").read_text())["hooks"]["PreToolUse"]
@@ -616,21 +616,11 @@ def test_the_secret_guard_ignores_the_opt_out(gated):
     assert done.returncode == 2 and "secret_env_guard" in done.stderr
 
 
-def test_the_guards_package_depends_on_nothing_and_the_gatekeeper_ships_no_guard():
-    """#4756: guards depends on nothing, the gatekeeper stays dependency-free and ships no guard script."""
-    import yaml
-
-    root = GATEKEEPER.parents[1]
-    gatekeeper = root / "gatekeeper"
-    assert yaml.safe_load((gatekeeper / "apm.yml").read_text())["dependencies"]["apm"] == []
-    assert "dependencies" not in json.loads(
-        (gatekeeper / ".claude-plugin" / "plugin.json").read_text()
-    )
-    hooks = yaml.safe_load((root / "guards" / "apm.yml").read_text())
-    assert hooks["target"] == "claude"
-    assert not hooks["dependencies"].get("apm")
-    assert not (root / "guards" / ".claude-plugin").exists()
-    assert not list((gatekeeper / "skills" / "gatekeeper" / "scripts").glob("*_guard*"))
+def test_the_guards_skill_package_has_no_hook_and_the_gatekeeper_ships_no_guard():
+    """#4756: guards ships its scripts to every target (git's pre-push hook), the gatekeeper none."""
+    root = GATEKEEPER.parents[3]
+    assert not (root / "guards" / "hooks").exists()
+    assert not list((root / "gatekeeper" / "skills" / "gatekeeper" / "scripts").glob("*_guard*"))
 
 
 @pytest.mark.parametrize("script", ["_guard_common.py", "push_merge_guard.py", "hold_guard.py"])
@@ -654,14 +644,14 @@ def test_the_gatekeepers_guards_import_only_the_standard_library(script):
 def _own_pre_push_hooks() -> list[dict]:
     import yaml
 
-    config = yaml.safe_load((GATEKEEPER.parents[1] / ".pre-commit-config.yaml").read_text())
+    config = yaml.safe_load((GATEKEEPER.parents[3] / ".pre-commit-config.yaml").read_text())
     hooks = [h for repo in config["repos"] for h in repo["hooks"]]
     return [h for h in hooks if h["id"] in ("push_merge_guard", "hold_guard")]
 
 
 @pytest.mark.slow  # a pre-commit install and real pushes
 @pytest.mark.parametrize(
-    "installed", [".claude/hooks/guards/hooks", None], ids=["installed", "missing"]
+    "installed", [".agents/skills/guards/scripts", None], ids=["installed", "missing"]
 )
 def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
     merged, forge, tmp_path, installed, bare_template
@@ -673,7 +663,8 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
     hooks = _own_pre_push_hooks()
     assert [h["id"] for h in hooks] == ["push_merge_guard", "hold_guard"]
     assert all(
-        "guards/hooks/" in h["entry"] and "engineering-hooks" not in h["entry"] for h in hooks
+        "skills/guards/scripts/" in h["entry"] and "engineering-hooks" not in h["entry"]
+        for h in hooks
     )
     if installed:
         shutil.copytree(
@@ -708,7 +699,7 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
     expected = (
         "push_merge_guard: refused"
         if installed
-        else "found no guards package holding push_merge_guard.py"
+        else "found no guards skill holding push_merge_guard.py"
     )
     assert expected in done.stdout + done.stderr
 
@@ -814,7 +805,7 @@ def pushed(merged, forge, tmp_path, bare_template):
     shutil.copytree(bare_template, bare)
     git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "origin", "main", "HEAD^1:refs/heads/pr", "HEAD^1:refs/heads/aaa")
-    shutil.copytree(GATEKEEPER, merged / ".claude/hooks/guards/hooks")
+    shutil.copytree(GATEKEEPER, merged / ".agents/skills/guards/scripts")
     env = _pre_commit_env(forge, tmp_path)
 
     def push(ids, *refspecs):
@@ -882,12 +873,12 @@ def test_pre_commit_lets_a_spike_through_beside_prs_it_cannot_move(pushed, forge
 
 @pytest.mark.slow  # runs pre-commit
 def test_the_documented_hook_config_validates(tmp_path):
-    """The Push guards section of the guards README shows a config pre-commit accepts, with both guards."""
+    """The Push guards section of the guards skill's SKILL.md shows a config pre-commit accepts, with both guards."""
     import re
 
     import yaml
 
-    text = (GATEKEEPER.parent / "README.md").read_text()
+    text = (GATEKEEPER.parent / "SKILL.md").read_text()
     section = text[text.index("## Push guards") :]
     example = re.search(r"```yaml\n(.*?)```", section, re.DOTALL)[1]
     ids = [h["id"] for repo in yaml.safe_load(example)["repos"] for h in repo["hooks"]]
@@ -947,7 +938,7 @@ def install_pre_push(
     shutil.copytree(bare_template, bare)
     git(where, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(where, "push", "-q", "origin", "main")
-    shutil.copytree(GATEKEEPER, where / ".claude/hooks/guards/hooks")
+    shutil.copytree(GATEKEEPER, where / ".agents/skills/guards/scripts")
     hooks = [h for h in _own_pre_push_hooks() if h["id"] in ids]
     (where / ".pre-commit-config.yaml").write_text(
         yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
@@ -1364,7 +1355,7 @@ def test_a_push_to_a_forks_upstream_is_judged_by_upstream(merged, forge, tmp_pat
         assert "repos/acme/widgets/" in forge.asked() and "repos/me/widgets/" not in forge.asked()
     import yaml
 
-    shutil.copytree(GATEKEEPER, merged / ".claude/hooks/guards/hooks")
+    shutil.copytree(GATEKEEPER, merged / ".agents/skills/guards/scripts")
     (merged / ".pre-commit-config.yaml").write_text(
         yaml.safe_dump(
             {"repos": [{"repo": "local", "hooks": _own_pre_push_hooks()}]}, sort_keys=False
@@ -2802,3 +2793,97 @@ def test_hold_guard_switch_detach_clears_simulated_branch(fresh, forge):
     )
     assert code == 0 and err == "", (code, err, forge.asked())
     assert "head=acme:pr" not in forge.asked(), forge.asked()
+
+
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
+@pytest.mark.parametrize(
+    "script", ["push_merge_guard.py", "hold_guard.py", "heavy_run_guard.py", "secret_env_guard.py"]
+)
+def test_without_the_guards_skill_each_hook_allows_and_says_so(tmp_path, script):
+    """A hooks folder with no guards skill anywhere it looks: the guard is off, never a blocked Bash call."""
+    lone = tmp_path / "a" / "b" / "c" / "guards-hooks" / "hooks"
+    shutil.copytree(WRAPPERS, lone, ignore=shutil.ignore_patterns("__pycache__"))
+    payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": "git push; env"}}
+    )
+    done = subprocess.run(
+        [sys.executable, str(lone / script)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert "found no guards skill" in done.stderr and "guards are off" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        ".claude/skills/guards/scripts",
+        ".agents/skills/guards/scripts",
+        "apm_modules/kzarzycki/agent-skills/guards/skills/guards/scripts",
+    ],
+)
+def test_an_installed_hook_finds_the_guards_skill_apm_deployed(tmp_path, layout):
+    """APM puts the hooks in `<project>/.claude/hooks/guards-hooks/hooks/` and the skill they depend on beside
+    them; each place it may land is found."""
+    project = tmp_path / "project"
+    hooks = project / ".claude" / "hooks" / "guards-hooks" / "hooks"
+    shutil.copytree(WRAPPERS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(GATEKEEPER, project / layout, ignore=shutil.ignore_patterns("__pycache__"))
+    sys.path.insert(0, str(hooks))
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "heavy_run_guard_layout", hooks / "heavy_run_guard.py"
+        )
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    finally:
+        sys.path.remove(str(hooks))
+    assert guard.guards_scripts(hooks) == project / layout
+
+
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
+@pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
+def test_a_guards_skill_without_the_guard_leaves_its_wrapper_off(tmp_path, script):
+    """An older guards skill (its _guard_common.py but not this guard) loads nothing: the wrapper allows and says
+    so, never a blocked Bash call."""
+    project = tmp_path / "project"
+    hooks = project / ".claude" / "hooks" / "guards-hooks" / "hooks"
+    shutil.copytree(WRAPPERS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    skill = project / ".claude" / "skills" / "guards" / "scripts"
+    shutil.copytree(GATEKEEPER, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    (skill / script).unlink()
+    payload = json.dumps(call("git push origin pr", tmp_path))
+    done = subprocess.run(
+        [sys.executable, str(hooks / script)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert f"has no loadable {script}, so its guard is off" in done.stderr
+
+
+def test_repo_checkout_guards_scripts_prefers_sibling_over_global_agents(tmp_path):
+    """Pass 14 F1: a checkout two levels under ``$HOME`` (e.g. ``~/dev/repo/guards-hooks/hooks``) resolves its
+    sibling ``guards/`` package rather than a user-level ``~/.agents/skills/guards/scripts``, and fails open
+    (``None``) when the sibling is absent."""
+    global_scripts = tmp_path / ".agents" / "skills" / "guards" / "scripts"
+    global_scripts.mkdir(parents=True)
+    (global_scripts / "_guard_common.py").write_text("# stale global copy\n")
+
+    repo = tmp_path / "dev" / "repo"
+    hooks = repo / "guards-hooks" / "hooks"
+    hooks.mkdir(parents=True)
+    sibling = repo / "guards" / "skills" / "guards" / "scripts"
+    sibling.mkdir(parents=True)
+    (sibling / "_guard_common.py").write_text("# sibling checkout copy\n")
+
+    assert HEAVY.guards_scripts(hooks) == sibling
+    (sibling / "_guard_common.py").unlink()
+    assert HEAVY.guards_scripts(hooks) is None

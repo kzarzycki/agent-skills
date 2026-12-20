@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-PACKAGE = Path(__file__).resolve().parents[2] / "guards"
+PACKAGE = Path(__file__).resolve().parents[2] / "guards-hooks"
 HEAD = "a" * 40
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-HOOKS_PACKAGE = Path(__file__).resolve().parents[2] / "guards"
+HOOKS_PACKAGE = Path(__file__).resolve().parents[2] / "guards-hooks"
 COMMANDS = [
     hook["command"]
     for entry in json.loads((HOOKS_PACKAGE / "hooks" / "hooks-claude.json").read_text())["hooks"][
@@ -59,7 +59,7 @@ def test_a_command_whose_script_is_missing_exits_zero_and_names_it_on_stderr(
     script = command.split("hooks/")[1].split('"')[0]
     result = _run(command, tmp_path)
     assert result.returncode == 0, result.stderr
-    assert result.stderr == f"guards: hooks/{script} is missing, so its guard is off\n"
+    assert result.stderr == f"guards-hooks: hooks/{script} is missing, so its guard is off\n"
     assert result.stdout == ""
 
 

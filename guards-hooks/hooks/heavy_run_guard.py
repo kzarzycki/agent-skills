@@ -38,7 +38,43 @@ import shlex
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # _guard_common.py, beside this file
+# the guards skill's scripts folder, which holds _guard_common.py: in this pack's own repo the sibling package, in
+# an install the skill APM deployed beside these hooks (guards-hooks depends on guards), first match wins
+GUARDS_SCRIPTS = Path("skills") / "guards" / "scripts"
+APM_SOURCE = Path("apm_modules") / "kzarzycki" / "agent-skills" / "guards" / GUARDS_SCRIPTS
+MISSING = (
+    "guards-hooks: found no guards skill (its scripts/_guard_common.py) beside these hooks, so their guards"
+    " are off; install the guards package (guards-hooks depends on it)"
+)
+
+
+def guards_scripts(here: Path) -> Path | None:
+    """The guards skill's ``scripts/`` for the hooks folder ``here``: in an install (``here`` is
+    ``<project>/.claude/hooks/guards-hooks/hooks``) the skill in the same ``.claude/``, the project's
+    ``.agents/skills`` (the Codex and Antigravity copy) or its ``apm_modules`` source; in this pack's own repo
+    (``here`` is ``<repo>/guards-hooks/hooks``) the sibling ``guards/`` package. None when none holds
+    ``_guard_common.py``."""
+    up = list(here.parents)  # [package, .claude/hooks or the repo, .claude, project, ...]
+    candidates = []
+    if len(up) > 1:
+        candidates.append(up[1] / "guards" / GUARDS_SCRIPTS)
+    if len(up) > 3 and up[1].name == "hooks" and up[2].name == ".claude":
+        candidates += [
+            up[2] / GUARDS_SCRIPTS,
+            up[3] / ".agents" / GUARDS_SCRIPTS,
+            up[3] / APM_SOURCE,
+        ]
+    return next((c for c in candidates if (c / "_guard_common.py").is_file()), None)
+
+
+SCRIPTS_DIR = guards_scripts(Path(__file__).resolve().parent)
+if SCRIPTS_DIR is None:
+    if __name__ == "__main__":
+        print(MISSING, file=sys.stderr)
+        sys.exit(0)  # fail open, saying so, as a missing hook script does
+    raise ImportError(MISSING)
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.append(str(SCRIPTS_DIR))
 from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers import these from here)
     HEREDOC,
     HOST_RUN,
@@ -122,6 +158,27 @@ UV_VALUED = {
     "--from",
 }
 LAUNCHER = Path("skills") / "omnigent-agents" / "scripts" / "omnigent_agent.py"
+
+
+def run_guard(name: str) -> int:
+    """Run the guards skill's ``<name>.py`` guard (``SCRIPTS_DIR``) with this process's arguments and stdin, for
+    the thin hook wrappers beside this file, so its rule is written once; exit 0 with one stderr line when it is
+    missing or fails to load, as a missing hook script does. It lives here because every APM copies this file (a
+    hook command names it), where a helper module no command names may not be copied."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.spec_from_file_location(f"guards_{name}", SCRIPTS_DIR / f"{name}.py")
+        assert spec and spec.loader
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    except Exception:  # noqa: BLE001  (a guards skill without this guard, or one that fails to load, never blocks)
+        print(
+            f"guards-hooks: the guards skill has no loadable {name}.py, so its guard is off",
+            file=sys.stderr,
+        )
+        return 0
+    return guard.main()
 
 
 def loop_repo(cwd: Path) -> Path | None:

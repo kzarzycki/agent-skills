@@ -73,7 +73,7 @@ def test_guards_yml_is_unread_so_the_guard_stays_on(merged, forge, tmp_path):  #
 
 def test_the_guards_read_no_loop_yml_and_import_nothing_but_the_standard_library():
     for script in ("push_merge_guard.py", "hold_guard.py", "_guard_common.py"):
-        source = (PACKAGE / "hooks" / script).read_text()
+        source = (PACKAGE / "skills" / "guards" / "scripts" / script).read_text()
         assert "loop_layers" not in source and "loop.local.yml" not in source
         tree = ast.parse(source, feature_version=(3, 9))
         imported = {
@@ -89,12 +89,20 @@ def test_the_guards_read_no_loop_yml_and_import_nothing_but_the_standard_library
         assert imported - {"__future__", "_guard_common"} <= set(sys.stdlib_module_names), script
 
 
-def test_the_guards_package_depends_on_nothing_and_the_gatekeeper_ships_no_guard_script():
+def test_the_guards_skill_depends_on_nothing_and_the_gatekeeper_ships_no_guard_script():
     manifest = yaml.safe_load((PACKAGE / "apm.yml").read_text())
     assert manifest["name"] == "guards" and manifest["dependencies"]["apm"] == []
-    assert manifest["target"] == "claude"
+    assert manifest["targets"] == [
+        "claude",
+        "codex",
+        "antigravity",
+    ]  # git's pre-push hook runs on any of them
+    assert not (PACKAGE / "hooks").exists()  # a hook file would reach every target (#2683)
     scripts = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
     assert not [p.name for p in scripts.iterdir() if "_guard" in p.name]
-    wiring = json.loads((PACKAGE / "hooks" / "hooks-claude.json").read_text())
+    hooks = yaml.safe_load((ROOT / "guards-hooks" / "apm.yml").read_text())
+    assert hooks["target"] == "claude"
+    assert [d["git"] for d in hooks["dependencies"]["apm"]] == ["kzarzycki/agent-skills/guards"]
+    wiring = json.loads((ROOT / "guards-hooks" / "hooks" / "hooks-claude.json").read_text())
     commands = [h["command"] for e in wiring["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert all("gatekeeper" not in c for c in commands)
