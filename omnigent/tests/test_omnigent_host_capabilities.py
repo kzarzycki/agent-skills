@@ -369,7 +369,7 @@ def test_a_placement_listing_hosts_is_refused_pointing_at_capabilities_and_land_
 
 
 def test_gate_exclude_hosts_is_refused_by_a_strict_check_and_let_through_from_the_base() -> None:
-    policy = {"loop": {"cap": 3, "gate_exclude_hosts": ["mac-1"]}}
+    policy = {"verifier": {"max_passes": 3}, "loop": {"gate_exclude_hosts": ["mac-1"]}}
     with pytest.raises(LC.ConfigError) as refused:
         LC.validate_gatekeeper(policy, ".gatekeeper.yml", strict=True)
     said = str(refused.value)

@@ -449,5 +449,5 @@ def test_session_required_refuses_a_claim_with_no_link_before_any_write(
     policy = approvals.Policy(POLICIES["session_required"])
     lines = loop.claim(pull(), [free(1)], policy)
     assert lines and all(isinstance(line, loop.Fatal) for line in lines)
-    assert "`loop.session_required`" in lines[0]
+    assert "`workflow.session_required`" in lines[0]
     assert assigned == [] and [c for c in session_fields if c[0] == "set"] == []

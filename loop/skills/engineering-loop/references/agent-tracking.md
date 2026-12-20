@@ -36,9 +36,9 @@ session holds an unreleased claim on one of the PR's issues. Otherwise each part
 repairs what an earlier run left: an `Assigned:` record (`By: loop`, `PR: #<pr>`) on each issue with no active claim,
 an assignee (the approver, else the account running the loop) on each issue with none, the PR given its issues'
 assignees, and, with a session link, the issue's `Session` field and the PR's `Owner: <link>` record (nothing else on
-that line; not written again while the PR's last one says the same). Under `loop.session_required: true` a run with no
+that line; not written again while the PR's last one says the same). Under `.agents/loop.yml`'s `workflow.session_required: true` a run with no
 link is refused before any write. A write GitHub refuses (the record, an assignee, the `Owner:` record, or the
-`Session` field where `loop.session_field_id` names it) exits 1; a missing field is one line.
+`Session` field where `workflow.session_field_id` names it) exits 1; a missing field is one line.
 
 `release <issue>`, when the loop parks or drops an issue, releases this session's early claim and removes an assignee
 the loop's own `Assigned:` record (`By: loop`) names, unless someone assigned them again after it; a claim a person
@@ -48,12 +48,12 @@ made stays.
 
 An account may have a text issue field named `Session` (the owner creates it once: Settings > Planning > Issue fields
 > New field, name `Session`, type Text). A claim with a session link sets it to the link, so an issue, and a PR
-through the issue it closes, leads to its lead. The field is optional unless the policy's `loop.session_field_id`
+through the issue it closes, leads to its lead. The field is optional unless the loop config's `workflow.session_field_id`
 records it: without it a claim says so in one line after one lookup and claims as before. Where GitHub refuses
-GraphQL, REST sets it, with the field's id read off an issue already carrying a value or the policy's
-`loop.session_field_id`; with neither, the supervisor, which runs where GraphQL works, sets it from the record's
+GraphQL, REST sets it, with the field's id read off an issue already carrying a value or the loop config's
+`workflow.session_field_id`; with neither, the supervisor, which runs where GraphQL works, sets it from the record's
 `Session:` line. `session-field` prints one line and GitHub's steps where the account lacks the field, else records
-its id in the working tree's `.gatekeeper.yml` as `loop.session_field_id`, to commit.
+its id in the working tree's `.agents/loop.yml` as `workflow.session_field_id`, to commit.
 
 ## Waits
 
