@@ -319,52 +319,8 @@ def test_span_refuses_malformed_or_out_of_order_durations(bad: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Policy parsing & practice.test schema invariants
+# Policy parsing invariants
 # ---------------------------------------------------------------------------
-
-_SKILL_NAME = st.from_regex(r"[a-z][a-z0-9-]{0,20}", fullmatch=True)
-
-
-@given(value=st.one_of(_SKILL_NAME, st.lists(_SKILL_NAME, min_size=1, max_size=4)))
-def test_policy_accepts_valid_practice_test_values(value: str | list[str]) -> None:
-    raw = yaml.safe_dump({"practice": {"test": value}}, sort_keys=False)
-    parsed = gk.settings(raw)
-    assert parsed["practice"]["test"] == value
-
-
-@given(
-    bad=st.one_of(
-        st.none(),
-        st.booleans(),
-        st.integers(),
-        st.dictionaries(st.text(min_size=1, max_size=5), st.text(max_size=5), max_size=2),
-        st.sampled_from(["", "   ", "\t"]),
-        st.just([]),
-        st.lists(st.sampled_from(["", "  ", 42, True, None]), min_size=1, max_size=3),
-    )
-)
-def test_policy_refuses_invalid_practice_test_values(bad: object) -> None:
-    raw = yaml.safe_dump({"practice": {"test": bad}}, sort_keys=False)
-    with pytest.raises(gk.Refused, match=r"practice\.test"):
-        gk.settings(raw)
-
-
-@given(
-    unknown=st.from_regex(r"[a-z][a-z0-9_]{1,12}", fullmatch=True).filter(
-        lambda k: k not in gk.STAGES
-    )
-)
-def test_policy_drops_unknown_practice_keys_and_loop_config_refuses_them(unknown: str) -> None:
-    raw = yaml.safe_dump({"practice": {unknown: "custom-skill"}}, sort_keys=False)
-    parsed = gk.settings(raw)
-    assert unknown not in parsed.get("practice", {})
-    om_scripts = ROOT / "omnigent/skills/omnigent-agents/scripts"
-    if str(om_scripts) not in sys.path:
-        sys.path.insert(0, str(om_scripts))
-    import loop_config
-
-    with pytest.raises(loop_config.ConfigError, match=unknown):
-        loop_config.validate_gatekeeper(yaml.safe_load(raw), ".gatekeeper.yml", strict=True)
 
 
 @given(

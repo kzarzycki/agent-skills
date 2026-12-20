@@ -32,6 +32,8 @@ def claims(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> N
         request.getfixturevalue(name)
     monkeypatch.setattr(loop, "gatekeeper", approvals)
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    # no stage skills, whatever this checkout's or this machine's loop.yml names: a test that owes a plan says so
+    monkeypatch.setattr(loop, "stage_skills", dict)
 
 
 @pytest.fixture
