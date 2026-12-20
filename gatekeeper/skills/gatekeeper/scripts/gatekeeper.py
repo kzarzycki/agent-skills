@@ -5163,8 +5163,8 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). Every
     failing required check (or any failing check when `base` requires none) is advice, with the run's link — including
     when its jobs show the pipeline down (cancelled, timed out, startup failure or no steps) — because hard merge
-    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). A forge
-    read that fails is one advice line saying so, never silence."""
+    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Runs of
+    any event but `push`, and cancelled ones, are ignored (#4861). A forge read that fails is one advice line saying so, never silence."""
     advice: list[str] = []
     try:
         checks = commit_checks(base)
@@ -5174,11 +5174,19 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
             f"{base}'s latest push run could not be read from the forge ({err}): check it before landing"
         ], []
     for name, run in sorted(checks.items()):
-        if run["conclusion"] not in RED or name in OWN or (wanted and name not in wanted):
+        # a cancelled run (a superseded one) says nothing of the base's health (#4861)
+        if (
+            run["conclusion"] not in RED - {"CANCELLED"}
+            or name in OWN
+            or (wanted and name not in wanted)
+        ):
             continue
         where = f"{base} is red: its latest push run failed `{name}`: {run_link(run['url'])}"
         number = re.search(r"/actions/runs/(\d+)", run["url"])
         try:
+            # only a push run speaks for the base: an `issues` or `pull_request` run on its tip is no push (#4861)
+            if number is not None and run_info(int(number[1])).get("event") != "push":
+                continue
             down = number is not None and pipeline_down(int(number[1]))
         except (Refused, subprocess.CalledProcessError, OSError, ValueError) as err:
             advice.append(f"{where}; its jobs could not be read ({err})")
