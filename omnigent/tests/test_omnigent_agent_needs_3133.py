@@ -253,8 +253,9 @@ def test_a_remote_only_workspace_path_is_judged_by_the_local_cwd(
 
 
 def test_placement_runs_no_gatekeeper() -> None:
-    """The gatekeeper's host matching asks this script, so asking it back would be circular (#4040)."""
-    assert not hasattr(omnigent_agent, "match_hosts")
+    """Placement judges the host rows in this process: `match-hosts` is this script's own verb since #4680 (it was the
+    gatekeeper's, which asked this script for the rows, so asking it back was circular, #4040), and placing a lead
+    never shells out for it."""
     source = inspect.getsource(omnigent_agent.place_by_needs)
     assert "match-hosts" not in source and "subprocess" not in source
 

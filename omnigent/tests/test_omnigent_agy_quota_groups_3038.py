@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import omnigent_agent
 
-GEMINI = "Individual quota reached for gemini-4-hydrogen-medium. Resets in 129h55m"
+GEMINI = "Individual quota reached for gemini-helium-medium. Resets in 129h55m"
 PARTNER = "Individual quota reached for claude-sonnet-4-6. Resets in 100h2m"
 
 

@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.109 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.108 - 2026-12-20
+
+- The gatekeeper no longer reads or checks host rows, matches hosts or places a gate (#4680): its `host_rows` asks omnigent-agents' `omnigent_agent.py host-rows` (None without that skill), which reads `LOOP_HOSTS_JSON`, `OMNIGENT_SERVER` and `~/.omnigent/config.yaml` itself; `land.needs` and host admission read the same rows as before. `match-hosts` and `local-ci --place` exit 1 naming their new owner, omnigent-agents' `match-hosts` and `place-gate`. The host gate slots and `heavy` are unchanged.
+
+## 0.37.107 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.106 - 2026-12-20
 
 - The cap counts only verifier passes on commits the PR's head contains, so a force-pushed (reused Renovate) PR restarts the count (#4629).

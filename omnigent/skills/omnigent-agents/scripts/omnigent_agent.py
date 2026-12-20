@@ -277,6 +277,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import math
 import os
 import plistlib
 import posixpath
@@ -3401,6 +3402,211 @@ def cloud_default_host(og: Omnigent, needs: list[str]) -> str:
             + f" ({passed}); pass --host <name>"
         )
     return str(max(rows, key=lambda r: float(r.get("memory_available_mb") or 0))["name"])
+
+
+# --- Host rows, `match-hosts` and gate placement, which moved here from the gatekeeper (#4680): where a run goes is
+# scheduling, not gating. The gatekeeper asks `host-rows` for the rows its `land.needs` check and its host admission
+# read, and judges them with its own matcher (fleet, matching), which `match-hosts` uses too.
+
+# host rows supplied as a file ({"hosts": [...]}, as `hosts --json` prints them), by a test or by a caller that already
+# holds them: running with Omnigent without asking it
+HOSTS_JSON_VAR = "LOOP_HOSTS_JSON"
+# the Omnigent server a run talks to; set, or ~/.omnigent/config.yaml present, the run is with Omnigent
+OMNIGENT_SERVER_VAR = "OMNIGENT_SERVER"
+OMNIGENT_HOSTS = "Omnigent /v1/hosts"
+
+
+def omnigent_config() -> Path:
+    """Omnigent's client config, ~/.omnigent/config.yaml: present, this machine runs with Omnigent."""
+    return Path.home() / ".omnigent" / "config.yaml"
+
+
+def host_rows() -> list[dict[str, Any]] | None:
+    """The Omnigent host rows (name, status, capabilities, placement, max_load) when running with Omnigent, None when
+    standalone: from the file `LOOP_HOSTS_JSON` names, else, where `OMNIGENT_SERVER` is set or
+    ~/.omnigent/config.yaml exists, from Omnigent's `GET /v1/hosts` (host_records). Refused (the gatekeeper's
+    Refused), naming where, when they can't be read or a row is off its form, since what a step needs of its host
+    fails closed."""
+    gk = gatekeeper_module("host rows")
+    supplied = os.environ.get(HOSTS_JSON_VAR, "").strip()
+    if supplied:
+        where = f"{HOSTS_JSON_VAR}={supplied}"
+        try:
+            data = json.loads(Path(supplied).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise gk.Refused(f"{where}: the host rows can't be read ({exc})") from None
+    else:
+        server = os.environ.get(OMNIGENT_SERVER_VAR, "").strip()
+        if not (server or omnigent_config().is_file()):
+            return None
+        where = OMNIGENT_HOSTS
+        try:
+            records = host_records(Omnigent(server) if server else Omnigent())
+        except (Fail, OSError, KeyError, TypeError, ValueError) as exc:
+            said = " ".join(str(exc).split()) or type(exc).__name__
+            raise gk.Refused(f"{where} can't be read: {said}") from None
+        data = {"hosts": [{k: row.get(k) for k in HOST_FIELDS} for row in records]}
+    hosts = data.get("hosts") if isinstance(data, dict) else None
+    if not isinstance(hosts, list):
+        raise gk.Refused(f'{where}: the host rows are no {{"hosts": [...]}}')
+    rows: list[dict[str, Any]] = []
+    for row in hosts:
+        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]):
+            raise gk.Refused(f"{where}: a host row has no name: {row!r}")
+        name = row["name"]
+        # missing (an older server): auto, no capabilities, no load limit; present but off its form: refused, never
+        # read as another value, since a typo there would place work where the host's owner said not to
+        placement = row.get("placement")
+        if placement is None:
+            placement = "auto"
+        elif not (isinstance(placement, str) and placement in PLACEMENTS):
+            raise gk.Refused(
+                f"{where}: host {name}'s placement is {placement!r}, not one of {', '.join(PLACEMENTS)}"
+            )
+        caps = row.get("capabilities")
+        if caps is None:
+            caps = []
+        elif not isinstance(caps, list):
+            raise gk.Refused(
+                f"{where}: host {name}'s capabilities are no list of capabilities: {caps!r}"
+            )
+        limit = row.get("max_load")
+        if limit is not None and (
+            type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0
+        ):
+            raise gk.Refused(f"{where}: host {name}'s max_load is {limit!r}, not a positive number")
+        rows.append(
+            {
+                "name": name,
+                "status": row.get("status"),
+                "capabilities": gk.parse_tags(caps, f"{where} (host {name})", noun="capability"),
+                "placement": placement,
+                "max_load": limit,
+            }
+        )
+    return rows
+
+
+def print_host_rows() -> int:
+    """`host-rows`: host_rows as `{"hosts": [...]}`, `{"hosts": null}` when standalone; exit 1 with the refusal on
+    stderr when they can't be read. The gatekeeper's host_rows runs it."""
+    try:
+        rows = host_rows()
+    except Fail as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except Exception as exc:  # the gatekeeper's Refused, whose class is the loaded module's
+        if type(exc).__name__ not in ("Refused", "WrapperRefused"):
+            raise
+        print(exc, file=sys.stderr)
+        return 1
+    print(json.dumps({"hosts": rows}))
+    return 0
+
+
+def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int:
+    """`match-hosts`: the environments a match may pick (fleet, matching) whose capabilities hold every need (the
+    explicit `needs`, else the policy's `land.needs`), one name a line or as JSON; read-only, exit 1 where none
+    matches or the needs, policy, host file or host rows are invalid."""
+    gk = gatekeeper_module("match-hosts")
+    try:
+        repo = (repo or gk.repo_slug() or "").lower() or None
+        if needs is None:
+            needs = gk.settings(gk.project()[1]).get("land", {}).get("needs", [])
+        else:
+            needs = gk.parse_tags(
+                [t for item in needs for t in re.split(r"[\s,]+", item) if t], "--needs"
+            )
+        found = gk.matching(gk.fleet(gk.machine_host(), host_rows()), needs)
+    except gk.Refused as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "repo": repo,
+                    "needs": needs,
+                    "matches": [
+                        {"name": e.name, "kind": e.kind, "offers": e.offers} for e in found
+                    ],
+                }
+            )
+        )
+    else:
+        for env in found:
+            print(env.name)
+    if not found:
+        print(
+            f"match-hosts: no environment offers {', '.join(needs)}{f' for {repo}' if repo else ''}",
+            file=sys.stderr,
+        )
+    return 0 if found else 1
+
+
+def own_script() -> Path:
+    """This script, which placed_gate runs as a command for its own `gate-host` and `gate-run`."""
+    return Path(__file__).resolve()
+
+
+def placed_gate(words: list[str]) -> int | None:
+    """`place-gate -- <command>`: where a gate run goes among the Omnigent hosts, asked of this script's own
+    `gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each host), which picks by each
+    host's capabilities, never a `placement: manual` or an orchestration host. Another host's pick runs `words` there
+    (`gate-run`), which reads and writes its record as a local run does, and its exit code is returned; None runs the
+    gate here, saying why (no host readable, the dispatch failing) in one line, as `local-ci --place` said it before
+    it moved here (#4680)."""
+    stay = "local-ci: gate stays here"
+    chooser = [sys.executable, str(own_script()), "gate-host"]
+    try:
+        out = subprocess.run(chooser, capture_output=True, text=True, check=True, timeout=120)
+        line = (out.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{stay}: the host chooser failed: {e}", file=sys.stderr)
+        return None
+    found = re.fullmatch(r"PICK (\S+) (here|far)", line)
+    if not found:
+        print(f"{stay}: {line.removeprefix('STAY ') or 'no host chosen'}", file=sys.stderr)
+        return None
+    if found[2] == "here":
+        print(f"local-ci: gate placed on {found[1]}, this host", file=sys.stderr)
+        return None
+    print(f"local-ci: gate placed on {found[1]}", file=sys.stderr)
+    root = Path(checkout_root(os.getcwd()) or os.getcwd())
+    run = [
+        sys.executable,
+        str(own_script()),
+        "gate-run",
+        "--host",
+        found[1],
+        "--checkout",
+        str(root),
+        "--",
+        *words,
+    ]
+    code = subprocess.run(run, cwd=root, check=False).returncode
+    if code == CLOUD_RUN_FAILED:
+        print(f"{stay}: the run on {found[1]} gave no result", file=sys.stderr)
+        return None
+    return code
+
+
+def place_gate(words: list[str]) -> int:
+    """`place-gate -- <command>`: the command on the host placed_gate picks, else here, with its exit code (a lead
+    passes the gatekeeper's `approvals.py local-ci --record`, which takes this host's gate slot when it stays here)."""
+    if words[:1] == ["--"]:
+        words = words[1:]
+    if not words:
+        print("place-gate needs -- COMMAND", file=sys.stderr)
+        return 2
+    code = placed_gate(words)
+    if code is not None:
+        return code
+    try:
+        return subprocess.run(words, check=False).returncode
+    except OSError as e:
+        print(f"place-gate: {words[0]} can't run: {e}", file=sys.stderr)
+        return 127
 
 
 def print_hosts(server: str, as_json: bool) -> int:
@@ -7068,7 +7274,7 @@ EFFORT_NAMES = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def model_effort(model: str | None) -> str | None:
-    """The effort a model's own name carries: agy's ids end in it (`gemini-4-hydrogen-medium`) and its
+    """The effort a model's own name carries: agy's ids end in it (`gemini-helium-medium`) and its
     settings name it in brackets (`Gemini 3.8 Flash (Low)`)."""
     names = "|".join(EFFORT_NAMES)
     found = re.search(rf"(?:-|\()({names})\)?\s*$", (model or "").strip(), re.IGNORECASE)
@@ -7694,7 +7900,7 @@ def start(
                     "no harness config (it runs in the cloud or on another host, not readable from here)"
                 )
             how = (
-                "Pass --model with an id that carries its effort (gemini-4-hydrogen-medium)"
+                "Pass --model with an id that carries its effort (gemini-helium-medium)"
                 if harness in (AGY_HARNESS, AGY_CLOUD_HARNESS)
                 else "Pass --effort"
             )
@@ -18552,6 +18758,30 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "--json", action="store_true", help='print {"hosts": [...]} instead, one object a host'
     )
     p = sub.add_parser(
+        "host-rows",
+        description='print the Omnigent host rows, checked, as {"hosts": [...]} (null when standalone): the file'
+        " LOOP_HOSTS_JSON names, else GET /v1/hosts where OMNIGENT_SERVER is set or ~/.omnigent/config.yaml exists;"
+        " exit 1 naming where when they can't be read or a row is off its form",
+    )
+    p = sub.add_parser(
+        "match-hosts",
+        description="read-only: print the environments whose capabilities hold every need, one name a line (--json:"
+        " {repo, needs, matches}): with Omnigent (host-rows) its online hosts that are neither `placement: manual`"
+        " nor orchestration hosts, else this host as ~/.agents/loop.local.yml's `host:` says, then the built-in"
+        " claude-cloud route. Needs are --needs capabilities, else the repo policy's `land.needs`. Exit 0 when at"
+        " least one matches, 1 when none does or the policy, a capability, the host file or the host rows are"
+        " invalid",
+    )
+    p.add_argument("--repo", metavar="OWNER/REPO")
+    p.add_argument("--needs", nargs="+", action="append", metavar="TAG")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser(
+        "place-gate",
+        description="run a gate command on the Omnigent host with a free gate slot and the lowest load (gate-host,"
+        " then gate-run there), else here; one line says where, or why it stays here; exit with its code",
+    )
+    p.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND")
+    p = sub.add_parser(
         "gate-run",
         description="run one gate command on --host, in --checkout's path there; exit with its code",
     )
@@ -18905,6 +19135,16 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
         return print_hosts(args.server, args.json)
+    if args.cmd == "host-rows":  # read by the gatekeeper's host_rows: its output is the JSON alone
+        return print_host_rows()
+    if (
+        args.cmd == "match-hosts"
+    ):  # the host file, the host rows and the policy's needs only: no forge, no lock
+        return match_hosts(
+            args.repo, [t for group in args.needs for t in group] if args.needs else None, args.json
+        )
+    if args.cmd == "place-gate":
+        return place_gate(list(args.run))
     # one setup file for every config read of this run (agent_config); a relative path is the caller's
     SETUP_FLAG[0] = (
         str(Path(args.setup).expanduser().resolve()) if getattr(args, "setup", None) else ""

@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.109 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.108 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.107 - 2026-12-20
+
+- agent-hygiene asks about a temp-dir test container up over 24 h, an empty Omnigent tmux server and an `fseventsd` over `--fseventsd-gb` (default 4), and stops none of them (#4749).
+
 ## 0.37.106 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
