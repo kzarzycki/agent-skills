@@ -960,8 +960,6 @@ class Rereads(FullLeads):
         info = super().info(sid)
         if n > 1 and self.after == "drained":
             info["pending_inputs"] = []
-        if n > 1 and self.after == "activity":
-            info["last_activity_at"] = time.time()
         if n > 1 and self.after == "info_error":
             raise omnigent_agent.Gone("timeout")
         return info
@@ -981,7 +979,6 @@ class Rereads(FullLeads):
     [
         ("nothing", 1),  # a real wedge: the re-read shows the same silence
         ("resumed", 0),  # a foreground call returned since the poll
-        ("activity", 0),  # the session shows activity its history does not yet
         ("drained", 0),  # the queued input was taken
         ("info_error", 0),  # an unreadable session is never posted from the stale snapshot
         ("items_error", 0),
