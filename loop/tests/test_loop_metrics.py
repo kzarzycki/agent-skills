@@ -13,7 +13,11 @@ from typing import Any
 from urllib.parse import unquote
 
 SCRIPT = (
-    Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scripts" / "loop_metrics.py"
+    Path(__file__).resolve().parents[1]
+    / "skills"
+    / "engineering-loop"
+    / "scripts"
+    / "loop_metrics.py"
 )
 spec = importlib.util.spec_from_file_location("loop_metrics", SCRIPT)
 assert spec and spec.loader
