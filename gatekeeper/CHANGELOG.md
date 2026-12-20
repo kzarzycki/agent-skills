@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.116 - 2026-12-20
+
+- gatekeeper: `land.needs` checks only the environment `land` runs in: a cloud session's route defaults, else the platform's `os:` tag and `~/.agents/loop.local.yml`'s `host.capabilities`. It reads no host list and runs no other skill's script, and its refusal no longer lists other matching environments, since picking a host is the agent runner's job. The host-row lookup, its matcher and the `LOOP_HOSTS_JSON` host list are gone; the deny list's link allowance is `CHAT_LINK`. A layer test fails when a file under `gatekeeper/` (its CHANGELOG aside) names the runner, its script lookup, its env vars or its role (#4683).
+- `.gatekeeper.yml` holds merge rules only, in sections named by concern: `checks.full`, `checks.changed`, `checks.not_ready_exit`, `checks.env`, `land.require_trail`, `land.remote`, `land.pre_land`, `land.head_proof`, `spec.required`, `risk.rerun_pusher`, `verifier.max_passes`, `bot_lanes` and `branches` replace their old names, and each old key is refused with one line naming its replacement (MIGRATING.md). `check stalled` takes the idle limit as `--stalled-after-hours`, and the landing's setup-script check hands its files to the loop's `env-sync --landed`, so the gatekeeper reads no `.agents/loop.yml` (#4755).
+- The gatekeeper counts no verifier passes: `cap()`, `over_cap()`, `contained_passes()`, `unlandable_passes()` and the `Cap: #<issue>` merge bypass are gone, `record verdict` takes any pass number, and a `SATISFIED: no` fails `check merge` at any pass. `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming `.agents/loop.yml`'s `workflow.max_passes` (MIGRATING.md; #4832).
+
 ## 0.37.115 - 2026-12-20
 
 - gatekeeper: `land` no longer starts `omnigent_agent.py own-pr` or `reap --merged`; the omnigent-agents supervisor runs both from the `land` event it already writes (#4682).

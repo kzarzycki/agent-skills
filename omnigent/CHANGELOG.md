@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.116 - 2026-12-20
+
+- omnigent-agents: `match-hosts` judges the host rows with its own `fleet` and `matching`, which moved here from the gatekeeper; its output is unchanged. The gatekeeper no longer runs `host-rows` (#4683).
+- `loop_config.py` takes `.agents/loop.yml`'s `workflow:` (`stalled_after_hours`, `session_required`, `session_field_id`) and refuses each old `.gatekeeper.yml` key with its replacement, as the gatekeeper does; the supervisor passes `workflow.stalled_after_hours` to `check stalled --stalled-after-hours` (#4755).
+- `loop_config.py` accepts `workflow.max_passes` and refuses `verifier.max_passes` and `loop.cap` in the policy file, naming it; `loop.cap` in a loop.yml says it moved there (#4832).
+- `omnigent_agent.py`'s `capacity()` and `far_capacity()` read a macOS host's 1-minute load, available memory (`vm_stat` free, inactive and speculative pages), swap in use and kernel memory pressure through one probe (`sysctl`, `vm_stat`) and refuse or wait on low memory, swap over `OMNIGENT_MAX_SWAP_MB` (default 4096) or memory pressure at warn or critical, naming the measured values, instead of starting unchecked; a remote Mac is read over one `ssh` round-trip; Linux `/proc` reads are unchanged (#4857).
+
 ## 0.37.115 - 2026-12-20
 
 - omnigent-agents: the `--console` supervisor runs `own-pr` for the PR's lead on a `waiting` `land` event and `reap --merged --pr <n>` on an `ok` one, once per event ref and state, in place of `land` starting them detached (#4682).
