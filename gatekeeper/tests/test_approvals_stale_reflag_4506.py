@@ -30,7 +30,7 @@ def full_low(number: int = 2) -> dict[str, Any]:
 def flagged(at: str, author: str = "loop") -> dict[str, Any]:
     """The gate's FLAGGED comment for pass 1, dated `at`."""
     return note(
-        f"{approvals.FLAGGED}, since {WHY}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n",
+        f"{approvals.flagged_note(None)}, since {WHY}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n",
         createdAt=at,
         author={"login": author},
     )
@@ -120,7 +120,7 @@ def test_a_failed_second_read_still_raises_since_a_raise_only_holds_the_merge(
     )
     assert approvals.flag(stale, stale["closingIssuesReferences"]["nodes"], VERIFIED) == []
     assert added == [(7, "risk:high", True)]
-    assert comments[0][1].startswith(f"{approvals.FLAGGED}, since {WHY}.")
+    assert comments[0][1].startswith(f"{approvals.flagged_note(None)}, since {WHY}.")
 
 
 def test_a_fresh_high_read_still_raises_once(

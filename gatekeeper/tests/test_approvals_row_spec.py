@@ -17,9 +17,10 @@ from approvals_harness import (  # writers: the fixture the cases run under
     record,
     writers,  # noqa: F401
 )
+from test_approvals_risk_levels import risk_rows
 
 # a project whose `spec.auto` names only bugs, so a row's sub-issue is the owner's to approve but for the row rule
-POLICY = loop_md("spec:\n  auto:\n    - bug\nrisk:\n  paths:\n    - billing/**\n")
+POLICY = loop_md("spec:\n  auto:\n    - bug\n" + risk_rows(high_when="paths: [billing/**]"))
 EDITED = "2026-10-02T14:35:27Z"
 ROW = 'Part of #9 (row "pack pin")\n\nReplace the pack pin, as the parent\'s table says.\n'
 
@@ -102,12 +103,12 @@ def test_a_row_spec_auto_already_covers_gets_no_credit_line(writers: list[str]) 
 
 
 def test_a_row_touching_a_critical_path_is_the_owners(writers: list[str]) -> None:
-    critical = loop_md("spec:\n  auto:\n    - bug\nrisk:\n  critical_paths:\n    - infra/**\n")
+    critical = loop_md("spec:\n  auto:\n    - bug\n" + risk_rows(critical_when="paths: [infra/**]"))
     spec, pr = child(parent=story()), pull(files=("infra/main.tf",))
     (line, *rest) = approvals.proofs("build", pr, [spec], critical)
     assert line.startswith(
-        '#1: its spec is the owner\'s to approve, though its body names row "pack pin" of #9, since it touches'
-        " `infra/main.tf`"
+        '#1: its spec is the owner\'s to approve, though its body names row "pack pin" of #9, since it matches'
+        " a risk rule (path `infra/**`)"
     )
     assert rest == OWNER
 
@@ -164,9 +165,9 @@ def test_without_a_policy_file_a_row_gets_no_credit_line(writers: list[str]) -> 
 def test_under_spec_auto_true_a_row_the_rating_leaves_to_the_owner_is_credited_not_held(
     writers: list[str],
 ) -> None:
-    """`levels.low.spec: approval` leaves every spec to the owner under `spec.auto: true`; a row's parent approval is the
+    """A `low` row with `spec: approval` leaves every spec to the owner under `spec.auto: true`; a row's parent approval is the
     owner's, so `check` credits the row instead of saying its spec is the owner's to approve."""
-    policy = loop_md("spec:\n  auto: true\nlevels:\n  low:\n    spec: approval\n    merge: gates\n")
+    policy = loop_md("spec:\n  auto: true\n" + risk_rows(low="spec: approval, merge: gates"))
     pr, spec = pull(files=("app.py",)), child(parent=story())
     assert approvals.proofs("build", pr, [spec], policy) == []
     assert approvals.holds(pr, [spec], policy) == [
@@ -174,7 +175,7 @@ def test_under_spec_auto_true_a_row_the_rating_leaves_to_the_owner_is_credited_n
     ]
     held = (
         "#1: its spec is the owner's to approve under `spec.auto: true`, since nothing rates it above low, and"
-        " `levels.low.spec` is `approval`; it still awaits their approval"
+        " `risk.levels.low.spec` is `approval`; it still awaits their approval"
     )
     assert approvals.holds(pr, [child("Replace the pin.\n", story())], policy) == [held]
 

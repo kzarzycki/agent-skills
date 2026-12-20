@@ -115,12 +115,13 @@ def attached(monkeypatch: pytest.MonkeyPatch) -> None:
 def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The head was pushed at PUSHED, before the PR's labels were added (LABELED), and the directory a test runs in
     is the checkout's root; a test says otherwise. The machine is the test's own, standalone: its
-    ~/.agents/loop.local.yml (approvals.machine_file(), absent until a test writes it) and ~/.omnigent/config.yaml
-    (absent) live in a fresh folder, never the live home's, so a host's capabilities or its Omnigent server never
-    change what a test checks (#4040)."""
+    ~/.agents/loop.local.yml (approvals.machine_file(), absent until a test writes it) lives in a fresh folder, never
+    the live home's, and it runs with no agent runner (host_rows reads none, where omnigent-agents' `host-rows` would
+    read the live home's Omnigent config since #4680), so a host's capabilities or its Omnigent server never change
+    what a test checks (#4040)."""
     machine = unborn_dir(tmp_path_factory, "machine")
     monkeypatch.setattr(approvals, "machine_file", lambda: machine / ".agents" / "loop.local.yml")
-    monkeypatch.setattr(approvals, "omnigent_config", lambda: machine / ".omnigent" / "config.yaml")
+    monkeypatch.setattr(approvals, "host_rows", lambda: None)
     monkeypatch.delenv(approvals.HOSTS_JSON_VAR, raising=False)
     monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR, raising=False)
     monkeypatch.setattr(approvals, "host_said", set())
@@ -131,7 +132,7 @@ def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFac
         approvals, "toplevel", lambda: PROJECT if Path.cwd() == REPOSITORY else Path.cwd()
     )
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     # the checkout under test is not the one judged against origin/<base>: test_approvals_base_judges.py covers it
     monkeypatch.setattr(approvals, "judge_with_base", lambda _base, fetch=False, rules=True: None)
     monkeypatch.setattr(approvals, "base_policy", lambda _base, checkout: checkout)

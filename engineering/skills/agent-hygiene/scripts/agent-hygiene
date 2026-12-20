@@ -26,6 +26,9 @@ Steps, each skipped when in use:
   temp          directories this user owns directly under /var/tmp and $TMPDIR (default /tmp) that no process has open and
                 nothing in changed for over 3 days (24 h for a test run's prefixed scratch, as agent-task-bin-), with
                 their size; a held-open or other user's one is kept and named; macOS's com.apple.* and `restricted` ones are skipped silently
+  strays        asked about, never stopped: Omnigent tmux servers with no pane (ppid 1, no child process), compose containers
+                up over 24 h whose working dir is under a temp folder (skipped with no Docker daemon), and an fseventsd whose
+                memory footprint (`top`, compressed memory counted) is over --fseventsd-gb (default 4)
   caches        each tool's own command (uv, pnpm, npm, go, pre-commit, brew, and docker's
                 build cache unused for 24 h)
   sessions      once a day, Omnigent sessions idle over a day, archived through omnigent-agents' finish_delivered
@@ -46,6 +49,7 @@ Log: ~/.local/state/agent-hygiene/<UTC time>.log. Exit 0 done, 2 under the floor
 was told), 1 a step, the process scan or the message failed. Without a process scan nothing is removed.
 """
 import argparse
+import calendar
 import filecmp
 import getpass
 import hashlib
@@ -207,6 +211,66 @@ def dead_terminals(run):
         run.say(f'WARN terminals: {zombies} zombies')
     if limit and ptys > 0.8 * limit:
         run.say(f'WARN terminals: {ptys} ptys of {limit}, another source is leaking them')
+
+
+TMUX_SERVER = re.compile(r'tmux\b.*\s-S\s*(\S*/omnigent-terminal-[^/\s]+/tmux\.sock)')
+FSEVENTSD = re.compile(r'(^|/)fseventsd(\s|$)')
+TOP_MEM = re.compile(r'^\s*(\d+(?:\.\d+)?)([KMGT])[+-]?\s*$')
+LEFTOVER_HOURS = 24  # a temp-dir test container up longer than this is leftover
+LABEL = 'com.docker.compose.project.working_dir'
+
+
+def footprint(pid):
+    """Bytes of memory footprint of a process, compressed memory counted (ps RSS leaves it out), from the
+    last line of `top -l 1 -pid <pid> -stats mem` ("6543M", "4G+"); None when top fails or says something else."""
+    lines = (sh(['top', '-l', '1', '-pid', str(pid), '-stats', 'mem']) or '').split('\n')
+    found = next((m for line in reversed(lines) if line.strip() and (m := TOP_MEM.match(line))), None)
+    return found and float(found[1]) * 1024 ** ('KMGT'.index(found[2]) + 1)
+
+
+def leftover_containers(run, asks):
+    """Ask about running containers up over LEFTOVER_HOURS whose compose working dir is under a temp folder: a test
+    that skipped its teardown keeps a Docker VM holding gigabytes for a tiny idle container. Report only; nothing is
+    stopped, since only the owner knows if one is wanted. Skipped quietly when no Docker daemon answers."""
+    if not shutil.which('docker') or sh(['docker', 'info']) is None:
+        return
+    ids = (sh(['docker', 'ps', '-q']) or '').split()
+    rows = sh(['docker', 'inspect', '--format', '{{.Name}}\t{{.State.StartedAt}}\t{{index .Config.Labels "' + LABEL + '"}}', *ids]) if ids else ''
+    roots = {os.path.realpath(r) for r in ('/tmp', '/private/var/folders', os.environ.get('TMPDIR') or '/tmp')}
+    for row in (rows or '').splitlines():
+        name, started, where = (row.split('\t') + ['', '', ''])[:3]
+        name = name.lstrip('/')
+        try:
+            since = calendar.timegm(time.strptime(started[:19], '%Y-%m-%dT%H:%M:%S'))
+        except ValueError:
+            continue
+        real, hours = os.path.realpath(where) if where else '', (time.time() - since) / 3600
+        if hours > LEFTOVER_HOURS and any(real == r or real.startswith(r + '/') for r in roots):
+            run.say(f'LEFTOVER container {name}: compose dir {where}, up {hours / 24:.1f} days')
+            # the ask names the start time, not the uptime: the same text each run keeps it asked once
+            asks.append(f'container {name} (compose dir {where}) has run since {started[:16]}Z, over {LEFTOVER_HOURS} h, '
+                        f'from a test that skipped teardown: `docker stop {name}` and `docker compose down` there end it')
+
+
+def stray_processes(run, asks, fseventsd_gb):
+    """Ask about this user's empty Omnigent tmux servers (ppid 1, no child: no pane left) and about an fseventsd whose
+    memory footprint is over fseventsd_gb. Report only: nothing proves an empty server is never reattached, and
+    restarting fseventsd needs root."""
+    rows = listing()
+    if rows is None:
+        run.failed = True
+        run.say('FAIL stray processes: ps failed')
+        return
+    parents = {r[1] for r in rows}
+    for pid, ppid, uid, _, _, command in rows:
+        if ppid == 1 and uid == os.getuid() and pid not in parents and (m := TMUX_SERVER.search(command)):
+            run.say(f'EMPTY tmux server {pid}: {m[1]}')
+            asks.append(f'empty Omnigent tmux server {pid} (socket {m[1]}): no pane is left, so it holds nothing; '
+                        f'`tmux -S {m[1]} kill-server` ends it')
+        elif ppid == 1 and FSEVENTSD.search(command) and shutil.which('top') and (size := footprint(pid)) and size > fseventsd_gb * GB:
+            run.say(f'LARGE fseventsd {pid}: footprint {size / GB:.1f} GB (limit {fseventsd_gb:g})')
+            asks.append(f'fseventsd {pid} has a memory footprint over {int(size // GB)} GB, compressed memory counted (limit '
+                        f'{fseventsd_gb:g} GB), which fills swap and loads the machine: run `sudo killall fseventsd` or reboot')
 
 
 def attempt(args, timeout):
@@ -1265,6 +1329,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--floor-gb', type=float, default=20)
+    parser.add_argument('--fseventsd-gb', type=float, default=4, help='ask when fseventsd\'s memory footprint is over this')
     parser.add_argument('--idle-days', type=float, default=14)
     parser.add_argument('--dev', type=Path, default=HOME / 'dev')
     parser.add_argument('--hold-asks', action='store_true',
@@ -1305,6 +1370,7 @@ def main():
         run.say('FAIL process scan: lsof or ps failed; worktrees, environments and caches left alone')
     else:
         dead_terminals(run)
+        stray_processes(run, asks, args.fseventsd_gb)
         if args.dev.is_dir():
             found = checkouts(args.dev.resolve())
             worktrees(run, found, args.dev.resolve(), procs, asks)
@@ -1315,6 +1381,7 @@ def main():
     # Caches last: a pnpm node_modules is an APFS clone of the store, so removing one frees its
     # blocks only once `pnpm store prune` drops the store's copy.
     if procs is not None:
+        leftover_containers(run, asks)
         caches(run, procs[1], asks)
     try:  # simulator devices hold app data, so they are asked about, never deleted
         devices = json.loads(sh(['xcrun', 'simctl', 'list', 'devices', 'unavailable', '-j']) or '{}')

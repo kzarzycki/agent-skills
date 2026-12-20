@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 from approvals_harness import approvals, approved, issue, loop_md, pull
+from test_approvals import risk_rows
 
 BODY = "Incubates: #9\n"
-POLICY = (
-    "spec:\n  auto: true\nincubating:\n  append_paths: []\n"
-    "risk:\n  paths: [.github/**]\n  critical_paths: [CODEOWNERS]\n"
+POLICY = "spec:\n  auto: true\nincubating:\n  append_paths: []\n" + risk_rows(
+    high_when="paths: ['.github/**']", critical_when="paths: [CODEOWNERS]"
 )
 
 
@@ -36,6 +36,6 @@ def test_an_added_file_elsewhere_stays_eligible() -> None:
 
 
 def test_a_critical_path_stays_ineligible_where_critical_asks_the_owner_for_the_spec() -> None:
-    """risk() skips a critical term when `levels.critical` is {owner, gates}, so critical() must be read directly."""
-    loop = POLICY + "levels:\n  critical: {spec: approval, merge: gates}\n"
+    """A critical level that asks the spec's approval and merges on the gates still rates a path it names critical."""
+    loop = POLICY.replace("merge: approval", "spec: approval, merge: gates")
     assert any("rates high or critical" in line for line in merge("CODEOWNERS", loop))

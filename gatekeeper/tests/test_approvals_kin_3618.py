@@ -14,6 +14,7 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 
 def _merge_proofs(
@@ -24,7 +25,10 @@ def _merge_proofs(
 ) -> list[str]:
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
     judged = add(
-        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        loop_md(
+            "spec:\n  auto: true\n"
+            + risk_rows(high_when="verifier: true", high="spec: approval, merge: gates")
+        ),
         "verifier",
         "same_family: never\n",
     )
@@ -96,7 +100,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     # 3. agy/gemini author verified by agy/gemini -> same family (refused)
     found_gem = _merge_proofs(
         "agy/gemini-4-neon-high/high",
-        "agy/gemini-4-hydrogen-medium/med",
+        "agy/gemini-helium-medium/med",
         monkeypatch,
     )
     assert any("verifier.same_family: never" in line for line in found_gem)
@@ -104,7 +108,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     assert (
         _merge_proofs(
             "codex/terra-6.1/med",
-            "agy/gemini-4-hydrogen-medium/med",
+            "agy/gemini-helium-medium/med",
             monkeypatch,
         )
         == []

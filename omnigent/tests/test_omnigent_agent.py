@@ -99,7 +99,7 @@ class FakeOmnigent:
             "claude-sonnet-5-5",
             "gpt-6.1-sol",
             "gpt-6.1-terra",
-            "gemini-4-hydrogen-medium",
+            "gemini-helium-medium",
         ]
         self.overrides: dict[str, str | None] = {}  # the model_override each session took
         self.efforts: dict[str, str | None] = {}  # the reasoning_effort each session took
@@ -10933,7 +10933,7 @@ def test_antigravity_runs_a_role_only_with_its_approvals_bypassed(
         "verifier.md",
         0,
         permission_mode="bypassPermissions",
-        model="gemini-4-hydrogen-medium",
+        model="gemini-helium-medium",
     )
     calls = _agent_server(
         monkeypatch,

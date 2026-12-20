@@ -14,7 +14,7 @@
   selects (Each rule by role). Nothing else reruns at land.
 - The nightly runs the full suite (Nightly). Main may stay broken until it does, since a break shows within a day
   and costs less than a full run on every PR.
-- Owner-only merges (`risk.critical_paths`, and a project's own owner-only paths) stay as references/approvals-and-merge.md, Policy keys and levels
+- Owner-only merges (the top `risk.levels` rule's `paths`, and a project's own owner-only paths) stay as references/approvals-and-merge.md, Policy keys and levels
   says: the owner's go is on the head that lands.
 
 ## Narrowed mode
