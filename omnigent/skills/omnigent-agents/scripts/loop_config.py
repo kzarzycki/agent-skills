@@ -473,6 +473,8 @@ RISK_LEVEL = Required(
     spec=("policy", "approval"),
     merge=("gates", "go", "approval"),
     rerun=_bool,
+    # what reviews the level's merge (gatekeeper.py's REVIEWERS, #4754)
+    reviewed_by=("verifier", "person", "either", "none"),
 )
 GATE_STEP = Required(
     "name",
