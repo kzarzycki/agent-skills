@@ -124,7 +124,7 @@ ledger:
 workflow:
   stage_skills:                    # the skill that fills a loop stage (engineering-loop's SKILL.md, Practice; #4681)
     plan: writing-plans            # intent, spec, plan, build, review, land: a skill name each
-    test: [tdd, property-testing]  # a skill name, a list of them, or `none`
+    test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
 ```
 
 `workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses

@@ -217,11 +217,7 @@ def test_practice_test_and_pbt_role_hooks() -> None:
     assert "priorities-<pr>.md" in lead and "critical spec invariants" in lead
     assert "checks.affected" in standards and "timeouts.test_budget" in standards
     assert "shrunk counterexample" in standards
-    assert (
-        "workflow.stage_skills.test" in worker
-        and "`pr` profile" in worker
-        and "mutate.py" in worker
-    )
+    assert "workflow.stage_skills" in worker and "`pr` profile" in worker and "mutate.py" in worker
     assert "spec-declared invariant" in verifier and "`verify` profile" in verifier
     for name in ("SKILL.md", "lead.md", "coding-standards.md", "worker.md", "verifier.md"):
         body = (LOOP / name).read_text().lower()

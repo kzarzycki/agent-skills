@@ -70,21 +70,17 @@ A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by defa
 
 [coding-standards.md](coding-standards.md) is the generic half of the standards; [issues.md](issues.md) holds issue states, sizes and board columns, which the `github-tracker` skill's github.md does on GitHub. `scripts/` is this skill's folder; `<gatekeeper>`, `<github-tracker>` and `<browsing>` are those skills' folders, which `scripts/_installed.py` finds. Run scripts from the worktree with `uv run`. In a cloud VM, run the pack's scripts from the release clone your brief names, never the vendored copy; in the pack's own repo, its plugin folders at the checkout. Each script's docstring has its flags, formats and exit codes: `<browsing>/scripts/browse.py` (worker.md, Report), `scripts/mutate.py` (verifier.md, Mutation-check the new tests), `scripts/job.py`, `<gatekeeper>/scripts/events.py` (the `gatekeeper` skill's events.md).
 
-- `scripts/verifier_pass.py`: the one predicate of a Codex verifier pass on a head, with the gatekeeper's rules for a pass, which `cloud_verifier.py` and omnigent-agents' `omnigent_agent.py` share (#3003).
-- `scripts/loop_metrics.py`: `loop-metrics <owner/repo>... --since <date>` prints one read-only line per repo for the week: merged PRs, median ready->merged time, runner-minutes per merged PR, reverts and red nights, with the week before beside them (`merged with no record N of M` reads each merged PR's `land` status, which `land` writes before it deletes the record, #2310). Run it for the weekly numbers; its docstring holds the quota it spends.
-- `scripts/verifier_metrics.py`: `verifier-metrics <owner/repo>... --since <date> [--days N] [--breakdown] [--json]` prints one read-only table per repo of how good the verifier's review was, a row per verifier family and tier: findings by resolution (`ADDRESSED`, `WONT_FIX`, `INVALID`, read from the word each thread's last reply starts with), the `INVALID` share (the verifier's noise), reverts of PRs whose final head had a satisfied verdict (its misses) and verifier passes per landed PR (#1252). Pass `--breakdown` to append ROI (verified PRs with an addressed blocker/major), severity, pass-by-pass, pass-2+ `Origin:` (`missed`/`regression`/`repeat`/`new`) and detection-source (`review`/`repro`/`mutation`/`acceptance`/`proof`) tables with zero extra API calls, or `--json` for machine-readable output (#3521). Run it to judge a change to `verifier.md`, its model tier or its family; its docstring holds the quota it spends and what it does not cover.
-
 ### Practice
 
-.agents/loop.yml's `workflow.stage_skills` names the skill for a stage (`intent`, `spec`, `plan`, `build`, `review` or `land`, each a skill name; `test`, a skill name or a list of them); an unnamed stage runs the default. Either way it produces:
+.agents/loop.yml's `workflow.stage_skills` names the skill for a stage; an unnamed stage runs the default. Either way it produces:
 
 | Stage | Must produce | Default skill |
 |---|---|---|
 | Intent | open questions settled, or asked in the issue | `grilling` |
 | Spec | the spec in the issue, with Before merge and After merge examples and each one's reference | `to-spec` |
-| Plan, only when `workflow.stage_skills` names one | ordered slices with checks, as a `## Plan` comment | none |
+| Plan, only when one is named | ordered slices with checks, as a `## Plan` comment | none |
 | Build | commits on the branch, its affected tests green | the worker role |
-| Test, only when `workflow.stage_skills` names one | tests per `.agents/loop.yml`'s `workflow.stage_skills.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |
+| Test, only when one is named | tests per `workflow.stage_skills.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |
 | Review | findings with path, cost and repro, then the verdict lines | `code-review`, by the verifier |
 | Land | the PR body | `pr` |
 
@@ -107,6 +103,7 @@ Only people approve, never a bot, and no agent on its own judgment, since an age
 | [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a verifier harness is refused, or a native backend |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
 | [references/agent-tracking.md](references/agent-tracking.md) | claims and waits |
+| [references/scripts.md](references/scripts.md) | loop and verifier metrics, the Codex pass predicate |
 
 - **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.
 - **Worker** ([worker.md](worker.md)): builds a piece of the spec, or a list of findings, on its own branch.
