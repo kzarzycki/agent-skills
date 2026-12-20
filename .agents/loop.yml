@@ -3,10 +3,8 @@
 # gitignored .agents/loop.local.yml.
 backend: omnigent
 
-workflow:
-  # the skill that fills a loop stage (engineering-loop's SKILL.md, Practice); `test` is a skill name or a list of them
-  stage_skills:
-    test: property-testing
+# workflow.stage_skills (test: property-testing) is added once apm.yml's omnigent pin includes #4681: the pinned
+# loop_config.py refuses a `workflow:` key it doesn't know, which would stop every installed loop tool in this repo.
 
 agents:
   lead:
