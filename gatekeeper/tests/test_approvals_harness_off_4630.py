@@ -43,6 +43,15 @@ def test_the_cloud_and_local_claude_switches_are_two(
     )
 
 
+def test_the_machine_file_switches_a_harness_off_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _account(monkeypatch, tmp_path, "agents: {}\n")
+    (tmp_path / ".agents" / "loop.local.yml").write_text("harnesses: {agy: off}\n")
+    found = _merge_proofs("codex/terra-6.1/med", "agy/gemini-4-hydrogen-medium/med", monkeypatch)
+    assert any("verifier.same_family: never" in line for line in found)
+
+
 def test_switching_agy_off_leaves_other_harnesses_independent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

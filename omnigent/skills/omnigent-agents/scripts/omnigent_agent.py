@@ -1198,6 +1198,16 @@ def harness_for(name: str | None) -> str:
     return ""
 
 
+def registered_harness(og: Any, agent: str) -> str:
+    """The loop config's harness agent `agent` starts on: its registered Omnigent harness first (a name such as
+    `codex-reviewer` may sit on another harness, and a cloud agent's is `acp:<name>`), else what its name says."""
+    try:
+        registered = "" if agent in AGENTS else og.harness(agent)
+    except Fail:  # not a registered agent (`agy`, `auto`): its name says
+        registered = ""
+    return harness_for(registered.removeprefix("acp:")) or harness_for(agent)
+
+
 def harness_of_session(info: dict[str, Any]) -> str:
     """The loop config's harness of a session record, from its harness or agent name, else ''."""
     if agy_session(info):
@@ -19474,7 +19484,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         # whether the agent is named by its harness or registered on one
         if (
             args.cmd in ("run", "start")
-            and (started := harness_for(args.agent) or harness_for(og.harness(args.agent)))
+            and (started := registered_harness(og, args.agent))
             and (why := harness_off(started))
         ):
             raise Fail(f"{args.agent}: {why}")

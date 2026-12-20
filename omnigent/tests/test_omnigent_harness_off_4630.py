@@ -112,6 +112,27 @@ def test_harness_off_refuses_an_agent_registered_on_that_harness(og, role_file, 
     assert made(og) == []
 
 
+@pytest.mark.parametrize("cmd", ["start", "run"])
+@pytest.mark.parametrize(
+    "name, registered, off",
+    [
+        ("reviewer", "acp:claude-cloud", "claude-cloud"),
+        ("reviewer", "acp:agy-cloud", "agy"),
+        ("codex-reviewer", "antigravity-native", "agy"),
+        ("claude-reviewer", "codex-native", "codex"),
+        ("reviewer", "claude-native", "claude"),
+    ],
+)
+def test_harness_off_follows_the_registered_harness_not_the_name(
+    og, role_file, capsys, cmd, name, registered, off
+) -> None:
+    loop_yml(CONFIG + f"harnesses: {{{off}: off}}\n")
+    og.harnesses[name] = registered
+    assert omnigent_agent.main([cmd, name, "t", "b.md", "r.md"]) != 0
+    assert f"harnesses: {{{off}: off}}" in capsys.readouterr().err
+    assert made(og) == []
+
+
 def test_harness_off_run_refuses_too(og, role_file, capsys) -> None:
     loop_yml(CONFIG + OFF)
     assert omnigent_agent.main(["run", "agy", "t", "b.md", "r.md", "--harness", "agy"]) != 0
