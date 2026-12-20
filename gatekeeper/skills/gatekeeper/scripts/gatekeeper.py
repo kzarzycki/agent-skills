@@ -16,7 +16,6 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     report <report>      check a verifier report as `record verdict` reads it; posts nothing
     overlap              other open PRs changing the same files
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
-    match-hosts          the hosts and cloud routes whose capabilities hold what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
 
 Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting, 4 `check merge` on a PR outside the loop no risk rule holds (OUTSIDE) (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
@@ -15205,7 +15204,7 @@ OMNIGENT_SERVER_VAR = "OMNIGENT_SERVER"
 # the capability marking a host that coordinates: `heavy` refuses there, and no automatic match picks it
 ORCHESTRATION = "orchestration"
 PLACEMENTS = ("auto", "manual")
-HOSTS_SECONDS = 60  # how long `omnigent_agent.py hosts --json` may take
+HOSTS_SECONDS = 60  # how long `omnigent_agent.py host-rows` may take
 POSITIVE_HOST_KEYS = ("max_load", "min_available_mb")
 NON_NEGATIVE_HOST_KEYS = ("max_swap_used_mb", "load_wait_seconds")
 HOST_KEYS = (
@@ -15221,11 +15220,6 @@ HOST_KEYS = (
 def machine_file() -> Path:
     """The machine layer's file, ~/.agents/loop.local.yml under this account's home."""
     return Path.home() / ".agents" / "loop.local.yml"
-
-
-def omnigent_config() -> Path:
-    """Omnigent's client config, ~/.omnigent/config.yaml: present, this machine runs with Omnigent."""
-    return Path.home() / ".omnigent" / "config.yaml"
 
 
 def _check_raw_wrapper(text: str, path: Path) -> None:
@@ -15480,86 +15474,33 @@ def cloud_kind() -> str:
 
 
 def host_rows() -> list[dict[str, Any]] | None:
-    """The Omnigent host rows (name, status, capabilities, placement) when running with Omnigent, None when standalone:
-    from the file `LOOP_HOSTS_JSON` names, else, where `OMNIGENT_SERVER` is set or ~/.omnigent/config.yaml exists and
-    the omnigent-agents skill is installed, from its `omnigent_agent.py hosts --json` (run as a command, since skills
-    install separately and neither may import the other). Refused, naming where, when they can't be read or a row is
-    off its form, since what a step needs of its host fails closed."""
-    supplied = os.environ.get(HOSTS_JSON_VAR, "").strip()
-    if supplied:
-        where = f"{HOSTS_JSON_VAR}={supplied}"
-        try:
-            data = json.loads(Path(supplied).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise Refused(f"{where}: the host rows can't be read ({exc})") from None
-    else:
-        script = agent_script()
-        server = os.environ.get(OMNIGENT_SERVER_VAR, "").strip()
-        if not ((server or omnigent_config().is_file()) and script.is_file()):
-            return None
-        where = OMNIGENT_HOSTS
-        try:
-            out = subprocess.run(
-                [
-                    sys.executable,
-                    str(script),
-                    *(["--server", server] if server else []),
-                    "hosts",
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=HOSTS_SECONDS,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Refused(f"{where} can't be read: {exc}") from None
-        if out.returncode != 0:
-            said = (out.stderr.strip().splitlines() or [f"exit {out.returncode}"])[-1]
-            raise Refused(f"{where} can't be read: {said}")
-        try:
-            data = json.loads(out.stdout)
-        except ValueError as exc:
-            raise Refused(f"{where} can't be read: no JSON ({exc})") from None
-    hosts = data.get("hosts") if isinstance(data, dict) else None
-    if not isinstance(hosts, list):
-        raise Refused(f'{where}: the host rows are no {{"hosts": [...]}}')
-    rows: list[dict[str, Any]] = []
-    for row in hosts:
-        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]):
-            raise Refused(f"{where}: a host row has no name: {row!r}")
-        name = row["name"]
-        # missing (an older server): auto, no capabilities, no load limit; present but off its form: refused, never
-        # read as another value, since a typo there would place work where the host's owner said not to
-        placement = row.get("placement")
-        if placement is None:
-            placement = "auto"
-        elif not (isinstance(placement, str) and placement in PLACEMENTS):
-            raise Refused(
-                f"{where}: host {name}'s placement is {placement!r}, not one of {', '.join(PLACEMENTS)}"
-            )
-        caps = row.get("capabilities")
-        if caps is None:
-            caps = []
-        elif not isinstance(caps, list):
-            raise Refused(
-                f"{where}: host {name}'s capabilities are no list of capabilities: {caps!r}"
-            )
-        limit = row.get("max_load")
-        if limit is not None and (
-            type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0
-        ):
-            raise Refused(f"{where}: host {name}'s max_load is {limit!r}, not a positive number")
-        rows.append(
-            {
-                "name": name,
-                "status": row.get("status"),
-                "capabilities": parse_tags(caps, f"{where} (host {name})", noun="capability"),
-                "placement": placement,
-                "max_load": limit,
-            }
+    """The agent runner's host rows (name, status, capabilities, placement, max_load) when this host runs with one,
+    None when standalone or where the omnigent-agents skill is not installed: its `omnigent_agent.py host-rows`, run
+    as a command, since skills install separately and neither may import the other. Which rows count, where they are
+    read from and their form are the runner's (#4680); its refusal (rows that can't be read or are off their form) is
+    refused here, naming where, since what a step needs of its host fails closed."""
+    script = agent_script()
+    if not script.is_file():
+        return None
+    try:
+        out = subprocess.run(
+            [sys.executable, str(script), "host-rows"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=HOSTS_SECONDS,
         )
-    return rows
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refused(f"{OMNIGENT_HOSTS} can't be read: {exc}") from None
+    if out.returncode != 0:
+        raise Refused(
+            (out.stderr.strip().splitlines() or [f"host-rows: exit {out.returncode}"])[-1]
+        )
+    try:
+        rows = json.loads(out.stdout).get("hosts")
+    except (ValueError, AttributeError) as exc:
+        raise Refused(f"{OMNIGENT_HOSTS} can't be read: no JSON ({exc})") from None
+    return rows if isinstance(rows, list) else None
 
 
 def row_environment(row: dict[str, Any], local: bool) -> Environment:
@@ -15662,45 +15603,6 @@ def require_offers(step: str, needs: list[str]) -> None:
         f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source});"
         f" matching environments: {', '.join(others) or 'none configured'}"
     )
-
-
-def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int:
-    """`match-hosts`: the environments a match may pick (fleet, matching) whose capabilities hold every need (the
-    explicit `needs`, else the policy's `land.needs`), one name a line or as JSON; read-only, exit 1 where none
-    matches or the needs, policy, host file or host rows are invalid."""
-    try:
-        repo = (repo or repo_slug() or "").lower() or None
-        if needs is None:
-            needs = settings(project()[1]).get("land", {}).get("needs", [])
-        else:
-            needs = parse_tags(
-                [t for item in needs for t in re.split(r"[\s,]+", item) if t], "--needs"
-            )
-        found = matching(fleet(machine_host(), host_rows()), needs)
-    except Refused as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    if as_json:
-        print(
-            json.dumps(
-                {
-                    "repo": repo,
-                    "needs": needs,
-                    "matches": [
-                        {"name": e.name, "kind": e.kind, "offers": e.offers} for e in found
-                    ],
-                }
-            )
-        )
-    else:
-        for env in found:
-            print(env.name)
-    if not found:
-        print(
-            f"match-hosts: no environment offers {', '.join(needs)}{f' for {repo}' if repo else ''}",
-            file=sys.stderr,
-        )
-    return 0 if found else 1
 
 
 def heavy_prefix(env: Any = None) -> list[str]:
@@ -18109,60 +18011,6 @@ def settled_head(pr: int, want: str | None) -> str:
     )
 
 
-CLOUD_RUN_FAILED = (
-    125  # omnigent_agent.py's own exit when a placed run gave no result (its CLOUD_RUN_FAILED)
-)
-
-
-def placed_gate(argv: list[str]) -> int | None:
-    """`local-ci --place`: where the gate goes among the Omnigent hosts, asked of the omnigent-agents skill's
-    `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each host), which
-    picks by each host's capabilities, never a `placement: manual` or an orchestration host; run as a command since
-    skills install separately and neither may import the other. Another host's pick runs this command there (`gate-run`, with no
-    `--place`), which reads and writes its record as a local run does, and its exit code is returned; None runs the gate
-    here, saying why (no host readable, the chooser missing, the dispatch failing) in one line."""
-    script = agent_script()
-    stay = "local-ci: gate stays here"
-    if not script.is_file():
-        print(f"{stay}: no omnigent-agents skill to choose a host", file=sys.stderr)
-        return None
-    chooser = [sys.executable, str(script), "gate-host"]
-    try:
-        out = subprocess.run(chooser, capture_output=True, text=True, check=True, timeout=120)
-        line = (out.stdout.strip().splitlines() or [""])[0]
-    except (OSError, subprocess.SubprocessError) as e:
-        print(f"{stay}: the host chooser failed: {e}", file=sys.stderr)
-        return None
-    found = re.fullmatch(r"PICK (\S+) (here|far)", line)
-    if not found:
-        print(f"{stay}: {line.removeprefix('STAY ') or 'no host chosen'}", file=sys.stderr)
-        return None
-    if found[2] == "here":
-        print(f"local-ci: gate placed on {found[1]}, this host", file=sys.stderr)
-        return None
-    print(f"local-ci: gate placed on {found[1]}", file=sys.stderr)
-    root = toplevel()
-    entry = Path(sys.argv[0]).resolve()
-    where = str(entry.relative_to(root)) if entry.is_relative_to(root) else str(entry)
-    words = ["uv", "run", where, *(w for w in argv if w != "--place")]
-    run = [
-        sys.executable,
-        str(script),
-        "gate-run",
-        "--host",
-        found[1],
-        "--checkout",
-        str(root),
-        "--",
-        *words,
-    ]
-    code = subprocess.run(run, cwd=root, check=False).returncode
-    if code == CLOUD_RUN_FAILED:
-        print(f"{stay}: the run on {found[1]} gave no result", file=sys.stderr)
-        return None
-    return code
-
-
 def local_ci(
     pr: int | None,
     proof: dict[str, Any] | None = None,
@@ -18483,7 +18331,24 @@ def aliased(argv: list[str]) -> list[str]:
     return argv
 
 
+# the verbs that moved out of the gatekeeper with host placement (#4680): where a run goes is scheduling, not gating,
+# so a call of one is refused, exit 1, naming its new owner rather than failing as an unknown verb
+MOVED = {
+    "match-hosts": (
+        "`match-hosts` is no longer the gatekeeper's: the agent runner that places work by its host rows answers it"
+        " (its `match-hosts` verb, #4680)"
+    ),
+    "local-ci --place": (
+        "`local-ci --place` is no longer the gatekeeper's: the agent runner places a gate run (its `place-gate`"
+        " verb, #4680); `local-ci` runs where it is called"
+    ),
+}
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] and argv[0] in MOVED:
+        print(MOVED[argv[0]])
+        return 1
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -18595,7 +18460,7 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--rerun", action="store_true")
     # --no-push: with --rerun, keep the record as a local branch and name it (KEPT), for a CI job without a write token
     recording.add_argument("--no-push", action="store_true")
-    # --place: run the gate on the Omnigent host with a free slot and the lowest load (placed_gate)
+    # --place: moved out of the gatekeeper with host placement (#4680): refused, naming where it went (MOVED)
     recording.add_argument("--place", action="store_true")
     recording.add_argument("--head", metavar="SHA")
     # --base: in narrowed mode, the commit `--record` selects against (land's cloud gate passes its batch's base tip)
@@ -18737,14 +18602,6 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--mergify", action="store_true")
     timing_how.add_argument("--check", action="store_true")
     timing_how.add_argument("--json", action="store_true")
-    matching_hosts = commands.add_parser(
-        "match-hosts",
-        help="List the environments (hosts, cloud routes) whose capabilities hold every need of `land.needs` or --needs; read-only.",
-        description="Read-only: print the environments whose capabilities hold every need, one name a line (--json: {repo, needs, matches}): with Omnigent (LOOP_HOSTS_JSON's rows, else `omnigent_agent.py hosts --json`) its online hosts that are neither `placement: manual` nor orchestration hosts, else this host as ~/.agents/loop.local.yml's `host:` says, then the built-in claude-cloud route. Needs are --needs capabilities, else the repo policy's `land.needs`. Exit 0 when at least one matches, 1 when none does or the policy, a capability, the host file or the host rows are invalid.",
-    )
-    matching_hosts.add_argument("--repo", metavar="OWNER/REPO")
-    matching_hosts.add_argument("--needs", nargs="+", action="append", metavar="TAG")
-    matching_hosts.add_argument("--json", action="store_true")
     wrapping = commands.add_parser(
         "heavy",
         help="Run one heavy command under a host gate slot and heavy wrapper; --plan shows the slots; --check preflights the host.",
@@ -18826,12 +18683,6 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return timeouts_verb(args.mergify, args.check, args.json)
     if args.command == "queue-select":
         return queue_select(args.base)
-    if (
-        args.command == "match-hosts"
-    ):  # the host file, the host rows and the policy's needs only: no forge, no lock
-        return match_hosts(
-            args.repo, [t for group in args.needs for t in group] if args.needs else None, args.json
-        )
     if args.command == "heavy":  # a host's command, run in any directory: no repo or project needed
         if args.plan and (args.words or args.check or args.override is not None):
             raise Refused(
@@ -18930,15 +18781,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused(
                 "--no-push goes with --rerun: only a rerun's record is kept for another job to push"
             )
-        if args.record:
-            refuse_changes()  # before the detach, a step name's plan or a narrowed base is read (#3006)
         if (
             args.place
-            and (args.record or args.run)
-            and not os.environ.get(DETACHED)
-            and (code := placed_gate(argv)) is not None
-        ):
-            return code
+        ):  # moved out with host placement (#4680): refused before anything else is read
+            raise Refused(MOVED["local-ci --place"])
+        if args.record:
+            refuse_changes()  # before the detach, a step name's plan or a narrowed base is read (#3006)
         KEEP.set(args.no_push)
         if args.step:
             asked_steps(args)
