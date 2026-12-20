@@ -960,8 +960,8 @@ class Rereads(FullLeads):
         info = super().info(sid)
         if n > 1 and self.after == "drained":
             info["pending_inputs"] = []
-        if n > 1 and self.after == "activity":
-            info["last_activity_at"] = time.time()
+        if self.after == "activity":
+            info["last_activity_at"] = time.time() - 3  # busy on both reads: a call in flight
         if n > 1 and self.after == "info_error":
             raise omnigent_agent.Gone("timeout")
         return info
