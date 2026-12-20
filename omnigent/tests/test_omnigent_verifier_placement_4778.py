@@ -139,20 +139,19 @@ def test_a_start_whose_session_came_first_keeps_the_head_beside_a_later_briefed_
     """Both passed the first check; this start's session was made first, so the rival made after it is no earlier
     pass, briefed or not."""
     og = base.Posting()
-    me = {**earlier(status="running", created_at="2026-12-03T10:00:00Z"), "id": "s0"}
+    me = {**earlier(status="running", created_at="2026-12-03T10:00:00Z"), "id": "s1"}
     rival = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "later"}
-    og.sessions["later"] = [{"type": "resource_event"}, BRIEF]
-    calls = iter(
-        [[], [me, rival]]
-    )  # the check before the create sees none; the one after sees both
+    og.sessions["later"] = [{"type": "resource_event"}, BRIEF]  # so this start makes s1
     real = og.call
 
     def call(method: str, path: str, *a):
-        if method == "GET" and path == SESSIONS:
-            return {"data": next(calls)}
+        if (
+            method == "GET" and path == SESSIONS
+        ):  # a check before the create sees none, one after sees both
+            return {"data": [me, rival] if "s1" in og.sessions else []}
         return real(method, path, *a)
 
     og.call = call
     monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
-    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0] == "s0"
+    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0] == "s1"
     assert og.archived == []
