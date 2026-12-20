@@ -573,7 +573,7 @@ A `Reverts #<n>` PR that is not exact gets a line saying why, then every proof o
 
 A spec or plan approval is a person's: a comment `approve` writes on the owner's word, which the gate
 reads, plus the `approved:<point>` label for the board. No agent writes one, since an agent approving its own work
-is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. The gatekeeper reads no session role: gatekeeper-hooks refuses an agent session's `approve` (its README, Scope). `approve spec` first lints the spec under `issue_lint.mode` (`issue_lint` at the gate, under `lint-issue`), and under `enforce` refuses a spec with an error, posting nothing. The owner's record:
+is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. The gatekeeper reads no session role: the pack's `guards-hooks` package refuses an agent session's `approve` (its README, Scope). `approve spec` first lints the spec under `issue_lint.mode` (`issue_lint` at the gate, under `lint-issue`), and under `enforce` refuses a spec with an error, posting nothing. The owner's record:
 
 ```
 Approved: spec
