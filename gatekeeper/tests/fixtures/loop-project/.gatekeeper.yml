@@ -4,9 +4,6 @@ spec:
     - follow-up
     - sub-issue
 
-practice:
-  spec: to-spec
-
 risk:
   levels:
     - name: low

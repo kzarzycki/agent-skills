@@ -667,7 +667,6 @@ def test_each_link_keeps_its_kind_and_a_closing_keyword_wins() -> None:
 def test_the_policys_settings_are_read_from_its_yaml() -> None:
     assert approvals.settings(LOOP) == {
         "spec": {"auto": ["bug", "follow-up", "sub-issue"]},
-        "practice": {"spec": "to-spec"},
         "risk": {
             "levels": [
                 {"name": "low"},
@@ -715,8 +714,8 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             ".gatekeeper.yml has an unknown setting `risk.levels.nam`: did you mean `name`?",
         ),
         (
-            "practice:\n  reviews: code-review\n",
-            ".gatekeeper.yml has an unknown setting `practice.reviews`: did you mean `review`?",
+            "plan:\n  alway: true\n",
+            ".gatekeeper.yml has an unknown setting `plan.alway`: did you mean `always`?",
         ),
         ("spec: auto\n", ".gatekeeper.yml has a setting `spec` outside a section"),
         (
@@ -805,8 +804,8 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     ("settings", "refused"),
     [
         (
-            "practice:\n  plan: 1.10\n",
-            ".gatekeeper.yml's `practice.plan` must be a string, not 1.1",
+            "loop:\n  forge_remote: 1.10\n",
+            ".gatekeeper.yml's `loop.forge_remote` must be a string, not 1.1",
         ),
         (
             "loop:\n  local_ci_env:\n    - 1.10\n",
@@ -834,7 +833,7 @@ def test_what_yaml_reads_as_another_type_is_refused_naming_the_key(
 
 def test_what_yaml_1_1_reads_as_a_boolean_is_the_name_written() -> None:
     """YAML 1.2: `no`, `on` and `yes` are strings, as written."""
-    assert approvals.settings("practice:\n  plan: no\n")["practice"] == {"plan": "no"}
+    assert approvals.settings("loop:\n  forge_remote: no\n")["forge_remote"] == "no"
     assert approvals.settings(RISK_WHEN.format("labels: [on]"))["risk"] == {
         "levels": [{"name": "low"}, {"name": "high", "when": {"labels": ["on"]}}]
     }
@@ -1040,11 +1039,9 @@ def test_a_heading_is_the_comments_whole_first_line() -> None:
     assert approvals.headed(issue(1, comments=("## Plan\n1. a",)), "## Plan") is not None
 
 
-def test_a_due_plan_needs_its_comment_and_approval() -> None:
-    plans = loop_md("practice:\n  plan: writing-plans\n")
-    assert approvals.proofs("build", pull(), [approved(1, "area:web")], plans) == [
-        "#1 has no `## Plan` comment, and one is due"
-    ]
+def test_a_plan_needs_its_approval_where_the_plan_rule_matches() -> None:
+    """Whether a plan is due is the loop's (`loop.py claim --pr`, #4681); the gatekeeper asks only that a `## Plan`
+    comment carry its approval where the `plan` rule matches."""
     assert (
         approvals.proofs(
             "build", pull(), [approved(1, "area:web")], loop_md("plan:\n  always: true\n")
@@ -6000,16 +5997,18 @@ def test_a_run_from_a_subdirectory_reads_the_checkouts_loop_files(
     agents = repo
     agents.mkdir(parents=True, exist_ok=True)
     put_tracker(agents, TRACKER)
-    put_policy(agents, loop_md("practice:\n  plan: writing-plans\n"))
+    put_policy(agents, loop_md("plan:\n  always: true\n"))
     (repo / "src").mkdir()
     pr = pull()
-    pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
+    planned = approved(1, "area:web", "kind:bug")
+    planned["comments"]["nodes"].append(note("## Plan\n\n1. slice"))
+    pr["closingIssuesReferences"]["nodes"] = [planned]
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(approvals, "toplevel", TOPLEVEL)
     monkeypatch.chdir(repo / "src")
     assert (approvals.main(["check", "build", "7"]), capsys.readouterr().out) == (
         1,
-        "#1 has no `## Plan` comment, and one is due\n",
+        "#1 has no `Approved: plan` record by an approver\n#1 lacks the `approved:plan` label\n",
     )
 
 

@@ -82,8 +82,8 @@ those tasks.
 `check build` needs every issue the PR closes to be free of `needs-owner`, with exactly one category, a component and
 exactly one size (a `wayfinder:` ticket needs only `approved:spec` and no `needs-owner`), and its spec approved: the
 owner's current record and `approved:spec`, unless .gatekeeper.yml's `spec.auto` covers it
-(below). A `## Plan` comment needs the same where the `plan` rule asks, and is due when .gatekeeper.yml's `practice` names a
-`plan` skill. Category, component and size names are the loop's fixed set plus .gatekeeper.yml's `tracker:`
+(below). A `## Plan` comment needs the same where the `plan` rule asks; whether one is due is the loop's (`loop.py claim
+--pr`, from `.agents/loop.yml`'s `workflow.stage_skills`, #4681), never this check's. Category, component and size names are the loop's fixed set plus .gatekeeper.yml's `tracker:`
 (`label_names`): a category is `kind:<name>`, a component `area:<name>`, whether `tracker:` names it bare or in
 full.
 `check build` with a PR also runs `check merge`'s keyword check (below), where the lead hands the PR over, so a wrong
