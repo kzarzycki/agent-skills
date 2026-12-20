@@ -140,7 +140,8 @@ exit 1
 echo "$@" >> "$FAKE_LOG/claude-args"
 if [ -n "$FAKE_PROOF" ]; then
   c=$(git commit-tree 'HEAD^{tree}' -p HEAD -m "$FAKE_PROOF")
-  git push -q origin "$c:refs/heads/claude-cloud-proof/ana"
+  ref=$(echo "$@" | grep -o 'claude-cloud-[a-z]*/ana[A-Za-z0-9/_-]*' | head -1)
+  git push -q origin "$c:refs/heads/$ref"
 fi
 printf '\\033[1mSession\\033[0m https://claude.ai/code/session_01Abc23 started\\r\\n'
 exit ${FAKE_EXIT:-0}
@@ -536,3 +537,38 @@ def test_the_session_url_is_read_through_terminal_escapes(tmp_path: Path) -> Non
     say.stream = type("S", (), {"write": lambda _s, t: lines.append(t), "flush": lambda _s: None})()
     assert cc.start_session("x", root, "main", run, say) == 0
     assert "session session_Z9" in "".join(lines)
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_run_exits_with_the_commands_code_from_the_handoff_commit_and_125_when_the_route_fails(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    monkeypatch.setenv("FAKE_PROOF", "exit 3\n\nboom: the last line")
+    assert cc.run_command("sh -c 'exit 3'", path=str(root), **no_wait()) == 3
+    out, err = capfd.readouterr()
+    assert "boom: the last line" in out and "claude-cloud run: exit 3" in err
+    args = (world.log / "claude-args").read_text()  # type: ignore[attr-defined]
+    assert "sh -c 'exit 3'" in args and "claude-cloud-run/ana/" in args
+    bare = tmp_path / "origin/widget.git"
+    assert (
+        git("branch", "--list", "claude-cloud-run/*", cwd=bare) == ""
+    )  # the handoff branch is deleted
+    monkeypatch.setenv("FAKE_PROOF", "no code here")
+    assert cc.run_command("true", path=str(root), **no_wait()) == 125
+    monkeypatch.setenv("FAKE_EXIT", "1")  # claude never started a session
+    assert cc.run_command("true", path=str(root), **no_wait()) == 125
+    monkeypatch.delenv("FAKE_EXIT")
+    monkeypatch.delenv("FAKE_PROOF")
+    ticks = iter(range(0, 10_000, 400))
+    assert (
+        cc.run_command(
+            "true", wait=600, path=str(root), sleep=lambda _s: None, clock=lambda: next(ticks)
+        )
+        == 125
+    )
+    assert "did not appear in 10 minutes" in capfd.readouterr().err
