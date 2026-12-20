@@ -89,6 +89,19 @@ def test_omnigent_rows_supply_the_hosts_and_exclude_offline_manual_and_orchestra
     assert [e.name for e in found] == ["mac-1", "worker-1", "claude-cloud"]
 
 
+def test_only_this_hosts_row_gains_its_platform_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moved with the matcher from the gatekeeper's `land` test (#4683): this host's row offers its own `os:` tag, another
+    host's row only the capabilities it lists."""
+    far = {"name": "far-1", "status": "online", "capabilities": ["env:loop-work"]}
+    rows(tmp_path, monkeypatch, [ROWS[0], far, ROWS[1]])
+    found = omnigent_agent.matching(
+        omnigent_agent.fleet(approvals, {}, omnigent_agent.host_rows()), ["os:linux"]
+    )
+    assert [e.name for e in found] == ["mac-1", "worker-1", "claude-cloud"]
+
+
 def test_host_rows_that_cannot_be_read_fail_closed_naming_where(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
