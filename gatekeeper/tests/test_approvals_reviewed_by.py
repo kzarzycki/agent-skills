@@ -188,3 +188,29 @@ def test_person_land_waits_without_the_approval_and_lands_on_it(
     code, lines = lands["land"]("7")
     assert code == 0, lines
     assert lands["merged"]() == ["7"]
+
+
+def test_person_on_a_raised_level_holds_only_the_changes_it_rates(reviewed: dict[str, Any]) -> None:
+    """The level the change rates decides: `person` on `high`, raised by a `.github/**` path, and `either` below it."""
+    written = loop_md(
+        risk_rows(high="merge: gates, reviewed_by: person", high_when="paths: [.github/**]")
+    )
+    put_policy(Path(), written)
+    reviewed["files"]["nodes"] = [{"path": ".github/ci.yml"}]
+    assert approvals.review_gap(reviewed, [], written) == [waiting()]
+    reviewed["files"]["nodes"] = [{"path": "app.py"}]
+    assert approvals.review_gap(reviewed, [], written) == []
+
+
+def test_person_asks_no_approval_of_an_exact_revert_or_a_bot_exempt_pr(
+    reviewed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = policy("reviewed_by: person")
+    put_policy(Path(), written)
+    reviewed["reviews"]["nodes"] = []
+    assert approvals.review_gap(reviewed, [], written) == [waiting()]
+    assert (
+        approvals.review_gap({**reviewed, "reverted": "an exact revert of #1"}, [], written) == []
+    )
+    monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: True)
+    assert approvals.review_gap(reviewed, [], written) == []
