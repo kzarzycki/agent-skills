@@ -19462,10 +19462,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 file=sys.stderr,
             )
         if args.cmd in ("run", "start") and (started := harness_for(args.agent)):
-            # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's included
-            off_cfg = agent_config(
-                str(args.workspace or os.getcwd()), og, og.host(args.host) if args.host else None
-            )
+            # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's
+            # included; the account is this one, so its files are read here whatever host the session runs on
+            off_cfg = agent_config(str(args.workspace or os.getcwd()))
             if why := LOOP_CONFIG.harness_off(off_cfg, started):
                 raise Fail(f"{args.agent}: {why}")
         verifies = args.pr if verifier else None
