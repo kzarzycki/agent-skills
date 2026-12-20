@@ -15,7 +15,7 @@ from test_omnigent_agent import (  # noqa: F401  (fixtures apply by name)
     no_sleep,
 )
 from test_omnigent_agent_needs_3133 import args, og_with, row
-from test_omnigent_second_codex_pass_2987 import HEAD, begin, earlier, listing
+from test_omnigent_second_codex_pass_2987 import HEAD, SESSIONS, begin, earlier, listing
 
 omnigent_agent = base.omnigent_agent
 VERIFIER = "loop/skills/engineering-loop/verifier.md"
@@ -131,3 +131,28 @@ def test_a_retry_after_a_missed_brief_waits_for_capacity_first(
     ):
         omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert list(og.sessions) == ["s0"] and og.archived == ["s0"]
+
+
+def test_a_start_whose_session_came_first_keeps_the_head_beside_a_later_briefed_rival(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both passed the first check; this start's session was made first, so the rival made after it is no earlier
+    pass, briefed or not."""
+    og = base.Posting()
+    me = {**earlier(status="running", created_at="2026-12-03T10:00:00Z"), "id": "s0"}
+    rival = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "later"}
+    og.sessions["later"] = [{"type": "resource_event"}, BRIEF]
+    calls = iter(
+        [[], [me, rival]]
+    )  # the check before the create sees none; the one after sees both
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == SESSIONS:
+            return {"data": next(calls)}
+        return real(method, path, *a)
+
+    og.call = call
+    monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
+    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0] == "s0"
+    assert og.archived == []
