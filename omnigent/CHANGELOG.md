@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.111 - 2026-12-20
+
+- `loop_config.py` reads a `loop.yml` key it has never heard of as a newer pack's: every read but `check` skips it with one stderr line per process naming the file and the key, so a repo's `loop.yml` that gains a key no longer stops machines on an older pack (#4790). `check` (pre-commit's `lint:loop-config`) still refuses it with its did-you-mean, and a removed or moved key (a policy key, a misplaced `setup:` or `host:`, `placement.hosts`) is still refused on every read, naming what replaced it.
+
 ## 0.37.110 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
