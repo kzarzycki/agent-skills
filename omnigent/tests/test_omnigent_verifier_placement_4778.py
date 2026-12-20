@@ -1,6 +1,15 @@
 """omnigent_agent.py starts a verifier (and any other child) where it would start without the repo's `land.needs`
 (#4778): the needs place only a session that may land. A verifier session that never received its brief is no pass on
-the head, and a host that had to wait for capacity takes a start only once its room holds."""
+the head, and a host that had to wait for capacity takes a start only once its room holds.
+
+What an earlier verifier session on the same head does to a Codex start, by its history:
+- only its opening `resource_event` (never briefed): no pass; the start goes ahead.
+- a brief (a user message), harness Codex, live or archived: refused, "a second codex pass".
+- a brief, harness unknown, live or archived: refused, "a second pass (its harness unknown)".
+- a brief, another family (agy): no refusal, since that is #4566's cross-family pass.
+- a history that can't be read: refused before any session is made.
+- still being briefed when the start's own session appears: the later start abandons its session.
+A new case adds a row here and a test for it, run live and archived where its row says so."""
 
 from __future__ import annotations
 
