@@ -498,3 +498,22 @@ def role_file(tmp_path: Path) -> Callable[[str], str]:
         return str(path)
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _own_checkout_policy_is_heads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that reads this checkout's own policy reads the commit under test (`HEAD`), not `origin/<base>`, which a PR
+    that renames a policy key can't change yet: the base keeps the old keys until the PR lands, and every such test
+    would refuse them. Tests that build their own repos read their own refs as before."""
+    from approvals_harness import approvals
+
+    real = approvals.policy_base
+    here = str(Path(__file__).resolve().parent)
+
+    def policy_base(root: str, base: str | None = None) -> tuple[str, str] | None:
+        found = real(root, base)
+        if found is not None and Path(root).resolve().is_relative_to(here):
+            return found[0], "HEAD"
+        return found
+
+    monkeypatch.setattr(approvals, "policy_base", policy_base)
