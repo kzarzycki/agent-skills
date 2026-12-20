@@ -3,12 +3,15 @@ exports for it, and the machine keys it replaced (#4757)."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
+import signal
 import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -69,14 +72,33 @@ def start(home: Path, name: str) -> subprocess.Popen:
     """A heavy run that writes `<name>.started` with its queue variables, then holds until `<name>.go` exists."""
     body = (
         f'env | grep -E "^(LOOP_GATE_SLOT_HELD|GATE_JOBS|LOOP_HEAVY_ADMITTED)=" > {home}/{name}.started;'
-        f" while [ ! -f {home}/{name}.go ]; do sleep 0.05; done"
+        # bounded, so a run left behind by a failed test ends by itself (about 30 s)
+        f" i=0; while [ ! -f {home}/{name}.go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done"
     )
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, str(HEAVY), "sh", "-c", body],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
+    STARTED.append(proc)
+    return proc
+
+
+STARTED: list[subprocess.Popen] = []
+
+
+@pytest.fixture(autouse=True)
+def stop_started() -> Iterator[None]:
+    """Every run a test started is stopped with its group when the test ends, passed or not."""
+    yield
+    while STARTED:
+        proc = STARTED.pop()
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
 
 
 def wait_for(path: Path, seconds: float = 10.0) -> bool:
@@ -374,7 +396,12 @@ def holder(path: Path, said: str) -> subprocess.Popen:
     [
         ("gate.1.lock", "123", "gate.2.lock", True),  # a run that runs
         ("gate.1.lock", "waiting", "gate.2.lock", True),  # a waiter ahead of this one
-        ("gate.2.lock", "waiting", "gate.1.lock", False),  # a waiter behind this one: never both held back
+        (
+            "gate.2.lock",
+            "waiting",
+            "gate.1.lock",
+            False,
+        ),  # a waiter behind this one: never both held back
         ("heavy.1.lock", "waiting", "heavy.2.lock", True),  # a memory-only waiter ahead, by pid
         ("heavy.2.lock", "123", "heavy.9.lock", True),
         ("other.lock", "123", "gate.1.lock", False),  # not a queue lock
