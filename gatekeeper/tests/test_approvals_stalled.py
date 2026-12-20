@@ -262,24 +262,15 @@ def reviewed(
 OPEN, CLEAN = "0 blocker, 1 major, 0 minor", "0 blocker, 0 major, 0 minor"
 
 
-def test_an_unsatisfied_verdict_on_the_head_is_not_listed_until_it_is_at_the_cap(
+def test_an_unsatisfied_verdict_on_the_head_is_never_listed_at_any_pass(
     direct: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A major open on pass 1 is the author's to fix, not an idle hand-back; at the cap it is the lead's call, so it
-    is listed, naming the pass."""
-    reviewed(direct, 7, (1, OPEN, "no"))
+    """A major open is the author's to fix, not an idle hand-back, at any pass number: the gatekeeper counts no passes
+    (#4832), so no pass is "at the cap"."""
+    for number, pass_number in ((7, 1), (8, 3), (9, 9)):
+        reviewed(direct, number, (pass_number, OPEN, "no"))
     idle_for(monkeypatch, 13)
     assert stalled(capsys) == (0, [])
-    cap = approvals.cap(None)
-    head = reviewed(direct, 8, (cap, OPEN, "no"))
-    code, lines = stalled(capsys)
-    assert code == 1
-    assert lines == [
-        (
-            f"PR #8 has its pass {cap} verdict, at the cap, at {head} and no go, gate record or new head"
-            " for 13h: missing: go"
-        )
-    ]
 
 
 def test_only_the_newest_pass_on_the_head_counts(

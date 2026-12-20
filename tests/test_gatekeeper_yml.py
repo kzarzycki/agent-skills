@@ -6,6 +6,7 @@ tracker scripts (labels.py, board.py, issue.py) read, and `loop_config.py check`
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -555,10 +556,31 @@ def test_old_key_in_a_branch_entry_is_refused_naming_the_entry() -> None:
     text = "branches:\n  dev:\n    loop: {cap: 2}\n"
     with pytest.raises(
         gk.Refused,
-        match=r"`branches\.dev`'s `loop\.cap` is renamed \(#4755\): write it as `verifier\.max_passes`",
+        match=r"`branches\.dev`'s `loop\.cap` is the loop's pass budget, not a merge rule \(#4832\): move it to \.agents/loop\.yml as `workflow\.max_passes`",
     ):
         gk.settings(gk.Policy(text))
-    with pytest.raises(loop_config.ConfigError, match=r"branches\.dev: loop\.cap: is renamed"):
+    with pytest.raises(
+        loop_config.ConfigError, match=r"branches\.dev: loop\.cap: is the loop's pass budget"
+    ):
+        loop_config.validate_gatekeeper(
+            loop_config.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml"
+        )
+
+
+@pytest.mark.parametrize(
+    ("text", "old"),
+    [("verifier:\n  max_passes: 3\n", "verifier.max_passes"), ("loop:\n  cap: 3\n", "loop.cap")],
+)
+def test_the_pass_budget_is_refused_in_the_policy_naming_the_loop_config(
+    text: str, old: str
+) -> None:
+    """Both spellings land on `workflow.max_passes` in one hop (#4832); the gatekeeper and the pre-commit check say it."""
+    with pytest.raises(
+        gk.Refused, match=rf"`{re.escape(old)}` is the loop's pass budget"
+    ) as refused:
+        gk.settings(gk.Policy(text))
+    assert "workflow.max_passes" in str(refused.value) and "\n" not in str(refused.value)
+    with pytest.raises(loop_config.ConfigError, match=r"workflow\.max_passes"):
         loop_config.validate_gatekeeper(
             loop_config.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml"
         )

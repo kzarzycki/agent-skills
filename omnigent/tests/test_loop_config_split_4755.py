@@ -29,7 +29,6 @@ VALUES: dict[str, Any] = {
     "head_proof": {"status": "gate-ui", "env": ["GATE_UI_TESTS"]},
     "spec_required": False,
     "rerun_pusher": "my-ci-app[bot]",
-    "cap": 5,
 }
 
 
@@ -69,7 +68,7 @@ def test_the_new_names_pass_the_strict_check() -> None:
         "checks": {"full": "a", "changed": "b", "not_ready_exit": 78, "env": ["X"]},
         "land": {"require_trail": False, "remote": "fork"},
         "spec": {"required": False},
-        "verifier": {"max_passes": 4},
+        "verifier": {"cross_family": "required"},
         "bot_lanes": {"x": {"paths": ["a"]}},
         "branches": {"dev": {"spec": {"required": False}}},
     }
@@ -115,7 +114,7 @@ def test_workflow_is_the_loops_and_refused_in_the_policy() -> None:
         check({"workflow": {"stalled_after_hours": 6}})
 
 
-@pytest.mark.parametrize("key", ["cap", "spec_required", "forge_remote", "session_required"])
+@pytest.mark.parametrize("key", ["spec_required", "forge_remote", "session_required"])
 def test_an_old_policy_key_in_loop_yml_is_still_named_a_policy_key(key: str) -> None:
     with pytest.raises(LC.ConfigError, match=f"loop.{key} is a repo policy key"):
         LC.validate({"loop": {key: VALUES.get(key, True)}}, ".agents/loop.yml", "repo")
