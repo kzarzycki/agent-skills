@@ -427,6 +427,7 @@ def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
 
+LEVEL_NAMES = ("low", "high", "critical")
 RISK_LEVEL = Required(
     "name",
     name=_text,
@@ -488,6 +489,13 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "test": _practice_test,
     },
     "risk": {
+        # the settings before the table, still read by the gatekeeper (legacy_levels)
+        "always": _bool,
+        "labels": _strings,
+        "paths": _strings,
+        "verifier": _bool,
+        "critical_paths": _strings,
+        "merge_paths": _strings,
         # the levels, lowest first (gatekeeper.py's risk_table); its own checks: the lowest level takes no `when` or
         # `label`, no label is on two levels
         "levels": ("list", RISK_LEVEL),
@@ -495,6 +503,14 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     "verifier": {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
+    },
+    "levels": {
+        level: {
+            "spec": ("policy", "approval"),
+            "merge": ("gates", "go", "approval"),
+            "rerun": _bool,
+        }
+        for level in LEVEL_NAMES
     },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
@@ -551,6 +567,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
 TARGET_SECTIONS = (
     "spec",
     "loop",
+    "levels",
     "checks",
     "risk",
     "verifier",
