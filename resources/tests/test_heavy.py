@@ -36,7 +36,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("RESOURCES_SELF_CGROUP", str(tmp_path / "no-cgroup"))
     monkeypatch.setenv("RESOURCES_MEMINFO", str(tmp_path / "meminfo"))
-    for name in ("LOOP_HEAVY_ADMITTED", "LOOP_GATE_SLOT_HELD", "LOOP_HEAVY_LOCK", "GATE_JOBS", "GATEKEEPER_RUN_PREFIX"):
+    for name in (
+        "LOOP_HEAVY_ADMITTED",
+        "LOOP_GATE_SLOT_HELD",
+        "LOOP_HEAVY_LOCK",
+        "GATE_JOBS",
+        "GATEKEEPER_RUN_PREFIX",
+    ):
         monkeypatch.delenv(name, raising=False)
     meminfo(tmp_path, available_mb=64000)
     return tmp_path
@@ -54,7 +60,9 @@ def configure(home: Path, text: str) -> None:
 
 
 def run(*args: str, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(HEAVY), *args], capture_output=True, text=True, check=False, **kw)
+    return subprocess.run(
+        [sys.executable, str(HEAVY), *args], capture_output=True, text=True, check=False, **kw
+    )
 
 
 def start(home: Path, name: str) -> subprocess.Popen:
@@ -100,7 +108,9 @@ def test_queue_slots_one_second_run_waits_for_the_first(home: Path) -> None:
     second = start(home, "b")
     try:
         time.sleep(1.0)
-        assert not (home / "b.started").exists(), "the second run started while the only slot was held"
+        assert not (home / "b.started").exists(), (
+            "the second run started while the only slot was held"
+        )
     finally:
         code, _ = finish(home, "a", first)
     assert code == 0
@@ -118,7 +128,12 @@ def test_queue_slots_two_runs_share_two_slots_and_split_the_cores(home: Path) ->
     assert wait_for(home / "a.started") and wait_for(home / "b.started")
     finish(home, "a", first)
     finish(home, "b", second)
-    held = {line for name in "ab" for line in (home / f"{name}.started").read_text().split() if "SLOT_HELD" in line}
+    held = {
+        line
+        for name in "ab"
+        for line in (home / f"{name}.started").read_text().split()
+        if "SLOT_HELD" in line
+    }
     assert {h.rsplit("/", 1)[1] for h in held} == {"gate.1.lock", "gate.2.lock"}
     assert f"GATE_JOBS={max(1, (os.cpu_count() or 1) // 2)}" in (home / "a.started").read_text()
 
@@ -188,7 +203,9 @@ def test_queue_memory_reads_the_slice_room_not_the_scope_or_the_host(
     assert heavy.memory_wait_reason({"min_available_mb": 1000}) == "free memory 512 MiB < 1000 MiB"
 
 
-def test_queue_memory_reads_the_host_where_no_cgroup_caps(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_queue_memory_reads_the_host_where_no_cgroup_caps(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cgroup_tree(home, slice_max="max", slice_current=1)
     monkeypatch.setenv("RESOURCES_CGROUP_ROOT", str(home / "cgroup"))
     monkeypatch.setenv("RESOURCES_SELF_CGROUP", str(home / "self-cgroup"))
@@ -206,7 +223,9 @@ def test_queue_nested_run_under_an_admitted_one_starts_at_once(home: Path) -> No
 
 def test_queue_lead_lock_is_held_and_not_passed_on(home: Path) -> None:
     lock = home / "locks" / "lead.lock"
-    done = run("sh", "-c", 'echo "[$LOOP_HEAVY_LOCK]"', env={**os.environ, "LOOP_HEAVY_LOCK": str(lock)})
+    done = run(
+        "sh", "-c", 'echo "[$LOOP_HEAVY_LOCK]"', env={**os.environ, "LOOP_HEAVY_LOCK": str(lock)}
+    )
     assert done.stdout.strip() == "[]"
     assert lock.exists()
 
@@ -223,7 +242,9 @@ def test_queue_lead_lock_is_held_and_not_passed_on(home: Path) -> None:
         ("limits: on\n", "unknown key `limits`"),
     ],
 )
-def test_queue_config_off_its_form_is_refused_naming_the_key(home: Path, text: str, said: str) -> None:
+def test_queue_config_off_its_form_is_refused_naming_the_key(
+    home: Path, text: str, said: str
+) -> None:
     configure(home, text)
     done = run("true")
     assert done.returncode == 2
@@ -239,7 +260,9 @@ def test_queue_config_off_its_form_is_refused_naming_the_key(home: Path, text: s
         ("load_wait_seconds", "remove it"),
     ],
 )
-def test_old_key_in_loop_local_is_refused_naming_its_new_home(home: Path, key: str, home_said: str) -> None:
+def test_old_key_in_loop_local_is_refused_naming_its_new_home(
+    home: Path, key: str, home_said: str
+) -> None:
     (home / ".agents" / "loop.local.yml").write_text(
         f"host:\n  name: box\n  capabilities:\n    - os:linux\n  {key}: 1\n"
     )

@@ -15,7 +15,7 @@ from test_mutate import (
     git,
     log,
     mutate,
-    own_slot,  # noqa: F401
+    own_cache,  # noqa: F401
     patch,
     repo,  # noqa: F401
 )
@@ -214,16 +214,6 @@ def test_a_build_that_removes_its_output_under_a_patch_is_a_change_and_the_tree_
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
 
 
-def test_built_runs_a_head_run_even_when_short_seconds_is_0(repo: Path) -> None:
-    ignore_build(repo)
-    policy(repo, "loop:\n  short_seconds: 0\n")
-    patched = patch(repo, "add.patch", "a + b", "a - b")
-    result = run_built(repo, f"{STALE} && {CHECK}", ("build",), patched)
-    assert result.returncode == 3, result.stderr
-    assert log(repo)[2] == "heavy: short_seconds is 0"
-    assert "== head ==" in log(repo)
-
-
 def test_a_reserved_exit_outranks_not_built(repo: Path) -> None:
     ignore_build(repo)
     patched = patch(repo, "add.patch", "a + b", "a - b")
@@ -231,25 +221,6 @@ def test_a_reserved_exit_outranks_not_built(repo: Path) -> None:
     result = run_built(repo, command, ("build",), patched)
     assert result.returncode == 3
     assert f"{patched}: exit 75 inconclusive: setup failed, no verdict" in log(repo)
-
-
-def test_built_runs_a_head_run_under_a_holder_of_the_heavy_slot_too(
-    repo: Path, tmp_path: Path
-) -> None:
-    ignore_build(repo)
-    patched = patch(repo, "add.patch", "a + b", "a - b")
-    held = tmp_path / "cache" / "gatekeeper" / "gate.1.lock"
-    held.parent.mkdir(parents=True)
-    env = {
-        **os.environ,
-        "XDG_CACHE_HOME": str(tmp_path / "cache"),
-        "GATE_SLOTS": "1",
-        "LOOP_GATE_SLOT_HELD": str(held),
-    }
-    result = run_built(repo, f"{STALE} && {CHECK}", ("build",), patched, env=env)
-    assert result.returncode == 3, result.stderr
-    assert log(repo)[2] == "heavy: run under a holder of the heavy slot"
-    assert "== head ==" in log(repo)
 
 
 def test_a_file_renamed_with_the_same_bytes_is_a_change(repo: Path) -> None:

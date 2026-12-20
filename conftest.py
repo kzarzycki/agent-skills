@@ -400,25 +400,23 @@ def _outside_omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _own_gate_slot(
+def _own_cache(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    """approvals.py's gate steps take the host gate slot: its tests take one of their own, since the host's may be
-    held by a gate running above this suite (#940)."""
+    """approvals.py's tests keep a cache and config home of their own, so a host's never changes what they check
+    (#940)."""
     if request.module.__name__.startswith("test_approvals"):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
-        monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
-        monkeypatch.setenv("GATE_SLOTS", "1")  # one slot, so a held slot 1 is a full host (#1138)
 
 
 @pytest.fixture(autouse=True)
-def _no_heavy_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Heavy steps run unwrapped, as under a wrapped run, so a host's own heavy wrapper file never wraps a test's
-    step; test_approvals_heavy_wrapper.py clears it and fakes the host's config home."""
-    monkeypatch.setenv("LOOP_HEAVY_WRAPPED", "1")
+def _no_run_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks run bare, so a developer's own GATEKEEPER_RUN_PREFIX (the resources queue) never wraps a test's step;
+    the tests of the prefix set it themselves."""
+    monkeypatch.delenv("GATEKEEPER_RUN_PREFIX", raising=False)
 
 
 @pytest.fixture(autouse=True)

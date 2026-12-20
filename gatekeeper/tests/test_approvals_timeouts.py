@@ -219,7 +219,7 @@ def test_a_step_over_its_budget_is_killed_with_its_group_and_reads_as_a_timeout(
     tmp_path: Path,
 ) -> None:
     child = tmp_path / "child.pid"
-    code, output = approvals.run_heavy(
+    code, output = approvals.run_check(
         ["sh", "-c", f"sleep 30 & echo $! > {child}; wait"], budget=0.5
     )
     assert (code, output) == (approvals.TIMED_OUT, approvals.SPENT)
@@ -242,7 +242,7 @@ def alive(pid: int) -> bool:
 
 
 def test_a_command_exiting_124_itself_is_no_timeout() -> None:
-    assert approvals.run_heavy(["sh", "-c", "exit 124"], budget=30) == (124, None)
+    assert approvals.run_check(["sh", "-c", "exit 124"], budget=30) == (124, None)
 
 
 def test_affected_tests_over_the_budget_says_so_in_one_line(

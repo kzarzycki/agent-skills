@@ -66,7 +66,6 @@ checks:
     - ci-tests
   affected: mise run check-affected   # the narrowed check; without it every batch check runs the full gate
   report: .qualify/junit.xml
-  cost: {cores: 4, gb: 8, reserve_gb: 2}
   acceptance:
     tests: mise run acceptance --
     budget: {spec: 10, nightly: 90}
@@ -79,7 +78,6 @@ loop:
     - GATE_TIER
   required: false
   forge_remote: fork   # the remote the forge's repo is on where a branch has no upstream (default: the current branch's upstream's remote, else origin)
-  short_seconds: 120   # a job expected to finish within this takes the host's short lane; 0 turns the lane off
   pre_land: python3 scripts/check_fork.py   # land's check of each PR against the base, before it batches them
   pack_staleness: refuse   # approvals.py exits 1 at start when its checkout is behind its upstream and the script changed there (default warn; omnigent_agent.py only warns)
   stalled_after_hours: 12   # check stalled lists a verified PR still missing its go or record this long after its head's push (default 4)
@@ -175,14 +173,12 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | | `required` | a list of checks that must be green on the head though the forge requires none (a base with no rules or protection, or a plan with no rules API): `check merge` and `land` hold the merge on one missing or not green, naming it; it adds to the checks the forge requires (a name both give is one check) and never holds on the loop's own statuses (`loop:approvals`, `gatekeeper`, `land`); `land` reads it from the policy fetched under its lock; a blank name is refused | only the checks the forge requires |
 | | `affected` | the narrowed check: the command that selects and runs the tests a change affects, plus the project's cheap whole-repo lint and type checks, as one task (the narrowed mode); `affected-tests`, the queue's batch check and `rerun-tests` run it | none: every batch check runs the full `gate`, and a worker runs `test:changed` |
 | | `report` | where `affected` writes its JUnit XML report, relative to the checkout's root, which `rerun-tests` reads | none |
-| | `cost` | `cores`, `gb` (both above 0) and optional `reserve_gb`, numbers: what one run of the heaviest gate costs, which sizes the host's `heavy` slots (lock files under `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/`, named after the loop before #4239: a host running a pack release from before it and one from after at once holds two separate slot sets until every checkout is on one; none at all where the host's `host.heavy_wrapper` takes the slot's place, SKILL.md, Host config) | a third of the cores |
 | | `acceptance` | `tests`, the command that runs one spec's checks (`acceptance.py`, `loop.py brief`), and `budget`, `spec` and `nightly` minutes (`acceptance.py`) | no command; `10` and `90` |
 | | `gate_base` | the variable the selection reads its base from, a name | `GATE_BASE` |
 | | `wall_clock_variable` | the variable the project's wall-clock limit is set in, in seconds, which `timeouts --check` holds to `timeouts.run` | none |
 | `loop` | `cap` | a whole number (The cap) | the default |
 | | `local_ci_env` | the environment variables the check reads, cleared for its run unless `checks.gate` sets them (Adopting the loop) | none |
 | | `forge_remote` | the remote the forge's repo is on, read from origin's default branch, never a PR's own copy, and only where the current branch has no upstream (the branch's upstream's remote wins, `git rev-parse --abbrev-ref @{u}`): `local-ci`, `land`, the events and `omnigent_agent.py claude-cloud-run` fetch, push and read policy from it | `origin` |
-| | `short_seconds` | a whole number of seconds: a job expected to finish within it takes the host's short lane instead of the heavy slot, and `0` turns the lane off (Rules, One heavy gate per host slot) | `120` |
 | | `required` | `true` holds a PR with no loop trail (no verifier review, `Impl:` line, `Approved: spec\|plan` record, `loop:*` label, revert line or bot exemption; a bare `approved:spec` label is none): `land` never takes it and `check merge` exits 1; `false` lets a person work outside the loop and merge such a PR their usual way: `land` still refuses it, and `check merge` exits 4, which the `loop:approvals` status maps to success, or 1 while a risk rule (`risk.paths`, `risk:high`) holds it until a person adds `approved:merge` after the head's last push (Approvals and proof). It replaces `opt_out`, inverted, which `check setup` refuses (#3183) | `true` |
 | | `spec_required` | `false` lets a PR into the base merge with no approved spec and no issue to hold one (#4240): `check build` and `check merge` ask for no `Approved: spec` record or `approved:spec` label and skip the spec's `issue_lint`, while every other gate holds the PR as it holds a loop PR (the verifier's pass, the gate record and CI, `## Evidence`, resolved threads, the risk rating and its go, sign-off); a linked issue's own state (`needs-owner`, labels) still holds it. Unlike `required: false` the PR stays in the loop: `land` merges it. Most useful in a `targets:` entry (Per-target-branch policy) | `true` |
 | | `pre_land` | a check `land` runs for each PR before batching it, parsed as `gate` is, from the base's tree with `LAND_HEAD` and `LAND_BASE` set, such as one refusing a branch forked before a restructuring; non-zero leaves that PR out of the batch with one comment per head holding its output, and it stays ready; `check merge` runs it too, as a wait, so it never calls clear a PR `land` would leave out (`approvals.py`'s docstring says how) | no check |
@@ -273,8 +269,8 @@ it does, and what happens when it is off.
 
 The other keys of the file, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
-- `checks.` `steps`, `machine_exit`, `report`, `cost`, `acceptance`, `gate_base`, `wall_clock_variable`
-- `loop.` `cap`, `local_ci_env`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`, `session_required`, `spec_required`
+- `checks.` `steps`, `machine_exit`, `report`, `acceptance`, `gate_base`, `wall_clock_variable`
+- `loop.` `cap`, `local_ci_env`, `forge_remote`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`, `session_required`, `spec_required`
 - `targets.<branch or glob>.` `spec`, `loop`, `levels`, `checks`, `risk`, `verifier`, `plan`, `signoff`, `land`
 - `mutate.` `inconclusive_exit`
 - `practice.` `intent`, `spec`, `plan`, `build`, `review`, `test`, `land`
@@ -473,7 +469,7 @@ To migrate a repository:
 2. **By hand:**
    - Move the YAML block from `docs/agents/gatekeeper.md` (`## Policy`) into `.gatekeeper.yml` at the repo root,
      moving check commands from `docs/agents/gatekeeper.md` and `docs/agents/loop.md` (`gate`, `steps` — renamed from
-     `gate_steps`, `machine_exit`, `required` — renamed from `required_checks`, `affected`, `report`, `cost`,
+     `gate_steps`, `machine_exit`, `required` — renamed from `required_checks`, `affected`, `report`,
      `acceptance`, `gate_base`) under `checks:` and tracker settings from `docs/agents/issue-tracker.md` under
      `tracker:`.
    - Move operational loop settings (`backend`, `agents.<role>.autocompact`, `cloud.worker`, `cloud.env`,

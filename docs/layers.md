@@ -136,7 +136,7 @@ exceptions:
 | `gatekeeper-hooks` | `adapters` | no skill: the pack's Claude Code hooks (renamed from `engineering-hooks` in #4238), an APM-only package (`target: claude`) depending on `gatekeeper` |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
-| `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher and `oom-rerun`; opt-in per machine) |
+| `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |
 | `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |
 | `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`, `github-project-board-setup` `adapters`, `update-delta-audit` `tooling`) | unchanged |
 
@@ -150,15 +150,15 @@ Two kinds of setting reach a loop, and they live apart:
 
 - The repo's policy (`.gatekeeper.yml`): whether a change may build, queue or merge. It is
   `enforcement`'s, immutable for a PR, the same on every machine.
-- The machine's runtime: how this host runs the work, such as the slot a heavy gate takes
-  (`heavy_slot`), a detached run's record, pid and log (`job.py`), the host's capabilities and
-  its `loop.local.yml`. It is the host's resource management, conceptually the `adapters`
-  plane: code behind a port that differs per machine, not a merge rule.
+- The machine's runtime: how this host runs the work, such as the queue a heavy check waits in
+  (the `resources` package's `heavy`, behind `GATEKEEPER_RUN_PREFIX`), a detached run's record,
+  pid and log (`job.py`), the host's capabilities and its `loop.local.yml`. It is the host's
+  resource management, the `adapters` plane: code behind a port that differs per machine, not a
+  merge rule.
 
-A merge gate may need to know a run is heavy; it never decides how a host schedules it.
-Moving today's slot code out of `gatekeeper` is its own story; the slot folder no longer
-names the loop (#4239), and the `gatekeeper -> engineering-loop` exception below is land's
-env-sync call alone (#4259).
+A merge gate runs each check behind the caller's `GATEKEEPER_RUN_PREFIX`; it never decides how a
+host schedules it, and holds no slot, memory or host-settings code (#4757). The
+`gatekeeper -> engineering-loop` exception below is land's env-sync call alone (#4259).
 
 The `playwright` plugin is removed in #616. A package declares the packages it uses, and
 installing it installs them:

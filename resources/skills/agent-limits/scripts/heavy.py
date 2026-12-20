@@ -169,7 +169,9 @@ def queue_config(path: Path | None = None) -> dict[str, Any]:
     for key, value in queue.items():
         where = f"{path}'s `queue.{key}`"
         if key not in ("slots", "memory"):
-            raise ConfigError(f"{path}'s `queue` has an unknown key `{key}`: it takes `slots` and `memory`")
+            raise ConfigError(
+                f"{path}'s `queue` has an unknown key `{key}`: it takes `slots` and `memory`"
+            )
         if value is None:
             continue
         if key == "slots":
@@ -178,11 +180,15 @@ def queue_config(path: Path | None = None) -> dict[str, Any]:
             found["slots"] = value
             continue
         if not isinstance(value, dict):
-            raise ConfigError(f"{where} must be a map of {' and '.join(MEMORY_KEYS)}, not {value!r}")
+            raise ConfigError(
+                f"{where} must be a map of {' and '.join(MEMORY_KEYS)}, not {value!r}"
+            )
         memory: dict[str, float] = {}
         for name, limit in value.items():
             if name not in MEMORY_KEYS:
-                raise ConfigError(f"{where} has an unknown key `{name}`: it takes {' and '.join(MEMORY_KEYS)}")
+                raise ConfigError(
+                    f"{where} has an unknown key `{name}`: it takes {' and '.join(MEMORY_KEYS)}"
+                )
             if limit is not None:
                 memory[name] = number(limit, f"{where}.{name}`", name == "min_available_mb")
         if memory:
@@ -202,7 +208,9 @@ def refuse_old_keys(path: Path | None = None) -> None:
         return
     for key, home in OLD_KEYS.items():
         if key in host:
-            raise ConfigError(f"{path}'s `host.{key}` is gone (#4757): moved to {home}; see {MIGRATING}")
+            raise ConfigError(
+                f"{path}'s `host.{key}` is gone (#4757): moved to {home}; see {MIGRATING}"
+            )
 
 
 # --- memory -----------------------------------------------------------------------------------
@@ -216,7 +224,9 @@ def meminfo() -> dict[str, int]:
     """/proc/meminfo in kB, by name; {} where it can't be read (macOS)."""
     with contextlib.suppress(OSError, ValueError, IndexError), open(meminfo_path()) as info:
         return {
-            name: int(rest.split()[0]) for name, _, rest in (line.partition(":") for line in info) if rest.strip()
+            name: int(rest.split()[0])
+            for name, _, rest in (line.partition(":") for line in info)
+            if rest.strip()
         }
     return {}
 
@@ -227,7 +237,11 @@ def capping_cgroup() -> Path | None:
     the slice, not on each agent's scope, so a scope's own `memory.max` alone would read as no cap."""
     root = Path(os.environ.get("RESOURCES_CGROUP_ROOT") or "/sys/fs/cgroup")
     try:
-        lines = Path(os.environ.get("RESOURCES_SELF_CGROUP") or "/proc/self/cgroup").read_text().splitlines()
+        lines = (
+            Path(os.environ.get("RESOURCES_SELF_CGROUP") or "/proc/self/cgroup")
+            .read_text()
+            .splitlines()
+        )
     except OSError:
         return None
     own = next((line[3:] for line in lines if line.startswith("0::")), None)
@@ -276,7 +290,9 @@ def swap_used_mb() -> int | None:
     if "SwapTotal" in kib and "SwapFree" in kib:
         return (kib["SwapTotal"] - kib["SwapFree"]) // 1024
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
-        said = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=False).stdout
+        said = subprocess.run(
+            ["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=False
+        ).stdout
         if used := re.search(r"used = ([\d.]+)M", said):
             return int(float(used[1]))
     return None
@@ -473,7 +489,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args[:1] == ["--plan"]:
         if args[1:]:
-            print("heavy: --plan takes no command: it prints the queue and runs nothing", file=sys.stderr)
+            print(
+                "heavy: --plan takes no command: it prints the queue and runs nothing",
+                file=sys.stderr,
+            )
             return 2
         print(plan(queue))
         return 0

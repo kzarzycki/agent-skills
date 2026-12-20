@@ -284,10 +284,6 @@ HOST_BLOCK = {
     "capabilities": ["os:macos", "tool:xcode", "orchestration", "net:forge-direct"],
     "placement": "manual",
     "max_load": 8,
-    "min_available_mb": 2048,
-    "max_swap_used_mb": 0,
-    "load_wait_seconds": 30.5,
-    "heavy_wrapper": "nice -n 10",
 }
 
 
@@ -313,7 +309,7 @@ def test_the_host_block_is_valid_in_this_machines_file() -> None:
         ({"placement": "never"}, "host.placement: 'never' is not one of auto, manual"),
         ({"max_load": 0}, "host.max_load: 0 is not a positive number"),
         ({"max_load": True}, "host.max_load: True is not a positive number"),
-        ({"max_swap_used_mb": -1}, "host.max_swap_used_mb: -1 is not a number, 0 or more"),
+        ({"max_swap_used_mb": 0}, "host.max_swap_used_mb is gone (#4757)"),
         ({"name": ""}, "host.name: must be a non-empty string"),
     ],
 )

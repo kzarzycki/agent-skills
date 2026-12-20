@@ -45,12 +45,12 @@ from test_approvals import (
     authored,
     board,
     by,
+    check_by_run,
     checkout,
     cloud,
     gatekeeper_md,
     gating,
     github,
-    heavy_by_run,
     held,
     issue,
     judged_pr,
@@ -117,7 +117,6 @@ def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFac
     monkeypatch.setattr(approvals, "host_rows", lambda: None)
     monkeypatch.delenv(approvals.HOSTS_JSON_VAR, raising=False)
     monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR, raising=False)
-    monkeypatch.setattr(approvals, "host_said", set())
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: PUSHED)
     # a test left at the repository's root reads the fixture project's policy, never the live repo's, whose next edit
     # would change what these tests check
@@ -327,6 +326,7 @@ __all__ = [
     "board",
     "board_risks",
     "by",
+    "check_by_run",
     "checkout",
     "cloud",
     "committed",
@@ -336,7 +336,6 @@ __all__ = [
     "github",
     "graphql_answers",
     "green_base",
-    "heavy_by_run",
     "held",
     "hub",
     "issue",

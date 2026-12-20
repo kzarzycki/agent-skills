@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import heavy  # noqa: E402
+import heavy
 
 SLICE = "agents.slice"
 DEFAULT_HIGH = "70%"

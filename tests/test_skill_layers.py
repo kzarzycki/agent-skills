@@ -218,7 +218,7 @@ def test_every_package_without_skills_is_in_the_package_map() -> None:
 
 def test_the_note_puts_host_resource_management_in_adapters() -> None:
     boundary = section(NOTE.read_text(), "Repo policy and machine runtime")
-    assert "`heavy_slot`" in boundary
+    assert "`heavy`" in boundary and "`GATEKEEPER_RUN_PREFIX`" in boundary
     assert "`job.py`" in boundary
     assert "`adapters`" in boundary
     assert "`.gatekeeper.yml`" in boundary
