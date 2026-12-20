@@ -5,7 +5,7 @@ stdin, exit 2), where it also follows a merge and push chained in one command (#
 runs it in that mode. Stdlib only, Python 3.9+.
 
 Its rules, the ``LOOP_MERGE_MAIN=<reason>`` bypass and the scope (a gated repo, the developer's loop opt-out, a
-branch ``.agents/guards.yml``'s ``ignore_branches`` doesn't name, with an open PR into the base) are in the guards package's README, Push guards. Anything it can't read
+branch ``.agents/guards.yml``'s ``ignore_branches`` doesn't name, with an open PR into the base) are in the guards skill's SKILL.md, Push guards. Anything it can't read
 or parse is allowed (exit 0), so a bug here never blocks work.
 """
 
@@ -56,7 +56,7 @@ BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
-    "voids the verifier's verdict and costs another pass (the guards README, Push guards). Push without the merge "
+    "voids the verifier's verdict and costs another pass (the guards skill's SKILL.md, Push guards). Push without the merge "
     "(reset to the commit before it). If `land` would fail on the merged tree — either by a text "
     "conflict (`Conflicts in the landing batch`) or by a failing check needing a fix on top of the "
     f"merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -64,7 +64,7 @@ REFUSAL = (
 CHAINED_REFUSAL = (
     "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
     "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
-    "head, which voids the verifier's verdict and costs another pass (the guards README, Push guards). Drop the "
+    "head, which voids the verifier's verdict and costs another pass (the guards skill's SKILL.md, Push guards). Drop the "
     "merge from the command and push the PR branch as is. If `land` would fail on the merged tree — "
     "either by a text conflict (`Conflicts in the landing batch`) or by a failing check needing a "
     f"fix on top of the merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."

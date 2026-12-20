@@ -15,7 +15,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "content/skills/demo-video/tests"]
+testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "guards/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "content/skills/demo-video/tests"]
 pythonpath = ["."]
 # tools/test_map_plugin.py: a nested pytest never inherits this run's PYTEST_ADDOPTS, and a subprocess runs under its test's context
 # -n auto --dist loadfile: every run is parallel by default, so a bare `pytest` costs what `mise run test` does (#1610);
@@ -39,7 +39,7 @@ relative_files = true
 parallel = true
 # The one list of what the nightly measures (its bare `--cov` reads it; tests/test_packages.py holds it to the repo's layout): every
 # package that has tests, plus `tools` and the top-level `tests`, so a test's own lines give it a context in the map (#1400).
-source = ["engineering", "gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "tools", "tests"]
+source = ["engineering", "gatekeeper", "guards", "loop", "github", "chief-of-staff", "omnigent", "tools", "tests"]
 patch = ["subprocess"]
 
 [tool.ruff]

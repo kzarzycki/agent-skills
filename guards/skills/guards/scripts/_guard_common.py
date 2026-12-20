@@ -1,7 +1,7 @@
 """What the ``guards`` package's push guards (``push_merge_guard.py``, ``hold_guard.py``) and its Claude Code
 hooks share: finding the gated repository, splitting a shell command into its simple commands, the base branch,
 git's ``pre-push`` ref rows, the loop's local opt-out and its ignored branches (``ignore_branches`` in ``.agents/guards.yml``). Stdlib only, Python 3.9+, so git's own hook runs it with
-no ``uv`` and no PyYAML. The guards' docs are the guards package's README, Push guards."""
+no ``uv`` and no PyYAML. The guards' docs are the guards skill's SKILL.md, Push guards."""
 
 from __future__ import annotations
 

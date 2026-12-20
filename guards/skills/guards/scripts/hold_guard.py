@@ -5,7 +5,7 @@ call's JSON on stdin, exit 2). The ``guards`` package's hook runs it in that mod
 
 A hold is the ``loop:hold`` label on the PR or issue, which the gatekeeper's ``hold <n>`` verb sets (the guard imports none of it); the guard reads it with
 ``gh api`` on every call, so removing the label lifts it. Its rules are in the guards
-package's README, Push guards. Anything it can't read or parse, and an offline run, is allowed (exit 0), so a bug never blocks work.
+skill's SKILL.md, Push guards. Anything it can't read or parse, and an offline run, is allowed (exit 0), so a bug never blocks work.
 """
 
 from __future__ import annotations

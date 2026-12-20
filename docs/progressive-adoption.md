@@ -30,7 +30,7 @@ checks:
   gate: mise run check   # the merge check `local-ci` and CI verify
 ```
 
-Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `gatekeeper-hooks` (`target: claude`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
+Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and, with the `guards` skill, stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `guards-hooks` (`target: claude`, depends on `guards`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
 
 ### Rung 2: Add composable craft skills
 

@@ -163,16 +163,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
         p.name for p in guards.iterdir()
     }
-    codex_side = [
-        path
-        for root in (consumer / ".codex", consumer / ".agents")
-        if root.exists()
-        for path in root.rglob("*")
-        if path.is_file()
-        and ("hook" in path.name or path.suffix == ".py" and "guard" in path.name)
-        and path.parent != guards
-    ]
-    assert codex_side == []
+    assert leaked_hooks(consumer) == []
 
 
 @pytest.mark.needs_tool("apm")
