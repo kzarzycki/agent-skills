@@ -214,3 +214,29 @@ def test_person_asks_no_approval_of_an_exact_revert_or_a_bot_exempt_pr(
     )
     monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: True)
     assert approvals.review_gap(reviewed, [], written) == []
+
+
+def test_a_bot_typed_author_without_the_bot_suffix_does_not_count(
+    reviewed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GraphQL names an app's review author `renovate`, typed `Bot`, with no `[bot]` in the login."""
+    monkeypatch.setattr(approvals, "writer", lambda _login: True)
+    reviewed["reviews"]["nodes"] = [
+        {**approval("renovate"), "author": {"login": "renovate", "__typename": "Bot"}}
+    ]
+    assert approvals.person_approval(reviewed) is None
+
+
+def test_an_approval_its_reviewer_later_took_back_does_not_count(reviewed: dict[str, Any]) -> None:
+    """A later CHANGES_REQUESTED by the same reviewer takes the approval back; a later comment doesn't."""
+    taken_back = {**approval(), "state": "CHANGES_REQUESTED"}
+    reviewed["reviews"]["nodes"] = [approval(), taken_back]
+    assert approvals.person_approval(reviewed) is None
+    reviewed["reviews"]["nodes"] = [approval(), {**approval(), "state": "COMMENTED"}]
+    assert approvals.person_approval(reviewed) == COLLEAGUE
+    reviewed["reviews"]["nodes"] = [taken_back, approval()]
+    assert approvals.person_approval(reviewed) == COLLEAGUE
+
+
+def test_the_pr_query_reads_each_review_authors_type() -> None:
+    assert "author { __typename login } state body submittedAt" in approvals.github.PULL

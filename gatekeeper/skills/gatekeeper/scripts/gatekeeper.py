@@ -444,6 +444,8 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 # what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
 # the head (person_approval), either one, or no review proof at all
 REVIEWERS = ("verifier", "person", "either", "none")
+# the review states that decide a reviewer's stand (person_approval): their newest one of these is it
+DECIDING = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 SAME_FAMILY_LIMITS = (
     "never",
@@ -4582,11 +4584,15 @@ def review_rule(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | 
 
 def person_approval(pull: dict[str, Any]) -> str | None:
     """The login of a person whose GitHub review approves the PR's head, or None: a review in state APPROVED on the head
-    commit, by an account with write access (writer) that is neither the PR's author nor a bot (is_bot). On the head
+    commit, by an account with write access (writer) that is neither the PR's author nor a bot (is_bot), and that
+    reviewer's newest deciding review (DECIDING: a later CHANGES_REQUESTED takes it back, a comment doesn't). On the head
     only, so a push after the approval voids it; GitHub itself refuses an author's approval of their own PR."""
     author, head = (pull.get("author") or {}).get("login"), pull["headRefOid"].lower()
-    for review in reversed((pull.get("reviews") or {}).get("nodes") or []):
-        login = (review.get("author") or {}).get("login")
+    newest: dict[str, dict[str, Any]] = {}
+    for review in (pull.get("reviews") or {}).get("nodes") or []:
+        if review.get("state") in DECIDING and (login := (review.get("author") or {}).get("login")):
+            newest[login] = review
+    for login, review in newest.items():
         if (
             review.get("state") == "APPROVED"
             and ((review.get("commit") or {}).get("oid") or "").lower() == head
