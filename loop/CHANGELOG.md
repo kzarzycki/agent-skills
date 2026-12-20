@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.116 - 2026-12-20
+
+- The loop's workflow keys live in `.agents/loop.yml`'s `workflow:`: `loop.py` reads `workflow.session_required` and `workflow.session_field_id` there (and `session-field` writes the id there), never the policy, and `cloud_verifier.py env-sync --landed` checks a landing's setup script for the gatekeeper (#4755).
+- The verifier pass budget is the loop's: `.agents/loop.yml`'s `workflow.max_passes` (default 3), which `loop.py brief` enforces (one scoped pass past it, ignoring force-pushed and unlandable passes), and which the gatekeeper never reads. The `Cap:` line no longer lands a PR; past the budget the lead narrows, escalates for a go, or parks (#4832).
+
 ## 0.37.115 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.

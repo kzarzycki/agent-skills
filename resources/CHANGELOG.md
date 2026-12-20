@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.116 - 2026-12-20
+
+- `queue.lock_dir` in `~/.agents/resources.yml` puts heavy.py's slot files in one folder shared by every local account (created mode 1777, files mode 0666, a pid answering `EPERM` is alive, never stale); on macOS a run also waits while kernel memory pressure is `warn` or `critical`, and `agent-limits` runs the child in its own process group under a watchdog that kills it on `critical` pressure, swap or resident memory over a limit and exits 86 with an `oom-rerun` marker, which `oom-rerun` reruns once (#4856).
+
 ## 0.37.115 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
