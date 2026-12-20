@@ -108,11 +108,11 @@ def test_advertised_package_gate_rejects_marketplace_mutation(
 
 
 def test_the_affected_tests_line_runs_the_selected_tests() -> None:
-    """#2232 row 1: the worker's recorded `checks.affected` run proves the PR's tests, so the batch floor (#2178) may
+    """#2232 row 1: the worker's recorded `checks.changed` run proves the PR's tests, so the batch floor (#2178) may
     drop them; a selector naming check-fast alone proves lint only. #4039 moved it from docs/agents/loop.md's
     `Affected tests:` line to .gatekeeper.yml."""
     policy = yaml.safe_load((REPOSITORY / ".gatekeeper.yml").read_text())
-    assert policy["checks"]["affected"] == "mise run check-affected"
+    assert policy["checks"]["changed"] == "mise run check-affected"
     tasks = tomllib.loads((REPOSITORY / "mise.toml").read_text())["tasks"]
     assert tasks["check-affected"]["run"].splitlines() == [
         "mise run check-fast",
