@@ -945,3 +945,18 @@ def test_local_ci_ran_step_exports_gate_jobs_under_heavy_slot(
     code, _, _ = approvals.ran_step({"name": "unit", "words": words, "sets": {}}, cwd=tmp_path)
     assert code == 0
     assert out_file.read_text() == "4"
+
+
+def test_a_held_slot_names_its_holder_so_another_host_reads_it_as_held(
+    # from the local-ci --place tests, whose placement moved to omnigent-agents (#4680)
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("GATE_SLOTS", "2")
+    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
+    fd, path = approvals.take_slot()
+    try:
+        assert Path(path).read_text().strip() == str(os.getpid())
+    finally:
+        os.close(fd)
