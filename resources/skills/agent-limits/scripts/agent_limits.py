@@ -11,7 +11,11 @@ on the host shares one cap. macOS: `taskpolicy -b`
 AGENT_LIMITS_MEMORY_HIGH and AGENT_LIMITS_MEMORY_MAX override the two sizes (any systemd size,
 `6G` or `75%`). `--show` prints what would be applied and what the slice holds now, and runs nothing.
 
-Exit codes: the command's own (the process is replaced by it); 2 usage; 3 the OS mechanism is
+When `~/.agents/resources.yml` sets `queue` (heavy.py), the agent gets `GATEKEEPER_RUN_PREFIX` naming
+heavy.py, so every check the gatekeeper runs waits in the host's queue with no other step; a prefix
+already set is kept, and without `queue` nothing is exported.
+
+Exit codes: the command's own (the process is replaced by it); 2 usage or a config off its form; 3 the OS mechanism is
 missing (one line on stderr naming the piece), since running without limits by surprise is what
 this launcher exists to prevent.
 """
@@ -20,9 +24,14 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import heavy  # noqa: E402
 
 SLICE = "agents.slice"
 DEFAULT_HIGH = "70%"
@@ -33,6 +42,18 @@ MEMINFO = "/proc/meminfo"
 
 class Missing(Exception):
     """The OS mechanism the launcher needs is not there."""
+
+
+RUN_PREFIX = "GATEKEEPER_RUN_PREFIX"
+
+
+def run_prefix(env: dict[str, str]) -> str | None:
+    """The `GATEKEEPER_RUN_PREFIX` the agent gets: heavy.py, run by this Python, where ~/.agents/resources.yml sets
+    `queue`; None where it doesn't, or where the caller already set a prefix of its own, which is kept.
+    heavy.ConfigError where the file is off its form."""
+    if env.get(RUN_PREFIX) or not heavy.queue_config():
+        return None
+    return shlex.join([sys.executable, str(Path(heavy.__file__).resolve())])
 
 
 def meminfo_kb(key: str, path: str | None = None) -> int:
@@ -113,7 +134,8 @@ def slice_now() -> str:
 
 def show(system: str, env: dict[str, str]) -> str:
     if system == "Darwin":
-        return "backend: taskpolicy -b (background CPU and disk priority; no memory cap)"
+        said = "backend: taskpolicy -b (background CPU and disk priority; no memory cap)"
+        return f"{said}\n{RUN_PREFIX}={prefix}" if (prefix := run_prefix(env)) else said
     if system != "Linux":
         raise Missing(f"no backend for {system}")
     total = meminfo_kb("MemTotal")
@@ -125,6 +147,8 @@ def show(system: str, env: dict[str, str]) -> str:
         f"CPUWeight={CPU_WEIGHT}",
     ]
     lines.append(f"{SLICE} now: {slice_now()}")
+    if prefix := run_prefix(env):
+        lines.append(f"{RUN_PREFIX}={prefix}")
     if meminfo_kb("SwapTotal") == 0:
         lines.append(
             "warning: no swap, so MemoryHigh can only slow processes by freeing file cache; "
@@ -147,9 +171,15 @@ def main(argv: list[str] | None = None) -> int:
             print("usage: agent-limits [--show] [--] <command> [args...]", file=sys.stderr)
             return 2
         line = command_line(system, env, args)
+        prefix = run_prefix(env)
+    except heavy.ConfigError as error:
+        print(f"agent-limits: {error}", file=sys.stderr)
+        return 2
     except Missing as error:
         print(f"agent-limits: {error}", file=sys.stderr)
         return 3
+    if prefix:
+        env[RUN_PREFIX] = prefix
     sys.stdout.flush()
     if system == "Linux":
         set_slice = subprocess.run(
@@ -160,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"agent-limits: cannot set limits on {SLICE}: {detail}", file=sys.stderr)
             return 3
     try:
-        os.execvp(line[0], line)
+        os.execvpe(line[0], line, env)
     except OSError as error:
         print(f"agent-limits: cannot run {line[0]}: {error.strerror}", file=sys.stderr)
         return 3

@@ -1,0 +1,330 @@
+"""heavy: the optional host queue (slots, the memory check inside a capping cgroup), the prefix agent-limits
+exports for it, and the machine keys it replaced (#4757)."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "agent-limits" / "scripts"
+HEAVY = SCRIPTS / "heavy.py"
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+heavy = load("heavy")
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup or meminfo of the host's."""
+    (tmp_path / ".agents").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("RESOURCES_SELF_CGROUP", str(tmp_path / "no-cgroup"))
+    monkeypatch.setenv("RESOURCES_MEMINFO", str(tmp_path / "meminfo"))
+    for name in ("LOOP_HEAVY_ADMITTED", "LOOP_GATE_SLOT_HELD", "LOOP_HEAVY_LOCK", "GATE_JOBS", "GATEKEEPER_RUN_PREFIX"):
+        monkeypatch.delenv(name, raising=False)
+    meminfo(tmp_path, available_mb=64000)
+    return tmp_path
+
+
+def meminfo(home: Path, available_mb: int, swap_used_mb: int = 0) -> None:
+    (home / "meminfo").write_text(
+        f"MemTotal: 67108864 kB\nMemAvailable: {available_mb * 1024} kB\n"
+        f"SwapTotal: 4194304 kB\nSwapFree: {4194304 - swap_used_mb * 1024} kB\n"
+    )
+
+
+def configure(home: Path, text: str) -> None:
+    (home / ".agents" / "resources.yml").write_text(text)
+
+
+def run(*args: str, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(HEAVY), *args], capture_output=True, text=True, check=False, **kw)
+
+
+def start(home: Path, name: str) -> subprocess.Popen:
+    """A heavy run that writes `<name>.started` with its queue variables, then holds until `<name>.go` exists."""
+    body = (
+        f'env | grep -E "^(LOOP_GATE_SLOT_HELD|GATE_JOBS|LOOP_HEAVY_ADMITTED)=" > {home}/{name}.started;'
+        f" while [ ! -f {home}/{name}.go ]; do sleep 0.05; done"
+    )
+    return subprocess.Popen(
+        [sys.executable, str(HEAVY), "sh", "-c", body],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def wait_for(path: Path, seconds: float = 10.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def finish(home: Path, name: str, proc: subprocess.Popen) -> tuple[int, str]:
+    (home / f"{name}.go").touch()
+    _, err = proc.communicate(timeout=20)
+    return proc.returncode, err
+
+
+def test_queue_off_runs_at_once_and_plan_says_so(home: Path) -> None:
+    done = run("sh", "-c", "exit 7")
+    assert done.returncode == 7
+    assert "queue off" in run("--plan").stdout
+    assert not (home / "cache" / "gatekeeper").exists()
+
+
+def test_queue_slots_one_second_run_waits_for_the_first(home: Path) -> None:
+    configure(home, "queue:\n  slots: 1\n")
+    first = start(home, "a")
+    assert wait_for(home / "a.started")
+    second = start(home, "b")
+    try:
+        time.sleep(1.0)
+        assert not (home / "b.started").exists(), "the second run started while the only slot was held"
+    finally:
+        code, _ = finish(home, "a", first)
+    assert code == 0
+    assert wait_for(home / "b.started")
+    code, err = finish(home, "b", second)
+    assert code == 0
+    assert "heavy: waiting for a host slot (queue.slots 1, all held)" in err
+    said = (home / "b.started").read_text()
+    assert f"LOOP_GATE_SLOT_HELD={home}/cache/gatekeeper/gate.1.lock" in said
+
+
+def test_queue_slots_two_runs_share_two_slots_and_split_the_cores(home: Path) -> None:
+    configure(home, "queue:\n  slots: 2\n")
+    first, second = start(home, "a"), start(home, "b")
+    assert wait_for(home / "a.started") and wait_for(home / "b.started")
+    finish(home, "a", first)
+    finish(home, "b", second)
+    held = {line for name in "ab" for line in (home / f"{name}.started").read_text().split() if "SLOT_HELD" in line}
+    assert {h.rsplit("/", 1)[1] for h in held} == {"gate.1.lock", "gate.2.lock"}
+    assert f"GATE_JOBS={max(1, (os.cpu_count() or 1) // 2)}" in (home / "a.started").read_text()
+
+
+def test_queue_slots_keep_a_gate_jobs_the_caller_set(home: Path) -> None:
+    configure(home, "queue:\n  slots: 4\n")
+    done = run("sh", "-c", 'echo "$GATE_JOBS"', env={**os.environ, "GATE_JOBS": "3"})
+    assert done.stdout.strip() == "3"
+
+
+def test_queue_memory_only_waits_for_free_memory_and_takes_no_slot(home: Path) -> None:
+    configure(home, "queue:\n  memory:\n    min_available_mb: 1000\n")
+    meminfo(home, available_mb=500)
+    first = start(home, "a")
+    assert wait_for(home / "a.started"), "a run with nothing else running must start at once"
+    second = start(home, "b")
+    try:
+        time.sleep(1.0)
+        assert not (home / "b.started").exists(), "the second run started under the memory floor"
+        meminfo(home, available_mb=2000)
+        assert wait_for(home / "b.started")
+    finally:
+        finish(home, "a", first)
+    code, err = finish(home, "b", second)
+    assert code == 0
+    assert "heavy: waiting for memory: free memory 500 MiB < 1000 MiB" in err
+    assert "LOOP_GATE_SLOT_HELD" not in (home / "b.started").read_text()
+    assert not list((home / "cache" / "gatekeeper").glob("gate.*.lock"))
+
+
+def test_queue_memory_waits_on_swap_while_another_run_runs(home: Path) -> None:
+    configure(home, "queue:\n  slots: 2\n  memory:\n    max_swap_used_mb: 100\n")
+    meminfo(home, available_mb=64000, swap_used_mb=500)
+    first = start(home, "a")
+    assert wait_for(home / "a.started")
+    second = start(home, "b")
+    try:
+        time.sleep(1.0)
+        assert not (home / "b.started").exists()
+    finally:
+        finish(home, "a", first)
+    assert wait_for(home / "b.started"), "the wait ends once the run ahead finishes"
+    _, err = finish(home, "b", second)
+    assert "waiting for memory: swap used 500 MiB > 100 MiB" in err
+
+
+def cgroup_tree(home: Path, slice_max: str, slice_current: int, scope_max: str = "max") -> None:
+    root = home / "cgroup"
+    scope = root / "agents.slice" / "claude-1.scope"
+    scope.mkdir(parents=True)
+    (root / "agents.slice" / "memory.max").write_text(f"{slice_max}\n")
+    (root / "agents.slice" / "memory.current").write_text(f"{slice_current}\n")
+    (scope / "memory.max").write_text(f"{scope_max}\n")
+    (scope / "memory.current").write_text("1048576\n")
+    (home / "self-cgroup").write_text("0::/agents.slice/claude-1.scope\n")
+
+
+def test_queue_memory_reads_the_slice_room_not_the_scope_or_the_host(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gib = 1 << 30
+    cgroup_tree(home, slice_max=str(8 * gib), slice_current=8 * gib - 512 * (1 << 20))
+    monkeypatch.setenv("RESOURCES_CGROUP_ROOT", str(home / "cgroup"))
+    monkeypatch.setenv("RESOURCES_SELF_CGROUP", str(home / "self-cgroup"))
+    assert heavy.capping_cgroup() == home / "cgroup" / "agents.slice"
+    assert heavy.available_mb() == 512
+    assert heavy.memory_wait_reason({"min_available_mb": 1000}) == "free memory 512 MiB < 1000 MiB"
+
+
+def test_queue_memory_reads_the_host_where_no_cgroup_caps(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cgroup_tree(home, slice_max="max", slice_current=1)
+    monkeypatch.setenv("RESOURCES_CGROUP_ROOT", str(home / "cgroup"))
+    monkeypatch.setenv("RESOURCES_SELF_CGROUP", str(home / "self-cgroup"))
+    meminfo(home, available_mb=3000)
+    assert heavy.capping_cgroup() is None
+    assert heavy.available_mb() == 3000
+
+
+def test_queue_nested_run_under_an_admitted_one_starts_at_once(home: Path) -> None:
+    configure(home, "queue:\n  slots: 1\n")
+    inner = f"{sys.executable} {HEAVY} sh -c 'echo nested'"
+    done = run("sh", "-c", inner, timeout=20)
+    assert done.returncode == 0 and done.stdout.strip() == "nested"
+
+
+def test_queue_lead_lock_is_held_and_not_passed_on(home: Path) -> None:
+    lock = home / "locks" / "lead.lock"
+    done = run("sh", "-c", 'echo "[$LOOP_HEAVY_LOCK]"', env={**os.environ, "LOOP_HEAVY_LOCK": str(lock)})
+    assert done.stdout.strip() == "[]"
+    assert lock.exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("queue:\n  slots: 0\n", "`queue.slots` must be a whole number from 1"),
+        ("queue:\n  slots: two\n", "`queue.slots` must be a whole number from 1"),
+        ("queue:\n  memory:\n    min_available_mb: 0\n", "must be a positive number"),
+        ("queue:\n  memory:\n    free: 1\n", "unknown key `free`"),
+        ("queue:\n  burst: 1\n", "unknown key `burst`"),
+        ("queue: {slots: 2}\n", "`queue` must be a map"),
+        ("limits: on\n", "unknown key `limits`"),
+    ],
+)
+def test_queue_config_off_its_form_is_refused_naming_the_key(home: Path, text: str, said: str) -> None:
+    configure(home, text)
+    done = run("true")
+    assert done.returncode == 2
+    assert said in done.stderr and len(done.stderr.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "home_said"),
+    [
+        ("heavy_wrapper", "GATEKEEPER_RUN_PREFIX"),
+        ("min_available_mb", "`queue.memory.min_available_mb`"),
+        ("max_swap_used_mb", "`queue.memory.max_swap_used_mb`"),
+        ("load_wait_seconds", "remove it"),
+    ],
+)
+def test_old_key_in_loop_local_is_refused_naming_its_new_home(home: Path, key: str, home_said: str) -> None:
+    (home / ".agents" / "loop.local.yml").write_text(
+        f"host:\n  name: box\n  capabilities:\n    - os:linux\n  {key}: 1\n"
+    )
+    done = run("true")
+    assert done.returncode == 2
+    line = done.stderr.strip()
+    assert len(line.splitlines()) == 1
+    assert f"`host.{key}` is gone (#4757)" in line and home_said in line and "MIGRATING.md" in line
+
+
+def test_old_key_absent_leaves_other_host_keys_alone(home: Path) -> None:
+    (home / ".agents" / "loop.local.yml").write_text("host:\n  name: box\n  max_load: 8\n")
+    assert run("true").returncode == 0
+
+
+# --- the prefix agent-limits exports ----------------------------------------------------------
+
+
+def fake_bin(home: Path) -> Path:
+    """A PATH with a systemd-run that records the prefix its command would get, and a systemctl that works."""
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("systemd-run", f'printf "[%s]" "$GATEKEEPER_RUN_PREFIX" > {home}/prefix'),
+        ("systemctl", "exit 0"),
+    ):
+        path = bin_dir / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+def launch(home: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    base = {k: v for k, v in os.environ.items() if k != "GATEKEEPER_RUN_PREFIX"}
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "agent_limits.py"), *args],
+        env={**base, "PATH": f"{fake_bin(home)}:/usr/bin:/bin", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the systemd backend")
+def test_prefix_is_exported_when_queue_is_set(home: Path) -> None:
+    configure(home, "queue:\n  slots: 2\n")
+    assert launch(home, "claude").returncode == 0
+    prefix = (home / "prefix").read_text()[1:-1]
+    assert prefix.split() == [sys.executable, str(HEAVY)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the systemd backend")
+def test_prefix_is_exported_for_a_memory_only_queue(home: Path) -> None:
+    configure(home, "queue:\n  memory:\n    max_swap_used_mb: 512\n")
+    assert launch(home, "claude").returncode == 0
+    assert (home / "prefix").read_text().endswith("heavy.py]")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the systemd backend")
+@pytest.mark.parametrize("text", [None, "", "queue:\n"])
+def test_prefix_is_not_exported_without_queue(home: Path, text: str | None) -> None:
+    if text is not None:
+        configure(home, text)
+    assert launch(home, "claude").returncode == 0
+    assert (home / "prefix").read_text() == "[]"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the systemd backend")
+def test_prefix_the_caller_set_is_kept(home: Path) -> None:
+    configure(home, "queue:\n  slots: 2\n")
+    assert launch(home, "claude", GATEKEEPER_RUN_PREFIX="nice -n 10").returncode == 0
+    assert (home / "prefix").read_text() == "[nice -n 10]"
+
+
+def test_prefix_config_off_its_form_stops_the_launch(home: Path) -> None:
+    configure(home, "queue:\n  slots: -1\n")
+    done = launch(home, "claude")
+    assert done.returncode == 2
+    assert "agent-limits:" in done.stderr and "`queue.slots`" in done.stderr
+    assert not (home / "prefix").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the systemd backend")
+def test_prefix_is_shown(home: Path) -> None:
+    configure(home, "queue:\n  slots: 2\n")
+    (home / "meminfo").write_text("MemTotal: 16777216 kB\nSwapTotal: 1 kB\n")
+    shown = launch(home, "--show", RESOURCES_MEMINFO=str(home / "meminfo"))
+    assert f"GATEKEEPER_RUN_PREFIX={sys.executable} {HEAVY}" in shown.stdout
