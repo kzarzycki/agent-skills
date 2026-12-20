@@ -1,5 +1,7 @@
 """gatekeeper.py: what a host offers comes from Omnigent's generic host rows when running with it, else from the
-`host:` map of ~/.agents/loop.local.yml; `land.needs` fails closed where neither offers a need (#4040)."""
+`host:` map of ~/.agents/loop.local.yml; `land.needs` fails closed where neither offers a need (#4040). The rows come
+from omnigent-agents' `host-rows`, which reads and checks them, and `match-hosts` is its verb: their tests moved to
+omnigent/tests/test_omnigent_host_rows.py (#4680)."""
 
 from __future__ import annotations
 
@@ -268,23 +270,22 @@ def test_host_rows_that_cannot_be_read_fail_closed_naming_where(
 
 
 FAKE_AGENT = """\
-import json, os, sys
-args = sys.argv[1:]
-if os.environ.get("WANT_SERVER") is not None:
-    want = os.environ["WANT_SERVER"]
-    assert args[:2] == (["--server", want] if want else args[:2]) and (want or "--server" not in args), args
-    args = args[2:] if want else args
-assert args == ["hosts", "--json"], sys.argv
+import json, os, pathlib, sys
+assert sys.argv[1:] == ["host-rows"], sys.argv
 if os.environ.get("HOSTS_DOWN"):
-    print("omnigent: the server can't be reached", file=sys.stderr)
+    print("Omnigent /v1/hosts can't be read: omnigent: the server can't be reached", file=sys.stderr)
     sys.exit(1)
-print(json.dumps({"hosts": json.loads(os.environ["HOSTS"])}))
+config = pathlib.Path(os.environ["HOME"]) / ".omnigent" / "config.yaml"
+running = os.environ.get("OMNIGENT_SERVER") or config.is_file()
+print(json.dumps({"hosts": json.loads(os.environ["HOSTS"]) if running else None}))
 """
 
 
 @pytest.fixture
 def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A stand-in for omnigent_agent.py whose `hosts --json` prints $HOSTS, or fails under $HOSTS_DOWN."""
+    """A stand-in for omnigent_agent.py whose `host-rows` prints $HOSTS when a server is named or its config exists
+    (null when standalone), or fails under $HOSTS_DOWN. Since #4680 the runner reads the server and the config itself;
+    it was a stand-in for `hosts --json`, which the gatekeeper ran with `--server` after reading them."""
     script = tmp_path / "omnigent_agent.py"
     script.write_text(FAKE_AGENT)
     monkeypatch.setattr(approvals, "agent_script", lambda: script)
@@ -298,12 +299,8 @@ def test_running_with_omnigent_asks_omnigent_agent_hosts(
 ) -> None:
     assert approvals.host_rows() is None  # standalone: nothing names a server
     monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
-    monkeypatch.setenv("WANT_SERVER", "http://127.0.0.1:1")  # the server goes on as --server
     assert [row["name"] for row in approvals.host_rows() or []] == [r["name"] for r in ROWS]
     monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR)
-    monkeypatch.setenv(
-        "WANT_SERVER", ""
-    )  # config.yaml alone: no --server, the script's own default
     (home / ".omnigent").mkdir()
     (home / ".omnigent" / "config.yaml").write_text("server: http://127.0.0.1:1\n")
     assert approvals.host_rows() is not None
@@ -338,63 +335,6 @@ def test_a_cloud_session_is_the_claude_cloud_route(
     )
     monkeypatch.setenv(approvals.CLOUD_KIND_VAR, "other")
     assert "cloud route other lacks" in refusal("net:forge-direct")
-
-
-# --- match-hosts, through the real CLI ---
-
-
-def match_hosts(home: Path, *argv: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
-    ran = subprocess.run(
-        [sys.executable, str(GATEKEEPER), "match-hosts", "--repo", "owner/repo", *argv],
-        capture_output=True,
-        text=True,
-        cwd=home,
-        env={
-            **{
-                k: v
-                for k, v in os.environ.items()
-                if k not in (approvals.HOSTS_JSON_VAR, approvals.OMNIGENT_SERVER_VAR)
-            },
-            "HOME": str(home),
-            approvals.HOST_NAME_VAR: "mac-1",
-            **(env or {}),
-        },
-        timeout=60,
-        check=False,
-    )
-    return ran.returncode, ran.stdout, ran.stderr
-
-
-def test_match_hosts_cli_with_omnigent_rows(home: Path, tmp_path: Path) -> None:
-    path = tmp_path / "hosts.json"
-    path.write_text(json.dumps({"hosts": ROWS}))
-    code, out, _ = match_hosts(
-        home, "--json", "--needs", "env:loop-work", env={approvals.HOSTS_JSON_VAR: str(path)}
-    )
-    assert code == 0
-    found = json.loads(out)
-    assert (found["repo"], found["needs"]) == ("owner/repo", ["env:loop-work"])
-    assert [(m["name"], m["kind"]) for m in found["matches"]] == [
-        ("mac-1", "host"),
-        ("worker-1", "host"),
-        ("claude-cloud", "cloud"),
-    ]
-    code, out, err = match_hosts(
-        home, "--needs", "orchestration", env={approvals.HOSTS_JSON_VAR: str(path)}
-    )
-    assert (code, out) == (1, "")  # an orchestration host is never matched unasked
-    assert err.strip() == "match-hosts: no environment offers orchestration for owner/repo"
-
-
-def test_match_hosts_cli_standalone_reads_the_host_file(home: Path) -> None:
-    machine(home, "host:\n  capabilities: [tool:xcode]\n")
-    code, out, _ = match_hosts(home, "--needs", "tool:xcode")
-    assert (code, out.split()) == (0, ["mac-1"])
-    machine(home, "host:\n  capabilities: [tool:xcode]\n  placement: manual\n")
-    assert match_hosts(home, "--needs", "tool:xcode")[0] == 1
-    path = machine(home, "host:\n  capabilities: [Bad]\n")
-    code, out, err = match_hosts(home, "--needs", "tool:xcode")
-    assert (code, out) == (1, "") and str(path) in err
 
 
 # --- the orchestration host, the heavy wrapper and admission ---
@@ -476,49 +416,7 @@ def test_admission_reads_max_load_and_load_wait_seconds_from_the_host_map(
     os.close(fd)
 
 
-# --- fix pass 1: host rows are read strictly, and admission takes this host's Omnigent max_load ---
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "said"),
-    [
-        ("capabilities", 123, "capabilities are no list"),
-        ("capabilities", True, "capabilities are no list"),
-        ("capabilities", {"os:linux": True}, "capabilities are no list"),
-        ("capabilities", "os:linux", "capabilities are no list"),
-        ("placement", False, "placement is False"),
-        ("placement", "", "placement is ''"),
-        ("placement", "Manual", "placement is 'Manual'"),
-        ("placement", 0, "placement is 0"),
-        ("max_load", 0, "max_load is 0"),
-        ("max_load", "8", "max_load is '8'"),
-    ],
-)
-def test_a_host_row_off_its_form_is_refused_never_read_as_a_default(
-    home: Path, tmp_path: Path, field: str, value: Any, said: str
-) -> None:
-    path = tmp_path / "hosts.json"
-    path.write_text(json.dumps({"hosts": [{"name": "mac-1", "status": "online", field: value}]}))
-    code, out, err = match_hosts(
-        home, "--needs", "env:loop-work", env={approvals.HOSTS_JSON_VAR: str(path)}
-    )
-    assert (code, out) == (1, "")
-    assert said in err and "host mac-1" in err and "Traceback" not in err
-
-
-def test_a_host_row_without_placement_capabilities_or_max_load_reads_as_an_older_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows(tmp_path, monkeypatch, [{"name": "mac-1", "status": "online"}])
-    assert approvals.host_rows() == [
-        {
-            "name": "mac-1",
-            "status": "online",
-            "capabilities": [],
-            "placement": "auto",
-            "max_load": None,
-        }
-    ]
+# --- fix pass 1: admission takes this host's Omnigent max_load (the rows' strict reading is omnigent-agents', #4680) ---
 
 
 def admitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: float) -> bool:

@@ -82,3 +82,19 @@ def test_mutate_refuses_a_forbidden_test_command(
 
     with pytest.raises(mutate.Refused, match="gate it on an allowed host"):
         mutate.run_command("swift build", "/dev/null")
+
+
+@pytest.mark.parametrize(
+    ("argv", "owner"),
+    [
+        (["match-hosts", "--needs", "os:linux"], "`match-hosts` verb"),
+        (["local-ci", "--record", "--place"], "`place-gate`"),
+    ],
+)
+def test_a_moved_verb_is_refused_naming_its_new_owner(
+    argv: list[str], owner: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4680: `match-hosts` and `local-ci --place` left the gatekeeper; a call of one exits 1 naming where it went,
+    and runs nothing."""
+    assert approvals.main(argv) == 1
+    assert owner in capsys.readouterr().out

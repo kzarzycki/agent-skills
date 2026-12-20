@@ -359,9 +359,9 @@ policy loads (and in a host's capabilities), naming it and both forms. The stand
 The environment's offers are generic host metadata, never a repo's: the repo says what it needs, the host says what it
 is.
 
-- **With Omnigent** (`LOOP_HOSTS_JSON` names a file of host rows, else `OMNIGENT_SERVER` is set or
-  `~/.omnigent/config.yaml` exists and the omnigent-agents skill is installed, which `omnigent_agent.py hosts --json`
-  reads from `GET /v1/hosts`): each row's `capabilities`, `placement` (`auto` or `manual`) and `status`. This host is
+- **With Omnigent** (the omnigent-agents skill is installed and its `omnigent_agent.py host-rows` reads rows: the
+  file `LOOP_HOSTS_JSON` names, else `GET /v1/hosts` where `OMNIGENT_SERVER` is set or `~/.omnigent/config.yaml`
+  exists; which rows count and their form are the runner's, #4680): each row's `capabilities`, `placement` (`auto` or `manual`) and `status`. This host is
   its row by name (plus its own `os:` tag); a host no row names reads its local file as below.
 - **Standalone**: this host only, its `os:<platform>` tag and `net:forge-direct`, plus the `capabilities` of the `host:`
   map of `~/.agents/loop.local.yml` (the machine layer, which no other layer may set):
@@ -390,8 +390,7 @@ mac-1 lacks env:loop-work (~/.agents/loop.local.yml host.capabilities); matching
 `needs: [env:loop-work]`, with `env:loop-work` offered by the allowed worker hosts and left off the production ones;
 `host` (a cloud proxy refuses the merge write) becomes `needs: [net:forge-direct]`; `both` is no `needs`. The retired
 `loop.gate_exclude_hosts` is refused: mark such a host `placement: manual` or give it the `orchestration` capability.
-`gatekeeper.py match-hosts` lists the environments that match, and `omnigent_agent.py` places a lead there
-(omnigent-agents).
+omnigent-agents' `match-hosts` lists the environments that match, and `omnigent_agent.py` places a lead there.
 
 ## Operational settings
 
