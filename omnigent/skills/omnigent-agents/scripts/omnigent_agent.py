@@ -1203,7 +1203,11 @@ def registered_harness(og: Any, agent: str) -> str:
     `codex-reviewer` may sit on another harness, and a cloud agent's is `acp:<name>`), else what its name says."""
     try:
         registered = "" if agent in AGENTS else og.harness(agent)
-    except Fail:  # not a registered agent (`agy`, `auto`): its name says
+    except Fail:
+        # a bare harness word (`agy`, `auto`) is no registered agent: its name says. A custom agent whose lookup
+        # failed (an outage included) may sit on any harness, so the failure stops the start, never skips the switch
+        if agent not in ("auto", *LOOP_CONFIG.HARNESSES):
+            raise
         registered = ""
     return harness_for(registered.removeprefix("acp:")) or harness_for(agent)
 
