@@ -477,7 +477,8 @@ in the VM: its line reads `cloud start, cpu not judged, …`, and on another hos
 `OMNIGENT_CAPACITY_WAIT_SECONDS` (default 600), since sessions on an overloaded host time out and
 fail; a queue that would rather wait sets it longer. A host that had to wait has room only on two readings in a row,
 printed as `<host> has room again: …`, and `start`'s retry after a brief that missed its confirm window waits the same
-way first, so a saturated host is refused rather than given a second session that misses its brief too (#4778). Another host's `/proc/meminfo`
+way first, so a saturated host is refused rather than given a second session that misses its brief too; a reading
+that can't be read once the host was over is no room (#4778). Another host's `/proc/meminfo`
 (`MemAvailable`) and `/proc/loadavg` are read through a live session on it (not archived, not
 failed), newest first, up to 3; a host that can't be read (no live session, failed reads, or no
 `/proc`, as on a Mac) starts unchecked with the line `<host>: load and memory not readable
@@ -1192,7 +1193,7 @@ to come from a finished one, so a child whose `run` died is re-attached with `wa
 which finishes it on return, never reaped. Run `reap --children
 "$OMNIGENT_RUNNER_PRIMARY_SESSION_ID"` only once every child's report is in or the child is
 given up, as the last step before your own report. Never `DELETE` a session: it erases the
-transcript. A verifier session carries `omni.head=<sha>`, the PR head it was started on; `start` refuses a Codex verifier when any earlier verifier session of that repo, PR and head exists (running, finished or archived, not a failed one, nor one whose history shows it never got its brief, #4778), linking the first session and naming the harness it ran, and a start that loses a same-second race to it is abandoned (#2987). `start` refuses a second worker or verifier of a PR while one with the same `omni.role` and `omni.pr` runs, naming it,
+transcript. A verifier session carries `omni.head=<sha>`, the PR head it was started on; `start` refuses a Codex verifier when any earlier verifier session of that repo, PR and head exists (running, finished or archived, not a failed one, nor an archived one whose history shows it never got its brief, #4778), linking the first session and naming the harness it ran, and a start that loses a same-second race to it is abandoned (#2987). `start` refuses a second worker or verifier of a PR while one with the same `omni.role` and `omni.pr` runs, naming it,
 since a twin repeats the first's whole run on the same head; `reap --force <that session>` stops and finishes the running
 one, its open PR included, and the start then goes on. An idle kept `--pr` worker is no twin: `start --pr` replaces it.
 
