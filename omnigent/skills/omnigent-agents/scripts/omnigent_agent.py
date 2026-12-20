@@ -17466,11 +17466,10 @@ def supervise_registry(
             return
         try:  # post only from a fresh read: the poll's snapshot is minutes old by now (#4773)
             fresh_info = og.info(sid)
-            active_at = max(
-                float(fresh_info.get(k) or 0) for k in ("last_activity_at", "updated_at")
-            )
-            if not fresh_info.get("pending_inputs") or now - active_at < WEDGED_TURN_SECONDS:
-                return  # the queue drained, or the session shows activity its history does not yet (a running call)
+            if not fresh_info.get("pending_inputs") or float(
+                fresh_info.get("last_activity_at") or 0
+            ) > float(info.get("last_activity_at") or 0):
+                return  # the queue drained, or the session shows activity its history does not yet
             if (agent_progress_at(og.items(sid)) or 0.0) > last_progress:
                 return  # a foreground call returned since the poll: not wedged
         except (Fail, OSError):
