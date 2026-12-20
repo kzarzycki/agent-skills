@@ -31,3 +31,18 @@ def test_the_shared_folder_takes_no_new_file(shared_git_env: Path) -> None:
         (shared_git_env / "leak").write_text("x")
     with pytest.raises(PermissionError):
         (shared_git_env / "gitconfig").write_text("x")
+
+
+def test_a_commit_leaves_no_reflog_and_one_pack_per_fetch(tmp_path: Path) -> None:
+    """The shared config keeps a test repo small: no `logs/` tree, and a fetched repo's objects arrive as one pack."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    (source / "f").write_text("x")
+    subprocess.run([*git, "-C", str(source), "add", "f"], check=True)
+    subprocess.run([*git, "-C", str(source), "commit", "-qm", "m"], check=True)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    # `fetch` unpacks to loose objects below `transfer.unpackLimit`; `clone` always keeps the pack.
+    subprocess.run(["git", "-C", str(clone), "fetch", "-q", str(source), "HEAD"], check=True)
+    assert not (source / ".git/logs").exists()
+    assert len(list((clone / ".git/objects/pack").glob("*.pack"))) == 1
