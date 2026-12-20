@@ -465,7 +465,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
     "checks": {
-        # the merge check `local-ci` runs and `land`'s batch gate (#4755: was `checks.full`)
+        # the merge check `local-ci` runs and `land`'s batch gate (#4755: was `checks.gate`)
         "full": str,
         "steps": Rows(
             name=str,
@@ -477,10 +477,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
             unique=("name", "command"),
             optional=("paths", "on_demand", "select"),
         ),
-        # the exit code a check's run takes when the host, not the change, stopped it (was `checks.not_ready_exit`)
+        # the exit code a check's run takes when the host, not the change, stopped it (was `checks.machine_exit`)
         "not_ready_exit": int,
         "required": list,
-        # the full check plus the PR's selected tests (was `checks.changed`)
+        # the full check plus the PR's selected tests (was `checks.affected`)
         "changed": str,
         "report": str,
         # the environment variables the check reads, cleared for its run unless `checks.full` sets them
