@@ -517,3 +517,18 @@ def _own_checkout_policy_is_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         return found
 
     monkeypatch.setattr(approvals, "policy_base", policy_base)
+
+
+@pytest.fixture(autouse=True)
+def _child_scripts_read_the_working_tree_policy(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tests that run the pack's scripts as child processes in this checkout read its policy from the working tree:
+    a child can't take the in-process stub of _own_checkout_policy_is_heads, and `origin/<base>` keeps the keys an open
+    PR renames until it lands."""
+    if request.module.__name__ in (
+        "test_approvals_gate_slots",
+        "test_approvals_heavy_wrapper",
+        "test_approvals_heavy_wrapper_slot",
+    ):
+        monkeypatch.setenv("GATEKEEPER_POLICY_FROM_WORKING_TREE", "1")
