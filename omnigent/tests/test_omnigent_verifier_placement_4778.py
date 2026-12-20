@@ -9,7 +9,11 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import FakeOmnigent, no_model, no_sleep  # noqa: F401  (fixtures apply by name)
+from test_omnigent_agent import (  # noqa: F401  (fixtures apply by name)
+    FakeOmnigent,
+    no_model,
+    no_sleep,
+)
 from test_omnigent_agent_needs_3133 import args, og_with, row
 from test_omnigent_second_codex_pass_2987 import HEAD, begin, earlier, listing
 
@@ -68,7 +72,8 @@ def test_a_verifier_session_that_never_got_its_brief_is_no_pass_on_the_head(
 
 
 @pytest.mark.parametrize(
-    ("harness", "named"), [("codex", "a second codex pass"), ("", "a second pass (its harness unknown)")]
+    ("harness", "named"),
+    [("codex", "a second codex pass"), ("", "a second pass (its harness unknown)")],
 )
 def test_a_briefed_verifier_session_still_refuses_naming_the_harness_it_ran(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str, named: str
@@ -120,6 +125,9 @@ def test_a_retry_after_a_missed_brief_waits_for_capacity_first(
     readings(monkeypatch, True, False)
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
     og = FakeOmnigent(deaf={0})
-    with pytest.raises(omnigent_agent.Fail, match="host over capacity for 0s: cpu 0% idle"):
+    with pytest.raises(
+        omnigent_agent.Fail,
+        match=r"start failed: s0: brief not in history after 0s; .* over capacity for 0s: cpu 0% idle",
+    ):
         omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert list(og.sessions) == ["s0"] and og.archived == ["s0"]
