@@ -107,7 +107,7 @@ def test_a_fix_that_rewrites_the_pr_history_still_reruns_the_failed_tests_file(w
     repo = worker["repo"]
     git_in(repo, "checkout", "-q", "-B", "work", "main")
     worker["commit"]("other.py", "other = 2\n")
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", "loop")
     assert red not in git_in(repo, "rev-list", "HEAD").split()  # the rewrite dropped the red head

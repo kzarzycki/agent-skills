@@ -34,7 +34,7 @@ def lane(
 ) -> approvals.Policy:
     """A `bot_lanes.renovate` branch lane over the lock and manifest, with `verifier` (absent when None)."""
     lines = [
-        "bot:",
+        "bot_lanes:",
         "  renovate:",
         "    branch: renovate/",
         "    paths:",
@@ -50,7 +50,7 @@ def lane(
 
 def pack_lane(verifier: str | None) -> approvals.Policy:
     """This repository's pack-bump lane shape, with `verifier` (absent when None)."""
-    lines = ["bot:", "  pack-bump:", "    branch: claude/ready-pack-bump-", "    paths:"]
+    lines = ["bot_lanes:", "  pack-bump:", "    branch: claude/ready-pack-bump-", "    paths:"]
     lines += [
         f"      - {glob}" for glob in ("apm.yml", "apm.lock.yaml", '".agents/**"', '".claude/**"')
     ]
@@ -178,8 +178,9 @@ def test_a_required_lane_owes_no_impl_line_claim_or_assignee(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A Renovate PR has no `Impl:` line, claim or assignee, and nothing asks for one, in the lane or out of it, since
-    the gatekeeper reads no agent bookkeeping (#4679); the lane still waives only what its policy names."""
-    loop = lane("required", extra="loop:\n  session_required: true\n")
+    the gatekeeper reads no agent bookkeeping (#4679, and `workflow.session_required` is .agents/loop.yml's since
+    #4755, which it never reads); the lane still waives only what its policy names."""
+    loop = lane("required")
     for pr in (
         renovate(reviews=(verdict(),)),
         renovate("uv.lock", "src/app.py", reviews=(verdict(),)),
@@ -193,7 +194,7 @@ def test_a_required_lane_owes_no_impl_line_claim_or_assignee(
 def test_a_required_lane_keeps_its_pr_in_an_opted_out_loop() -> None:
     """outside reads laning(): under `land.require_trail: false` a required lane's PR with no review yet is in the loop,
     so `check merge` holds it for its verdict instead of handing it to its author."""
-    loop = lane("required", extra="loop:\n  required: false\n")
+    loop = lane("required", extra="land:\n  require_trail: false\n")
     assert approvals.outside(renovate(), loop) is None
     assert approvals.outside(renovate("uv.lock", "src/app.py"), loop) is not None
 
@@ -303,7 +304,7 @@ def test_an_unknown_verifier_value_is_refused(value: str) -> None:
 
 def test_tag_pin_without_a_branch_is_refused() -> None:
     policy = approvals.Policy(
-        "bot:\n  renovate[bot]:\n    paths:\n      - uv.lock\n    verifier: tag-pin\n"
+        "bot_lanes:\n  renovate[bot]:\n    paths:\n      - uv.lock\n    verifier: tag-pin\n"
     )
     with pytest.raises(
         approvals.Refused,
@@ -339,18 +340,18 @@ def test_the_commit_check_refuses_an_unknown_verifier_value_too() -> None:
     assert loop_config.BOT_VERIFIER == approvals.BOT_VERIFIER
     for value in approvals.BOT_VERIFIER:
         lane = {"paths": ["uv.lock"], "branch": "renovate/", "verifier": value}
-        loop_config.validate_gatekeeper({"bot": {"r": lane}}, "p")
+        loop_config.validate_gatekeeper({"bot_lanes": {"r": lane}}, "p")
     with pytest.raises(
         loop_config.ConfigError,
         match=r"bot_lanes\.r\.verifier: must be one of exempt, required, tag-pin",
     ):
         loop_config.validate_gatekeeper(
-            {"bot": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
+            {"bot_lanes": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
         )
     # a tag pin is proven only on a `branch` lane, as the gatekeeper's own read refuses
     with pytest.raises(
         loop_config.ConfigError, match=r"bot_lanes\.r\.verifier: is `tag-pin`, which needs `branch`"
     ):
         loop_config.validate_gatekeeper(
-            {"bot": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"
+            {"bot_lanes": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"
         )

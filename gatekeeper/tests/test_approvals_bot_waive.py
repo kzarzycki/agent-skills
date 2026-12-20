@@ -81,7 +81,7 @@ def _bot_pr(
 def _policy(
     waive: str | None = None, *, branch: str | None = None, extra: str = ""
 ) -> approvals.Policy:
-    lines = ["bot:"]
+    lines = ["bot_lanes:"]
     if branch is not None:
         lines += ["  renovate:", f"    branch: {branch}"]
     else:

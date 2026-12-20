@@ -1,6 +1,6 @@
-"""`loop.py claim --pr` reads the PR's base's policy, as `check build <pr>` does (#4734): a PR into a branch whose
-.gatekeeper.yml asks for a session (`loop.session_required: true`) is refused with no session link, though the
-default branch's policy asks for none, and the default branch's policy is not read for it."""
+"""`loop.py claim --pr` reads the PR's base's policy, as `check build <pr>` does (#4734), and never the default
+branch's for a PR into another; whether it asks for a session link is the loop config's (`.agents/loop.yml`'s
+`workflow.session_required`, #4755), never a branch's policy."""
 
 from __future__ import annotations
 
@@ -16,8 +16,7 @@ from loop_claims import (  # noqa: F401  (fixtures; claim_harness is autouse)
 from test_approvals import TRACKER, in_project, loop_md
 from test_loop import loop
 
-# the default branch's policy asks for no session; the `release` branch's asks for one
-POLICIES = {"main": loop_md(), "release": loop_md("loop:\n  session_required: true\n")}
+POLICIES = {"main": loop_md(), "release": loop_md()}
 
 
 def run_claim_pr(
@@ -45,9 +44,10 @@ def run_claim_pr(
     return loop.main(["claim", "--pr", "7"]), read, posted
 
 
-def test_claim_pr_into_a_branch_whose_policy_asks_for_a_session_is_refused_with_no_link(
+def test_claim_pr_with_the_loop_config_asking_for_a_session_is_refused_with_no_link(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(loop, "workflow", lambda: {"session_required": True})
     code, read, posted = run_claim_pr(monkeypatch, "release")
     assert code == 1 and "names no session" in capsys.readouterr().out
     assert posted == []

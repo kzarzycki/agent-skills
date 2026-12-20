@@ -364,7 +364,7 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
                 k
                 for k in given
                 if k not in LOOP_OPERATIONAL
-                and (k in GATEKEEPER_SCHEMA["loop"] or ("loop", k) in LEGACY_SPELLINGS)
+                and (k in GATEKEEPER_SCHEMA["loop"] or ("loop", k) in RENAMED or k in TO_WORKFLOW)
             ]
             errors += [
                 f"{where}: loop.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
@@ -527,13 +527,8 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "gate_base": _text,
         "wall_clock_variable": _text,
     },
-    # the loop's workflow keys, whose home is .agents/loop.yml's `workflow:` (#4755), still read here until the next
-    # release refuses them; LEGACY_SPELLINGS has where the rest of `loop:` went
-    "loop": {
-        "stalled_after_hours": _int,
-        "session_field_id": _int,
-        "session_required": _bool,
-    },
+    # no key left (#4755): each one it held is renamed (RENAMED), the loop's (TO_WORKFLOW), a check or gone
+    "loop": {},
     "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
     "mutate": {"inconclusive_exit": _int},
     # `required`: whether a PR into the base needs an approved spec (#4240): false keeps every other merge gate
@@ -617,9 +612,9 @@ TARGET_SECTIONS = (
 )
 TARGET_ENTRY: dict[str, Any] = {name: GATEKEEPER_SCHEMA[name] for name in TARGET_SECTIONS}
 GATEKEEPER_SCHEMA["branches"] = ("map", None, TARGET_ENTRY)
-# the policy's old spellings (#4755), each with the section and key it is now, as gatekeeper.py's LEGACY_SPELLINGS
-# holds them: read as the new one for one release (respelled); a section of its own (`bot`, `targets`) maps whole
-LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
+# the policy's old spellings (#4755), each with the section and key it is now, as gatekeeper.py's RENAMED holds them:
+# refused on every read, naming the new one; a section of its own (`bot`, `targets`) is renamed whole
+RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("bot", ""): ("bot_lanes", ""),
     ("targets", ""): ("branches", ""),
     ("checks", "gate"): ("checks", "full"),
@@ -635,53 +630,31 @@ LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
     ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
     ("loop", "cap"): ("verifier", "max_passes"),
 }
+# the loop's workflow keys the policy held, whose home is this config's `workflow:` (gatekeeper.py's TO_WORKFLOW)
+TO_WORKFLOW = ("stalled_after_hours", "session_required", "session_field_id")
 
 
-def respelled(data: Any, where: str) -> tuple[Any, list[str]]:
-    """A parsed .gatekeeper.yml with every old spelling (LEGACY_SPELLINGS) moved to its new section and key, inside a
-    `branches:` entry too, and the problems found: an old and a new spelling of one setting both set (gatekeeper.py's
-    respelled refuses the same)."""
+def old_spellings(data: Any, where: str) -> list[str]:
+    """The refusal of each old key a parsed .gatekeeper.yml sets (RENAMED, TO_WORKFLOW), inside a `branches:` entry
+    too, naming where it went (gatekeeper.py's old_spelling refuses the first)."""
     if not isinstance(data, dict):
-        return data, []
-    data, errors = dict(data), []
-    for (old, old_key), (new, new_key) in LEGACY_SPELLINGS.items():
-        if old not in data:
-            continue
-        if not old_key:
-            if new in data:
-                errors.append(f"{where}: sets both `{old}` and its new name `{new}`: keep `{new}`")
-                continue
-            data = {new if name == old else name: value for name, value in data.items()}
-            continue
-        section = data[old]
-        target = data.get(new)
-        if (
-            target is None
-        ):  # unset or a section with nothing under it; a falsy non-map stays for the schema to refuse
-            target = {}
-        if not (isinstance(section, dict) and old_key in section and isinstance(target, dict)):
-            continue
-        if new_key in target:
-            errors.append(
-                f"{where}: sets both `{old}.{old_key}` and its new name `{new}.{new_key}`: keep `{new}.{new_key}`"
-            )
-            continue
-        if old == new:
-            data[old] = {new_key if k == old_key else k: v for k, v in section.items()}
-            continue
-        data[new] = {**target, new_key: section[old_key]}
-        rest = {k: v for k, v in section.items() if k != old_key}
-        if rest:
-            data[old] = rest
-        else:
-            del data[old]
-    if isinstance(data.get("branches"), dict):
-        entries = {}
-        for pattern, entry in data["branches"].items():
-            entries[pattern], found = respelled(entry, f"{where}: branches.{pattern}")
-            errors += found
-        data["branches"] = entries
-    return data, errors
+        return []
+    errors = []
+    for (old, old_key), (new, new_key) in RENAMED.items():
+        section = data.get(old)
+        if old in data and (not old_key or (isinstance(section, dict) and old_key in section)):
+            said, now = (f"{old}.{old_key}", f"{new}.{new_key}") if old_key else (old, new)
+            errors.append(f"{where}: {said}: is renamed (#4755): write it as {now}")
+    loop = data.get("loop")
+    errors += [
+        f"{where}: loop.{key}: is the loop's, not a merge rule (#4755): move it to .agents/loop.yml as workflow.{key}"
+        for key in TO_WORKFLOW
+        if isinstance(loop, dict) and key in loop
+    ]
+    branches = data.get("branches")
+    for pattern, entry in branches.items() if isinstance(branches, dict) else ():
+        errors += old_spellings(entry, f"{where}: branches.{pattern}")
+    return errors
 
 
 # operational keys: they belong in .agents/loop.yml, never in the policy file (`loop:` is both: its policy keys here,
@@ -726,7 +699,8 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
         return {}
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: must hold a map of sections, not {type(data).__name__}")
-    data, errors = respelled(data, where)
+    if errors := old_spellings(data, where):
+        raise ConfigError("\n".join(errors))
     for key, value in data.items():
         if key in OPERATIONAL_KEYS:
             errors.append(

@@ -72,7 +72,7 @@ def test_the_forge_remote_setting_is_read_from_the_branch_origin_names(
     stale_head: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, seed = stale_head.repo, stale_head.origin.parent / "seed"
-    put_policy(seed, "checks:\n  gate: echo trunk\nloop:\n  forge_remote: fork\n")
+    put_policy(seed, "checks:\n  full: echo trunk\nland:\n  remote: fork\n")
     stale_head.git(seed, "add", ".gatekeeper.yml")
     stale_head.git(seed, "commit", "-qm", "names the fork")
     stale_head.git(seed, "push", "-q", str(stale_head.origin), "trunk")

@@ -89,7 +89,7 @@ def red_head(worker: dict[str, Any]) -> str:
     """A PR head that changed two files, and the failed-tests file a red run on it wrote: app.py's test failed."""
     worker["commit"]("app.py", "value = 2\n")
     worker["commit"]("other.py", "other = 2\n")
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     git_in(worker["repo"], "add", "-A")
     git_in(worker["repo"], "commit", "-qm", "loop")
     path = worker["repo"].parent / "failed-tests.json"
@@ -183,7 +183,7 @@ def test_a_rerun_that_is_red_again_stays_red(
 ) -> None:
     red_head(worker)
     worker["set_loop"](
-        "checks:\n  affected: 'false'\n"
+        "checks:\n  changed: 'false'\n"
     )  # quoted: YAML reads a bare false as a boolean
     git_in(worker["repo"], "commit", "-qam", "a red selection")  # the red run's own selection fails
     red = git_in(worker["repo"], "rev-parse", "HEAD").strip()
@@ -261,7 +261,7 @@ def test_a_rerun_runs_the_red_heads_selection_never_the_bases(
     selection, so it runs the red head's command and never the base's (#2275)."""
     repo = worker["repo"]
     git_in(repo, "checkout", "-q", "main")
-    worker["commit"](".gatekeeper.yml", "checks:\n  affected: mise run check-affected\n")
+    worker["commit"](".gatekeeper.yml", "checks:\n  changed: mise run check-affected\n")
     git_in(repo, "push", "-q", "origin", "main")
     git_in(repo, "checkout", "-q", "work")
     # the policy is origin/main's, as on a real PR
@@ -278,7 +278,7 @@ def test_a_rerun_whose_task_mise_lacks_did_not_run(
 ) -> None:
     """mise exits 1 for an unknown task, as for a red test: the rerun ran no test, so it is never red again (#2275)."""
     (worker["repo"].parent / "tools" / "mise").write_text(NO_TASKS)
-    red = red_with_loop(worker, "checks:\n  affected: mise run check-affected\n")
+    red = red_with_loop(worker, "checks:\n  changed: mise run check-affected\n")
     code, err = rerun(worker, red, capsys)
     assert code == approvals.DID_NOT_RUN
     assert (
@@ -291,7 +291,7 @@ def test_a_rerun_whose_task_mise_lacks_did_not_run(
 def test_a_selection_that_cannot_start_did_not_run(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    red = red_with_loop(worker, "checks:\n  affected: /no/such/selector\n")
+    red = red_with_loop(worker, "checks:\n  changed: /no/such/selector\n")
     code, err = rerun(worker, red, capsys)
     assert code == approvals.DID_NOT_RUN
     assert "rerun did not run" in err and "the change caused it" not in err
@@ -327,7 +327,7 @@ def red_with_report(worker: dict[str, Any], count: int | str, code: int = 0) -> 
     reporter.write_text(REPORTER)
     return red_with_loop(
         worker,
-        f"checks:\n  affected: {sys.executable} {reporter} {count} {code}\n  report: report.xml\n",
+        f"checks:\n  changed: {sys.executable} {reporter} {count} {code}\n  report: report.xml\n",
     )
 
 
@@ -360,9 +360,7 @@ def test_a_report_an_earlier_run_left_is_never_counted(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A report from before the rerun shows tests this rerun never ran: it is removed first (#2277)."""
-    red = red_with_loop(
-        worker, f"checks:\n  affected: {worker['selector']}\n  report: report.xml\n"
-    )
+    red = red_with_loop(worker, f"checks:\n  changed: {worker['selector']}\n  report: report.xml\n")
     (worker["repo"] / "report.xml").write_text(
         '<testsuite><testcase classname="a" name="b"/></testsuite>'
     )
