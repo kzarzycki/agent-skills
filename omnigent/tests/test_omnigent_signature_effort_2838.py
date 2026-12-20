@@ -115,10 +115,7 @@ def test_an_agy_verifier_started_with_no_model_is_refused_with_a_hint_that_works
         permission_mode="bypassPermissions",
         model="gemini-helium-medium",
     )
-    assert (
-        "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n"
-        in (tmp_path / "r.md.brief").read_text()
-    )
+    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in (tmp_path / "r.md.brief").read_text()
 
 
 def test_a_verifier_on_another_host_never_reads_this_machines_config(

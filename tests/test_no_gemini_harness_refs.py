@@ -112,9 +112,7 @@ def test_gemini_stays_the_model_family_and_agys_quota_bucket() -> None:
     assert gatekeeper.kin("agy/claude-opus-5-5/high") == "claude"
     agent = load("og_4038", ROOT / "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py")
     assert agent.AGY_GROUPS == ("gemini", "partner")
-    assert (
-        agent.agy_quota_group("Individual quota reached for gemini-helium-medium.") == "gemini"
-    )
+    assert agent.agy_quota_group("Individual quota reached for gemini-helium-medium.") == "gemini"
     assert agent.agy_quota_group("Individual quota reached for claude-sonnet-4-6.") == "partner"
     assert agent.agy_model_group("gemini-helium-medium") == "gemini"
     assert agent.harness_family("agy", "gemini-helium-medium") == "gemini"
