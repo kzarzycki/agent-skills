@@ -1,5 +1,5 @@
 name: guards
-version: 0.37.108
+version: 0.37.109
 description: "The pack's push guards: refuse a push of a clean merge of the base into a PR branch and a push or PR for a held issue, as git's pre-push hook for any agent or person, with settings in .agents/guards.yml. Depends on nothing."
 author: Krzysztof Zarzycki
 targets:

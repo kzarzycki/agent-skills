@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
-BANNER = "Individual quota reached for gemini-4-hydrogen-medium. Resets in 129h55m"
+BANNER = "Individual quota reached for gemini-helium-medium. Resets in 129h55m"
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +100,7 @@ def test_a_gemini_start_is_refused_until_the_recorded_reset_passes(
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
     argv += ["--role", role_file("verifier.md"), "--harness", "agy", "--host", "host"]
-    argv += ["--model", "gemini-4-hydrogen-medium"]
+    argv += ["--model", "gemini-helium-medium"]
     assert omnigent_agent.main(argv) == 1
     err = capsys.readouterr().err
     assert "quota is out until" in err and "--harness codex" in err
