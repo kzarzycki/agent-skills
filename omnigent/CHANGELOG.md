@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.105 - 2026-12-20
+
+- The supervisor sets an issue's `Session` field through the gatekeeper's GitHub adapter, and its notes name engineering-loop's `loop.py claim` and `record waiting`, which write the claim, `Owner:` and `Waiting on:` records it reads (#4679). The lead preamble tells a lead to put its `OMNIGENT_SESSION_LINK` before engineering-loop's `loop.py claim`, `claim --pr` and `release`, no longer before `approvals.py check build` and the deleted `approvals.py claim`.
+
 ## 0.37.104 - 2026-12-19
 
 - `omnigent_agent.py`'s `question` subcommand is gone: its only reader was gatekeeper's question-card check, which #4678 removed (#4733).

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.105 - 2026-12-20
+
+- The gatekeeper reads no agent bookkeeping (#4679): `check merge` and `land` no longer ask for an `Impl:` line, a claim, an `Owner:` record, an issue `Session` field or an assignee, whatever `loop.session_required` says, and every proof refuses as before; `check session` is gone, with `claim` and `record waiting`, which moved to engineering-loop's `loop.py`; `check build` writes no claim, assignee or `Owner:` record; `check setup` names the `Session` field no more (`loop.py session-field` does); an `approve` record names no session; and `approve` reads no `AGENT_ROLE` (gatekeeper-hooks' `approve_guard.py` refuses an agent session's). Under `required: false` a PR's `Impl:` line, not a claim, is its loop trail.
+
 ## 0.37.104 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
