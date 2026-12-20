@@ -72,19 +72,35 @@ def test_a_verifier_session_that_never_got_its_brief_is_no_pass_on_the_head(
 
 
 @pytest.mark.parametrize(
+    "archived", [False, True]
+)  # live, or finished and archived after its brief
+@pytest.mark.parametrize(
     ("harness", "named"),
     [("codex", "a second codex pass"), ("", "a second pass (its harness unknown)")],
 )
 def test_a_briefed_verifier_session_still_refuses_naming_the_harness_it_ran(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str, named: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str, named: str, archived: bool
 ) -> None:
     og = base.Posting()
-    listing(og, earlier(**({"harness": harness} if harness else {})))
+    listing(og, earlier(archived=archived, **({"harness": harness} if harness else {})))
     og.sessions["first"] = [{"type": "resource_event"}, BRIEF]
     with pytest.raises(omnigent_agent.Fail) as refused:
         begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
     assert named in str(refused.value) and "Codex" not in str(refused.value)
     assert not og.bodies
+
+
+def test_a_codex_start_after_a_briefed_agy_pass_on_the_head_is_briefed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cross-family pass (#4566) the amended line 3 keeps: an archived agy verifier session that got its brief is
+    no earlier Codex pass, so the Codex session is made and briefed."""
+    og = base.Posting()
+    listing(og, earlier(archived=True, harness="agy"))
+    og.sessions["first"] = [{"type": "resource_event"}, BRIEF]
+    sid = begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0]
+    assert sid != "first" and len(og.bodies) == 1
+    assert any(i.get("role") == "user" for i in og.sessions[sid])  # the brief landed
 
 
 def readings(monkeypatch: pytest.MonkeyPatch, *rooms: bool | None) -> list[bool | None]:
@@ -281,12 +297,31 @@ def test_a_retry_judges_capacity_by_the_hosts_own_limits_not_the_session_title(
     ],
 )
 def test_a_host_that_was_over_capacity_and_then_cannot_be_read_keeps_waiting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rooms: tuple[bool | None, ...]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rooms: tuple[bool | None, ...],
 ) -> None:
     given = readings(monkeypatch, *rooms)
     og = FakeOmnigent()
     omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert given == list(rooms) and list(og.sessions) == ["s0"]
+    err = capsys.readouterr().err
+    assert "host not readable since it was over capacity, waiting: no live session there" in err
+    assert (
+        "host over capacity, waiting: no live session there" not in err
+    )  # never told as a measured overload
+
+
+def test_a_host_unreadable_on_its_first_reading_starts_at_once_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    given = readings(monkeypatch, None)
+    og = FakeOmnigent()
+    omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert given == [None] and list(og.sessions) == ["s0"]
+    err = capsys.readouterr().err
+    assert "host: load and memory not readable (no live session there); starting unchecked" in err
 
 
 def test_a_host_unreadable_after_overload_past_the_deadline_refuses(
