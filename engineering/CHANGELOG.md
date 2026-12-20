@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.106 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.105 - 2026-12-20
 
 - The two-target install test expects gatekeeper-hooks' new `approve_guard.py` hook, and `test_approve_guard.py` runs it through its hooks-claude.json command (#4679).
