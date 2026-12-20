@@ -5382,6 +5382,9 @@ def far_sessions(og: Omnigent, host_id: str) -> list[dict]:
     )[:FAR_READS]
 
 
+NO_LIVE_SESSION = "no live session there"
+
+
 def far_mac_judgment(
     mac: dict[str, float], min_mb: float, max_load: float | None, cpu: bool
 ) -> tuple[bool, str]:
@@ -5415,7 +5418,7 @@ def far_capacity(
     # ponytail: a host's load and memory read through one of its sessions, since GET /v1/hosts
     # carries neither and the host file route (``host_file``) is for regular UTF-8 files, not
     # /proc, which is unchecked. Upgrade: either one, which would also give a Mac's load.
-    why = "no live session there"
+    why = NO_LIVE_SESSION
     for s in far_sessions(og, host_id):
         sid = str(s["id"])
         try:
@@ -5425,7 +5428,7 @@ def far_capacity(
         except Gone as e:
             if (mac := far_mac_sample(host_name(og, host_id))) is not None:
                 return far_mac_judgment(mac, min_mb, max_load, cpu)
-            return None, f"no {str(e).split(':', 1)[0]}"
+            return None, f"no {str(e).split(':', 1)[0]}; macOS ssh probe unread"
         except Fail as e:
             why = f"read failed: {e}"
             continue
@@ -5446,6 +5449,10 @@ def far_capacity(
         mb = int(found.group(1)) / 1024 if found else None
         memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
         return room and (mb is None or mb >= min_mb), f"{judged}, {memory} (min {min_mb:g})"
+    if why == NO_LIVE_SESSION:  # a cold host: no session to find /proc missing through, so ask ssh
+        if (mac := far_mac_sample(host_name(og, host_id))) is not None:
+            return far_mac_judgment(mac, min_mb, max_load, cpu)
+        return None, f"{why}; macOS ssh probe unread"
     return None, why
 
 

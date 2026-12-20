@@ -125,3 +125,28 @@ def test_local_capacity_on_a_mac_refuses_under_memory_pressure(
     assert ok is False
     sample = omnigent_agent.parse_mac_probe(probe(pressure="1"))
     assert omnigent_agent.capacity(min_mb=100)[0] is True
+
+
+def test_a_cold_far_host_is_probed_over_ssh_and_names_a_failed_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.undo()
+    og = base.FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "far_sessions", lambda *a: [])  # no live session there
+    monkeypatch.setattr(omnigent_agent, "host_name", lambda *a: "mac")
+    seen: list[str] = []
+
+    def sample(name: str) -> dict[str, float]:
+        seen.append(name)
+        return omnigent_agent.parse_mac_probe(probe(pressure="2"))
+
+    monkeypatch.setattr(omnigent_agent, "far_mac_sample", sample)
+    ok, line = omnigent_agent.far_capacity(og, "far", 1536, None)
+    assert ok is False
+    assert "memory pressure warn (2)" in line
+    assert seen == ["mac"]
+    monkeypatch.setattr(omnigent_agent, "far_mac_sample", lambda name: None)
+    assert omnigent_agent.far_capacity(og, "far", 1536, None) == (
+        None,
+        "no live session there; macOS ssh probe unread",
+    )

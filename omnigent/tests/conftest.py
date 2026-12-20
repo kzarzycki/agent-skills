@@ -23,6 +23,7 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     agent = sys.modules.get("omnigent_agent")
     if agent is None:
         return
+    monkeypatch.setattr(agent, "far_mac_sample", lambda name: None)  # never a real ssh (#4857)
     if not getattr(request.module, "READS_LOOP_EVENTS", False):
         monkeypatch.setattr(agent, "read_loop_events", lambda cwd=None: None)
     if not getattr(request.module, "WRITES_LEAD_EVENTS", False):
