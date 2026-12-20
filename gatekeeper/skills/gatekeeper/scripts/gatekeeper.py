@@ -3695,7 +3695,7 @@ def proofs(
         found += linked(pull, issues, loop)
     if not unowed(pull, loop, revert, waived):
         rule, approver = review_rule(pull, issues, loop), person_approval(pull)
-        unreviewed = []
+        unreviewed: list[str] = []
         # `person` waits for the approval in waits() (review_gap); `none` asks no review; `either` takes the approval
         # in place of the verifier's pass
         if rule == "verifier" or (rule == "either" and approver is None):
@@ -3703,11 +3703,6 @@ def proofs(
             found += (unreviewed := reviewed(where, pull, loop, verdicts, issues))
             if not unreviewed and (why := same_family(pull, issues, loop, verdicts)):
                 found.append(f"{where}: {why}")
-            if unreviewed and rule == "either":
-                found.append(
-                    f"{where}: or a writer other than its author approves its head {pull['headRefOid']}"
-                    " (`reviewed_by: either`)"
-                )
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
         if not unreviewed and (line := rerun_gap(pull, issues, loop)):
             found.append(line)
@@ -4577,8 +4572,12 @@ def waits(
 
 
 def review_rule(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str:
-    """What the change's level (rating) asks as its merge's review, its `reviewed_by` (REVIEWERS)."""
-    return levels(loop)[rating(pull, issues, loop).level]["reviewed_by"]
+    """What the change's level (rating) asks as its merge's review, its `reviewed_by` (REVIEWERS); with one
+    `reviewed_by` on every level (the default), that one, with no rating read."""
+    table = levels(loop)
+    if len(rules := {level["reviewed_by"] for level in table.values()}) == 1:
+        return rules.pop()
+    return table[rating(pull, issues, loop).level]["reviewed_by"]
 
 
 def person_approval(pull: dict[str, Any]) -> str | None:

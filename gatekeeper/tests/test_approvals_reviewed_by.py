@@ -104,17 +104,14 @@ def test_either_passes_on_a_verifier_pass_alone_and_on_a_persons_approval_alone(
     assert gate(capsys, "check", "merge", "7") == (0, [])
 
 
-def test_either_with_neither_is_refused_naming_both_ways(
+def test_either_with_neither_is_refused(
     reviewed: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     put_policy(Path(), policy("reviewed_by: either"))
     reviewed["reviews"]["nodes"] = [approval(STRANGER)]
     assert gate(capsys, "check", "merge", "7") == (
         1,
-        [
-            "PR #7: no verifier review posted (approvals.py verdict)",
-            f"PR #7: or a writer other than its author approves its head {HEAD} (`reviewed_by: either`)",
-        ],
+        ["PR #7: no verifier review posted (approvals.py verdict)"],
     )
 
 
