@@ -93,7 +93,7 @@ def pull(repo: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_an_explicit_base_overrides_the_merge_base(repo: dict[str, Any]) -> None:
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     first = git_in(repo["work"], "rev-parse", "HEAD~2").strip()  # before the policy and the change
     assert approvals.main(["affected-tests", "--base", first]) == 0
     assert repo["ran"]() == [f"selected .gatekeeper.yml app.py against {first}"]
@@ -103,7 +103,7 @@ def test_a_base_git_cannot_resolve_selects_against_the_merge_base(
     repo: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """#2217: a base git can't resolve falls back to the merge base with the branch's base, never to nothing."""
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     merge_base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()
     assert approvals.main(["affected-tests", "--base", "0" * 40]) == 0
     assert repo["ran"]() == [f"selected .gatekeeper.yml app.py against {merge_base}"]
@@ -124,7 +124,7 @@ def test_without_the_line_or_select_the_full_check_runs(
 def test_a_base_variable_written_on_the_line_never_overrides_the_narrowed_base(
     repo: dict[str, Any],
 ) -> None:
-    repo["loop"]("checks:\n  affected: GATE_BASE=elsewhere SELECTOR\n")
+    repo["loop"]("checks:\n  changed: GATE_BASE=elsewhere SELECTOR\n")
     base = merge_base(repo)
     assert approvals.main(["affected-tests", "--base", repo["base"]()]) == 0
     assert repo["ran"]() == [f"selected .gatekeeper.yml app.py against {base}"]
@@ -138,7 +138,7 @@ def test_a_base_variable_written_on_the_line_never_overrides_the_narrowed_base(
 def test_a_narrowed_gate_is_keyed_by_command_and_base_and_never_equals_a_full_one(
     repo: dict[str, Any],
 ) -> None:
-    repo["loop"]("checks:\n  affected: mise run check-fast\n")
+    repo["loop"]("checks:\n  changed: mise run check-fast\n")
     full = approvals.gate()[0]
     base = repo["base"]()
     with approvals.narrowed_to(base):
@@ -177,7 +177,7 @@ def test_without_the_selector_every_gate_is_full(repo: dict[str, Any]) -> None:
 
 def test_two_gate_steps_keep_their_steps_under_a_narrowed_base(repo: dict[str, Any]) -> None:
     repo["loop"](
-        "checks:\n  affected: SELECTOR\n  steps:\n"
+        "checks:\n  changed: SELECTOR\n  steps:\n"
         "    - name: lint\n      command: mise run lint\n      where: any\n"
         "    - name: unit\n      command: mise run unit\n      where: any\n"
     )
@@ -193,7 +193,7 @@ def test_two_gate_steps_keep_their_steps_under_a_narrowed_base(repo: dict[str, A
 def test_one_gate_step_beside_an_on_demand_step_is_the_narrowed_gate(repo: dict[str, Any]) -> None:
     """The narrowed run stands in for the one step the gate needs; the on-demand step stays, run only when named (#4060)."""
     repo["loop"](
-        "checks:\n  affected: SELECTOR\n  steps:\n"
+        "checks:\n  changed: SELECTOR\n  steps:\n"
         "    - name: unit\n      command: mise run unit\n      where: host\n"
         "    - name: reference\n      command: mise run reference\n      where: any\n      on_demand: true\n"
     )
@@ -218,7 +218,7 @@ def test_the_narrowed_run_keeps_its_steps_unkeyed_and_drops_its_paths(repo: dict
     """`select.unkeyed` naming the step keeps the narrowed run in its place unkeyed, as naming `gate` does without
     `gate_steps`; its `paths` go, since the narrowed run is keyed by the tree and base (#4064)."""
     repo["loop"](
-        "checks:\n  affected: SELECTOR\n  steps:\n"
+        "checks:\n  changed: SELECTOR\n  steps:\n"
         "    - name: unit\n      command: mise run unit\n      where: any\n      paths: [app.py]\n"
         "    - name: reference\n      command: mise run reference\n      where: any\n      on_demand: true\n"
         "select:\n  unkeyed: [unit]\n"
@@ -260,7 +260,7 @@ def batch_of(repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[dict
 
 @pytest.mark.parametrize("working_tree", [True, False])
 @pytest.mark.parametrize("required", [set(), {"qualify"}])
-@pytest.mark.parametrize("loop", ["checks:\n  affected: SELECTOR\n"])
+@pytest.mark.parametrize("loop", ["checks:\n  changed: SELECTOR\n"])
 def test_land_merges_the_batch_with_no_gate_command_run(
     repo: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -288,7 +288,7 @@ def test_land_merges_the_batch_with_no_gate_command_run(
 def test_a_narrowed_record_against_a_base_is_found_by_status(
     repo: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     base = merge_base(repo)
     assert approvals.main(["local-ci", "--record", "--base", repo["base"]()]) == 0
     head = repo["head"]()
@@ -303,7 +303,7 @@ def test_a_narrowed_record_against_a_base_is_found_by_status(
 
 
 def test_with_ci_a_record_without_base_stays_full(repo: dict[str, Any]) -> None:
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     assert approvals.main(["local-ci", "--record"]) == 0
     assert repo["ran"]() == ["mise run check:all base=unset"]
     assert approvals.main(["local-ci", "--record", "--base", repo["base"]()]) == 0
@@ -314,7 +314,7 @@ def test_a_record_against_a_base_git_cannot_resolve_says_it_runs_the_full_check(
     repo: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """local-ci, unlike affected-tests, falls back to the full gate on an unresolvable base, and says so."""
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     assert approvals.main(["local-ci", "--record", "--base", "0" * 40]) == 0
     assert repo["ran"]() == ["mise run check:all base=unset"]
     assert "no base to narrow against: running the full check" in capsys.readouterr().err
@@ -327,7 +327,7 @@ def test_a_record_against_a_base_git_cannot_resolve_says_it_runs_the_full_check(
     ("text", "said"),
     [
         ("", True),
-        ("checks:\n  affected: SELECTOR\n", False),
+        ("checks:\n  changed: SELECTOR\n", False),
     ],
     ids=["no selector", "selector"],
 )
@@ -362,7 +362,7 @@ def test_local_ci_for_a_pr_on_a_project_with_ci_is_not_narrowed(
     repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CI runs the selector on the PR; the narrowed record is only `ci: false`'s gate of record."""
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     posted = pr_ready(repo, monkeypatch)
     assert approvals.main(["local-ci", "7", "--run"]) == 0
     assert repo["ran"]() == ["mise run check:all base=unset"]
@@ -372,7 +372,7 @@ def test_local_ci_for_a_pr_on_a_project_with_ci_is_not_narrowed(
 def test_local_ci_base_without_record_is_refused(
     repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     pr_ready(repo, monkeypatch)
     assert approvals.main(["local-ci", "7", "--run", "--base", repo["base"]()]) != 0
     assert "local-ci --base goes with --record" in capsys.readouterr().out
@@ -400,7 +400,7 @@ def test_a_selector_without_state_gets_only_the_base_and_its_own_result_stands(
 
     script, log = tmp_path / "no_state.py", tmp_path / "no_state.json"
     script.write_text(NO_STATE)
-    repo["loop"](f"checks:\n  affected: {sys.executable} {script} {log}\n")
+    repo["loop"](f"checks:\n  changed: {sys.executable} {script} {log}\n")
     monkeypatch.setenv("CALLER_ENV", json.dumps(sorted(os.environ) + ["CALLER_ENV"]))
     pack_only = {"GATE_BASE", "AGENT_JOB_ID"}
     merge_base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()

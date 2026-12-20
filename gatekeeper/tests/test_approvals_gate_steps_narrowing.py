@@ -55,7 +55,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         keyed = "      paths: [src/**]\n" if paths else ""
         lint = f"    - name: lint\n      command: {command} lint\n      where: any\n" if two else ""
         (repo / ".gatekeeper.yml").write_text(
-            "checks:\n" + (f"  affected: {command} selector\n" if affected else "") + "  steps:\n"
+            "checks:\n" + (f"  changed: {command} selector\n" if affected else "") + "  steps:\n"
             f"{lint}"
             f"    - name: unit\n      command: {command} unit\n      where: {where}\n{keyed}"
             f"    - name: reference\n      command: {command} reference\n      where: any\n"

@@ -280,7 +280,7 @@ def set_checks(**given: object) -> None:
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    """A clone of a bare origin whose main holds a .gatekeeper.yml (`checks.gate: mise run check-land`, `checks.affected:
+    """A clone of a bare origin whose main holds a .gatekeeper.yml (`checks.full: mise run check-land`, `checks.changed:
     mise run check-fast`), as this repo's does; the real gatekeeper reads it."""
     origin = tmp_path / "origin.git"
     git("init", "-q", "--bare", "-b", "main", str(origin))
@@ -290,7 +290,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "load_map", lambda: ("a" * 40, object()))
     monkeypatch.setattr(a, "targets", fake_targets)
     git("init", "-q", "-b", "main")
-    set_checks(gate="mise run check-land", affected="mise run check-fast")
+    set_checks(full="mise run check-land", changed="mise run check-fast")
     git("remote", "add", "origin", str(origin))
     commit("seed.py")
     git("push", "-q", "-u", "origin", "main")
@@ -298,7 +298,7 @@ def project(tmp_path, monkeypatch):
 
 
 def test_only_a_record_of_the_affected_tests_command_drops_a_prs_own_tests(project, capsys) -> None:
-    """#1 has a record of `checks.affected`'s command against its branch point, #2 only one of the `gate`
+    """#1 has a record of `checks.changed`'s command against its branch point, #2 only one of the `gate`
     (another command, which proves no test), #3 none: only #1's own tests leave the batch."""
     tip, heads = draft((1, "x.py"), (2, "y.py"), (3, "z.py"))
     for head in heads.values():
@@ -319,7 +319,7 @@ def test_only_a_record_of_the_affected_tests_command_drops_a_prs_own_tests(proje
 
 def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
     tip, heads = draft((1, "x.py"))
-    set_checks(affected=None)
+    set_checks(changed=None)
     commit("loop-line-gone.py")
     git("push", "-q", "origin", "main")
     push_record(heads[1], f"GATE_BASE={tip} mise run check-fast (narrowed)", {"GATE_BASE": tip})
@@ -331,9 +331,9 @@ def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
 
 def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project) -> None:
     """With two `checks.steps` steps that are not `on_demand`, the narrowed gate never runs (each step narrows by its
-    `paths`), so a step's pass on the head proves no run of the `checks.affected` command (#4060)."""
+    `paths`), so a step's pass on the head proves no run of the `checks.changed` command (#4060)."""
     set_checks(
-        gate=None,
+        full=None,
         steps=[
             {"name": "fast", "command": "mise run check-fast", "where": "any"},
             {"name": "slow", "command": "mise run check-slow", "where": "any"},
@@ -380,7 +380,7 @@ def test_the_unkeyed_checks_are_the_gate_steps_select_unkeyed_lists(monkeypatch)
 
 @pytest.fixture
 def worker_head(project, monkeypatch):
-    """A worker's head on a branch off main, with `checks.affected` set by `affected(<command>)`; the
+    """A worker's head on a branch off main, with `checks.changed` set by `affected(<command>)`; the
     gatekeeper reads no PR (no forge here) and writes no commit status."""
     g = c.gatekeeper()
     monkeypatch.setattr(g, "open_pulls", list)
@@ -388,7 +388,7 @@ def worker_head(project, monkeypatch):
     monkeypatch.delenv("GATE_BASE", raising=False)
 
     def affected(command: str) -> tuple[str, str]:
-        set_checks(affected=command)
+        set_checks(changed=command)
         commit("loop-line.py")
         git("push", "-q", "origin", "main")
         point = git("rev-parse", "HEAD")
@@ -456,7 +456,7 @@ def test_with_gate_steps_affected_tests_record_records_nothing_and_says_so(
     the steps under the narrowed name (#4060)."""
     g, affected = worker_head
     set_checks(
-        gate=None,
+        full=None,
         steps=[
             {"name": "fast", "command": "true", "where": "any"},
             {"name": "slow", "command": "echo", "where": "any"},

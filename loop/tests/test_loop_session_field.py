@@ -245,18 +245,17 @@ def test_the_session_line_leaves_the_record_the_loop_s_own() -> None:
     assert loop.assigned_by_loop(issue, "ann")
 
 
-POLICY_TEXT = "spec:\n  auto: true\n\nloop:\n  cap: 3\n\nchecks:\n  gate: make check\n"
+POLICY_TEXT = "spec:\n  auto: true\n\nverifier:\n  max_passes: 3\n\nchecks:\n  full: make check\n"
 
 
 @pytest.mark.usefixtures("omnigent")
 def test_a_recorded_id_sets_the_field_over_rest_where_no_issue_holds_a_value_yet(
     monkeypatch: pytest.MonkeyPatch, session_fields: list[tuple[Any, ...]]
 ) -> None:
-    """A cloud claim: GraphQL refused, REST names no id (no issue carries a value), the policy records one."""
+    """A cloud claim: GraphQL refused, REST names no id (no issue carries a value), the loop config records one."""
     monkeypatch.setattr(approvals.github, "_rest_only", True)
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: None)
-    recorded = POLICY_TEXT.replace("cap: 3\n", "cap: 3\n  session_field_id: 77\n")
-    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(recorded)))
+    monkeypatch.setattr(loop, "workflow", lambda: {"session_field_id": 77})
     assert loop.claim(pull(), [free(1), free(2)]) == []
     assert session_fields == [("rest set", 1, 77, LINK), ("rest set", 2, 77, LINK)]
 
@@ -273,13 +272,14 @@ def test_without_a_recorded_id_a_cloud_claim_is_as_before(
     assert [call for call in session_fields if call[0] == "rest set"] == []
 
 
-def test_the_policy_s_session_field_id_is_read_from_the_loop_section(
+def test_the_session_field_id_is_read_from_the_loop_configs_workflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text = approvals.Policy(POLICY_TEXT.replace("cap: 3\n", "cap: 3\n  session_field_id: 9\n"))
-    monkeypatch.setattr(approvals, "project", lambda: (None, text))
+    monkeypatch.setattr(loop, "workflow", lambda: {"session_field_id": 9})
     assert loop.recorded_session_field() == 9
-    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(POLICY_TEXT)))
+    monkeypatch.setattr(loop, "workflow", lambda: {"session_field_id": True})  # no id
+    assert loop.recorded_session_field() is None
+    monkeypatch.setattr(loop, "workflow", dict)
     assert loop.recorded_session_field() is None
 
 
@@ -364,7 +364,7 @@ def test_the_claim_verb_sets_the_field_and_fails_where_a_recorded_field_cannot_b
         raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
 
     monkeypatch.setattr(loop, "set_issue_field", refuse)
-    monkeypatch.setattr(loop, "recorded_session_field", lambda: 42)  # `loop.session_field_id`
+    monkeypatch.setattr(loop, "recorded_session_field", lambda: 42)  # `workflow.session_field_id`
     assert loop.main(["claim", "1"]) == 1
     assert "FORBIDDEN" in capsys.readouterr().out
 
@@ -387,11 +387,10 @@ def test_planning_verbs_never_write_the_session_field(
     assert assigned == []
 
 
-POLICIES = {"session_required": "loop:\n  session_required: true\n"}
-FIELD_ONLY = "loop:\n  session_field_id: 42\n"  # names the write target; requires no session URL
+FIELD_ONLY = "spec:\n  auto: true\n"  # the policy holds no session setting (#4755)
 
 
-# `loop.session_field_id` and `loop.session_required` are two settings: the field id is where a session link is written
+# `workflow.session_field_id` and `workflow.session_required` are two settings: the field id is where a session link is written
 # when a run has one, and only `session_required: true` makes a run without one fail (#4287)
 
 
@@ -446,8 +445,8 @@ def test_session_required_refuses_a_claim_with_no_link_before_any_write(
     session_fields: list[tuple[Any, ...]],
 ) -> None:
     monkeypatch.setattr(loop, "recorded_session_field", lambda: None)
-    policy = approvals.Policy(POLICIES["session_required"])
-    lines = loop.claim(pull(), [free(1)], policy)
+    monkeypatch.setattr(loop, "workflow", lambda: {"session_required": True})
+    lines = loop.claim(pull(), [free(1)], approvals.Policy(FIELD_ONLY))
     assert lines and all(isinstance(line, loop.Fatal) for line in lines)
     assert "`workflow.session_required`" in lines[0]
     assert assigned == [] and [c for c in session_fields if c[0] == "set"] == []

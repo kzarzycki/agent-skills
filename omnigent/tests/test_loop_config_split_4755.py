@@ -1,5 +1,5 @@
-"""#4755, PR 1 of 2: the pre-commit check of .gatekeeper.yml (loop_config.py) reads the policy's new section names and
-still reads each old spelling as its new one, as gatekeeper.py does; the loop's workflow keys get .agents/loop.yml's
+"""#4755: the pre-commit check of .gatekeeper.yml (loop_config.py) reads the policy's new section names and refuses
+each old key naming its replacement, as gatekeeper.py does; the loop's workflow keys get .agents/loop.yml's
 `workflow:` section, and the supervisor hands `workflow.stalled_after_hours` to `check stalled` as a flag."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import yaml
 
 oa = base.omnigent_agent
 LC = oa.LOOP_CONFIG
-KEYED = [(old, new) for old, new in LC.LEGACY_SPELLINGS.items() if old[1]]
+KEYED = [(old, new) for old, new in LC.RENAMED.items() if old[1]]
 VALUES: dict[str, Any] = {
     "gate": "mise run check-fast",
     "affected": "mise run check-affected",
@@ -39,7 +39,7 @@ def check(data: dict[str, Any], strict: bool = True) -> dict[str, Any]:
 
 
 def test_the_two_spelling_tables_are_one() -> None:
-    """gatekeeper.py and loop_config.py read the same old spellings as the same new keys."""
+    """gatekeeper.py and loop_config.py refuse the same old keys, naming the same new ones."""
     script = Path(__file__).parents[2] / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
     sys.path.insert(0, str(script))
     try:
@@ -49,39 +49,58 @@ def test_the_two_spelling_tables_are_one() -> None:
         spec.loader.exec_module(gatekeeper)
     finally:
         sys.path.remove(str(script))
-    assert LC.LEGACY_SPELLINGS == gatekeeper.LEGACY_SPELLINGS
+    assert LC.RENAMED == gatekeeper.RENAMED and LC.TO_WORKFLOW == gatekeeper.TO_WORKFLOW
 
 
 @pytest.mark.parametrize(("old", "new"), KEYED, ids=[f"{o[0]}.{o[1]}" for o, _ in KEYED])
-def test_each_old_spelling_passes_the_strict_check_as_its_new_key(
-    old: tuple[str, str], new: tuple[str, str]
+@pytest.mark.parametrize("strict", [True, False])
+def test_each_old_key_is_refused_on_any_read_naming_its_new_key(
+    old: tuple[str, str], new: tuple[str, str], strict: bool
 ) -> None:
-    value = VALUES[old[1]]
-    assert (
-        check({old[0]: {old[1]: value}})
-        == check({new[0]: {new[1]: value}})
-        == {new[0]: {new[1]: value}}
+    with pytest.raises(LC.ConfigError) as refused:
+        check({old[0]: {old[1]: VALUES[old[1]]}}, strict=strict)
+    assert str(refused.value) == (
+        f".gatekeeper.yml: {old[0]}.{old[1]}: is renamed (#4755): write it as {new[0]}.{new[1]}"
     )
 
 
-def test_sections_renamed_whole_and_a_branch_entry_are_respelled() -> None:
-    assert check({"bot": {"x": {"paths": ["a"]}}}) == {"bot_lanes": {"x": {"paths": ["a"]}}}
-    data = check({"targets": {"dev": {"loop": {"spec_required": False}}}})
-    assert data == {"branches": {"dev": {"spec": {"required": False}}}}
-    assert LC.target_policy(data, "dev") == ({"spec": {"required": False}}, "dev")
+def test_the_new_names_pass_the_strict_check() -> None:
+    data = {
+        "checks": {"full": "a", "changed": "b", "not_ready_exit": 78, "env": ["X"]},
+        "land": {"require_trail": False, "remote": "fork"},
+        "spec": {"required": False},
+        "verifier": {"max_passes": 4},
+        "bot_lanes": {"x": {"paths": ["a"]}},
+        "branches": {"dev": {"spec": {"required": False}}},
+    }
+    assert check(data) == data
+    assert LC.target_policy(data, "dev")[0]["spec"] == {"required": False}
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "said"),
     [
-        {"checks": {"gate": "a", "full": "b"}},
-        {"bot": {}, "bot_lanes": {}},
-        {"branches": {"dev": {"loop": {"pre_land": "a"}, "land": {"pre_land": "b"}}}},
+        ({"bot": {}}, ".gatekeeper.yml: bot: is renamed (#4755): write it as bot_lanes"),
+        ({"targets": {}}, ".gatekeeper.yml: targets: is renamed (#4755): write it as branches"),
+        (
+            {"branches": {"dev": {"loop": {"pre_land": "a"}}}},
+            ".gatekeeper.yml: branches.dev: loop.pre_land: is renamed (#4755): write it as land.pre_land",
+        ),
+        (
+            {"loop": {"session_required": True}},
+            (
+                ".gatekeeper.yml: loop.session_required: is the loop's, not a merge rule (#4755): move it to"
+                " .agents/loop.yml as workflow.session_required"
+            ),
+        ),
     ],
 )
-def test_both_spellings_of_one_setting_are_refused_on_any_read(data: dict[str, Any]) -> None:
-    with pytest.raises(LC.ConfigError, match="sets both"):
+def test_renamed_sections_entries_and_workflow_keys_are_refused(
+    data: dict[str, Any], said: str
+) -> None:
+    with pytest.raises(LC.ConfigError) as refused:
         check(data, strict=False)
+    assert str(refused.value) == said
 
 
 def test_workflow_is_the_loops_and_refused_in_the_policy() -> None:
@@ -96,10 +115,10 @@ def test_workflow_is_the_loops_and_refused_in_the_policy() -> None:
         check({"workflow": {"stalled_after_hours": 6}})
 
 
-@pytest.mark.parametrize("key", ["cap", "spec_required", "forge_remote"])
+@pytest.mark.parametrize("key", ["cap", "spec_required", "forge_remote", "session_required"])
 def test_an_old_policy_key_in_loop_yml_is_still_named_a_policy_key(key: str) -> None:
     with pytest.raises(LC.ConfigError, match=f"loop.{key} is a repo policy key"):
-        LC.validate({"loop": {key: VALUES[key]}}, ".agents/loop.yml", "repo")
+        LC.validate({"loop": {key: VALUES.get(key, True)}}, ".agents/loop.yml", "repo")
 
 
 def _repo(tmp_path: Path, config: str | None) -> Path:
@@ -123,10 +142,3 @@ def test_the_supervisor_passes_the_loops_idle_limit_to_check_stalled(tmp_path: P
 )
 def test_no_idle_limit_leaves_the_gatekeepers_default(tmp_path: Path, config: str | None) -> None:
     assert oa.stalled_limit(str(_repo(tmp_path, config))) == []
-
-
-@pytest.mark.parametrize("given", [[], "", 0, False])
-def test_a_falsy_non_map_new_section_is_refused_not_read_as_empty(given: Any) -> None:
-    """As gatekeeper.py's respelled: `verifier: []` beside `loop.cap` is no section to move the cap into."""
-    with pytest.raises(LC.ConfigError, match="verifier"):
-        check({"loop": {"cap": 5}, "verifier": given})

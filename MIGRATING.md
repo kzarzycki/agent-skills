@@ -55,6 +55,77 @@ A `when` or `label` on the first level, one label on two levels and an empty lis
 entry's `levels` goes in its `risk.levels` the same way. This repository's own `.gatekeeper.yml` is the converted
 example; no template in this repository sets these keys.
 
+### Keys named by concern; the loop's workflow keys move to `.agents/loop.yml` (#4755, Part D of #611)
+
+`.gatekeeper.yml` holds merge rules only, in sections named by what they decide. The loop's own workflow settings move to
+`.agents/loop.yml` under `workflow:`, which the gatekeeper never reads.
+
+| Refused key | Replacement |
+|---|---|
+| `checks.gate` | `checks.full` |
+| `checks.affected` | `checks.changed` |
+| `checks.machine_exit` | `checks.not_ready_exit` |
+| `loop.local_ci_env` | `checks.env` |
+| `loop.pack_staleness` | `checks.pack_staleness` |
+| `loop.required` | `land.require_trail` |
+| `loop.forge_remote` | `land.remote` |
+| `loop.pre_land` | `land.pre_land` |
+| `loop.head_proof` | `land.head_proof` |
+| `loop.spec_required` | `spec.required` |
+| `loop.rerun_pusher` | `risk.rerun_pusher` |
+| `loop.cap` | `verifier.max_passes` |
+| `bot.<login>` | `bot_lanes.<login>` |
+| `targets.<branch>` | `branches.<branch>` (each entry's keys renamed as above) |
+| `loop.stalled_after_hours` | `.agents/loop.yml`'s `workflow.stalled_after_hours`; the supervisor passes it to `check stalled --stalled-after-hours` |
+| `loop.session_required` | `.agents/loop.yml`'s `workflow.session_required` |
+| `loop.session_field_id` | `.agents/loop.yml`'s `workflow.session_field_id` (`loop.py session-field` writes it there) |
+
+Before (`.gatekeeper.yml`):
+
+```yaml
+checks:
+  gate: mise run check
+  affected: mise run check-affected
+loop:
+  cap: 4
+  required: false
+  session_required: true
+bot:
+  renovate: {branch: renovate/, paths: [uv.lock]}
+targets:
+  dev:
+    loop: {spec_required: false}
+```
+
+After (`.gatekeeper.yml`):
+
+```yaml
+checks:
+  full: mise run check
+  changed: mise run check-affected
+verifier:
+  max_passes: 4
+land:
+  require_trail: false
+bot_lanes:
+  renovate: {branch: renovate/, paths: [uv.lock]}
+branches:
+  dev:
+    spec: {required: false}
+```
+
+and `.agents/loop.yml`:
+
+```yaml
+workflow:
+  session_required: true
+```
+
+`loop.short_seconds` and `checks.cost` are not renamed: the host queue removed them (#4757, below). `practice:` moves
+with #4681. `.agents/loop.yml`'s `workflow:` needs an omnigent-agents pack that knows it: an older pin's strict
+`loop_config.py check` refuses the key until the pin moves. This repository's own `.gatekeeper.yml` is the converted
+example.
+
 ## Host queue (#4757, Part D of #611)
 
 How much a host runs at once moved out of the gatekeeper and the loop into the `resources` package, as a

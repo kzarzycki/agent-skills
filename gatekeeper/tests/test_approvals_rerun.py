@@ -228,7 +228,7 @@ def test_a_rerun_runs_again_whatever_is_recorded_and_records_apart(
     """In a repo with CI, the worker's narrowed record exists; the rerun still runs the selection, narrowed against
     the merge base, and records under a command naming LOOP_RERUN, so its key is not the worker's."""
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()
     assert approvals.main(["local-ci", "--record", "--base", base]) == 0
     assert (
@@ -264,7 +264,7 @@ def test_a_rerun_with_no_push_succeeds_where_a_push_would_fail(
 
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
     monkeypatch.setattr(approvals, "push_record", refused)
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     assert approvals.main(["local-ci", "--record", "--rerun", "--no-push"]) == 0
     assert approvals.KEPT in capsys.readouterr().out
 
@@ -282,7 +282,7 @@ def test_a_rerun_whose_record_cannot_reach_origin_fails(
 
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
     monkeypatch.setattr(approvals, "push_record", refused)
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     assert approvals.main(["local-ci", "--record", "--rerun"]) == 1
     assert (
         "the rerun's record was not pushed to origin, so no gate reads it: rejected"
@@ -480,7 +480,7 @@ def test_a_rerun_with_no_push_keeps_its_record_as_a_local_branch_and_names_it(
     """For a CI job whose token can't write: nothing is pushed, no status is written, and the line names the branch and its commit, which
     holds the head's tree, its one parent the head."""
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
-    repo["loop"]("checks:\n  affected: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     capsys.readouterr()
     assert approvals.main(["local-ci", "--record", "--rerun", "--no-push"]) == 0
     assert refs == {}

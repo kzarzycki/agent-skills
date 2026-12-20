@@ -531,8 +531,7 @@ def store(env: str, auth: dict, headers: dict, snapshot: str = "") -> None:
     )
 
 
-# the cloud environment's setup script, where the repo's .agents/loop.yml names none in `cloud.setup_script`;
-# gatekeeper.py's active_setup_script makes the same choice
+# the cloud environment's setup script, where the repo's .agents/loop.yml names none in `cloud.setup_script`
 SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
 LOOP_YML = ".agents/loop.yml"
 INCUBATING_SCRIPT_RE = re.compile(r"\(incubating\b|\bincubating:", re.IGNORECASE)
@@ -618,6 +617,8 @@ def env_sync(
     base: str | None = None,
     diff: bool = False,
     force: bool = False,
+    landed: list[str] | None = None,
+    landed_incomplete: bool = False,
 ) -> int:
     """Compare the environment's `init_script` with the base branch's setup script; 0 in sync (or applied, or opted
     out via `cloud.setup_script: null|none`), 1 stale (or an apply that did not read back), the Refused of a missing
@@ -630,10 +631,30 @@ def env_sync(
     script prints the diff without suggesting `--apply`, and `--apply` refuses it unless `--force` is passed. `apply`
     posts the base's file as `init_script` with every other config key as it was (as `store` does), reads it back and
     confirms. `land` runs this after a landing whose diff touches the script and never fails the landing on it. Only
-    trailing newlines are ignored."""
+    trailing newlines are ignored.
+
+    `landed` (`--landed`, the files a landing changed, which `gatekeeper.py land` passes, since it reads no loop config,
+    #4755) checks only a landing that touched the active script, or whose file list the forge cut short
+    (`landed_incomplete`), and says nothing otherwise: an opted-out script, one the landing left alone or one the base
+    lacks exits 0 silently, and an incubating template is skipped with one line, before any environment call."""
     if diff and apply:
         raise Refused("--diff and --apply cannot be used together")
-    path, wanted = setup_script(script, base)
+    if landed is not None:
+        try:
+            path, wanted = setup_script(script, base)
+        except Refused:
+            return 0  # no setup script on the base: nothing the landing could have changed
+        if path is None or wanted is None or (path not in landed and not landed_incomplete):
+            return 0
+        if is_incubating_script(wanted):
+            print(
+                f"skipped env-sync ({path} is marked incubating; customize it or set cloud.setup_script: null in"
+                f" {LOOP_YML})"
+            )
+            return 0
+        print(f"{path} changed:")
+    else:
+        path, wanted = setup_script(script, base)
     if path is None or wanted is None:
         if apply:
             raise Refused(
@@ -2215,6 +2236,17 @@ def command(argv: list[str] | None) -> int:
         action="store_true",
         help="allow --apply even when the base branch's script is marked incubating",
     )
+    y.add_argument(
+        "--landed",
+        nargs="*",
+        metavar="PATH",
+        help="the files a landing changed: check only when they hold the active setup script, silently otherwise",
+    )
+    y.add_argument(
+        "--landed-incomplete",
+        action="store_true",
+        help="with --landed: the forge listed only part of the landing's files, so check whatever they hold",
+    )
     v = sub.add_parser(
         "verify", help="run a Codex or Claude verifier pass on the PR and post its report (VM)"
     )
@@ -2279,6 +2311,8 @@ def command(argv: list[str] | None) -> int:
                 args.base,
                 diff=args.diff,
                 force=args.force,
+                landed=args.landed,
+                landed_incomplete=args.landed_incomplete,
             )
         if args.command == "thread-exec":
             code, said = thread_exec(
