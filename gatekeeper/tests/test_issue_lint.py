@@ -85,7 +85,7 @@ def test_hyg_001_a_deny_list_term_in_the_title_or_body_is_an_error(tmp_path, mon
     assert "HYG-001" in rules(run(spec(extra="\n\nSee acme-internal.")))
 
 
-def test_hyg_001_lets_an_omnigent_session_link_through(tmp_path, monkeypatch) -> None:
+def test_hyg_001_lets_a_chat_link_through(tmp_path, monkeypatch) -> None:
     listed = tmp_path / "deny"
     listed.write_text("box.example.ts.net\n")
     monkeypatch.setenv("LOOP_DENY_LIST", str(listed))
@@ -110,7 +110,7 @@ def test_hyg_002_flags_local_paths_and_private_hosts_under_public_repo_hygiene(t
     assert "HYG-002" not in rules(run(body))
 
 
-def test_hyg_002_skips_fenced_examples_session_links_and_placeholders() -> None:
+def test_hyg_002_skips_fenced_examples_chat_links_and_placeholders() -> None:
     link = "https://box.tail1234.ts.net:6767/c/" + "b" * 32
     body = spec(
         extra=f"\n\n```\n/home/bob/repo\n```\n\nSession: {link}\n\nPaths such as /Users/... or mise.local.toml, 100.200.1.1."
