@@ -6511,7 +6511,7 @@ DEFAULT_MACHINE_EXIT = getattr(os, "EX_CONFIG", 78)
 
 
 def machine_exit_code() -> int:
-    """The project's `loop.machine_exit` from policy (.gatekeeper.yml's `checks.not_ready_exit`), else EX_CONFIG (78)."""
+    """The project's `checks.not_ready_exit` from .gatekeeper.yml (was `checks.machine_exit`), else EX_CONFIG (78)."""
     with contextlib.suppress(Refused, subprocess.CalledProcessError, OSError):
         configured = settings(project()[1]).get("machine_exit")
         if isinstance(configured, int) and 1 <= configured <= 255:
@@ -13247,7 +13247,7 @@ def gate_plan(
     if loop.get("gate"):
         raise Refused(
             f"{source(project()[1])} sets both `checks.full` and `checks.steps`: keep `checks.steps`, the gate's steps, and"
-            " drop `gate`"
+            " drop `checks.full`"
         )
     plan = []
     for step in written:
