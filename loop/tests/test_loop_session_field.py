@@ -322,7 +322,10 @@ def test_session_field_falls_back_to_rest_when_graphql_gives_no_id(
     monkeypatch.setattr(loop, "issue_field_database_id", refuse)
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: 5)
     assert loop.record_session_field(tmp_path)
-    assert config.read_text() == "workflow:\n  session_field_id: 5   # the `Session` issue field's REST id\n"
+    assert (
+        config.read_text()
+        == "workflow:\n  session_field_id: 5   # the `Session` issue field's REST id\n"
+    )
     config.unlink()
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: None)
     [line] = loop.record_session_field(tmp_path)
