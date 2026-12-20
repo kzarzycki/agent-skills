@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 from approvals_harness import HEAD, approvals, loop_md, pull
 
-ALL = loop_md("risk:\n  paths:\n    - .github/**\n")
+ALL = loop_md(
+    "risk:\n  levels:\n    - name: low\n    - name: high\n      label: risk:high\n      when: {paths: [.github/**]}\n      merge: go\n"
+)
 
 
 def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:

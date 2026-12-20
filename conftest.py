@@ -498,3 +498,37 @@ def role_file(tmp_path: Path) -> Callable[[str], str]:
         return str(path)
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _own_checkout_policy_is_heads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that reads this checkout's own policy reads the commit under test (`HEAD`), not `origin/<base>`, which a PR
+    that renames a policy key can't change yet: the base keeps the old keys until the PR lands, and every such test
+    would refuse them. Tests that build their own repos read their own refs as before."""
+    from approvals_harness import approvals
+
+    real = approvals.policy_base
+    here = str(Path(__file__).resolve().parent)
+
+    def policy_base(root: str, base: str | None = None) -> tuple[str, str] | None:
+        found = real(root, base)
+        if found is not None and Path(root).resolve().is_relative_to(here):
+            return found[0], "HEAD"
+        return found
+
+    monkeypatch.setattr(approvals, "policy_base", policy_base)
+
+
+@pytest.fixture(autouse=True)
+def _child_scripts_read_the_working_tree_policy(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tests that run the pack's scripts as child processes in this checkout read its policy from the working tree:
+    a child can't take the in-process stub of _own_checkout_policy_is_heads, and `origin/<base>` keeps the keys an open
+    PR renames until it lands."""
+    if request.module.__name__ in (
+        "test_approvals_gate_slots",
+        "test_approvals_heavy_wrapper",
+        "test_approvals_heavy_wrapper_slot",
+    ):
+        monkeypatch.setenv("GATEKEEPER_POLICY_FROM_WORKING_TREE", "1")

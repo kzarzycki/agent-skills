@@ -24,7 +24,7 @@ from approvals_harness import (  # noqa: F401
     loop_md,
     pull,
 )
-from test_approvals import github, put_policy, reviewing  # noqa: F401
+from test_approvals import github, put_policy, reviewing, risk_rows  # noqa: F401
 from test_approvals_narrowed_gate import repo  # noqa: F401
 
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
@@ -33,9 +33,11 @@ Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 REAL_GAP, REAL_PUSH = approvals.rerun_gap, approvals.push_record
 RERUN_REF = f"refs/heads/loop-gate/{TREE}-111111111111"
 RERUN_COMMIT = "c" * 40
-ON = "levels:\n  high:\n    rerun: true\n  critical:\n    rerun: true\n"  # the repo opts in (#2472: off by default)
-GATES = "risk:\n  verifier: true\nlevels:\n  high:\n    merge: gates\n    rerun: true\n"
-ASKED = "PR #7 is rated high, and `levels.high.rerun` asks an independent rerun of its selection on its head:"
+ON = risk_rows(
+    high="merge: go, rerun: true", critical="merge: approval, rerun: true"
+)  # the repo opts in (#2472: off by default)
+GATES = risk_rows(high_when="verifier: true", high="merge: gates, rerun: true")
+ASKED = "PR #7 is rated high, and `risk.levels.high.rerun` asks an independent rerun of its selection on its head:"
 
 
 RERUN_FLOW = (
@@ -186,9 +188,9 @@ def test_a_head_of_the_same_tree_keeps_the_rerun_its_carried_verdict_named(
 def test_a_low_risk_head_merges_on_the_workers_record(
     gating: Gate, forge: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """No rerun record at all: the default `levels.low.rerun: false` keeps the worker's record as the proof."""
+    """No rerun record at all: the default `risk.levels.low.rerun: false` keeps the worker's record as the proof."""
     state, _ = gating
-    policy("risk:\n  verifier: true\n")
+    policy(risk_rows(high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
     assert check_merge(capsys) == (0, [])
 
@@ -200,18 +202,18 @@ def test_each_level_takes_its_own_rerun_option(
     policy(GATES.replace("rerun: true", "rerun: false"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     assert check_merge(capsys) == (0, [])
-    policy("risk:\n  verifier: true\nlevels:\n  low:\n    rerun: true\n")
+    policy(risk_rows(low="rerun: true", high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out = check_merge(capsys)
     assert code == 1
     assert out[0].startswith(
-        "PR #7 is rated low, and `levels.low.rerun` asks an independent rerun of its selection on its head:"
+        "PR #7 is rated low, and `risk.levels.low.rerun` asks an independent rerun of its selection on its head:"
     )
 
 
 def test_rerun_is_a_boolean_per_level() -> None:
     with pytest.raises(approvals.Refused) as refused:
-        approvals.settings(loop_md("levels:\n  high:\n    rerun: sometimes\n"))
+        approvals.settings(loop_md(risk_rows(high="rerun: sometimes")))
     assert "levels" in str(refused.value) and "rerun" in str(refused.value)
 
 
@@ -431,7 +433,7 @@ def test_the_brief_says_nothing_of_a_rerun_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert brief("", monkeypatch, tmp_path, capsys) == []
-    off = "levels:\n  high:\n    rerun: false\n  critical:\n    rerun: false\n"
+    off = risk_rows(high="merge: go, rerun: false", critical="merge: approval, rerun: false")
     assert brief(off, monkeypatch, tmp_path, capsys) == []
 
 
@@ -458,7 +460,7 @@ def test_check_rerun_says_needed_done_or_no(
     assert approvals.main(["check", "rerun", "7"]) == 0
     assert (
         capsys.readouterr().out
-        == "PR #7: rerun: not needed (`levels.low.rerun` is off) (rated low)\n"
+        == "PR #7: rerun: not needed (`risk.levels.low.rerun` is off) (rated low)\n"
     )
 
 
@@ -666,7 +668,7 @@ def flat(path: str) -> str:
 def test_the_skills_state_the_option_its_defaults_and_the_report_line() -> None:
     # the loop's line reaching the lead is tests/test_loop_rule_registry.py's independent-rerun
     policy_md = (SKILLS / "gatekeeper/skills/gatekeeper/policy.md").read_text()
-    assert policy_md.count("    rerun: false") == 3 and "    rerun: true" not in policy_md
+    assert policy_md.count("    rerun: false") == 1 and "    rerun: true" not in policy_md
     assert "`rerun` false at every level" in policy_md
     assert "## Independent rerun" in policy_md
     gate_skill = flat("gatekeeper/skills/gatekeeper/SKILL.md")
@@ -745,7 +747,11 @@ def test_the_read_only_adoption_is_the_same_decision_without_the_write(
 
 def test_every_level_defaults_to_no_rerun() -> None:
     """#2472: a repo opts in once a workflow pushes the rerun record, so a default never needs one."""
-    for loop in (loop_md(), loop_md("spec:\n  auto: true\n"), loop_md("risk:\n  verifier: true\n")):
+    for loop in (
+        loop_md(),
+        loop_md("spec:\n  auto: true\n"),
+        loop_md(risk_rows(high_when="verifier: true")),
+    ):
         assert {level: rules["rerun"] for level, rules in approvals.levels(loop).items()} == {
             "low": False,
             "high": False,

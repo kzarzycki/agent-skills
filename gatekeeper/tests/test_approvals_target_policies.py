@@ -27,21 +27,27 @@ TOPOLOGY = """\
 loop:
   cap: 3
 risk:
-  paths:
-    - .github/**
-levels:
-  low:
-    merge: gates
+  levels:
+    - {name: low, merge: gates}
+    - {name: high, label: "risk:high", when: {paths: [".github/**"]}, merge: go}
+    - {name: critical, label: "risk:critical", merge: approval}
 targets:
   "project/*":
     loop: {required: false, spec_required: false}
   dev:
     loop: {spec_required: false}
   main:
-    levels:
-      low: {merge: go}
+    risk:
+      levels:
+        - {name: low, merge: go}
+        - {name: high, label: "risk:high", when: {paths: [".github/**"]}, merge: go}
+        - {name: critical, label: "risk:critical", merge: approval}
   "release/*":
-    risk: {paths: [release/**]}
+    risk:
+      levels:
+        - {name: low, merge: gates}
+        - {name: high, label: "risk:high", when: {paths: ["release/**"]}, merge: go}
+        - {name: critical, label: "risk:critical", merge: approval}
 """
 
 
@@ -61,7 +67,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
             clear()
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
 
 
 def policy(base: str | None, text: str = TOPOLOGY) -> approvals.Policy:
@@ -133,18 +139,23 @@ def test_an_exact_name_beats_every_glob_and_the_first_declared_glob_wins() -> No
 def test_a_target_deep_merges_maps_and_replaces_lists_and_scalars_without_mutating_the_defaults() -> (
     None
 ):
-    base = {"loop": {"cap": 3, "required": True}, "risk": {"paths": ["a", "b"], "verifier": True}}
+    two = [{"name": "low"}, {"name": "high"}]
+    base = {
+        "loop": {"cap": 3, "required": True},
+        "risk": {"levels": two},
+        "verifier": {"same_family": "never", "model": "m"},
+    }
     before = repr(base)
     over = {
         "loop": {"required": False},
-        "risk": {"paths": ["c"]},
-        "levels": {"low": {"merge": "go"}},
+        "risk": {"levels": [{"name": "low"}]},
+        "verifier": {"same_family": "allow"},
     }
     merged = approvals.deep_merged(base, over)
     assert merged == {
         "loop": {"cap": 3, "required": False},  # a map merges key by key
-        "risk": {"paths": ["c"], "verifier": True},  # a list replaces
-        "levels": {"low": {"merge": "go"}},
+        "risk": {"levels": [{"name": "low"}]},  # a list replaces
+        "verifier": {"same_family": "allow", "model": "m"},
     }
     assert repr(base) == before
     merged["loop"]["cap"] = 99  # the result shares nothing with the defaults
@@ -161,9 +172,11 @@ def test_targeted_reads_the_matching_entry_over_the_defaults() -> None:
     project = approvals.settings(policy("project/acme"))
     assert project["required"] is False and project["spec_required"] is False
     main = approvals.settings(policy("main"))
-    assert main["levels"]["low"]["merge"] == "go" and "spec_required" not in main
+    assert approvals.levels(policy("main"))["low"]["merge"] == "go" and "spec_required" not in main
     release = approvals.settings(policy("release/2.0"))
-    assert release["risk"]["paths"] == ["release/**"]  # the list replaced, not appended
+    assert release["risk"]["levels"][1]["when"] == {
+        "paths": ["release/**"]
+    }  # the table replaced, not appended
     assert approvals.settings(policy("feature/x")) == approvals.settings(policy(None))
     assert "targets" not in approvals.block(policy("dev"))
 
@@ -211,8 +224,8 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
             "`loop.spec_required` must be true or false",
         ),
         (
-            "targets:\n  dev:\n    levels: {high: {merge: owners}}\n",
-            "`levels.high.merge` must be one of",
+            "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
+            "`risk.levels.merge` must be one of",
         ),
         (
             "targets:\n  dev:\n    loop: {gate: x}\n",
@@ -271,9 +284,7 @@ def test_the_same_pr_into_main_still_needs_its_spec() -> None:
     assert not approvals.spec_exempt(loop)
     found, _ = approvals.gated("merge", pr("main", "app.py"), None, loop)
     assert NO_ISSUE in found
-    assert (
-        approvals.rating(pr("main", "app.py"), [], loop).merge == "go"
-    )  # main's own `levels.low.merge`
+    assert approvals.rating(pr("main", "app.py"), [], loop).merge == "go"  # main's own `low` row
 
 
 def test_an_issue_linked_into_a_spec_free_base_needs_no_approval_but_keeps_its_other_checks(
@@ -388,12 +399,9 @@ def test_the_target_is_read_from_origin_of_the_prs_base_never_the_working_tree(c
     assert approvals.spec_exempt(dev) and not approvals.opted_out(dev)  # origin/dev's `targets.dev`
     with approvals.policy_from("main"):
         _, main = approvals.project()
-    assert (
-        not approvals.spec_exempt(main)
-        and approvals.settings(main)["levels"]["low"]["merge"] == "go"
-    )
+    assert not approvals.spec_exempt(main) and approvals.levels(main)["low"]["merge"] == "go"
     _, default = approvals.project()  # no PR: the default branch's entry
-    assert approvals.settings(default)["levels"]["low"]["merge"] == "go"
+    assert approvals.levels(default)["low"]["merge"] == "go"
 
 
 def test_a_fetched_bases_policy_is_resolved_for_that_base(clone: Path) -> None:

@@ -13,6 +13,8 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+from test_approvals import risk_rows
+
 import gatekeeper as approvals
 
 NO_ISSUE = "the PR names no issue: it needs a `Closes #<issue>` line for an approved spec"
@@ -96,7 +98,7 @@ def _policy(
 def _no_moved_or_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
 
 
 @pytest.mark.parametrize(
@@ -166,7 +168,8 @@ def test_bot_lane_waive_preserves_guardrails_and_risk(monkeypatch: pytest.Monkey
     guardrails all remain enforced when `waive: [issue, evidence]` is set."""
     loop = _policy(
         "[issue, evidence]",
-        extra="risk:\n  paths:\n    - pyproject.toml\nchecks:\n  required:\n    - ci-gate\n",
+        extra=risk_rows(high_when="paths: [pyproject.toml]")
+        + "checks:\n  required:\n    - ci-gate\n",
     )
 
     # 1. File outside `paths` loses the bot exemption and all waivers

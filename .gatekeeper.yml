@@ -8,13 +8,6 @@ spec:
 practice:
   test: property-testing
 
-levels:
-  # this repo has rerun.yml, which pushes the rerun record: a high or critical head merges only on it
-  high:
-    rerun: true
-  critical:
-    rerun: true
-
 checks:
   # the merge check `local-ci` runs, and `land`'s batch gate where it lands without a queue (with `land.queue: mergify`
   # below no landing runs it): vendor check, lint and the Mergify template drift check, about a minute, no tests: the
@@ -107,13 +100,28 @@ breakglass:
   earlier_runs: 2   # green runs of the required check the proof needs from before the red
 
 risk:
-  verifier: true
-  paths:
-    - .github/**
-    - CODEOWNERS
-    - .gatekeeper.yml
-    - .agents/loop.yml
-    - .agents/loop.md
+  # the levels, lowest first (policy.md, risk.levels). this repo has rerun.yml, which pushes the rerun record: a high or
+  # critical head merges only on it. `spec.auto: true` approves a change's spec before it is built, so `high` asks the
+  # spec an explicit approval and the merge only its gates (the verifier's rating still raises the merge to a go).
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        verifier: true
+        paths:
+          - .github/**
+          - CODEOWNERS
+          - .gatekeeper.yml
+          - .agents/loop.yml
+          - .agents/loop.md
+      spec: approval
+      merge: gates
+      rerun: true
+    - name: critical
+      label: risk:critical
+      merge: approval
+      rerun: true
 
 issue_lint:
   # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky

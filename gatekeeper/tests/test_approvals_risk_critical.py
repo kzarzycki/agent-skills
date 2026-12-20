@@ -90,7 +90,7 @@ def test_a_merged_risk_critical_pr_makes_its_feature_branchs_merge_high(
         )
     )
     monkeypatch.setattr(approvals, "port", lambda _name: forge)
-    assert MERGED_HIGH("feature") == [12, 15]
+    assert MERGED_HIGH("feature", ["risk:high", "risk:critical"]) == [12, 15]
     assert asked == ["risk:high", "risk:critical"]
 
 

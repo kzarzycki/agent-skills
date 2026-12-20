@@ -55,7 +55,12 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
         if copy == "installed" and "unknown setting" in str(refusal):
             pytest.skip(f"the installed pack predates a setting the docs use: {refusal}")
         raise
-    assert approvals.settings(policy)["risk"]["paths"]
+    risk = approvals.settings(policy).get("risk", {})
+    if copy == "installed" and "levels" not in risk:
+        pytest.skip(
+            "the installed pack predates `risk.levels`: it ignores the table until the pin moves"
+        )
+    assert any(level.get("when", {}).get("paths") for level in risk["levels"])
     # settings() takes any string for `gate`; gate() is what local-ci refuses a malformed one with
     assert approvals.gate()[1]
     assert approvals.tracker_settings(tracker)
