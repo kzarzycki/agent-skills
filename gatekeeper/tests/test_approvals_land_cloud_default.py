@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from approvals_harness import approvals
 
-NO_LAND = "practice:\n  spec: to-spec\n"
+NO_LAND = "plan:\n  always: false\n"
 
 
 def test_a_cloud_land_on_a_merge_queue_base_needs_no_land_section(
@@ -28,7 +28,7 @@ def test_a_land_section_without_signed_squash_to_lands_over_rest_on_a_base_witho
 ) -> None:
     """No signing is set up, so GitHub merges over REST: no refusal, no key check, never a KeyError (#1712)."""
     monkeypatch.setenv(approvals.CLOUD, "true")
-    loop = NO_LAND.replace("practice:", f"land:\n  {land}\npractice:")
+    loop = NO_LAND.replace("plan:", f"land:\n  {land}\nplan:")
     with approvals.placed(loop, False):
         assert approvals.SIGNING == []
     with approvals.placed(loop, True):
@@ -39,7 +39,7 @@ def test_land_needs_forge_direct_still_refuses_a_cloud_session_on_a_merge_queue_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(approvals.CLOUD, "true")
-    loop = NO_LAND.replace("practice:", "land:\n  needs: [net:forge-direct]\npractice:")
+    loop = NO_LAND.replace("plan:", "land:\n  needs: [net:forge-direct]\nplan:")
     with (
         pytest.raises(
             approvals.Refused,
@@ -55,7 +55,7 @@ def test_needs_name_the_place_even_on_a_base_without_the_queue_or_signed_squash_
 ) -> None:
     """Adding a queue or `signed_squash_to` would not let it land, so the `needs` line is the one it gets."""
     monkeypatch.setenv(approvals.CLOUD, "true")
-    loop = NO_LAND.replace("practice:", "land:\n  needs: [net:forge-direct]\npractice:")
+    loop = NO_LAND.replace("plan:", "land:\n  needs: [net:forge-direct]\nplan:")
     with (
         pytest.raises(approvals.Refused, match="land needs net:forge-direct"),
         approvals.placed(loop, False),

@@ -307,8 +307,8 @@ def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
     [
         (
             "repo",
-            "practice: {test: tdd}\n",
-            "practice is a repo policy key: it belongs in .gatekeeper.yml",
+            "plan: {always: true}\n",
+            "plan is a repo policy key: it belongs in .gatekeeper.yml",
         ),
         (
             "repo",
@@ -337,7 +337,7 @@ def test_removed_key_is_still_refused_on_an_ordinary_read_naming_its_replacement
 
 
 @pytest.mark.parametrize(
-    "key", ["spec", "land", "risk", "practice", "tracker", "signoff", "policy", "checks", "mutate", "verifier"]
+    "key", ["spec", "land", "risk", "plan", "tracker", "signoff", "policy", "checks", "mutate", "verifier"]
 )  # fmt: skip
 def test_validation_refuses_a_repo_policy_key_in_an_operational_file(repo: Path, key: str) -> None:
     files(Path.home(), repo, repo=f"{key}: {{a: b}}\n")

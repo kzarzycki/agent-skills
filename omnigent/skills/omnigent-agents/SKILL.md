@@ -121,11 +121,22 @@ cloud:
   setup_script: <path>             # claude-cloud-env's script, else .agents/scripts/cloud-setup.sh
 ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
-workflow:                          # the loop's workflow, never the gatekeeper's (#4755)
+workflow:
+  stage_skills:                    # the skill that fills a loop stage (engineering-loop's SKILL.md, Practice; #4681)
+    plan: writing-plans            # intent, spec, plan, build, review, land: a skill name each
+    test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
   stalled_after_hours: 4           # the supervisor's `check stalled --stalled-after-hours`
   session_required: true           # loop.py's claim refuses a run with no session URL
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 ```
+
+`workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses
+`practice:` in the policy file, naming this key. Per stage the highest layer wins (`stage_skills(config)`). Where
+`test` names a property-based testing skill, `check` also fails a PR CI workflow that overrides its deterministic `pr`
+profile (a `--hypothesis-profile`, a `*_PROFILE` variable or `--hypothesis-seed=random` that can run on a
+`pull_request`, `pull_request_target` or `merge_group` event), naming the file and the job, since a PR's tests must
+replay (#4225). Where `plan` names a skill, engineering-loop's `loop.py claim --pr` refuses to start a build before its
+`## Plan` comment.
 
 `loop:` holds no key here: its keys are the repo policy's (`.gatekeeper.yml`), and `check` refuses one here, naming it.
 `loop.ignore_branches` moved to the `guards` package's `.agents/guards.yml` (#4756), and `check` refuses it in either

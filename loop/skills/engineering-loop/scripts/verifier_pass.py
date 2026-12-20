@@ -7,16 +7,30 @@ earlier verdict is no pass) and the author is trusted, since anyone can review a
 account running the guard, or a writer (a collaborator permission of write or more, which the caller reads). A
 comment of cloud_verifier.py's own counts on its own format: a body that starts `## Verifier report` (its folded
 report) or `Head:` (a thread's), with a `Head: <sha>` line and a `Verifier: codex/..., pass <n>` line in it.
-No imports beyond the standard library and folding.py, so a VM that has the gatekeeper scripts can run it.
+No imports beyond the standard library and the gatekeeper skill's folding.py, found where the host installed that
+skill when the caller has not put it on the path, so a VM that has the pack's scripts can run it.
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
-from folding import machine
+try:
+    from folding import machine
+except (
+    ImportError
+):  # a caller that loaded this file alone: the gatekeeper skill's folding.py, beside this tree's
+    # importing it would cache its bytecode in the installed skill folder, an untracked change there
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _installed import installed
+
+    sys.path.insert(0, str(installed("gatekeeper")))
+    from folding import machine
 
 # gatekeeper.py's PASS, with the Codex family: a review's heading, which is the start of the body
 HEADING = re.compile(r"Verifier \((codex[^,)\n]*)\), pass (\d+)")

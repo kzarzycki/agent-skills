@@ -5602,13 +5602,13 @@ DEFAULT_VERIFIER_HARNESSES = ("codex", "agy", "claude")
 
 
 def _load_verifier_pass() -> Any:
-    """gatekeeper's verifier_pass.py, the one predicate of a Codex verifier pass (#3003), loaded by path, or `None`
-    when the gatekeeper package is not installed."""
+    """engineering-loop's verifier_pass.py, the one predicate of a Codex verifier pass (#3003), loaded by path, or
+    `None` when the loop or the gatekeeper package (whose folding.py it reads) is not installed."""
     try:
-        folder = installed("gatekeeper")
-        assert folder
-        if str(folder) not in sys.path:
-            sys.path.insert(0, str(folder))  # its folding.py
+        folder, gatekeeper = installed("engineering-loop"), installed("gatekeeper")
+        assert folder and gatekeeper
+        if str(gatekeeper) not in sys.path:
+            sys.path.insert(0, str(gatekeeper))  # its folding.py
         spec = importlib.util.spec_from_file_location(
             f"{__name__}_verifier_pass", folder / "verifier_pass.py"
         )
@@ -17510,6 +17510,14 @@ def supervise_registry(
         )
         if idle_s < WEDGED_TURN_SECONDS or not confirmed_wait:
             return
+        try:  # post only from a fresh read: the poll's snapshot is minutes old by now (#4773)
+            fresh_info = og.info(sid)
+            if not fresh_info.get("pending_inputs"):
+                return  # the queued input was taken since the poll
+            if (agent_progress_at(og.items(sid)) or 0.0) > last_progress:
+                return  # a foreground call returned since the poll: not wedged
+        except (Fail, OSError):
+            return  # an unreadable session is judged on the next poll, never from a stale snapshot
         idle_m = int(idle_s // 60)
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         line = (
