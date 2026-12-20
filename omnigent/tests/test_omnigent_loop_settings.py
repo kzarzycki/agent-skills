@@ -110,9 +110,14 @@ def test_a_server_called_full_beside_another_name_is_forwarded(
     assert omnigent_agent.lean_args(alone, "worker") == []
 
 
-def test_a_misspelt_key_fails_naming_it(repo: Path) -> None:
-    with pytest.raises(omnigent_agent.Fail, match="autocompct"):
-        omnigent_agent.autocompact_args(write(repo, CONFIG.replace("autocompact", "autocompct")))
+def test_a_misspelt_key_is_skipped_naming_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # an ordinary read skips a key it has never heard of (#4790); `loop_config.py check` is what refuses it
+    monkeypatch.setattr(omnigent_agent.LOOP_CONFIG, "_SKIPPED", set())
+    root = write(repo, CONFIG.replace("autocompact", "autocompct"))
+    assert omnigent_agent.autocompact_args(root) == []
+    assert "autocompct: unknown key skipped" in capsys.readouterr().err
 
 
 def test_the_loop_config_is_read_without_the_gatekeeper(

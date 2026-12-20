@@ -169,8 +169,10 @@ named agent (a verifier's runs that one candidate), a verifier's `harness` with 
 candidate and its `fallback` entries the candidates after it, each run on its own entry's `model` and `effort`, never
 another harness's (none where the entry names none: the harness's own config decides). `agents.lead.autocompact` (else the top's) is the lead's
 `--autocompact`, and `agents.<role>.tools` a lean child's tools. Repo policy keys (`spec`,
-`land`, `risk`, `checks` and the like) belong in the repo's `.gatekeeper.yml`, and a loop.yml holding one is refused; so is an unknown key,
-naming the nearest known one, and a file that does not parse: a start fails naming the file, never runs as if unset.
+`land`, `risk`, `checks` and the like) belong in the repo's `.gatekeeper.yml`, and a loop.yml holding one is refused on every read, as is any
+removed or moved key, a wrong value and a file that does not parse: a start fails naming the file, never runs as if
+unset. A key this pack has never heard of (a newer pack's) is skipped on an ordinary read with one stderr line naming
+the file and the key; `check` refuses it, naming the nearest known one (#4790).
 `loop_config.py show [--role R --size S --risk R]` prints every leaf with the file it came from, `check` validates every
 file and the repo's `.gatekeeper.yml` against its schema, refusing an operational key there as a policy key is refused
 here (exit 1; pre-commit runs it as `lint:loop-config`), `export` prints the setup file for a cloud VM, without `host` keys or a value that looks like a token,
