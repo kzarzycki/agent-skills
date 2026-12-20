@@ -8470,64 +8470,17 @@ def land_ended(pull: dict[str, Any]) -> None:
         )
 
 
-# the repo's operational loop config (loop_config.py's), where `cloud.setup_script` names another setup script
-LOOP_YML = Path(".agents/loop.yml")
-# the cloud environment's setup script, where the repo's .agents/loop.yml names none
-SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
-INCUBATING_SETUP_RE = re.compile(r"\(incubating\b|\bincubating:", re.IGNORECASE)
-
-
-def is_incubating_script(text: str) -> bool:
-    """True when the script's leading comment header marks it as an uncustomized incubating template."""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#!"):
-            continue
-        if not line.startswith("#"):
-            return False
-        if INCUBATING_SETUP_RE.search(line):
-            return True
-    return False
-
-
-def loop_yml_at(ref: str) -> dict[str, Any]:
-    """`ref`'s .agents/loop.yml, parsed as YAML 1.2; {} where it has none or it is no mapping (loop_config.py check
-    validates it)."""
-    shown = subprocess.run(
-        ["git", "show", f"{ref}:{LOOP_YML.as_posix()}"], capture_output=True, text=True, check=False
-    )
-    if shown.returncode:
-        return {}
-    try:
-        data = yaml.load(shown.stdout, Loader=yaml12())
-    except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def active_setup_script(base_ref: str) -> str | None:
-    """The setup script the environment runs: `base_ref`'s .agents/loop.yml `cloud.setup_script`, else SETUP_SCRIPT,
-    or None when `cloud.setup_script` is explicitly set to null or none (opted out), matching cloud_verifier.py
-    env-sync."""
-    cloud = loop_yml_at(base_ref).get("cloud")
-    if isinstance(cloud, dict) and "setup_script" in cloud:
-        named = cloud["setup_script"]
-        if named is None or (isinstance(named, str) and named.strip().lower() == "none"):
-            return None
-        if isinstance(named, str) and named.strip():
-            return named.strip()
-    return SETUP_SCRIPT
-
-
 def setup_env_check(pull: dict[str, Any]) -> None:
-    """After a landing whose diff touches the cloud environment's setup script, run the engineering-loop's
-    `cloud_verifier.py env-sync` against the base the PR merged into, freshly fetched, and print what it says, the
-    stale line and its apply command included. The script is the active one only (active_setup_script), a diff the
-    forge could not list in full counts as touching it, and a diff that leaves it alone makes no environment call.
-    Skips silently when `cloud.setup_script` is explicitly null/none, and skips suggesting `--apply` when the base
-    branch's script is marked incubating. Never fatal: the merge has happened, and the environment keeps its own copy
-    of the script until someone applies the new one (#989, #4309)."""
+    """After a landing, hand its changed files to the engineering-loop's `cloud_verifier.py env-sync --landed`
+    against the base the PR merged into, freshly fetched, and print what it says: it alone reads the loop config's
+    `cloud.setup_script` (the gatekeeper reads no .agents/loop.yml, #4755), and it says nothing for a landing that left
+    the active script alone, an opted-out script or a repo without the loop. A file list the forge cut short is
+    passed as such, so the script may be the file left out. Never fatal: the merge has happened, and the environment
+    keeps its own copy of the script until someone applies the new one (#989, #4309)."""
     try:
+        folder = installed_scripts("engineering-loop")
+        if folder is None or not (folder / "cloud_verifier.py").is_file():
+            return
         base = pull.get("baseRefName") or default_branch()
         fetch = subprocess.run(
             ["git", "fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"],
@@ -8535,43 +8488,25 @@ def setup_env_check(pull: dict[str, Any]) -> None:
             text=True,
             check=False,
         )
-        ref = f"{forge()}/{base}"
-        script = active_setup_script(ref)
-        if script is None:
-            return
-        files = pull.get("files") or {}
-        listed = {each["path"] for each in files.get("nodes") or []}
-        if script not in listed and (files.get("totalCount") or 0) <= len(listed):
-            return
         if fetch.returncode:
             print(
-                f"PR #{pull['number']} changed {script}: {base} could not be fetched, so the environment's copy was not checked"
+                f"PR #{pull['number']}: {base} could not be fetched, so the environment's copy of the setup script"
+                " was not checked"
             )
             return
-        shown = subprocess.run(
-            ["git", "show", f"{ref}:{script}"], capture_output=True, text=True, check=False
-        )
-        if shown.returncode == 0 and is_incubating_script(shown.stdout):
-            print(
-                f"PR #{pull['number']} changed {script}: skipped env-sync"
-                f" ({script} is marked incubating; customize it or set cloud.setup_script: null in {LOOP_YML.as_posix()})"
-            )
-            return
-        folder = installed_scripts("engineering-loop")
-        if folder is None or not (folder / "cloud_verifier.py").is_file():
-            print(
-                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
-            )
-            return
+        files = pull.get("files") or {}
+        listed = [each["path"] for each in files.get("nodes") or []]
+        cut_short = (files.get("totalCount") or 0) > len(listed)
         done = subprocess.run(
             [
                 sys.executable,
                 str(folder / "cloud_verifier.py"),
                 "env-sync",
-                "--script",
-                script,
                 "--base",
-                ref,
+                f"{forge()}/{base}",
+                *(["--landed-incomplete"] if cut_short else []),
+                "--landed",
+                *listed,
             ],
             capture_output=True,
             text=True,
@@ -8579,12 +8514,10 @@ def setup_env_check(pull: dict[str, Any]) -> None:
             timeout=120,
         )
         output = (done.stdout or done.stderr).strip()
-        if not output:
-            print(f"PR #{pull['number']} changed {script}: env-sync exited {done.returncode}")
-        elif "\n" in output:
-            print(f"PR #{pull['number']} changed {script}:\n{output}")
-        else:
-            print(f"PR #{pull['number']} changed {script}: {output}")
+        if output:
+            print(f"PR #{pull['number']}: {output}")
+        elif done.returncode:
+            print(f"PR #{pull['number']}: the setup-script check (env-sync) exited {done.returncode}")
     except Exception as exc:  # noqa: BLE001 -- the PR has landed: a failed check only says so
         print(
             f"PR #{pull.get('number')}: setup-script check failed: {stderr_of(exc)}",
