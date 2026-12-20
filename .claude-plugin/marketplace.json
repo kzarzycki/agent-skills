@@ -56,6 +56,13 @@
       "tags": ["github", "issues", "labels", "project-board", "tracker"]
     },
     {
+      "name": "resources",
+      "description": "Cap what coding agents can use on a host at the OS level: the agent-limits launcher and oom-rerun.",
+      "source": "./resources",
+      "category": "development",
+      "tags": ["resources", "memory", "systemd", "oom", "agents"]
+    },
+    {
       "name": "chief-of-staff",
       "description": "A chief of staff over many leads and repos: one person's supervision of the engineering loop, with the optional cos-console mod.",
       "source": "./chief-of-staff",
