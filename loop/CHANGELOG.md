@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.114 - 2026-12-20
+
+- engineering-loop holds the loop tooling the gatekeeper had (#4681): `scripts/verifier_pass.py` (the shared Codex pass predicate, which finds the gatekeeper's `folding.py` itself), `scripts/verifier_metrics.py` and `scripts/loop_metrics.py`, unchanged in what they report. `loop.py claim --pr` refuses, writing nothing, while a closing issue has no `## Plan` comment and `.agents/loop.yml`'s `workflow.stage_skills` names a `plan` skill (the check `check build` made on `practice.plan`). The roles name `workflow.stage_skills` where they named `practice`.
+
 ## 0.37.113 - 2026-12-20
 
 - Heavy runs go behind the host's queue (#4757): `mutate.py` runs the head and each patch behind `GATEKEEPER_RUN_PREFIX` and has no short lane or host slot of its own; its log's line 3 is `head: exit <n> in <s> s`, and the head run always runs. references/long-runs.md is the host queue, the resources package's `heavy`.
