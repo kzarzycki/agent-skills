@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.108 - 2026-12-20
+
+- omnigent-agents holds the host rows and gate placement the gatekeeper had (#4680): `host-rows` prints Omnigent's host rows checked (`LOOP_HOSTS_JSON`'s file, else `GET /v1/hosts` with `OMNIGENT_SERVER` or `~/.omnigent/config.yaml`), which the gatekeeper's `land.needs` check and host admission read; `match-hosts` and `place-gate -- <command>` (the gatekeeper's `local-ci --place`) keep their output and exit codes.
+
 ## 0.37.107 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
