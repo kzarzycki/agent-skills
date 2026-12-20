@@ -1,4 +1,4 @@
-"""gatekeeper.py: explicit opt-in `bot.<login>.waive` (`issue`, `evidence`) lets bot lanes such as Renovate
+"""gatekeeper.py: explicit opt-in `bot_lanes.<login>.waive` (`issue`, `evidence`) lets bot lanes such as Renovate
 land without synthetic spec issues or `## Evidence` sections, while preserving all CI, risk, path, and author
 guardrails (#4174)."""
 
@@ -116,7 +116,7 @@ def test_bot_lane_waive_issue_and_evidence_passes_merge_and_ready(
     author_type: str,
     commit_author: str | None,
 ) -> None:
-    """A matching `bot.<login>` PR (by login or `branch:`) with `waive: [issue, evidence]` passes
+    """A matching `bot_lanes.<login>` PR (by login or `branch:`) with `waive: [issue, evidence]` passes
     `gated("merge", ...)`, `proof_gaps(...)` and `check ready` with no linked
     issue and no `## Evidence` section."""
     loop = _policy("[issue, evidence]", branch=branch_opt)
@@ -240,15 +240,21 @@ def test_bot_lane_waive_preserves_guardrails_and_risk(monkeypatch: pytest.Monkey
 @pytest.mark.parametrize(
     ("waive_yaml", "expected"),
     [
-        ("[verifier]", "bot.renovate[bot].waive` names verifier; it may name issue, evidence"),
-        ("[issue, checks]", "bot.renovate[bot].waive` names checks; it may name issue, evidence"),
-        ("true", "bot.renovate[bot].waive"),
-        ("issue", "bot.renovate[bot].waive"),
-        ("[123]", "bot.renovate[bot].waive"),
+        (
+            "[verifier]",
+            "bot_lanes.renovate[bot].waive` names verifier; it may name issue, evidence",
+        ),
+        (
+            "[issue, checks]",
+            "bot_lanes.renovate[bot].waive` names checks; it may name issue, evidence",
+        ),
+        ("true", "bot_lanes.renovate[bot].waive"),
+        ("issue", "bot_lanes.renovate[bot].waive"),
+        ("[123]", "bot_lanes.renovate[bot].waive"),
     ],
     ids=["unknown-verifier", "unknown-checks", "bool", "bare-str", "int-item"],
 )
 def test_bot_lane_waive_rejects_unknown_or_malformed_values(waive_yaml: str, expected: str) -> None:
-    """Unknown or malformed `bot.<login>.waive` entries fail closed at policy load time."""
+    """Unknown or malformed `bot_lanes.<login>.waive` entries fail closed at policy load time."""
     with pytest.raises(approvals.Refused, match=expected.replace("[", r"\[").replace("]", r"\]")):
         approvals.settings(_policy(waive_yaml))

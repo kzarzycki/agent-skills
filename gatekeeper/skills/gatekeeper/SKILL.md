@@ -29,7 +29,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
-`check merge` only, a PR outside the loop under `loop.required: false` that no risk rule holds:
+`check merge` only, a PR outside the loop under `land.require_trail: false` that no risk rule holds:
 the project's `loop:approvals` status maps it to success, since its author merges it their way,
 and `land` still refuses it (verbs.md, `required: false`). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
@@ -70,7 +70,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
   uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
-  states, the batching queue, carry-over of a merge of main, `loop.required: false`, and
+  states, the batching queue, carry-over of a merge of main, `land.require_trail: false`, and
   the `tracker:` section. Read it when writing or changing a project's policy, or
   when a refusal names a key.
 - [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module
@@ -187,7 +187,7 @@ host:
 | Key | Meaning |
 |---|---|
 | `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
-| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.not_ready_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
 | `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
 | `heavy_wrapper` | how heavy steps are throttled on this host, in the host gate slot's place (`verbs.md`, `local-ci`): unset, the slot as before (`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`; `GATE_SLOTS=off` turns it off); `none`, every heavy step runs directly, with no slot and no slot folder (a pod or a VM of its own); a command prefix, split as a shell splits it and never run through one, every heavy step runs as `<prefix> <command>` with no slot, each in a call of its own: every step of `checks.steps` (a lint step there too), `pre_land`, `mutate.py`'s runs and `approvals.py heavy`, while lint run outside the gate (a PR push's `lint-changed`, pre-commit) stays unwrapped. Either way a step carries `GATE_SLOTS=off`, so a slot taker inside it (`gate-slot`, a nested `heavy`) takes none either, and `LOOP_HEAVY_WRAPPED=1` prevents double-wrapping; a custom wrapper must forward `LOOP_HEAVY_WRAPPED`, `GATE_SLOTS`, and (when set) `LOOP_HEAVY_ADMITTED` to the step (so a wrapper that clears the environment uses a small script that forwards them, e.g. `exec env -i PATH=/bin:/usr/bin HOME="$HOME" ${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} ${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} ${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} "$@"`). A prefix that can't be split, blank, `''` or holding a NUL byte is refused naming the file; one whose command is missing (no executable on `PATH`) prints one line and the step runs unwrapped under the normal host slot settings (the slot, none under `GATE_SLOTS=off`). Otherwise the prefix decides and is never run to probe it: its exit is the step's, so a busy wrapper (`flock -n <lock>` held elsewhere) or one that refuses never lets the step run, and one that can't be started (an exec error) is refused, the step not run |
 | `max_load` | 1-minute load ceiling, a positive number; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
@@ -278,7 +278,7 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## The cap
 
-The cap is 3 passes, unless the project's .gatekeeper.yml sets its own with `cap` under `loop`. It is the last verifier pass that runs on its own: a head at it with a blocker
+The cap is 3 passes, unless the project's .gatekeeper.yml sets its own as `verifier.max_passes`. It is the last verifier pass that runs on its own: a head at it with a blocker
 or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads, and `loop.py brief`
 starts no pass past the cap's one scoped pass without it. A pass the repo's `verifier.cross_family` policy cannot land (the author's own family under `required`, or under `preferred` without a valid `Harnesses:` proof) is not counted toward the cap; pass numbers stay as they are. `gatekeeper.py` reads the default from this line, the one place to change it.
 

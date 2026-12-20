@@ -272,7 +272,7 @@ def test_a_run_with_no_selector_over_the_budget_names_the_missing_selector(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A .gatekeeper.yml with no `checks.affected` runs the whole suite (#2217): the line names the missing selector
+    """A .gatekeeper.yml with no `checks.changed` runs the whole suite (#2217): the line names the missing selector
     as the cause (#2361)."""
     mise = worker["repo"].parent / "tools" / "mise"
     mise.write_text("#!/bin/sh\nsleep 30\n")
@@ -281,7 +281,7 @@ def test_a_run_with_no_selector_over_the_budget_names_the_missing_selector(
     monkeypatch.setitem(approvals.TIMEOUTS, "run", "1s")
     assert approvals.main(["affected-tests"]) == approvals.TIMED_OUT
     [line] = [each for each in capsys.readouterr().err.splitlines() if "timed out" in each]
-    assert "running the whole suite (no `checks.affected`), unsharded" in line
+    assert "running the whole suite (no `checks.changed`), unsharded" in line
 
 
 # --- a queue's timeout is no red

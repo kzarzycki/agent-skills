@@ -67,5 +67,5 @@ tree's supervisor, which does not list that session, raises none.
 
 A PR body ends with `Impl: <harness>/<model>/<effort>`, the signature of the agent that did most of the work, its
 `· Session: <link>` part included for a lead (lead.md step 3). It is a convention: the gatekeeper reads its harness to
-tell the author's family from the verifier's, and reads the line as a loop trail under `loop.required: false`, but no
+tell the author's family from the verifier's, and reads the line as a loop trail under `land.require_trail: false`, but no
 check refuses a PR for its form.

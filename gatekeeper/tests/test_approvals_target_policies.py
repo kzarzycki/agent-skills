@@ -1,7 +1,7 @@
-"""gatekeeper.py (#4240): `.gatekeeper.yml`'s `targets:` map gives each base branch (a name or a glob) its own policy
+"""gatekeeper.py (#4240): `.gatekeeper.yml`'s `branches:` map gives each base branch (a name or a glob) its own policy
 sections over the top-level ones, resolved for the PR's actual base and read from `origin/<base>` only; and
-`loop.spec_required: false` lets a PR into such a base merge without an approved spec while every other merge gate
-(evidence, verifier, threads, risk, CI) holds it as it holds a loop PR. `loop.required: false` keeps its meaning."""
+`spec.required: false` lets a PR into such a base merge without an approved spec while every other merge gate
+(evidence, verifier, threads, risk, CI) holds it as it holds a loop PR. `land.require_trail: false` keeps its meaning."""
 
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ def test_without_targets_the_policy_text_is_unchanged() -> None:
     assert approvals.targeted(None, "dev") is None
     asked: list[bool] = []
     approvals.targeted(plain, lambda: asked.append(True) or "dev")  # type: ignore[func-returns-value]
-    assert asked == []  # the base is never looked up for a file without `targets:`
+    assert asked == []  # the base is never looked up for a file without `branches:`
 
 
 def test_no_matching_entry_applies_the_top_level_settings() -> None:
@@ -199,7 +199,7 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
     policy("dev")
     policy("dev")
     err = capsys.readouterr().err
-    assert err.count("`targets.dev` applies to the base dev") == 1
+    assert err.count("`branches.dev` applies to the base dev") == 1
 
 
 @pytest.mark.parametrize(
@@ -207,21 +207,21 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
     [
         (
             "targets:\n  dev:\n    targets: {main: {}}\n",
-            "`targets.dev` holds a `targets:` of its own",
+            "`branches.dev` holds a `branches:` of its own",
         ),
         (
             "targets:\n  dev:\n    bot: {x: {paths: [a]}}\n",
-            "`targets.dev` sets `bot`, which a target may not set",
+            "`branches.dev` sets `bot_lanes`, which a target may not set",
         ),
-        ("targets:\n  dev:\n    select: {shards: 2}\n", "`targets.dev` sets `select`"),
+        ("targets:\n  dev:\n    select: {shards: 2}\n", "`branches.dev` sets `select`"),
         (
             "targets:\n  dev:\n    loop: {cap: x}\n",
-            "`targets.dev`'s `loop.cap` must be a whole number",
+            "`branches.dev`'s `verifier.max_passes` must be a whole number",
         ),
-        ("targets:\n  dev:\n    loop: {spec_requird: false}\n", "did you mean `spec_required`?"),
+        ("targets:\n  dev:\n    spec: {requird: false}\n", "did you mean `required`?"),
         (
             "targets:\n  dev:\n    loop: {spec_required: no}\n",
-            "`loop.spec_required` must be true or false",
+            "`spec.required` must be true or false",
         ),
         (
             "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
@@ -229,11 +229,11 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
         ),
         (
             "targets:\n  dev:\n    loop: {gate: x}\n",
-            "`loop.gate` is a check: write it as `checks.gate`",
+            "`loop.gate` is a check: write it as `checks.full`",
         ),
-        ("targets:\n  dev: [loop]\n", "`targets.dev` must be a section of policy sections"),
+        ("targets:\n  dev: [loop]\n", "`branches.dev` must be a section of policy sections"),
         ("targets:\n  1.10:\n    loop: {cap: 2}\n", "names 1.1, which is no branch name or glob"),
-        ("loop:\n  spec_required: maybe\n", "`loop.spec_required` must be true or false"),
+        ("loop:\n  spec_required: maybe\n", "`spec.required` must be true or false"),
     ],
 )
 def test_every_target_entry_is_checked_by_the_top_level_validators(text: str, named: str) -> None:
@@ -248,10 +248,10 @@ def test_every_target_entry_is_checked_by_the_top_level_validators(text: str, na
 def test_a_removed_key_in_a_target_entry_is_refused_by_check_setups_strict_read() -> None:
     text = "targets:\n  dev:\n    loop: {opt_out: true}\n"
     assert any(
-        "`targets.dev.loop.opt_out` is gone" in line
+        "`branches.dev.loop.opt_out` is gone" in line
         for line in approvals.removals(approvals.Policy(text))
     )
-    with pytest.raises(approvals.Gone, match="targets.dev.loop.opt_out"):
+    with pytest.raises(approvals.Gone, match="branches.dev.loop.opt_out"):
         approvals.settings(approvals.Policy(text), strict=True)
 
 
@@ -347,7 +347,7 @@ def test_check_build_on_a_pr_skips_the_spec_lint_on_a_spec_free_base(
 
 
 def test_a_pr_into_a_project_branch_with_required_false_is_outside_the_loop_as_before() -> None:
-    """`loop.required: false` keeps its meaning (#3183): a PR with no loop trail is outside the loop, and its author
+    """`land.require_trail: false` keeps its meaning (#3183): a PR with no loop trail is outside the loop, and its author
     merges it; the entry's `spec_required: false` changes nothing about that."""
     loop = policy("project/acme")
     assert approvals.opted_out(loop)
@@ -396,7 +396,9 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_the_target_is_read_from_origin_of_the_prs_base_never_the_working_tree(clone: Path) -> None:
     _, dev = approvals.project(base="dev")
-    assert approvals.spec_exempt(dev) and not approvals.opted_out(dev)  # origin/dev's `targets.dev`
+    assert approvals.spec_exempt(dev) and not approvals.opted_out(
+        dev
+    )  # origin/dev's `branches.dev`
     with approvals.policy_from("main"):
         _, main = approvals.project()
     assert not approvals.spec_exempt(main) and approvals.levels(main)["low"]["merge"] == "go"

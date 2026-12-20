@@ -33,7 +33,7 @@ def test_affected_is_the_command_narrowing_reads() -> None:
     text = checks("affected: mise run check-affected")
     assert approvals.check_setting(text, "affected_tests") == "mise run check-affected"
     assert approvals.narrowing(text) == "mise run check-affected"
-    assert approvals.narrowing(approvals.Policy("")) is None  # no `checks.affected`: the full gate
+    assert approvals.narrowing(approvals.Policy("")) is None  # no `checks.changed`: the full gate
 
 
 def test_report_is_the_path_the_rerun_counts_tests_in(
@@ -147,7 +147,7 @@ def test_a_budget_off_its_schema_stops_the_acceptance_runner_naming_the_key_and_
 @pytest.mark.parametrize(
     ("body", "named"),
     [
-        ("afected: mise run check-affected", "afected"),
+        ("chnged: mise run check-affected", "chnged"),
         ("affected: mise run x\nreprot: x.xml", "reprot"),
         ("cost: {cores: 1, gb: 1, reserve: 1}", "reserve"),
     ],
@@ -159,8 +159,8 @@ def test_a_misspelt_key_is_refused_naming_it(body: str, named: str) -> None:
 @pytest.mark.parametrize(
     ("body", "named"),
     [
-        ("affected: [mise, run]", "checks.affected"),
-        ("machine_exit: seventy", "checks.machine_exit"),
+        ("affected: [mise, run]", "checks.changed"),
+        ("machine_exit: seventy", "checks.not_ready_exit"),
         ("required: lint", "checks.required"),
         ("cost: {cores: many, gb: 1}", "checks.cost.cores"),
         ("steps: [{name: a}]", "checks.steps"),
@@ -177,9 +177,9 @@ def test_a_key_set_twice_is_refused() -> None:
 @pytest.mark.parametrize(
     ("key", "moved"),
     [
-        ("gate", "gate"),
+        ("gate", "full"),
         ("gate_steps", "steps"),
-        ("machine_exit", "machine_exit"),
+        ("machine_exit", "not_ready_exit"),
         ("required_checks", "required"),
     ],
 )

@@ -1,4 +1,4 @@
-"""gatekeeper.py: `bot.<login>.verifier` decouples a bot lane's `waive` from its verifier exemption (#4459). `exempt`,
+"""gatekeeper.py: `bot_lanes.<login>.verifier` decouples a bot lane's `waive` from its verifier exemption (#4459). `exempt`,
 the default, keeps today's lane; `required` waives the lane's body checks and still needs a satisfied verdict on the
 head, with a high-risk PR still waiting for the owner's go (#4434); `tag-pin` skips the review only for a pin to a
 released tag byte for byte (pin_target), never on the commit-author check alone; any other value is refused."""
@@ -32,7 +32,7 @@ AUTO_HIGH = "spec:\n  auto: true\n" + risk_rows(
 def lane(
     verifier: str | None, *, waive: str | None = "[issue, evidence]", extra: str = ""
 ) -> approvals.Policy:
-    """A `bot.renovate` branch lane over the lock and manifest, with `verifier` (absent when None)."""
+    """A `bot_lanes.renovate` branch lane over the lock and manifest, with `verifier` (absent when None)."""
     lines = [
         "bot:",
         "  renovate:",
@@ -191,7 +191,7 @@ def test_a_required_lane_owes_no_impl_line_claim_or_assignee(
 
 
 def test_a_required_lane_keeps_its_pr_in_an_opted_out_loop() -> None:
-    """outside reads laning(): under `loop.required: false` a required lane's PR with no review yet is in the loop,
+    """outside reads laning(): under `land.require_trail: false` a required lane's PR with no review yet is in the loop,
     so `check merge` holds it for its verdict instead of handing it to its author."""
     loop = lane("required", extra="loop:\n  required: false\n")
     assert approvals.outside(renovate(), loop) is None
@@ -296,7 +296,7 @@ def test_each_verifier_value_reads(value: str) -> None:
 def test_an_unknown_verifier_value_is_refused(value: str) -> None:
     with pytest.raises(
         approvals.Refused,
-        match=r"bot\.renovate\.verifier` must be one of exempt, required, tag-pin",
+        match=r"bot_lanes\.renovate\.verifier` must be one of exempt, required, tag-pin",
     ):
         approvals.settings(lane(value))
 
@@ -307,7 +307,7 @@ def test_tag_pin_without_a_branch_is_refused() -> None:
     )
     with pytest.raises(
         approvals.Refused,
-        match=r"bot\.renovate\[bot\]\.verifier` is `tag-pin`, which needs `branch`",
+        match=r"bot_lanes\.renovate\[bot\]\.verifier` is `tag-pin`, which needs `branch`",
     ):
         approvals.settings(policy)
 
@@ -341,14 +341,15 @@ def test_the_commit_check_refuses_an_unknown_verifier_value_too() -> None:
         lane = {"paths": ["uv.lock"], "branch": "renovate/", "verifier": value}
         loop_config.validate_gatekeeper({"bot": {"r": lane}}, "p")
     with pytest.raises(
-        loop_config.ConfigError, match=r"bot\.r\.verifier: must be one of exempt, required, tag-pin"
+        loop_config.ConfigError,
+        match=r"bot_lanes\.r\.verifier: must be one of exempt, required, tag-pin",
     ):
         loop_config.validate_gatekeeper(
             {"bot": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
         )
     # a tag pin is proven only on a `branch` lane, as the gatekeeper's own read refuses
     with pytest.raises(
-        loop_config.ConfigError, match=r"bot\.r\.verifier: is `tag-pin`, which needs `branch`"
+        loop_config.ConfigError, match=r"bot_lanes\.r\.verifier: is `tag-pin`, which needs `branch`"
     ):
         loop_config.validate_gatekeeper(
             {"bot": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"

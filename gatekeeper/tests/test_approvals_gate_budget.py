@@ -21,7 +21,7 @@ def budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, Any]:
-    """A worker whose .gatekeeper.yml sets a 10 minute `timeouts.run` and names no `checks.affected`, so its run is the
+    """A worker whose .gatekeeper.yml sets a 10 minute `timeouts.run` and names no `checks.changed`, so its run is the
     whole suite."""
     put_policy(worker["repo"], policy_md(RUN))
     worker["commit"]("app.py", "x = 2\n")
@@ -48,7 +48,7 @@ def test_an_estimate_over_80_percent_fails_fast_naming_estimate_budget_and_cause
     err = capsys.readouterr().err
     assert code == approvals.TIMED_OUT and budget["ran"]() == []
     assert "estimate 8 minutes 20 seconds" in err and "`timeouts.run` (10 minutes)" in err
-    assert ".gatekeeper.yml names no `checks.affected` selector, so the whole suite" in err
+    assert ".gatekeeper.yml names no `checks.changed` selector, so the whole suite" in err
 
 
 def test_an_estimate_at_70_percent_runs(

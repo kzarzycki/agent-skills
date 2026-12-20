@@ -114,7 +114,7 @@ agents:
 placement: same machine           # where a gate or verifier runs: same machine (default), CI, or auto (an eligible host)
 cloud:
   worker: <agent>                  # the cloud agent workers run as (default claude-cloud); none: host workers
-  gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.gate)
+  gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.full)
   verifier: worker session, else codex thread   # where a cloud worker's PR is verified, in order
   env: <name or env_ id>           # the environment of every repo's cloud sessions
   envs: {<owner/repo>: <name or env_ id>}
@@ -128,7 +128,7 @@ loop:
 `loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
 refuses one here, naming it. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,
 patterns)` matches a branch (case-sensitive `fnmatch`, `*` matching `/`); `target_policy(data, base)` resolves a
-parsed `.gatekeeper.yml`'s `targets:` for a base branch as the gatekeeper does.
+parsed `.gatekeeper.yml`'s `branches:` for a base branch as the gatekeeper does.
 
 This machine's own facts go in a `host:` block of `~/.agents/loop.local.yml` and nowhere else (`check` refuses it in
 the setup, repo or checkout file; `export` never carries it): what a gatekeeper running without Omnigent reads for this

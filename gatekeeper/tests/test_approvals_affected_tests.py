@@ -1,4 +1,4 @@
-"""approvals.py affected-tests: .gatekeeper.yml's `checks.affected` is the worker's gate on a draft head (#1174)."""
+"""approvals.py affected-tests: .gatekeeper.yml's `checks.changed` is the worker's gate on a draft head (#1174)."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def test_without_the_line_the_full_check_runs(
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["mise run check base=unset"]
     assert (
-        "affected-tests: .gatekeeper.yml names no `checks.affected` selector, so it can't narrow the change: the"
+        "affected-tests: .gatekeeper.yml names no `checks.changed` selector, so it can't narrow the change: the"
         " project's full check runs" in capsys.readouterr().err
     )
 
@@ -139,7 +139,7 @@ def test_a_base_git_cant_resolve_selects_against_the_merge_base(
 def test_the_full_check_runs_with_no_base_set(
     worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no `checks.affected` the project's full check runs, a docs-only head too."""
+    """With no `checks.changed` the project's full check runs, a docs-only head too."""
     worker["set_loop"]("")
     worker["commit"]("docs/guide.md", "words\n")
     monkeypatch.setenv("GATE_BASE", "abc")  # a caller's selection never leaks into the full run
@@ -290,7 +290,7 @@ def test_a_callers_base_never_narrows_a_plain_pass_recorded_under_the_full_gate(
 
 
 def test_a_record_run_with_no_affected_tests_line_records_nothing(worker: dict[str, Any]) -> None:
-    """`affected_tests`' docstring: a run with no `checks.affected` records nothing (#2361). The project's full
+    """`affected_tests`' docstring: a run with no `checks.changed` records nothing (#2361). The project's full
     check runs, but no record branch is pushed and `gate-record` finds none for the head."""
     worker["set_loop"]("")
     worker["commit"]("app.py", "value = 2\n")

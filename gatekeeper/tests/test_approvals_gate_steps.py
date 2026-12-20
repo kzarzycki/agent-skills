@@ -118,7 +118,7 @@ def test_gate_steps_are_read_from_the_policy_and_a_malformed_one_is_refused(
             "loop:\n  gate: mise run check\n  gate_steps:\n    - name: a\n      command: echo a\n      where: any\n"
         )
     )
-    with pytest.raises(approvals.Refused, match="sets both `checks.gate` and `checks.steps`"):
+    with pytest.raises(approvals.Refused, match="sets both `checks.full` and `checks.steps`"):
         approvals.gate_plan()
 
 

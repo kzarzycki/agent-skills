@@ -47,7 +47,7 @@ Add `loop` and `github`, commit `.agents/loop.yml` (operational config: backend,
 Policy in `.gatekeeper.yml` scales enforcement smoothly per branch and risk level:
 
 - `spec.auto` — auto-approve low-risk specs (`bug`, `follow-up`, `sub-issue`, or `true`), while holding everything else for owner approval.
-- `targets.<branch-glob>` + `loop.spec_required: false` — let `spike/*` or incubating branches skip up-front specs while keeping tests, verification, and merge gates.
+- `branches.<branch-glob>` + `spec.required: false` — let `spike/*` or incubating branches skip up-front specs while keeping tests, verification, and merge gates.
 - `verifier.cross_family: required` — hard team gate: no same-family verifier verdict lands (see Cross-family verification, below).
 
 ### Cross-family verification (optional)
