@@ -106,6 +106,8 @@ def _publish(tmp_path: Path, env: dict[str, str], source: Path, *, stable: bool 
         tag = f"{manifest.parent.name}-v{version}"
         for name in (f"{tag}-dev", tag) if stable else (f"{tag}-dev",):
             _run(["git", "tag", name], cwd=source, env=env)
+    # one pack, not a loose object per file of every package: the bare clone below and each install's clone copy it
+    _run(["git", "gc", "-q"], cwd=source, env=env)
     origin = tmp_path / "agent-skills.git"
     _run(["git", "clone", "-q", "--bare", str(source), str(origin)], cwd=tmp_path, env=env)
     _run(
