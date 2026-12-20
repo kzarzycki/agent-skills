@@ -47,6 +47,16 @@ def test_over_cap_passes_on_replaced_commits_restart_the_count(
     assert over(monkeypatch, tmp_path, [(GONE, CODEX)] * CAP + [(HEAD, CODEX)]) is None
 
 
+def test_over_cap_every_replaced_pass_leaves_the_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    replaced = [(GONE, CODEX)] * CAP
+    assert over(monkeypatch, tmp_path, replaced + [(ANC, CODEX)] * CAP) is None
+    assert "past the cap" in (
+        over(monkeypatch, tmp_path, replaced + [(ANC, CODEX)] * (CAP + 1)) or ""
+    )
+
+
 def test_over_cap_passes_on_the_heads_ancestors_still_hit_the_cap(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
