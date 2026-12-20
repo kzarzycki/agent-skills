@@ -16533,6 +16533,8 @@ def supervise_registry(
             return  # a failure or an approval prompt the owner left is recorded too: the manager hears of it
         if lead.get("state") == "idle" and waiting_on_something(lead):
             return  # it ended on a wait that holds (#4303); a failure or prompt after it is still told
+        if lead.get("state") == "idle" and parked_on_card(sid):
+            return  # it ended on its owner's open card: the answer is the next step (#4802)
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,

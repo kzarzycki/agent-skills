@@ -422,12 +422,20 @@ DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
     {"name": "high", "label": RISK_LABEL, "spec": "policy", "merge": "go"},
     {"name": "critical", "label": CRITICAL_LABEL, "spec": "policy", "merge": "approval"},
 )
-# the keys the legacy `levels` section takes, and the legacy `verifier.same_family` risk limits: the default levels
-LEGACY_LEVELS = tuple(level["name"] for level in DEFAULT_LEVELS)
+# the top-level `levels` section before the table
+OLD_LEVELS = "a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`"
+# the `risk` keys the settings before the table had, each refused with the key that replaces it (settings)
+OLD_RISK_KEYS = {
+    "paths": "write them as `when: {paths: [...]}` on the level they raise to in `risk.levels`",
+    "critical_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
+    "merge_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
+    "labels": "write them as `when: {labels: [...]}` on the level they raise to in `risk.levels`",
+    "verifier": "write it as `when: {verifier: true}` on the level it raises to in `risk.levels`",
+    "always": "write it as `when: {always: true}` on the level it raises to in `risk.levels`",
+}
 # a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
 RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
 # what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
-OWNER_RENAMED = "rename `owner` to `approval` (an explicit approval by someone, never a bot)"
 SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
@@ -435,7 +443,7 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 SAME_FAMILY_LIMITS = (
     "never",
-    *LEGACY_LEVELS[:-1],
+    *(level["name"] for level in DEFAULT_LEVELS[:-1]),
     "when_unavailable",
     "allow",
 )
@@ -500,14 +508,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "test": either("a skill name or a non-empty list of skill names", str, list),
     },
     "risk": {
-        # the settings before the table, still read (legacy_levels)
-        "always": bool,
-        "labels": list,
-        "paths": list,
-        "verifier": bool,
-        "critical_paths": list,
-        "merge_paths": list,
-        # the risk table, lowest first (risk_table); set, it replaces every other `risk` key and the `levels` section
+        # the risk table, lowest first (risk_table)
         "levels": Rows(
             name=str,
             label=str,
@@ -521,14 +522,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
     "verifier": {"cross_family": Choice(CROSS_FAMILY), "same_family": Choice(SAME_FAMILY_LIMITS)},
-    "levels": {
-        level: {
-            "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
-            "merge": removing(Choice(MERGE_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
-            "rerun": bool,
-        }
-        for level in LEGACY_LEVELS
-    },
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
@@ -628,7 +621,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
 TARGET_SECTIONS = (
     "spec",
     "loop",
-    "levels",
     "checks",
     "risk",
     "verifier",
@@ -971,7 +963,12 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             data["tracker"] = tracker_sections(section, file)
         elif name == "targets":
             targets_checked(section, file)
-        elif name in SCHEMA:
+        elif name in SCHEMA or name == "levels":
+            if name == "levels":
+                raise Refused(f"{file}'s `levels` is gone: {OLD_LEVELS}")
+            for key in section if name == "risk" and isinstance(section, dict) else ():
+                if key in OLD_RISK_KEYS:
+                    raise Refused(f"{file}'s `risk.{key}` is gone: {OLD_RISK_KEYS[key]}")
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
             if name == "verifier":
                 verifier_family(data[name], file)
@@ -1012,14 +1009,6 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                         f"{file}'s `timeouts.{key}` is {given!r}: write it as days, hours, minutes and seconds"
                         " in that order, such as `90s`, `60m` or `4h15m`"
                     )
-            if name == "risk" and "merge_paths" in section:
-                # two sources of one list would drift, so the old name is read only alone
-                if "critical_paths" in section:
-                    raise Refused(
-                        f"{file}'s `risk` sets both `critical_paths` and `merge_paths`, its deprecated name:"
-                        " keep `critical_paths`"
-                    )
-                deprecated("risk.merge_paths", "name its globs `risk.critical_paths`")
             if name == "risk":
                 risk_levels_checked(data[name].get("levels"), file)
             for port_name, adapter in data[name].items() if name == "adapters" else ():
@@ -1088,6 +1077,8 @@ def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, A
             raise Refused(
                 f"{where} holds a `targets:` of its own: a target entry sets policy sections alone"
             )
+        if "levels" in entry:
+            raise Refused(f"{where} sets `levels`, which is gone: {OLD_LEVELS}")
         if stray := [name for name in entry if name not in TARGET_SECTIONS]:
             raise Refused(
                 f"{where} sets `{stray[0]}`, which a target may not set: it may set {', '.join(TARGET_SECTIONS)}"
@@ -1873,47 +1864,10 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
 
 def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
     """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun}: .gatekeeper.yml's `risk.levels`
-    as written, each key it leaves out at {no label, no rule, policy, gates, no rerun}, or the settings before the table
-    translated (legacy_levels, read until the release that removes them). A table beside a legacy key is refused, since
-    two places would then rate a change."""
-    found = settings(loop)
-    risk = found.get("risk", {})
-    if "levels" not in risk:
-        return legacy_levels(found, loop)
-    if legacy := sorted(f"risk.{key}" for key in risk if key != "levels") + ["levels"] * (
-        "levels" in found
-    ):
-        raise Refused(
-            f"{source(loop)} sets `risk.levels` beside {', '.join(legacy)}: move them into the table"
-        )
+    as written, each key it leaves out at {no label, no rule, policy, gates, no rerun}, else DEFAULT_LEVELS."""
     blank = {"label": None, "when": {}, "spec": "policy", "merge": "gates", "rerun": False}
-    return {
-        row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}}
-        for row in risk["levels"]
-    }
-
-
-def legacy_levels(found: dict[str, Any], loop: str | None) -> dict[str, dict[str, Any]]:
-    """The adapter: the table the settings before `risk.levels` describe. DEFAULT_LEVELS, with the second level's rule
-    `risk`'s `always`, `labels`, `paths` and `verifier`, the third's `risk.critical_paths` (or its deprecated name
-    `merge_paths`), the second at {approval, gates} under `spec.auto: true`, since there the owner approved the change
-    before it was built, and each `levels.<name>` key over that."""
-    risk = found.get("risk", {})
-    table = {
-        level["name"]: {"label": None, "when": {}, "rerun": False, **level}
-        for level in DEFAULT_LEVELS
-    }
-    second, third = list(table.values())[1:3]
-    second["when"] = {key: risk[key] for key in RULE_TERMS if key in risk}
-    critical = risk.get("merge_paths", risk.get("critical_paths", []))
-    third["when"] = {"paths": critical} if critical else {}
-    if spec_auto(loop):
-        second.update(spec="approval", merge="gates")
-    for name, actions in found.get("levels", {}).items():
-        table[name].update(actions)
-    for level in table.values():
-        del level["name"]
-    return table
+    rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
+    return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
 
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:
@@ -2579,7 +2533,7 @@ def boarded(
         except (ValueError, LookupError, TypeError, OSError, subprocess.CalledProcessError) as exc:
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
     # a Low PR has no label, so the verifier's line is what still shows its risk
-    shows = f"`{RISK_LABEL}` label" if option == "High" else "verifier's `Risk:` line"
+    shows = f"`{flagged_label(loop)}` label" if option == "High" else "verifier's `Risk:` line"
     return [
         (
             f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}); the"
@@ -2628,6 +2582,10 @@ def flagged_as(
     would take off (unflaggable), or with the one a board `Risk` field at `High` adds beside a low risk() (flag's
     last case), so a check holds the merge for either as `flag` does in place."""
     tag = flagged_label(loop)
+    if (
+        tag is None
+    ):  # a table with no flagged level or no label on it: nothing to add, nothing to take off
+        return pull
     if tag in names(pull):
         return unflaggable(pull, issues, loop) or pull
     if risk(pull, issues, loop) is None and board_risk(pull["number"])[1] == "High":

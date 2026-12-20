@@ -55,36 +55,27 @@ def test_a_table_levels_label_raises_to_it(
     )
 
 
-def test_a_table_beside_a_legacy_key_is_refused_naming_it() -> None:
-    with pytest.raises(approvals.Refused, match=r"`risk.levels` beside risk.critical_paths"):
-        approvals.levels(loop_md(FOUR + "  critical_paths: [x]\n"))
+OLD = {
+    "levels:\n  high:\n    rerun: true\n": "`levels` is gone",
+    "risk:\n  paths: [a]\n": "`risk.paths` is gone",
+    "risk:\n  critical_paths: [a]\n": "`risk.critical_paths` is gone",
+    "risk:\n  merge_paths: [a]\n": "`risk.merge_paths` is gone",
+    "risk:\n  labels: [a]\n": "`risk.labels` is gone",
+    "risk:\n  verifier: true\n": "`risk.verifier` is gone",
+    "risk:\n  always: true\n": "`risk.always` is gone",
+}
 
 
-def test_the_adapter_reads_the_legacy_settings_into_the_table() -> None:
-    """`risk`'s rule goes to the second level, `critical_paths` to the third, `spec.auto: true` sets the second to
-    {approval, gates}, and `levels.<name>` keys override."""
-    text = loop_md(
-        "spec:\n  auto: true\nrisk:\n  paths: [a/**]\n  verifier: true\n  critical_paths: [b/**]\n"
-        "levels:\n  critical:\n    rerun: true\n"
-    )
-    table = approvals.levels(text)
-    assert list(table) == ["low", "high", "critical"]
-    assert table["high"] == {
-        "label": "risk:high",
-        "when": {"paths": ["a/**"], "verifier": True},
-        "rerun": False,
-        "spec": "approval",
-        "merge": "gates",
-    }
-    assert table["critical"]["when"] == {"paths": ["b/**"]}
-    assert table["critical"]["rerun"] is True
+@pytest.mark.parametrize("text", OLD)
+def test_old_key_is_refused_naming_its_replacement(text: str) -> None:
+    with pytest.raises(approvals.Refused, match=OLD[text] + r".*(`risk.levels`|`risk.levels`)"):
+        approvals.levels(loop_md(text))
 
 
 @pytest.mark.parametrize(
     "text, why",
     [
         ("risk:\n  levels:\n    - name: a\n      when: {always: true}\n", "lowest level"),
-        ("risk:\n  levels:\n    - name: a\n      when: {}\n", "lowest level"),
         ("risk:\n  levels:\n    - name: a\n      label: x\n", "lowest level"),
         (
             "risk:\n  levels:\n    - name: a\n    - name: b\n      label: x\n    - name: c\n      label: x\n",
@@ -143,6 +134,12 @@ def test_a_when_on_the_lowest_level_is_refused_even_when_empty() -> None:
         approvals.levels(loop_md("risk:\n  levels:\n    - name: a\n      when: {}\n"))
 
 
+def test_a_target_levels_key_is_refused_naming_the_table() -> None:
+    text = loop_md("targets:\n  dev:\n    levels:\n      high: {merge: go}\n")
+    with pytest.raises(approvals.Refused, match="risk.levels"):
+        approvals.settings(text)
+
+
 def test_the_lowest_level_of_a_custom_table_merges_on_its_gates(
     gating: Gate, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -153,3 +150,22 @@ def test_the_lowest_level_of_a_custom_table_merges_on_its_gates(
     code, _, err = check_merge(capsys)
     assert code == 0
     assert any("risk: trivial" in line and "merge: gates" in line for line in err)
+
+
+def test_raising_adds_the_flagged_levels_own_label_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, added: list[tuple[int, str, bool]]
+) -> None:
+    """raise_risk adds the second level's label (`risk:medium`), never the constant `risk:high`."""
+    monkeypatch.setattr(approvals, "comment", lambda number, body: None)
+    text = loop_md(FOUR)
+    pr = judged_pr(judging("medium — a path rule"), labels=())
+    approvals.raise_risk(pr, "a path rule", text)
+    assert [(name, add) for _, name, add in added] == [("risk:medium", True)]
+
+
+def test_a_table_whose_flagged_level_has_no_label_is_never_flagged() -> None:
+    text = loop_md(
+        "risk:\n  levels:\n    - name: a\n    - name: b\n      when: {paths: [app.py]}\n"
+    )
+    pr = judged_pr(judging("b — x"), labels=("bug",))
+    assert approvals.flagged_as(pr, [], text) is pr
