@@ -5114,6 +5114,93 @@ def cpu_idle() -> float | None:
         return None
 
 
+# macOS reads no /proc: its load, memory, swap and memory pressure come from one shell round-trip,
+# `MAC_PROBE`, whose output the pure `parse_mac_probe` turns into a sample (#4857).
+MAC_PROBE = (
+    "uname -s; echo ---; sysctl -n vm.loadavg; echo ---; vm_stat; echo ---; "
+    "sysctl -n vm.swapusage; echo ---; sysctl -n kern.memorystatus_vm_pressure_level; "
+    "echo ---; sysctl -n hw.ncpu"
+)
+MAX_SWAP_MB = float(os.environ.get("OMNIGENT_MAX_SWAP_MB") or 4096)  # macOS swap in use
+MAC_PRESSURE = {1: "normal", 2: "warn", 4: "critical"}
+MAC_PRESSURE_REFUSED = 2  # warn and above refuse
+
+
+def parse_mac_probe(out: str) -> dict[str, float] | None:
+    """A macOS host's sample from ``MAC_PROBE``'s output: ``load`` (1 minute), ``available_mb``
+    (free + inactive + speculative pages at the page size ``vm_stat`` names), ``swap_mb`` (in
+    use), ``pressure`` (1 normal, 2 warn, 4 critical) and ``cores``. None when the host is not
+    Darwin or its memory cannot be read; a field that cannot be read is left out."""
+    sections = [x.strip() for x in re.split(r"^---$", out, flags=re.MULTILINE)]
+    if not sections or sections[0] != "Darwin":
+        return None
+    sections += [""] * (6 - len(sections))
+    _, loadavg, vm_stat, swap, pressure, ncpu = sections[:6]
+    sample: dict[str, float] = {}
+    if found := re.search(r"([\d.]+)", loadavg):
+        sample["load"] = float(found.group(1))
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    pages = {
+        k: int(m.group(1))
+        for k in ("free", "inactive", "speculative")
+        if (m := re.search(rf"^Pages {k}:\s+(\d+)\.", vm_stat, re.MULTILINE))
+    }
+    if size and len(pages) == 3:
+        sample["available_mb"] = sum(pages.values()) * int(size.group(1)) / 2**20
+    if found := re.search(r"used = ([\d.]+)([MGK])", swap):
+        unit = {"K": 1 / 1024, "M": 1, "G": 1024}[found.group(2)]
+        sample["swap_mb"] = float(found.group(1)) * unit
+    if pressure.isdigit():
+        sample["pressure"] = int(pressure)
+    if ncpu.isdigit():
+        sample["cores"] = int(ncpu)
+    return sample if "available_mb" in sample else None
+
+
+def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, str]:
+    """Whether a macOS ``sample`` has memory room, and the line saying what it measured: available
+    memory over ``min_mb``, swap in use under ``MAX_SWAP_MB``, memory pressure below warn."""
+    mb, room = sample["available_mb"], sample["available_mb"] >= min_mb
+    parts = [f"{mb:.0f} MB available (min {min_mb:g})"]
+    if "swap_mb" in sample:
+        parts.append(f"swap {sample['swap_mb']:.0f} MB (max {MAX_SWAP_MB:g})")
+        room = room and sample["swap_mb"] <= MAX_SWAP_MB
+    if "pressure" in sample:
+        level = int(sample["pressure"])
+        parts.append(f"memory pressure {MAC_PRESSURE.get(level, level)} ({level})")
+        room = room and level < MAC_PRESSURE_REFUSED
+    return room, ", ".join(parts)
+
+
+def local_mac_sample() -> dict[str, float] | None:
+    """This host's macOS sample (``parse_mac_probe`` of ``MAC_PROBE``), None off macOS or unread."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(
+            ["sh", "-c", MAC_PROBE], capture_output=True, check=False, text=True, timeout=10
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_mac_probe(out)
+
+
+def far_mac_sample(name: str) -> dict[str, float] | None:
+    """Host ``name``'s macOS sample over one ``ssh`` round-trip (BatchMode, so it never prompts),
+    None when it is not a Mac or ssh cannot reach it."""
+    try:
+        out = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", name, MAC_PROBE],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=15,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_mac_probe(out)
+
+
 def capacity(
     min_mb: float | None = None, max_load: float | None = None, cpu: bool = True
 ) -> tuple[bool, str]:
@@ -5124,8 +5211,12 @@ def capacity(
     the default memory line (``host_limits``). ``cpu=False`` judges memory alone: a cloud start
     adds only its bridge here, and its work runs in the VM (#868)."""
     min_mb = min_available_mb("", cloud=not cpu) if min_mb is None else min_mb
-    mb = available_mb()
+    mac = None if MEMINFO.exists() else local_mac_sample()
+    mac_room, mac_line = mac_memory_judgment(mac, min_mb) if mac else (True, "")
+    mb = mac["available_mb"] if mac else available_mb()
     if not cpu:
+        if mac:
+            return mac_room, f"cloud start, cpu not judged, {mac_line}"
         memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
         return mb is None or mb >= min_mb, f"cloud start, cpu not judged, {memory} (min {min_mb:g})"
     idle = cpu_idle()
@@ -5134,13 +5225,17 @@ def capacity(
         parts.append(f"cpu {idle:.0f}% idle (min {MIN_CPU_IDLE:g})")
         room = idle >= MIN_CPU_IDLE
     if max_load is not None:
-        load = os.getloadavg()[0]
+        load = mac.get("load", os.getloadavg()[0]) if mac else os.getloadavg()[0]
         parts.append(f"load {load:.1f} (max {max_load:g})")
         room = room and load < max_load
     elif idle is None:
-        load = os.getloadavg()[0] / (os.cpu_count() or 1)
+        load = (mac.get("load", os.getloadavg()[0]) if mac else os.getloadavg()[0]) / (
+            (mac or {}).get("cores") or os.cpu_count() or 1
+        )
         parts.append(f"load {load:.1f} per core (max {MAX_LOAD_PER_CORE:g})")
         room = load <= MAX_LOAD_PER_CORE
+    if mac:
+        return room and mac_room, f"{', '.join(parts)}, {mac_line}"
     memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
     line = f"{', '.join(parts)}, {memory} (min {min_mb:g})"
     return room and (mb is None or mb >= min_mb), line
@@ -5287,18 +5382,43 @@ def far_sessions(og: Omnigent, host_id: str) -> list[dict]:
     )[:FAR_READS]
 
 
+NO_LIVE_SESSION = "no live session there"
+
+
+def far_mac_judgment(
+    mac: dict[str, float], min_mb: float, max_load: float | None, cpu: bool
+) -> tuple[bool, str]:
+    """``far_capacity``'s verdict and line for a macOS host's ``mac`` sample: load by ``max_load``
+    else per core, memory, swap and pressure as ``mac_memory_judgment``; ``cpu=False`` (a cloud
+    start) judges memory alone."""
+    room, memory = mac_memory_judgment(mac, min_mb)
+    load = mac.get("load")
+    if not cpu or load is None:
+        return room, ("cloud start, cpu not judged, " if not cpu else "load not read, ") + memory
+    if max_load is not None:
+        judged, fits = f"load {load:.1f} (max {max_load:g})", load < max_load
+    else:
+        per = load / (mac.get("cores") or 1)
+        judged, fits = (
+            f"load {per:.1f} per core (max {MAX_LOAD_PER_CORE:g})",
+            per <= MAX_LOAD_PER_CORE,
+        )
+    return room and fits, f"{judged}, {memory}"
+
+
 def far_capacity(
     og: Omnigent, host_id: str, min_mb: float, max_load: float | None, cpu: bool = True
 ) -> tuple[bool | None, str]:
     """``capacity`` for another host, read through a live session there: its ``/proc/meminfo``
     (``MemAvailable``) and ``/proc/loadavg`` (the 1-minute load), judged by ``max_load`` when its
     row names one, else per core over its ``/proc/stat``'s ``cpuN`` lines; ``cpu=False`` (a cloud
-    start) reads and judges ``/proc/meminfo`` alone. None and why when it can't be read: no live
-    session, every read failing, or no ``/proc`` (a Mac)."""
+    start) reads and judges ``/proc/meminfo`` alone. A host with no ``/proc`` (a Mac) is read over
+    one ssh round-trip (``far_mac_sample``). None and why when it can't be read: no live
+    session, every read failing, or a Mac ssh cannot reach."""
     # ponytail: a host's load and memory read through one of its sessions, since GET /v1/hosts
     # carries neither and the host file route (``host_file``) is for regular UTF-8 files, not
     # /proc, which is unchecked. Upgrade: either one, which would also give a Mac's load.
-    why = "no live session there"
+    why = NO_LIVE_SESSION
     for s in far_sessions(og, host_id):
         sid = str(s["id"])
         try:
@@ -5306,7 +5426,9 @@ def far_capacity(
             loadavg = og.read_file(sid, "/proc/loadavg") if cpu else "0"
             stat = "" if max_load is not None or not cpu else og.read_file(sid, "/proc/stat")
         except Gone as e:
-            return None, f"no {str(e).split(':', 1)[0]}"
+            if (mac := far_mac_sample(host_name(og, host_id))) is not None:
+                return far_mac_judgment(mac, min_mb, max_load, cpu)
+            return None, f"no {str(e).split(':', 1)[0]}; macOS ssh probe unread"
         except Fail as e:
             why = f"read failed: {e}"
             continue
@@ -5327,6 +5449,10 @@ def far_capacity(
         mb = int(found.group(1)) / 1024 if found else None
         memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
         return room and (mb is None or mb >= min_mb), f"{judged}, {memory} (min {min_mb:g})"
+    if why == NO_LIVE_SESSION:  # a cold host: no session to find /proc missing through, so ask ssh
+        if (mac := far_mac_sample(host_name(og, host_id))) is not None:
+            return far_mac_judgment(mac, min_mb, max_load, cpu)
+        return None, f"{why}; macOS ssh probe unread"
     return None, why
 
 
