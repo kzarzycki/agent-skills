@@ -16526,6 +16526,54 @@ def supervise_registry(
                 say(f"{head}: {n['kind']} {n['state']} on {n['branch']}{url}", sid, eid, "news")
             n["pending"] = False
 
+    def land_duties() -> None:
+        """The session housekeeping a ``land`` event asks for, which ``land`` itself no longer starts (#4682): on a
+        ``waiting`` one (the PR is in land's queue) ``own_pr`` adds the PR to its lead's ``PR_LABEL`` list, so a
+        dequeue reaches that lead (``pr_lead``; a PR no lead owns is said and labelled nowhere); on an ``ok`` one (it
+        merged) ``reap --merged --pr`` finishes the PR's kept worker sessions. The PR is the one the event's ``url``
+        names. Each runs once per event ref and state (``state["land_done"]``, on disk with the state, dropped once
+        the ref is gone), however often the ref is read or beats; one that raises, a reap with a finish that failed
+        and one that kept a worker because its PR could not be read are logged once and tried next poll."""
+        done = state.setdefault("land_done", {})
+        live = set(state["events"])
+        for key in [k for k in done if k.rpartition("\0")[0] not in live]:
+            del done[key]
+        sessions: list[list[dict]] = []
+        for at, n in sorted(state["events"].items()):
+            if n["kind"] != "land" or n["state"] not in ("waiting", "ok"):
+                continue
+            key = f"{at}\0{n['state']}"
+            m = re.search(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", n.get("url") or "")
+            if key in done or not m:
+                continue
+            repo, pr = m[1], int(m[2])
+            try:
+                if n["state"] == "ok":
+                    lines, failed = reap(
+                        og, [], registry=registry, merged=True, pr=pr_ref(f"{repo}#{pr}")
+                    )
+                    if failed or any(" not read (" in line for line in lines):
+                        # a finish that failed, or a PR whose state was not read, is retried: not done yet
+                        raise Fail("; ".join(lines))
+                    said = f"{repo}#{pr} landed: " + (
+                        "; ".join(lines) or "no worker sessions to finish"
+                    )
+                else:
+                    if not sessions:
+                        sessions.append(every_session())
+                    lead = pr_lead(repo, pr, sessions[0])
+                    said = (
+                        own_pr(og, lead, [f"{repo}#{pr}"])
+                        if lead
+                        else f"{repo}#{pr} queued to land: no lead owns it, labelled nowhere"
+                    )
+            except Exception as e:  # noqa: BLE001 - never fatal; tried again next poll
+                log(key, f"{repo}#{pr}: land event not acted on: {reason(e)}")
+                continue
+            log(key, None)
+            done[key] = time.time()
+            print(stamp(said), flush=True)
+
     def waiting_on_something(lead: dict) -> bool:
         """Whether the wait ``lead``'s last turn ended on still holds: ``parked``, an ``until`` time not yet
         reached, or a ``Waits:`` naming a session that still shows life (``alive``). A wait whose time has
@@ -17979,6 +18027,7 @@ def supervise_registry(
                 event_news()
             except Exception as e:  # noqa: BLE001 - never fatal; told again next poll
                 log("events-news", f"loop events not told: {reason(e)}")
+            land_duties()
         landings()
         try:
             stalled_sweep()
