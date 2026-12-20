@@ -1,4 +1,4 @@
-"""gatekeeper.py: an agent-made pack bump gets the `bot.<name>` fast path by what it is, not by who committed it.
+"""gatekeeper.py: an agent-made pack bump gets the `bot_lanes.<name>` fast path by what it is, not by who committed it.
 
 A cloud agent commits as `Claude <noreply@anthropic.com>`, and GitHub ties that address to an unrelated person's
 account (`claude`), so the commits read as another account's push, not as no account, and the commit-author check
@@ -18,7 +18,7 @@ from test_approvals_pin_bump import BLOB, OLD, TAGGED, VENDORED, bump, change
 # the consumer's section: its sync writes `.claude/skills/` copies too, so its paths name them
 PACK_BUMP = add(
     LOOP,
-    "bot",
+    "bot_lanes",
     "pack-bump:\n  branch: claude/ready-pack-bump-\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n"
     '    - ".agents/**"\n    - ".claude/**"\n',
 )
@@ -84,7 +84,7 @@ def test_the_content_proof_keeps_every_other_guard(monkeypatch: pytest.MonkeyPat
     # a login section names a bot by its account, so the proof never stands in for its commits
     login = add(
         LOOP,
-        "bot",
+        "bot_lanes",
         'pin-bot[bot]:\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n    - ".claude/**"\n',
     )
     bot = {**agent_bump(files), "author": {"__typename": "Bot", "login": "pin-bot"}}
@@ -115,7 +115,7 @@ def test_a_rename_the_tag_makes_is_proven_and_one_unproven_still_refuses(
 def test_dev_and_next_pack_bumps_match_bot_pack_bump(
     monkeypatch: pytest.MonkeyPatch, tag: str
 ) -> None:
-    """#4275: a cloud pack-bump PR pinning a `-dev` or legacy `-next` tag matches `bot.pack-bump` via `pin_target`
+    """#4275: a cloud pack-bump PR pinning a `-dev` or legacy `-next` tag matches `bot_lanes.pack-bump` via `pin_target`
     even when commits are attributed to `claude`."""
     files = bump(monkeypatch, ref=tag, tags={tag: TAGGED})
     pr = agent_bump(files, branch=f"claude/ready-pack-bump-{tag}")
@@ -127,14 +127,14 @@ def test_dev_and_next_pack_bumps_match_bot_pack_bump(
 def test_renovate_pack_bump_pinning_dev_tag_matches_bot_pack_bump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#4275: a Renovate pack-bump PR pinning a `-dev` tag matches `pin_target` and `bot.pack-bump` (both login-based
+    """#4275: a Renovate pack-bump PR pinning a `-dev` tag matches `pin_target` and `bot_lanes.pack-bump` (both login-based
     and branch-based Renovate configs)."""
     tag = "engineering-v0.99.0-dev"
     files = bump(monkeypatch, ref=tag, tags={tag: TAGGED})
 
     renovate_login = add(
         LOOP,
-        "bot",
+        "bot_lanes",
         'renovate[bot]:\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n    - ".agents/**"\n    - ".claude/**"\n',
     )
     bot_pr = {
@@ -149,7 +149,7 @@ def test_renovate_pack_bump_pinning_dev_tag_matches_bot_pack_bump(
 
     renovate_branch = add(
         LOOP,
-        "bot",
+        "bot_lanes",
         'pack-bump:\n  branch: renovate/\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n    - ".agents/**"\n    - ".claude/**"\n',
     )
     branch_pr = agent_bump(files, branch="renovate/agent-skills-engineering")
@@ -171,7 +171,7 @@ def test_renovate_pack_bump_pinning_dev_tag_matches_bot_pack_bump(
 def test_malformed_or_non_pack_dev_tags_do_not_match(
     monkeypatch: pytest.MonkeyPatch, tag: str
 ) -> None:
-    """#4275: suffixes outside `-dev`/`-next` and tags of other packs still fail `pin_target` and `bot.pack-bump`."""
+    """#4275: suffixes outside `-dev`/`-next` and tags of other packs still fail `pin_target` and `bot_lanes.pack-bump`."""
     files = bump(monkeypatch, ref=tag, tags={tag: TAGGED})
     pr = agent_bump(files, branch=f"claude/ready-pack-bump-{tag}")
     assert approvals.pin_target(pr) is None

@@ -495,14 +495,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "gate_base": str,
         "wall_clock_variable": str,
     },
-    # the loop's workflow keys, whose home is .agents/loop.yml's `workflow:` (#4755): still read here until the next
-    # release refuses them, each naming its new key (LEGACY_SPELLINGS has where the rest of `loop:` went)
-    "loop": {
-        "stalled_after_hours": int,
-        # the loop's claims read these two (#4679); the gatekeeper reads neither
-        "session_field_id": int,
-        "session_required": bool,
-    },
+    # no key left (#4755): each one it held is renamed (RENAMED), the loop's (TO_WORKFLOW), a check (MOVED_TO_CHECKS)
+    # or gone (GONE, MOVED_TO_HOSTS), and refused or dropped naming where it went
+    "loop": {},
     "mutate": {"inconclusive_exit": int},
     # `required`: whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other gate
     "spec": {"auto": SPEC_KINDS, "required": bool},
@@ -637,7 +632,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
 }
 # the sections a `branches.<branch or glob>` entry may set over the top-level ones (#4240, targeted): each checked as
 # the top-level section is; the pre-commit schema check holds the same list, and a test holds the two to it. `loop`
-# holds only the workflow keys still read until the next release (#4755)
+# holds no key (#4755), so an entry's `loop:` is refused naming where each of its keys went
 TARGET_SECTIONS = (
     "spec",
     "loop",
@@ -697,11 +692,10 @@ def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     return data
 
 
-# the policy's old spellings (#4755), each with the section and key it is now: read as the new one for one release, so
-# CI's gate, which runs a PR's gatekeeper on its base's policy, reads a base still on the old names. A section of
-# its own (`bot`, `targets`) maps whole. `loop.stalled_after_hours` and `loop.session_*` stay `loop:` keys for that
-# release, since their home is .agents/loop.yml's `workflow:`, which the gatekeeper never reads (SCHEMA's `loop`)
-LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
+# the policy's old spellings (#4755), each with the section and key it is now: refused, naming the new one, since an
+# old key read as unknown would drop a merge rule nobody removed (MIGRATING.md has the conversion). A section of its own
+# (`bot`, `targets`) is renamed whole
+RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("bot", ""): ("bot_lanes", ""),
     ("targets", ""): ("branches", ""),
     ("checks", "gate"): ("checks", "full"),
@@ -717,60 +711,44 @@ LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
     ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
     ("loop", "cap"): ("verifier", "max_passes"),
 }
+# the loop's workflow keys the policy held, whose home is .agents/loop.yml's `workflow:` (#4755), which the gatekeeper
+# never reads: `check stalled` takes the idle limit as `--stalled-after-hours`
+TO_WORKFLOW = ("stalled_after_hours", "session_required", "session_field_id")
 
 
 def said_key(section: str, key: str) -> str:
     return f"{section}.{key}" if key else section
 
 
-def respelled(parsed: dict[str, Any], file: str) -> dict[str, Any]:
-    """The policy's parsed block with every old spelling (LEGACY_SPELLINGS) moved to its new section and key, inside a
-    `branches:` entry too; an old and a new spelling of one setting both set are refused, since one would be silently
-    dropped. A section the move leaves empty is dropped."""
-    data = dict(parsed)
-    for (old, old_key), (new, new_key) in LEGACY_SPELLINGS.items():
-        if old not in data:
-            continue
-        if not old_key:
-            if new in data:
-                raise Refused(f"{file} sets both `{old}` and its new name `{new}`: keep `{new}`")
-            data = {new if name == old else name: value for name, value in data.items()}
-            continue
-        section = data[old]
-        if not (isinstance(section, dict) and old_key in section):
-            continue
-        target = data.get(new)
-        if target is None:
-            target = {}
-        if not isinstance(target, dict):
-            continue  # off its schema: read_sections refuses it, naming it
-        if new_key in target:
-            raise Refused(
-                f"{file} sets both `{said_key(old, old_key)}` and its new name `{said_key(new, new_key)}`:"
-                f" keep `{said_key(new, new_key)}`"
+def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
+    """The refusal of the first old key the policy's parsed block sets (RENAMED, TO_WORKFLOW), inside a `branches:`
+    entry too, naming where it went; None when it sets none."""
+    for (old, old_key), (new, new_key) in RENAMED.items():
+        section = parsed.get(old)
+        if old in parsed and (not old_key or (isinstance(section, dict) and old_key in section)):
+            return f"{file}'s `{said_key(old, old_key)}` is renamed (#4755): write it as `{said_key(new, new_key)}`"
+    loop = parsed.get("loop")
+    for key in TO_WORKFLOW:
+        if isinstance(loop, dict) and key in loop:
+            return (
+                f"{file}'s `loop.{key}` is the loop's, not a merge rule (#4755): move it to .agents/loop.yml as"
+                f" `workflow.{key}`"
             )
-        rest = {k: v for k, v in section.items() if k != old_key}
-        if old == new:  # a key renamed in its own section keeps its place there
-            data[old] = {new_key if k == old_key else k: v for k, v in section.items()}
-            continue
-        data[new] = {**target, new_key: section[old_key]}
-        if rest:
-            data[old] = rest
-        else:
-            del data[old]
-    if isinstance(data.get("branches"), dict):
-        data["branches"] = {
-            pattern: respelled(entry, f"{file}'s `branches.{pattern}`")
-            if isinstance(entry, dict)
-            else entry
-            for pattern, entry in data["branches"].items()
-        }
-    return data
+    branches = parsed.get("branches")
+    for pattern, entry in branches.items() if isinstance(branches, dict) else ():
+        if isinstance(entry, dict) and (
+            said := old_spelling(entry, f"{file}'s `branches.{pattern}`")
+        ):
+            return said
+    return None
 
 
 def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
-    """The policy file's block (block) in its current spelling (respelled)."""
-    return respelled(block(text, file), file)
+    """The policy file's block (block), refused where it sets an old key (old_spelling)."""
+    parsed = block(text, file)
+    if said := old_spelling(parsed, file):
+        raise Refused(said)
+    return parsed
 
 
 def once(node: Any, file: str, path: str = "") -> None:
@@ -1053,7 +1031,9 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                     )
                 if key in MOVED_TO_HOSTS:
                     raise Refused(f"{file}'s `loop.{key}` is gone (#4040): {MOVED_TO_HOSTS[key]}")
-            data.update(typed(ignored(section, name, file), SCHEMA["loop"], name, file))
+            typed(
+                ignored(section, name, file), SCHEMA["loop"], name, file
+            )  # nothing is left to set here
         elif name == "checks":
             data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
         elif name == "tracker":
@@ -8124,64 +8104,17 @@ def land_ended(pull: dict[str, Any]) -> None:
         )
 
 
-# the repo's operational loop config (loop_config.py's), where `cloud.setup_script` names another setup script
-LOOP_YML = Path(".agents/loop.yml")
-# the cloud environment's setup script, where the repo's .agents/loop.yml names none
-SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
-INCUBATING_SETUP_RE = re.compile(r"\(incubating\b|\bincubating:", re.IGNORECASE)
-
-
-def is_incubating_script(text: str) -> bool:
-    """True when the script's leading comment header marks it as an uncustomized incubating template."""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#!"):
-            continue
-        if not line.startswith("#"):
-            return False
-        if INCUBATING_SETUP_RE.search(line):
-            return True
-    return False
-
-
-def loop_yml_at(ref: str) -> dict[str, Any]:
-    """`ref`'s .agents/loop.yml, parsed as YAML 1.2; {} where it has none or it is no mapping (loop_config.py check
-    validates it)."""
-    shown = subprocess.run(
-        ["git", "show", f"{ref}:{LOOP_YML.as_posix()}"], capture_output=True, text=True, check=False
-    )
-    if shown.returncode:
-        return {}
-    try:
-        data = yaml.load(shown.stdout, Loader=yaml12())
-    except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def active_setup_script(base_ref: str) -> str | None:
-    """The setup script the environment runs: `base_ref`'s .agents/loop.yml `cloud.setup_script`, else SETUP_SCRIPT,
-    or None when `cloud.setup_script` is explicitly set to null or none (opted out), matching cloud_verifier.py
-    env-sync."""
-    cloud = loop_yml_at(base_ref).get("cloud")
-    if isinstance(cloud, dict) and "setup_script" in cloud:
-        named = cloud["setup_script"]
-        if named is None or (isinstance(named, str) and named.strip().lower() == "none"):
-            return None
-        if isinstance(named, str) and named.strip():
-            return named.strip()
-    return SETUP_SCRIPT
-
-
 def setup_env_check(pull: dict[str, Any]) -> None:
-    """After a landing whose diff touches the cloud environment's setup script, run the engineering-loop's
-    `cloud_verifier.py env-sync` against the base the PR merged into, freshly fetched, and print what it says, the
-    stale line and its apply command included. The script is the active one only (active_setup_script), a diff the
-    forge could not list in full counts as touching it, and a diff that leaves it alone makes no environment call.
-    Skips silently when `cloud.setup_script` is explicitly null/none, and skips suggesting `--apply` when the base
-    branch's script is marked incubating. Never fatal: the merge has happened, and the environment keeps its own copy
-    of the script until someone applies the new one (#989, #4309)."""
+    """After a landing, hand its changed files to the engineering-loop's `cloud_verifier.py env-sync --landed`
+    against the base the PR merged into, freshly fetched, and print what it says: it alone reads the loop config's
+    `cloud.setup_script` (the gatekeeper reads no .agents/loop.yml, #4755), and it says nothing for a landing that left
+    the active script alone, an opted-out script or a repo without the loop. A file list the forge cut short is
+    passed as such, so the script may be the file left out. Never fatal: the merge has happened, and the environment
+    keeps its own copy of the script until someone applies the new one (#989, #4309)."""
     try:
+        folder = installed_scripts("engineering-loop")
+        if folder is None or not (folder / "cloud_verifier.py").is_file():
+            return
         base = pull.get("baseRefName") or default_branch()
         fetch = subprocess.run(
             ["git", "fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"],
@@ -8189,43 +8122,25 @@ def setup_env_check(pull: dict[str, Any]) -> None:
             text=True,
             check=False,
         )
-        ref = f"{forge()}/{base}"
-        script = active_setup_script(ref)
-        if script is None:
-            return
-        files = pull.get("files") or {}
-        listed = {each["path"] for each in files.get("nodes") or []}
-        if script not in listed and (files.get("totalCount") or 0) <= len(listed):
-            return
         if fetch.returncode:
             print(
-                f"PR #{pull['number']} changed {script}: {base} could not be fetched, so the environment's copy was not checked"
+                f"PR #{pull['number']}: {base} could not be fetched, so the environment's copy of the setup script"
+                " was not checked"
             )
             return
-        shown = subprocess.run(
-            ["git", "show", f"{ref}:{script}"], capture_output=True, text=True, check=False
-        )
-        if shown.returncode == 0 and is_incubating_script(shown.stdout):
-            print(
-                f"PR #{pull['number']} changed {script}: skipped env-sync"
-                f" ({script} is marked incubating; customize it or set cloud.setup_script: null in {LOOP_YML.as_posix()})"
-            )
-            return
-        folder = installed_scripts("engineering-loop")
-        if folder is None or not (folder / "cloud_verifier.py").is_file():
-            print(
-                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
-            )
-            return
+        files = pull.get("files") or {}
+        listed = [each["path"] for each in files.get("nodes") or []]
+        cut_short = (files.get("totalCount") or 0) > len(listed)
         done = subprocess.run(
             [
                 sys.executable,
                 str(folder / "cloud_verifier.py"),
                 "env-sync",
-                "--script",
-                script,
                 "--base",
-                ref,
+                f"{forge()}/{base}",
+                *(["--landed-incomplete"] if cut_short else []),
+                "--landed",
+                *listed,
             ],
             capture_output=True,
             text=True,
@@ -8233,12 +8148,12 @@ def setup_env_check(pull: dict[str, Any]) -> None:
             timeout=120,
         )
         output = (done.stdout or done.stderr).strip()
-        if not output:
-            print(f"PR #{pull['number']} changed {script}: env-sync exited {done.returncode}")
-        elif "\n" in output:
-            print(f"PR #{pull['number']} changed {script}:\n{output}")
-        else:
-            print(f"PR #{pull['number']} changed {script}: {output}")
+        if output:
+            print(f"PR #{pull['number']}: {output}")
+        elif done.returncode:
+            print(
+                f"PR #{pull['number']}: the setup-script check (env-sync) exited {done.returncode}"
+            )
     except Exception as exc:  # noqa: BLE001 -- the PR has landed: a failed check only says so
         print(
             f"PR #{pull.get('number')}: setup-script check failed: {stderr_of(exc)}",
@@ -11057,7 +10972,7 @@ def stalled() -> int:
 # no go, no gate record and no new head before it is listed as waiting on what it lacks
 STALLED_HOURS = 4
 # `check stalled --stalled-after-hours`: the loop's own idle limit (.agents/loop.yml's `workflow.stalled_after_hours`,
-# #4755), which its supervisor passes, since the gatekeeper reads no loop config; None leaves the policy's or the default
+# #4755), which its supervisor passes, since the gatekeeper reads no loop config; none leaves the default
 STALLED_GIVEN: list[int] = []
 
 
@@ -11066,7 +10981,7 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     pass on the head (passes) is satisfied with no blocker or major (held), or is at the cap or past it (cap), and it
     still lacks the go its rating asks (owner_waits) or the gate record `land.head_proof` asks on the head (proved), while its
     head was pushed, and its newest verdict there posted, more than `--stalled-after-hours` (the loop's
-    `workflow.stalled_after_hours`), else the policy's legacy `loop.stalled_after_hours`, else STALLED_HOURS,
+    `workflow.stalled_after_hours`), else STALLED_HOURS,
     ago (head_pushed, the review's `submittedAt`), so no go, record, push or verdict came in that time. None for any other PR: one refused for something else is not stalled on a hand-back."""
     head = pull["headRefOid"]
     found = passes(pull)
@@ -11098,11 +11013,7 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     since = max(datetime.fromisoformat(at.replace("Z", "+00:00")) for at in moves)
     waited = datetime.now(timezone.utc) - since
     hours = waited.total_seconds() / 3600
-    limit = (
-        STALLED_GIVEN[-1]
-        if STALLED_GIVEN
-        else settings(loop).get("stalled_after_hours", STALLED_HOURS)
-    )
+    limit = STALLED_GIVEN[-1] if STALLED_GIVEN else STALLED_HOURS
     if hours <= limit:
         return None
     verdict = "a satisfied verdict" if satisfied else f"its pass {last} verdict, at the cap,"
@@ -17308,7 +17219,7 @@ def main(argv: list[str]) -> int:
         type=int,
         metavar="HOURS",
         help="stalled only: the hours a verified PR may idle before it is listed (the loop's"
-        " `workflow.stalled_after_hours`); default the policy's legacy `loop.stalled_after_hours`, else 4",
+        " `workflow.stalled_after_hours`); default 4",
     )
     holding = commands.add_parser(
         "hold",

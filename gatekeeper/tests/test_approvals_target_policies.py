@@ -24,18 +24,19 @@ NO_ISSUE = "the PR names no issue: it needs a `Closes #<issue>` line for an appr
 
 # the in-repo topology the issue names: `project/*` loose, `dev` strict but spec-free, `main` the release promotion
 TOPOLOGY = """\
-loop:
-  cap: 3
+verifier:
+  max_passes: 3
 risk:
   levels:
     - {name: low, merge: gates}
     - {name: high, label: "risk:high", when: {paths: [".github/**"]}, merge: go}
     - {name: critical, label: "risk:critical", merge: approval}
-targets:
+branches:
   "project/*":
-    loop: {required: false, spec_required: false}
+    land: {require_trail: false}
+    spec: {required: false}
   dev:
-    loop: {spec_required: false}
+    spec: {required: false}
   main:
     risk:
       levels:
@@ -178,11 +179,11 @@ def test_targeted_reads_the_matching_entry_over_the_defaults() -> None:
         "paths": ["release/**"]
     }  # the table replaced, not appended
     assert approvals.settings(policy("feature/x")) == approvals.settings(policy(None))
-    assert "targets" not in approvals.block(policy("dev"))
+    assert "branches" not in approvals.block(policy("dev"))
 
 
 def test_without_targets_the_policy_text_is_unchanged() -> None:
-    plain = "loop:\n  cap: 3\n# a comment kept\n"
+    plain = "verifier:\n  max_passes: 3\n# a comment kept\n"
     assert approvals.targeted(plain, "dev") is plain
     assert approvals.targeted(None, "dev") is None
     asked: list[bool] = []
@@ -191,7 +192,7 @@ def test_without_targets_the_policy_text_is_unchanged() -> None:
 
 
 def test_no_matching_entry_applies_the_top_level_settings() -> None:
-    text = "loop:\n  cap: 3\ntargets:\n  dev:\n    loop: {cap: 9}\n"
+    text = "verifier:\n  max_passes: 3\nbranches:\n  dev:\n    verifier: {max_passes: 9}\n"
     assert approvals.settings(policy("main", text)) == {"cap": 3}
 
 
@@ -206,47 +207,50 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
     ("text", "named"),
     [
         (
-            "targets:\n  dev:\n    targets: {main: {}}\n",
+            "branches:\n  dev:\n    branches: {main: {}}\n",
             "`branches.dev` holds a `branches:` of its own",
         ),
         (
-            "targets:\n  dev:\n    bot: {x: {paths: [a]}}\n",
+            "branches:\n  dev:\n    bot_lanes: {x: {paths: [a]}}\n",
             "`branches.dev` sets `bot_lanes`, which a target may not set",
         ),
-        ("targets:\n  dev:\n    select: {shards: 2}\n", "`branches.dev` sets `select`"),
+        ("branches:\n  dev:\n    select: {shards: 2}\n", "`branches.dev` sets `select`"),
         (
-            "targets:\n  dev:\n    loop: {cap: x}\n",
+            "branches:\n  dev:\n    verifier: {max_passes: x}\n",
             "`branches.dev`'s `verifier.max_passes` must be a whole number",
         ),
-        ("targets:\n  dev:\n    spec: {requird: false}\n", "did you mean `required`?"),
+        ("branches:\n  dev:\n    spec: {requird: false}\n", "did you mean `required`?"),
         (
-            "targets:\n  dev:\n    loop: {spec_required: no}\n",
+            "branches:\n  dev:\n    spec: {required: no}\n",
             "`spec.required` must be true or false",
         ),
         (
-            "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
+            "branches:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
             "`risk.levels.merge` must be one of",
         ),
         (
-            "targets:\n  dev:\n    loop: {gate: x}\n",
+            "branches:\n  dev:\n    loop: {gate: x}\n",
             "`loop.gate` is a check: write it as `checks.full`",
         ),
-        ("targets:\n  dev: [loop]\n", "`branches.dev` must be a section of policy sections"),
-        ("targets:\n  1.10:\n    loop: {cap: 2}\n", "names 1.1, which is no branch name or glob"),
-        ("loop:\n  spec_required: maybe\n", "`spec.required` must be true or false"),
+        ("branches:\n  dev: [loop]\n", "`branches.dev` must be a section of policy sections"),
+        (
+            "branches:\n  1.10:\n    verifier: {max_passes: 2}\n",
+            "names 1.1, which is no branch name or glob",
+        ),
+        ("spec:\n  required: maybe\n", "`spec.required` must be true or false"),
     ],
 )
 def test_every_target_entry_is_checked_by_the_top_level_validators(text: str, named: str) -> None:
     with pytest.raises(approvals.Refused) as refused:
         approvals.settings(approvals.Policy(text))
     assert named in str(refused.value), str(refused.value)
-    if "targets" in text:
+    if "branches" in text:
         with pytest.raises(approvals.Refused):  # and refused before any of it applies to a base
             approvals.targeted(text, "dev")
 
 
 def test_a_removed_key_in_a_target_entry_is_refused_by_check_setups_strict_read() -> None:
-    text = "targets:\n  dev:\n    loop: {opt_out: true}\n"
+    text = "branches:\n  dev:\n    loop: {opt_out: true}\n"
     assert any(
         "`branches.dev.loop.opt_out` is gone" in line
         for line in approvals.removals(approvals.Policy(text))
@@ -259,7 +263,7 @@ def test_a_removed_key_in_a_target_entry_is_refused_by_check_setups_strict_read(
 
 
 def test_a_pr_into_dev_needs_no_spec_but_every_other_merge_gate_holds() -> None:
-    """`dev` (`spec_required: false`): a promoted spike with no issue is asked for no spec, but still for the
+    """`dev` (`spec.required: false`): a promoted spike with no issue is asked for no spec, but still for the
     verifier's pass, the evidence, resolved threads and the risk rating, as a loop PR is."""
     loop = policy("dev")
     assert approvals.spec_exempt(loop)
@@ -311,7 +315,9 @@ def test_an_issue_linked_into_a_spec_free_base_needs_no_approval_but_keeps_its_o
     )  # the issue's own state still holds it
     strict = approvals.gated("merge", linked, None, policy("main"))[0]
     assert spec_lines(strict), strict  # main asks the issue's approval
-    auto = TOPOLOGY.replace("loop:\n  cap: 3\n", "loop:\n  cap: 3\nspec:\n  auto: true\n")
+    auto = TOPOLOGY.replace(
+        "verifier:\n  max_passes: 3\n", "verifier:\n  max_passes: 3\nspec:\n  auto: true\n"
+    )
     assert (
         approvals.holds(linked, [issue], policy("dev", auto)) == []
     )  # no spec is anyone's to approve
@@ -348,12 +354,12 @@ def test_check_build_on_a_pr_skips_the_spec_lint_on_a_spec_free_base(
 
 def test_a_pr_into_a_project_branch_with_required_false_is_outside_the_loop_as_before() -> None:
     """`land.require_trail: false` keeps its meaning (#3183): a PR with no loop trail is outside the loop, and its author
-    merges it; the entry's `spec_required: false` changes nothing about that."""
+    merges it; the entry's `spec.required: false` changes nothing about that."""
     loop = policy("project/acme")
     assert approvals.opted_out(loop)
     assert "is outside the loop" in (approvals.outside(pr("project/acme", "app.py"), loop) or "")
     assert not approvals.opted_out(policy("dev"))  # the top level's default holds for dev
-    plain = approvals.Policy("loop:\n  required: false\n")
+    plain = approvals.Policy("land:\n  require_trail: false\n")
     assert approvals.opted_out(plain) and not approvals.spec_exempt(plain)
 
 
@@ -388,7 +394,9 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git(repo, "fetch", "-q", "origin")
     git(repo, "remote", "set-head", "origin", "main")
     git(repo, "switch", "-qc", "feature", "origin/dev")
-    (repo / ".gatekeeper.yml").write_text("loop:\n  required: false\n  spec_required: false\n")
+    (repo / ".gatekeeper.yml").write_text(
+        "land:\n  require_trail: false\nspec:\n  required: false\n"
+    )
     git(repo, "commit", "-qam", "weaken every base")
     monkeypatch.chdir(repo)
     return repo

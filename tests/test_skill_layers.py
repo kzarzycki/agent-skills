@@ -573,3 +573,52 @@ def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) ->
         },
     )
     assert runner_terms(tmp_path) == []
+
+
+# the repo's loop config, the loop's workflow (#4755): the gatekeeper (enforcement) and a guard never open it, so a
+# team that installs them without the loop keeps every merge rule in .gatekeeper.yml alone. heavy_run_guard reads
+# `cloud.worker` there to send a heavy run to the cloud, and leaves the guards with the cloud-run package (#4758).
+# the checkout's own layer over it too; a bare `loop.local.yml` is also the machine layer's name, whose `host:` map is a
+# host's config the gatekeeper reads for `land.needs` (~/.agents/loop.local.yml), not the loop's workflow
+LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml", ".agents/loop.local.yml"})
+READS_THE_LOOP_CONFIG_UNTIL_4758 = frozenset({"guards-hooks/hooks/heavy_run_guard.py"})
+
+
+def loop_config_reads(path: Path) -> list[str]:
+    """Each place `path`'s code names the repo's loop config (a string constant of LOOP_CONFIG_NAMES, as a path or a
+    `git show <ref>:<path>` part) or imports omnigent-agents' loader of it, `loop_config`."""
+    import ast
+
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value in LOOP_CONFIG_NAMES or node.value.endswith(
+                (":.agents/loop.yml", ":.agents/loop.local.yml")
+            ):
+                found.append(f"{path.relative_to(REPOSITORY)}:{node.lineno}: {node.value!r}")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            named = [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]
+            if any(name.split(".")[0] == "loop_config" for name in named):
+                found.append(f"{path.relative_to(REPOSITORY)}:{node.lineno}: imports loop_config")
+    return found
+
+
+def test_neither_the_gatekeeper_nor_a_guard_reads_the_loop_config() -> None:
+    scripts = [
+        *sorted((REPOSITORY / "gatekeeper/skills/gatekeeper/scripts").glob("*.py")),
+        *sorted((REPOSITORY / "guards/skills/guards/scripts").glob("*.py")),
+        *sorted((REPOSITORY / "guards-hooks/hooks").glob("*.py")),
+    ]
+    assert len(scripts) > 5  # the folders are where this test looks
+    reads = [
+        read
+        for path in scripts
+        if str(path.relative_to(REPOSITORY)) not in READS_THE_LOOP_CONFIG_UNTIL_4758
+        for read in loop_config_reads(path)
+    ]
+    assert reads == []
+
+
+def test_the_loop_config_scan_finds_a_read() -> None:
+    """The scan above finds what it forbids: the loop's own reader names the file."""
+    assert loop_config_reads(REPOSITORY / "loop/skills/engineering-loop/scripts/cloud_verifier.py")

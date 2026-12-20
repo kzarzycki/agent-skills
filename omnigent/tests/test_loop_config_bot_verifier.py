@@ -24,18 +24,18 @@ def test_the_commit_check_refuses_an_unknown_verifier_value_too() -> None:
     assert loop_config.BOT_VERIFIER == approvals.BOT_VERIFIER
     for value in approvals.BOT_VERIFIER:
         lane = {"paths": ["uv.lock"], "branch": "renovate/", "verifier": value}
-        loop_config.validate_gatekeeper({"bot": {"r": lane}}, "p")
+        loop_config.validate_gatekeeper({"bot_lanes": {"r": lane}}, "p")
     with pytest.raises(
         loop_config.ConfigError,
         match=r"bot_lanes\.r\.verifier: must be one of exempt, required, tag-pin",
     ):
         loop_config.validate_gatekeeper(
-            {"bot": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
+            {"bot_lanes": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
         )
     # a tag pin is proven only on a `branch` lane, as the gatekeeper's own read refuses
     with pytest.raises(
         loop_config.ConfigError, match=r"bot_lanes\.r\.verifier: is `tag-pin`, which needs `branch`"
     ):
         loop_config.validate_gatekeeper(
-            {"bot": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"
+            {"bot_lanes": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"
         )

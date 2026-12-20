@@ -38,7 +38,7 @@ def checkout(tmp_path: Path, name: str) -> tuple[Path, Path]:
     repo.mkdir()
     marks.mkdir()
     (repo / "gate.py").write_text(GATE)
-    (repo / ".gatekeeper.yml").write_text(f"checks:\n  gate: {sys.executable} gate.py {marks}\n")
+    (repo / ".gatekeeper.yml").write_text(f"checks:\n  full: {sys.executable} gate.py {marks}\n")
     git(repo, "init", "-q", "-b", "main")
     git(repo, "add", ".")
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", name)

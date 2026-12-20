@@ -89,29 +89,64 @@ def in_project(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # the checks a test writes under `loop:`, by the `checks:` key that holds each in .gatekeeper.yml
 TO_CHECKS = {
-    "gate": "gate",
+    "gate": "full",
     "gate_steps": "steps",
-    "machine_exit": "machine_exit",
+    "machine_exit": "not_ready_exit",
     "required_checks": "required",
 }
 
 
+def current(data: dict[str, Any]) -> bool:
+    """`data`, a parsed policy, written in the current key names in place (approvals.RENAMED, a `branches:` entry
+    too): the fixtures here name a setting as the test reads best, and the policy is written as the gatekeeper reads
+    it (#4755). True when anything moved."""
+    moved = False
+    for (old, old_key), (new, new_key) in approvals.RENAMED.items():
+        if old not in data:
+            continue
+        if not old_key:
+            data[new] = data.pop(old)
+            moved = True
+            continue
+        section = data[old]
+        if not isinstance(section, dict) or old_key not in section:
+            continue
+        value = section.pop(old_key)
+        target = data.get(new)
+        data[new] = {**(target if isinstance(target, dict) else {}), new_key: value}
+        if not section and old != new:
+            del data[old]
+        moved = True
+    for entry in (
+        (data.get("branches") or {}).values() if isinstance(data.get("branches"), dict) else ()
+    ):
+        if isinstance(entry, dict):
+            moved = current(entry) or moved
+    return moved
+
+
 def as_checks(settings: str) -> str:
-    """`settings`, YAML, with the checks it sets under `loop:` (TO_CHECKS) moved to `checks:` under their names there; as
-    written where it moves none or is no YAML mapping (a test of a malformed file)."""
+    """`settings`, YAML, with the checks it sets under `loop:` (TO_CHECKS) moved to `checks:` under their names there,
+    and every old key name written as its current one (current); as written where it moves none or is no YAML
+    mapping (a test of a malformed file)."""
     try:
         data = yaml.load(settings, Loader=approvals.yaml12())
     except yaml.YAMLError:
         return settings
-    loop = data.get("loop") if isinstance(data, dict) else None
-    if not isinstance(loop, dict) or not set(loop) & set(TO_CHECKS):
+    if not isinstance(data, dict):
         return settings
-    checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
-    for key in [key for key in loop if key in TO_CHECKS]:
-        checks[TO_CHECKS[key]] = loop.pop(key)
-    data["checks"] = checks
-    if not loop:
-        del data["loop"]
+    moved = False
+    loop = data.get("loop")
+    if isinstance(loop, dict) and set(loop) & set(TO_CHECKS):
+        checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+        for key in [key for key in loop if key in TO_CHECKS]:
+            checks[TO_CHECKS[key]] = loop.pop(key)
+        data["checks"] = checks
+        if not loop:
+            del data["loop"]
+        moved = True
+    if not current(data) and not moved:
+        return settings
     return yaml.safe_dump(data, sort_keys=False, default_flow_style=False, width=1000)
 
 
@@ -694,7 +729,7 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         "risk": {"levels": [{"name": "low"}, {"name": "high", "when": {"paths": ["a/**"]}}]},
     }
     bots = loop_md(
-        "bot:\n  dependabot[bot]:\n    paths:\n      - uv.lock\n  renovate[bot]:\n    paths:\n      - a\n      - b\n"
+        "bot_lanes:\n  dependabot[bot]:\n    paths:\n      - uv.lock\n  renovate[bot]:\n    paths:\n      - a\n      - b\n"
     )
     assert approvals.settings(bots)["bot"] == [
         {"login": "dependabot[bot]", "paths": ["uv.lock"]},
@@ -719,7 +754,7 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         ),
         ("spec: auto\n", ".gatekeeper.yml has a setting `spec` outside a section"),
         (
-            "bot:\n  paths:\n    - uv.lock\n",
+            "bot_lanes:\n  paths:\n    - uv.lock\n",
             ".gatekeeper.yml's `bot_lanes.paths` must be a section holding `paths`",
         ),
         (
@@ -747,7 +782,7 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             ".gatekeeper.yml's `risk.levels.when.labels` must be a list of strings, not [1]",
         ),
         (
-            "bot:\n  dependabot[bot]:\n",
+            "bot_lanes:\n  dependabot[bot]:\n",
             ".gatekeeper.yml's `bot_lanes.dependabot[bot]` lacks `paths`",
         ),
         ("land:\n  signed_squash_to: main\n", ".gatekeeper.yml's `land` lacks `allowed_signers`"),
@@ -799,7 +834,7 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     with pytest.raises(approvals.Refused, match=r"\.gatekeeper\.yml is not YAML sections"):
         approvals.settings("- loop\n")
     for twice, key in (
-        ("loop:\n  cap: 3\n  cap: 4\n", "loop.cap"),
+        ("verifier:\n  max_passes: 3\n  max_passes: 4\n", "verifier.max_passes"),
         ("risk: {}\nrisk: {}\n", "risk"),
     ):
         with pytest.raises(approvals.Refused, match=rf"\.gatekeeper\.yml's `{key}` is set twice"):
@@ -810,15 +845,15 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     ("settings", "refused"),
     [
         (
-            "loop:\n  forge_remote: 1.10\n",
+            "land:\n  remote: 1.10\n",
             ".gatekeeper.yml's `land.remote` must be a string, not 1.1",
         ),
         (
-            "loop:\n  local_ci_env:\n    - 1.10\n",
+            "checks:\n  env:\n    - 1.10\n",
             ".gatekeeper.yml's `checks.env` must be a list of strings",
         ),
         (
-            "bot:\n  1.10:\n    paths: []\n",
+            "bot_lanes:\n  1.10:\n    paths: []\n",
             ".gatekeeper.yml's `bot_lanes.1.1` is no name: quote it",
         ),
         (
@@ -842,11 +877,11 @@ def test_what_yaml_reads_as_another_type_is_refused_naming_the_key(
 
 def test_what_yaml_1_1_reads_as_a_boolean_is_the_name_written() -> None:
     """YAML 1.2: `no`, `on` and `yes` are strings, as written."""
-    assert approvals.settings("loop:\n  forge_remote: no\n")["forge_remote"] == "no"
+    assert approvals.settings("land:\n  remote: no\n")["forge_remote"] == "no"
     assert approvals.settings(RISK_WHEN.format("labels: [on]"))["risk"] == {
         "levels": [{"name": "low"}, {"name": "high", "when": {"labels": ["on"]}}]
     }
-    assert approvals.settings("bot:\n  yes:\n    paths: []\n")["bot"] == [
+    assert approvals.settings("bot_lanes:\n  yes:\n    paths: []\n")["bot"] == [
         {"login": "yes", "paths": []}
     ]
 

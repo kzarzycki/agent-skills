@@ -135,15 +135,6 @@ SESSION_STEPS = (
 )
 
 
-def settings() -> dict[str, Any]:
-    """The policy's `loop` section, as the gatekeeper reads it; {} where the policy is unreadable."""
-    try:
-        found: dict[str, Any] = gatekeeper.settings(gatekeeper.project()[1])
-    except (gatekeeper.Refused, OSError, subprocess.CalledProcessError):
-        return {}
-    return found
-
-
 # the loop's workflow keys (#4755): the repo's committed .agents/loop.yml, then the checkout's own loop.local.yml
 WORKFLOW_FILES = (Path(".agents") / "loop.yml", Path(".agents") / "loop.local.yml")
 
@@ -170,26 +161,18 @@ def workflow() -> dict[str, Any]:
     return found
 
 
-def workflow_value(key: str, policy: dict[str, Any]) -> Any:
-    """A workflow key: .agents/loop.yml's `workflow.<key>`, else the policy's legacy `loop.<key>` (read for one
-    release, #4755)."""
-    found = workflow()
-    return found[key] if key in found else policy.get(key)
-
-
 def recorded_session_field() -> int | None:
     """The `Session` field's REST id the loop config records (`workflow.session_field_id` in .agents/loop.yml, written
-    by `session-field`; the policy's legacy `loop.session_field_id`), None without one or where neither is readable:
-    REST shows the id only on an issue that carries a value, so a repo where none does yet needs it recorded to be set
-    from a cloud session, where GraphQL is refused."""
-    found = workflow_value("session_field_id", settings())
+    by `session-field`), None without one: REST shows the id only on an issue that carries a value, so a repo where
+    none does yet needs it recorded to be set from a cloud session, where GraphQL is refused."""
+    found = workflow().get("session_field_id")
     return found if isinstance(found, int) and not isinstance(found, bool) else None
 
 
 def record_session_field(root: Path) -> list[str]:
     """`session-field`'s record of the `Session` field's REST id in the working tree's .agents/loop.yml as
     `workflow.session_field_id` (#4755), for a commit: one line saying what it did or why not. Nothing where the loop
-    config or the policy records an id already; the id is read over GraphQL, else REST off an issue that carries a
+    config records an id already; the id is read over GraphQL, else REST off an issue that carries a
     value, else one line says so."""
     path = root / WORKFLOW_FILES[0]
     try:
@@ -314,16 +297,11 @@ class Fatal(str):
     GitHub refused (#4287)."""
 
 
-def session_opted_in(loop: str | None) -> bool:
-    """Whether the loop requires a session URL: `workflow.session_required: true` in .agents/loop.yml (#4755), else the
-    policy `loop`'s (its text) legacy `loop.session_required: true`, and nothing else. A recorded
-    `workflow.session_field_id` only names where a session link is written when a run has one, so a repo with it and
-    no `session_required` (plain Claude Code, a local team) still needs no session URL."""
-    try:
-        found = gatekeeper.settings(loop)
-    except (gatekeeper.Refused, OSError, subprocess.CalledProcessError):
-        found = {}
-    return workflow_value("session_required", found) is True
+def session_opted_in() -> bool:
+    """Whether the loop requires a session URL: `workflow.session_required: true` in .agents/loop.yml (#4755), and
+    nothing else. A recorded `workflow.session_field_id` only names where a session link is written when a run has
+    one, so a repo with it and no `session_required` (plain Claude Code, a local team) still needs no session URL."""
+    return workflow().get("session_required") is True
 
 
 # the first lines of a claim's records on the issue: `Assigned: @<login>` (the line older tooling reads), the
@@ -363,7 +341,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
     found, held = [], set()
     link = session_link()
     pinned = recorded_session_field() is not None
-    if link is None and session_opted_in(loop):
+    if link is None and session_opted_in():
         return [
             Fatal(
                 "this run names no session, and the loop config asks for one (`workflow.session_required`):"
@@ -703,9 +681,8 @@ def claim_pr(number: int) -> int:
     holds an unreleased claim on one of its issues (held_claims), so its claim is never overwritten, or while one of
     them owes the plan `workflow.stage_skills.plan` asks for (plans_due), so no build starts before it. Exit 1 on a
     refusal or a write GitHub refused (a Fatal line), 0 otherwise; a missing `Session` field is a printed note. The
-    loop config's `workflow.session_required` and `workflow.session_field_id` win; the policy's legacy `loop.` keys are
-    the PR's base's, as `check build <pr>` reads it, so a PR into a branch whose policy differs claims under that
-    branch's."""
+    loop config's `workflow.session_required` and `workflow.session_field_id` (#4755) decide whether a session link is
+    asked and where it is written."""
     pull = gatekeeper.pull_request(number)
     issues = gatekeeper.closing_issues(pull)
     with gatekeeper.policy_from(pull["baseRefName"]):

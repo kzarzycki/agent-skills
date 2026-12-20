@@ -29,7 +29,7 @@ def refused(text: str, key: str) -> str:
 
 
 def test_affected_is_the_command_narrowing_reads() -> None:
-    text = checks("affected: mise run check-affected")
+    text = checks("changed: mise run check-affected")
     assert approvals.check_setting(text, "affected_tests") == "mise run check-affected"
     assert approvals.narrowing(text) == "mise run check-affected"
     assert approvals.narrowing(approvals.Policy("")) is None  # no `checks.changed`: the full gate
@@ -147,7 +147,7 @@ def test_a_budget_off_its_schema_stops_the_acceptance_runner_naming_the_key_and_
     ("body", "named"),
     [
         ("chnged: mise run check-affected", "chnged"),
-        ("affected: mise run x\nreprot: x.xml", "reprot"),
+        ("changed: mise run x\nreprot: x.xml", "reprot"),
     ],
 )
 def test_a_misspelt_key_is_refused_naming_it(body: str, named: str) -> None:
@@ -157,8 +157,8 @@ def test_a_misspelt_key_is_refused_naming_it(body: str, named: str) -> None:
 @pytest.mark.parametrize(
     ("body", "named"),
     [
-        ("affected: [mise, run]", "checks.changed"),
-        ("machine_exit: seventy", "checks.not_ready_exit"),
+        ("changed: [mise, run]", "checks.changed"),
+        ("not_ready_exit: seventy", "checks.not_ready_exit"),
         ("required: lint", "checks.required"),
         ("steps: [{name: a}]", "checks.steps"),
     ],
@@ -188,7 +188,7 @@ def test_a_check_left_under_loop_is_refused_naming_its_checks_key(key: str, move
 def test_the_checks_read_flat_under_the_keys_every_reader_reads() -> None:
     found = approvals.settings(
         checks(
-            "gate: mise run check-fast\nmachine_exit: 78\nrequired: [lint]\naffected: mise run a\n"
+            "full: mise run check-fast\nnot_ready_exit: 78\nrequired: [lint]\nchanged: mise run a\n"
             "report: r.xml\nsteps:\n  - {name: lint, command: mise run lint, where: any}"
         )
     )
