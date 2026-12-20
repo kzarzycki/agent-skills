@@ -41,6 +41,8 @@ def test_a_commit_leaves_no_reflog_and_one_pack_per_fetch(tmp_path: Path) -> Non
     (source / "f").write_text("x")
     subprocess.run([*git, "-C", str(source), "add", "f"], check=True)
     subprocess.run([*git, "-C", str(source), "commit", "-qm", "m"], check=True)
-    subprocess.run(["git", "clone", "-q", "--no-local", str(source), str(clone)], check=True)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    # `fetch` unpacks to loose objects below `transfer.unpackLimit`; `clone` always keeps the pack.
+    subprocess.run(["git", "-C", str(clone), "fetch", "-q", str(source), "HEAD"], check=True)
     assert not (source / ".git/logs").exists()
     assert len(list((clone / ".git/objects/pack").glob("*.pack"))) == 1
