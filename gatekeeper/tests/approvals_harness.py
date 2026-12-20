@@ -12,6 +12,7 @@ The other names live in test_approvals.py, which this re-exports. Nothing here s
 from __future__ import annotations
 
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,12 @@ def repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return build_template(tmp_path_factory.mktemp("repo-template") / "repo")
 
 
+def unborn_dir(factory: pytest.TempPathFactory, name: str) -> Path:
+    """A fresh folder's path that exists only once a test writes into it: a test's own HOME or XDG folder, which most
+    tests never touch, so the run creates no empty folder per test (#4748)."""
+    return factory.getbasetemp() / f"{name}-{uuid.uuid4().hex[:12]}"
+
+
 @pytest.fixture
 def attached(monkeypatch: pytest.MonkeyPatch) -> None:
     """local-ci runs in the test's process, as in a session of its own; the detached tests run the script."""
@@ -112,7 +119,7 @@ def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFac
     the live home's, and it runs with no agent runner (host_rows reads none, where omnigent-agents' `host-rows` would
     read the live home's Omnigent config since #4680), so a host's capabilities or its Omnigent server never change
     what a test checks (#4040)."""
-    machine = tmp_path_factory.mktemp("machine")
+    machine = unborn_dir(tmp_path_factory, "machine")
     monkeypatch.setattr(approvals, "machine_file", lambda: machine / ".agents" / "loop.local.yml")
     monkeypatch.setattr(approvals, "host_rows", lambda: None)
     monkeypatch.delenv(approvals.HOSTS_JSON_VAR, raising=False)
@@ -362,6 +369,7 @@ __all__ = [
     "rest_comment",
     "specced",
     "status",
+    "unborn_dir",
     "verdict_on",
     "writers",
 ]

@@ -17,6 +17,8 @@ from test_omnigent_claude_cloud_run import (  # noqa: F401
     trusted_folders,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 
 def test_a_detached_worktree_at_a_pushed_tip_runs_on_that_branch(
     checkout: Path,

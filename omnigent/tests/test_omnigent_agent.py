@@ -28,6 +28,8 @@ from urllib.request import Request
 
 import pytest
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 spec = importlib.util.spec_from_file_location(
     "omnigent_agent",
     Path(__file__).resolve().parents[1]
