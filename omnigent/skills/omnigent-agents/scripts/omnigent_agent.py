@@ -7694,9 +7694,9 @@ def start(
     # its load lands on the host --host names, else this one; a cloud start's bridge runs there
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id
-    name = host_name(og, target)
-    refuse_orchestration_host(og, name, agy, role, manager=manager)
-    wait_for_room(og, target, name, cloud)
+    where = host_name(og, target)  # its limits' key; ``name`` below is the session's title
+    refuse_orchestration_host(og, where, agy, role, manager=manager)
+    wait_for_room(og, target, where, cloud)
     # blanking preserves newlines, so the line number below stays exact
     if span := EMPTY_SPAN.search(_blank_code_spans(brief)):
         line = brief[: span.start()].count("\n") + 1
@@ -7807,7 +7807,7 @@ def start(
     for attempt in range(attempts):
         if attempt:  # the host that just missed a brief takes no second session while it is over capacity (#4778)
             try:
-                wait_for_room(og, target, name, cloud)
+                wait_for_room(og, target, where, cloud)
             except Fail as e:
                 raise failed("start failed: " + "; ".join([*reasons, str(e)])) from e
         # ponytail: whole seconds of the server's clock against this host's; a skewed server
