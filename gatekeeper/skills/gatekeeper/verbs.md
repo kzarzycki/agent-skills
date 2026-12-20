@@ -37,15 +37,12 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py queue-config               # the Mergify config `.mergify.yml` holds: the pack's mergify.yml with .gatekeeper.yml's `land` batch_size and batch_wait_seconds
     uv run scripts/approvals.py timeouts [--json|--mergify|--check]  # every limit the working tree's `timeouts` derive; --mergify prints .mergify.yml from it, as queue-config does; --check: exit 1, one line each, when .mergify.yml, a marked workflow job's `timeout-minutes`, the variable `checks.wall_clock_variable` names, a hand-set `land.wait` or the nightly's push paths (against `select.build_inputs`) is out of step
     uv run scripts/approvals.py durations [--record <junit.xml|durations.txt> [--out <file>] [--setup <seconds>]] [--report]  # the nightly's per-test durations file (what `shards --durations` and `affected-tests`' estimate read); --report: a line per gate run whose time is over 25% from its estimate
-    uv run scripts/approvals.py affected-tests [--base <rev>] [--record] [--local] [--list]  # a whole-suite selection (a declared `select.whole_suite` file; `select.checks` still run) prints `whole suite selected; CI runs it` and runs nothing, its record the head's tests pass; --local runs it here; --list prints the selected command(s) on stdout and any selection/fallback reason on stderr without running tests, taking a slot or writing records (refused with --record); the worker's test run on a head: `checks.affected` against <rev>, else the merge base; the narrowest set when it can't tell; `check` with no `checks.affected`; --record: its pass pushed as `local-ci --record` pushes a narrowed one; stopped at `timeouts.run`, exit 124 and one line
+    uv run scripts/approvals.py affected-tests [--base <rev>] [--record] [--local] [--list]  # a whole-suite selection (a declared `select.whole_suite` file; `select.checks` still run) prints `whole suite selected; CI runs it` and runs nothing, its record the head's tests pass; --local runs it here; --list prints the selected command(s) on stdout and any selection/fallback reason on stderr without running tests or writing records (refused with --record); the worker's test run on a head: `checks.affected` against <rev>, else the merge base; the narrowest set when it can't tell; `check` with no `checks.affected`; --record: its pass pushed as `local-ci --record` pushes a narrowed one; stopped at `timeouts.run`, exit 124 and one line
     uv run scripts/approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]  # a red run's one rerun (R5): the failed tests plus what the change reaches when the change since the red reselects every failed test, else the red run's whole selection in its order (on a green whole-selection rerun, only a failed test the change did not reselect is a flake (none, when the red run listed no failed test id)); the red head's `checks.affected`, never the base's; exit 75 when the rerun ran no test
     uv run scripts/approvals.py prune-records [--head <sha>...]  # delete origin's gate records (`refs/loop/gate/` refs and `loop-gate/` branches) no open PR head needs, then run the one upgrade sweep (old `loop-gate/` and `loop-event/` branches moved to `refs/loop/`; `claude/*` branches whose PR is merged or closed deleted, #2821): the trees of the given (closed or merged) heads at once, any other tree over a day old with no open PR; every `land` ends with it, so a merge by Mergify or a queue, or a closed PR, leaves none (#1869); needs a token that can delete refs
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
     uv run scripts/gatekeeper.py lint-issue [<n>|--file <path>|--stdin] [--stage intent|spec|auto] [--json] [--strict] [--post-comment] [--title <t>] [--labels <l1,l2>] [--creating]  # lint an issue or its spec (issue_lint.py): one line per violation, exit 1 on an error (or a warning under --strict); --json: the Stage 2 payload; --post-comment: one sticky comment on issue <n>
-    uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
-    uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
-    uv run scripts/approvals.py heavy --check [--override <reason>]  # preflight whether heavy work may run on this host; exits machine_exit on an orchestration host unless --override <reason> is given
 ```
 
 gatekeeper.py is the gatekeeper; approvals.py, its name before #614, runs it for one release line, every verb above
@@ -381,9 +378,9 @@ its command included (`GATE_UI_TESTS=0 mise run check:all`), one command run wit
 such as `&&` is refused. It runs with every name the policy's `loop.local_ci_env` lists
 removed from the environment unless the command sets it, so a host's ambient tier never changes what ran and the
 command alone says what a pass proves. A pass also leaves a record keyed by tree and command under the git common dir
-(`approvals/local-ci/<tree>-<key>.json`: head, tree, command, exit, env, time, host, seconds, slot_wait_seconds,
+(`approvals/local-ci/<tree>-<key>.json`: head, tree, command, exit, env, time, host, seconds,
 load_1m, swap_used_mb, `head` being the commit it ran on, `env` the variables the command sets, `<key>` a digest of
-the command, `seconds` how long it ran, `slot_wait_seconds` how long it waited for the host gate slot, and `load_1m`
+the command, `seconds` how long it ran (a wait inside `GATEKEEPER_RUN_PREFIX` included), and `load_1m`
 and `swap_used_mb` the host's 1-minute load average and swap in use, in MiB, when it started, each null where the host
 doesn't say), which every worktree sees and nothing commits. With the policy's `checks.steps` (a list of `name`, `command`, parsed as `gate` is, and `where`: `any`,
 or `host`, never run in a cloud session), in place of `gate`, the gate is those steps in order, and each step is a gate
@@ -416,24 +413,14 @@ neither a pass nor a skip record (for a step not in `select.unkeyed`), `gate-rec
 that merge base and counts exit 10 as not needed. A cloud session runs no `host` step: `local-ci --record` there runs
 the rest, says
 which step it left and exits 0, with no head proof and no pass on the whole gate, which `local-ci <pr>` needs
-and refuses there. Each step that runs, or the one gate, holds the host gate slot (an exclusive flock on
-`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`, n up to the host's slot count; none where `host.heavy_wrapper` takes the slot's place, SKILL.md, Host config) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
-path so a wrapper in it takes no lock of its own, and none when this process already runs under it. The count is `GATE_SLOTS`
-when it is a whole number from 1; else, where the policy sets `checks.cost` (`cores`, `gb` and optional
-`reserve_gb`, by default a quarter of the host's total memory, at least 4 GB), the smaller of the cores ÷ the
-cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1; without it, a third of the cores, at least
-1. `GATE_SLOTS=off` takes no slot at all. `heavy --plan` prints the count and the limit that set it, `slots <n>:
-<cores|memory|GATE_SLOTS|off> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, as the template's
-`gate-slot --plan` does, and a wait for a slot says the same line. `heavy <command>` runs inside the same host gate
-slot (`heavy_slot`), exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the
-command's process group and tracked detached descendants exit (through `scripts/job.py`). Host-level admission lives in
-the `host:` map of `~/.agents/loop.local.yml` (SKILL.md, Host config): the `orchestration` capability makes `heavy` and
-`heavy --check` refuse before starting with the project's `checks.machine_exit` (default `78`), overridable for one run
-with `--override <reason>` (printed in the run's log); `max_load` makes `take_slot()` wait while 1-minute load is
-above the ceiling (saying so every `SLOT_SAY_SECONDS`); `min_available_mb` and `max_swap_used_mb` gate a second (or
-subsequent) concurrent heavy job when another slot is held while never holding back a single job on an idle host; and
-`load_wait_seconds` (default `300`) bounds the load/memory/swap wait, freeing the slot and exiting with `machine_exit`
-if it runs out. `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` is refused at once, listing the changed files, before any slot is taken or step runs, since such a run could record nothing: commit or remove them (a log or pid file written into the worktree root counts) and run it again.
+and refuses there. Each step that runs, or the one gate, runs behind the caller's `GATEKEEPER_RUN_PREFIX` when it
+is set: a command prefix, split as a shell splits it and never run through one (`nice -n 10`, `systemd-run --user
+--scope --`, the resources package's `heavy` queue), so every check `local-ci`, `land`'s `pre_land`, `affected-tests`,
+`shards --record` and `mutate.py` run goes as `<prefix> <command>`, each in a call of its own, while lint run outside
+the gate (`lint-changed`, pre-commit) stays bare. The gatekeeper never reads what the prefix does: its exit is the
+step's, one that can't be split is refused naming the variable, and one that can't be started is refused, the step not
+run. The step's own environment carries no `GATEKEEPER_RUN_PREFIX`, so a check nested in it runs behind none. Unset, every
+check runs bare, with no wait. `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` is refused at once, listing the changed files, before any step runs, since such a run could record nothing: commit or remove them (a log or pid file written into the worktree root counts) and run it again.
 Unless it already leads its own session, `local-ci` starts itself again in a new one, stdin from /dev/null, and follows
 it, exiting with its exit code: a caller killed with its process group (a harness capping a background command) leaves
 the check running, and it still records its pass or failure. Beside the records it writes `<head>.log` (its output),
@@ -444,7 +431,7 @@ follows that run instead of starting another (after it, one with other arguments
 naming the exit), with the log's path. The run's stderr goes to the same log, so a caller prints the check's stderr and
 a refusal (`exited N: nothing recorded`) on its stdout. Stopping the caller, Ctrl-C included, leaves the run going:
 `kill -- -<pid>`, with the pid `<head>.pid` holds, stops its process group.
-A run that gates a branch also writes its `gate` event (events.md, `refs/loop/gate/<branch>`, the checked-out branch): `waiting` while a step waits for a slot or runs, rewritten every SLOT_SAY_SECONDS; `ok` at the end with
+A run that gates a branch also writes its `gate` event (events.md, `refs/loop/gate/<branch>`, the checked-out branch): `waiting` while a step runs, rewritten every minute; `ok` at the end with
 `url` the record (with `checks.steps`, the records' directory); `failed` with `url` the detached run's log when there is one,
 else empty (a failed step records nothing, and a refusal has no log either). The detaching `local-ci` writes `waiting`
 first, before it starts the run, so a wait that follows it never reads the previous head's end, and ends the event itself when the run wrote none (`failed` with the log on a nonzero exit, `ok` with no url on exit 0, as a record on a changed tree); a step left for a host keeps `waiting`. Writing an event never
@@ -454,7 +441,7 @@ Every pass this clone holds, run or reused, is published one way from every sess
 as the ref `refs/loop/gate/<tree>-<command's key>` (the branch `loop-gate/<tree>-<key>` where origin refuses a ref outside `refs/heads/`, as a cloud session's proxy does: the shipped `loop-refs.yml` workflow moves it and deletes the branch while preserving independent-rerun branches, and `check setup` warns when a repo lacks it; every reader reads the ref first, then the branch), on a
 commit holding the tree, the commit the pass ran on as its parent, and as its message the line `Tree <tree> on
 <commit's first 12>: <command>` (the command's digest, `sha256 <key>`, when it doesn't fit GitHub's 140 characters)
-and an `Env:` line, then `Seconds: <n>` and `Slot wait seconds: <n>` (a record pushed before them still counts); `local-ci` says which branch. origin refusing the push (a commit not pushed yet) or unreachable is
+and an `Env:` line, then `Seconds: <n>` (a record pushed before it still counts); `local-ci` says which branch. origin refusing the push (a commit not pushed yet) or unreachable is
 said and changes nothing else: the record stays local, and a later `local-ci` publishes it. The pass is then shown as
 a commit status on the head, success, context `gate`, description that line, where the token allows; a refused status
 is said and is no error, since no decision reads it: anyone who can write a status may type one. A pass is reusable
@@ -611,7 +598,7 @@ running this counts as a writer, by its own permissions on the repo.
 The policy file, `.gatekeeper.yml` (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key. `checks` holds the repo's check
 commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `cap`, `required`, `local_ci_env`,
-`short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec`, `merge` and `reviewed_by` (above), and `rerun`, whether `check merge` and `land` need an
+`pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec`, `merge` and `reviewed_by` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
 record of `local-ci --record --rerun` on origin that an app pushed (a CI run on the head) or that a verifier pass on
 the head names on a `Rerun: <record commit>` line (a fresh session the verifier started), never the worker's own

@@ -28,7 +28,6 @@ import fnmatch
 import json
 import math
 import re
-import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -168,33 +167,34 @@ def _globs(where: str, value: Any) -> str | None:
     return None
 
 
-def _wrapper(where: str, value: Any) -> str | None:
-    """`host.heavy_wrapper`: `none` (heavy steps run with no wrapper and no host slot) or a command prefix the
-    gatekeeper splits as a shell splits it, so a value it can't split is refused here, before a gate reads it."""
-    if not isinstance(value, str) or not value.strip():
-        return f"{where}: must be `none` or a command prefix, a non-empty string"
-    if "\0" in value:
-        return f"{where}: {value!r} holds a NUL byte, which no command takes"
-    try:
-        words = shlex.split(value)
-    except ValueError as exc:
-        return f"{where}: {value!r} can't be split as a command ({exc})"
-    if not words or not words[0]:
-        return f"{where}: {value!r} names no command to run"
-    return None
+# the host keys the resources package took over (#4757), each with its new home: refused in every layer, even blank,
+# with one line naming it, since no backward compatibility is kept for them (MIGRATING.md)
+MOVED_TO_RESOURCES = {
+    "heavy_wrapper": "GATEKEEPER_RUN_PREFIX (agent-limits sets it to heavy when ~/.agents/resources.yml has `queue`)",
+    "min_available_mb": "~/.agents/resources.yml `queue.memory.min_available_mb`",
+    "max_swap_used_mb": "~/.agents/resources.yml `queue.memory.max_swap_used_mb`",
+    "load_wait_seconds": "nothing: a memory wait ends once the runs ahead finish, so remove it",
+}
+
+
+def _moved(home: str) -> Any:
+    """A check that refuses its key, whatever its value, naming where the setting went."""
+
+    def check(where: str, _value: Any) -> str:
+        return f"{where} is gone (#4757): moved to {home}; see MIGRATING.md"
+
+    check.always = True  # type: ignore[attr-defined]
+    return check
 
 
 # this machine's own facts (`host:`), read only from ~/.agents/loop.local.yml: what it offers, whether automatic
-# placement may pick it, and its capacity limits; with Omnigent its host record says the same
+# placement may pick it, and its load ceiling; with Omnigent its host record says the same
 HOST: dict[str, Any] = {
     "name": _text,  # in place of the hostname
     "capabilities": _capabilities,
     "placement": ("auto", "manual"),  # manual: only a run that names it
     "max_load": _limit(0, True),  # the 1-minute load average ceiling
-    "min_available_mb": _limit(0, True),
-    "max_swap_used_mb": _limit(0, False),
-    "load_wait_seconds": _limit(0, False),
-    "heavy_wrapper": _wrapper,  # `none`, or a command prefix heavy runs go under in the host slot's place
+    **{key: _moved(home) for key, home in MOVED_TO_RESOURCES.items()},
 }
 
 
@@ -277,9 +277,8 @@ def _skip(where: str) -> None:
 def _check(node: Any, value: Any, where: str, errors: list[str], strict: bool = True) -> None:
     """`value` against `node`, appending each problem to `errors`. Not `strict`, an unknown key of a map is removed
     from `value` in place and named once on stderr, never refused."""
-    # a key with nothing after it (`agents:`) sets nothing, save `host.heavy_wrapper:`, which the gatekeeper refuses at
-    # every heavy step, so `check` refuses it too
-    if value is None and node is not _wrapper:
+    # a key with nothing after it (`agents:`) sets nothing, save a key that is gone (_moved), refused even blank
+    if value is None and not getattr(node, "always", False):
         return
     if callable(node):
         if error := node(where, value):
@@ -497,7 +496,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "required": _strings,
         "affected": _command,
         "report": _text,
-        "cost": Required("cores", "gb", cores=_number, gb=_number, reserve_gb=_number),
         "acceptance": {
             "tests": _command,
             "budget": Required("spec", "nightly", spec=_number, nightly=_number),
@@ -510,7 +508,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "required": _bool,
         "local_ci_env": _strings,
         "forge_remote": _text,
-        "short_seconds": _int,
         "pre_land": _command,
         "head_proof": Required("status", "env", status=_text, env=_strings),
         "pack_staleness": ("warn", "refuse"),
@@ -607,8 +604,16 @@ OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup", "loop"))
 # keys a policy may no longer set, with what replaced each: a strict check (pre-commit, `check`) refuses one, naming
 # it; this loader's read of the base's copy lets it through, since a PR that bumps the pack can't yet change the base's
 # file, while the gatekeeper's own loader refuses it outright (its MOVED_TO_HOSTS), so the base must drop it first
+# what replaced the host slot keys a repo's policy held (#4757), as the gatekeeper's HOST_QUEUE_WHY says it
+HOST_QUEUE_GONE = (
+    "is gone (#4757): how many checks a host runs at once is each machine's own now, `queue.slots` in"
+    " ~/.agents/resources.yml (the resources package; see MIGRATING.md): remove it"
+)
 GATEKEEPER_GONE: dict[str, dict[str, str]] = {
+    "checks": {"cost": HOST_QUEUE_GONE},
     "loop": {
+        "short_seconds": "is gone (#4757): mutate.py's short lane went with the host slots, and every check runs"
+        " behind GATEKEEPER_RUN_PREFIX (see MIGRATING.md): remove it",
         "gate_exclude_hosts": "is gone (#4040): a host kept for other work sets `placement: manual` in its Omnigent"
         " host record (`host.placement` in ~/.agents/loop.local.yml without Omnigent), and the orchestration host"
         " carries the `orchestration` capability; automatic placement picks neither: remove it",

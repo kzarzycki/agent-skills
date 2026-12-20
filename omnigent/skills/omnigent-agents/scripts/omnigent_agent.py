@@ -328,8 +328,6 @@ NO_ONE_ANSWERS = (
     " Change the approach, or report what you need to the session that started you."
 )
 COLD_START_SECONDS = 20.0  # how long ``start`` waits for a first turn to time (``wait`` has one)
-# the repo's gatekeeping policy (the gatekeeper's), read here only for a cheap look at `land.needs`
-GATEKEEPER_FILE = Path(".gatekeeper.yml")
 # the repo's loop config (loop_config.py's), which a far host's session reads through Omnigent
 LOOP_YML = Path(".agents") / "loop.yml"
 COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"  # outranks Claude Code's --autocompact flag
@@ -1849,9 +1847,9 @@ HOST_RUN_NOTE = (
     " suite, a check, a build) with `LOOP_HOST_RUN=placed `: the engineering pack's hook refuses one"
     " on a host without that prefix, since a lead's own runs go to the cloud (engineering-loop's"
     " SKILL.md, Where work runs). A worker whose brief opens with a `LOOP_HEAVY_LOCK=<path>` line puts that line in"
-    " front of each test run too (`LOOP_HEAVY_LOCK=<path> uv run <gatekeeper>/scripts/approvals.py heavy mise run"
-    " test:changed`, or `affected-tests`), which then takes its lead's lock, so the lead's parallel workers run one"
-    " heavy step at a time; `mutate.py` takes the host slot itself.\n"
+    " front of each test run, which goes behind `$GATEKEEPER_RUN_PREFIX` (`LOOP_HEAVY_LOCK=<path>"
+    " $GATEKEEPER_RUN_PREFIX mise run test:changed`): the resources package's `heavy` then takes its lead's lock, so"
+    " the lead's parallel workers run one heavy step at a time.\n"
 )
 # A cloud session without --pr reports in its last message, since its report file stays in the VM,
 # which the host's file API can't read: wait and report write that message to the report path. A
@@ -3279,19 +3277,6 @@ def flag_needs(args: argparse.Namespace) -> list[str]:
     ]
 
 
-NEEDS_LINE = re.compile(r"^[ \t]+needs[ \t]*:", re.MULTILINE)
-
-
-def policy_sets_needs(workspace: Path) -> bool:
-    """Whether the checkout at `workspace` has a policy (`.gatekeeper.yml`) that sets `land.needs`: a cheap
-    read of the working tree before `policy_needs` reads the base's own copy."""
-    root = checkout_root(str(workspace))
-    try:
-        return bool(root and NEEDS_LINE.search((Path(root) / GATEKEEPER_FILE).read_text()))
-    except OSError:
-        return False
-
-
 def policy_needs(workspace: Path) -> tuple[list[str], str]:
     """The repo's `land.needs` and where it was read: its .gatekeeper.yml on origin's base branch
     (`loop_config.load_gatekeeper`), with that branch's `targets:` entry over it (`target_policy`, #4240), so a branch
@@ -3312,10 +3297,10 @@ def policy_needs(workspace: Path) -> tuple[list[str], str]:
 
 def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
     """A repo declares what a step needs (`land.needs`, or `--needs`), never where: the session goes to a host whose
-    Omnigent capabilities offer it (#3133, #4040). For a lead, a session with `--needs`, or a start without `--host`
-    in a repo whose policy sets `land.needs` (read from the base, `policy_needs`); nothing needed leaves the start as
-    it was. A cloud agent needs its cloud route (`LOOP_CLOUD_KIND`, default `claude-cloud`, which offers
-    CLOUD_OFFERS) to offer them. A named host (`--host`) must offer them, whatever its placement. Without one a host
+    Omnigent capabilities offer it (#3133, #4040). Only for a session that may land: a lead, whose needs are the repo's
+    `land.needs` (read from the base, `policy_needs`), or a session given `--needs`; any other child (a verifier, a
+    worker) starts where it would without the policy (#4778), and nothing needed leaves the start as it was. A cloud
+    agent needs its cloud route (`LOOP_CLOUD_KIND`, default `claude-cloud`, which offers CLOUD_OFFERS) to offer them. A named host (`--host`) must offer them, whatever its placement. Without one a host
     session stays on this host when it offers them, else goes (a lead only, since a child runs on its parent's runner)
     to the host automatic placement may pick (`host_unfit`: online, not `placement: manual`, no `orchestration`
     capability, offering every need) with the most `memory_available_mb`. A `Fail` before any session exists names
@@ -3331,7 +3316,7 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
         else Path.cwd()
     )
     lead = bool(args.role) and Path(args.role).stem == "lead"
-    if not (given or lead or (not args.host and policy_sets_needs(workspace))):
+    if not (given or lead):
         return
     if given:
         needs, source = parse_needs(given, "--needs"), "--needs"
@@ -5386,6 +5371,32 @@ def unchecked(name: str, why: str) -> str:
     return f"{name}: load and memory not readable ({why}); starting unchecked"
 
 
+def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
+    """Return once host ``host_id`` (``name``) has room for a start (``host_capacity``; a cloud start judged on memory
+    alone), else a ``Fail`` after ``CAPACITY_WAIT_SECONDS`` over capacity. A host that had to wait has room only on
+    two readings in a row, since one short CPU sample on a saturated host can show room it hasn't, and the start it
+    let through then missed its brief (#4778). A host whose load can't be read is started unchecked, unless it was
+    over capacity first: then an unread reading is no room, so losing the reading never releases a waiting start."""
+    deadline, waited, held = time.monotonic() + CAPACITY_WAIT_SECONDS, False, 0
+    while True:
+        ok, line = host_capacity(og, host_id, name, cpu=not cloud)
+        if ok is None and not waited:
+            print(unchecked(name, line), file=sys.stderr)
+            return
+        held = held + 1 if ok else 0
+        if held >= (2 if waited else 1):
+            if waited:
+                print(f"{name} has room again: {line}", file=sys.stderr)
+            return
+        if not ok:
+            if time.monotonic() >= deadline:
+                raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
+            state = "over capacity" if ok is False else "not readable since it was over capacity"
+            print(f"{name} {state}, waiting: {line}", file=sys.stderr)
+            waited = True
+        time.sleep(POLL_SECONDS * 6)
+
+
 # the gate's slot lock files, `gate.<k>.lock`, in this folder under a host's cache (the gatekeeper's slot_file)
 GATE_SLOT_FOLDER = "gatekeeper"
 GATE_SLOT_FILE = re.compile(r"gate\.(\d+)\.lock")
@@ -5401,7 +5412,7 @@ def gate_slot_folder(environ: str) -> str:
 
 def local_gate_slots() -> tuple[int, int]:
     """(held, total) of this host's gate slots: each `gate.<k>.lock` of its slot folder is held when an exclusive
-    non-blocking flock on it fails, the gatekeeper's own take_slot probe. No folder is no slot yet: (0, 0)."""
+    non-blocking flock on it fails, as the resources package's heavy probes it. No folder is no slot yet: (0, 0)."""
     import fcntl
 
     cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
@@ -7685,16 +7696,9 @@ def start(
     # its load lands on the host --host names, else this one; a cloud start's bridge runs there
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id
-    name, deadline = host_name(og, target), time.monotonic() + CAPACITY_WAIT_SECONDS
-    refuse_orchestration_host(og, name, agy, role, manager=manager)
-    while not (room := host_capacity(og, target, name, cpu=not cloud))[0]:
-        if room[0] is None:
-            print(unchecked(name, room[1]), file=sys.stderr)
-            break
-        if time.monotonic() >= deadline:
-            raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {room[1]}")
-        print(f"{name} over capacity, waiting: {room[1]}", file=sys.stderr)
-        time.sleep(POLL_SECONDS * 6)
+    where = host_name(og, target)  # its limits' key; ``name`` below is the session's title
+    refuse_orchestration_host(og, where, agy, role, manager=manager)
+    wait_for_room(og, target, where, cloud)
     # blanking preserves newlines, so the line number below stays exact
     if span := EMPTY_SPAN.search(_blank_code_spans(brief)):
         line = brief[: span.start()].count("\n") + 1
@@ -7802,7 +7806,12 @@ def start(
     # Omnigent refuses a sibling with a title an earlier child holds, archived or not, abandoned
     # here or left by an earlier run: each refusal and each abandon moves to the next <title>-r<n>.
     n = 0
-    for _ in range(attempts):
+    for attempt in range(attempts):
+        if attempt:  # the host that just missed a brief takes no second session while it is over capacity (#4778)
+            try:
+                wait_for_room(og, target, where, cloud)
+            except Fail as e:
+                raise failed("start failed: " + "; ".join([*reasons, str(e)])) from e
         # ponytail: whole seconds of the server's clock against this host's; a skewed server
         # misses the match and fails as before. Upgrade: an idempotency key, once Omnigent has one.
         began, found = int(time.time()), None
@@ -10725,29 +10734,43 @@ def pr_head_sha(ref: str) -> str:
     return out if re.fullmatch(r"[0-9a-f]{40}", out) else ""
 
 
-def second_pass_refusal(og: Omnigent, label: str, head: str, first: str) -> str:
-    """Why a Codex verifier start on PR ``label`` at ``head`` is refused: session ``first`` already took that head."""
+def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str:
+    """Why a Codex verifier start on PR ``label`` at ``head`` is refused: session ``first`` already took that head,
+    named with the harness it ran."""
+    ran = harness_of_session(first)
+    again = f"a second {ran} pass" if ran else "a second pass (its harness unknown)"
     return (
-        f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first}: a second Codex"
-        " pass on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
+        f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first.get('id')}: {again}"
+        " on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
         " head, or start the verifier on another harness (--harness)"
     )
 
 
+def briefed(og: Omnigent, sid: str) -> bool:
+    """Whether session ``sid`` started: its history holds an item past the opening ``resource_event`` (an ``error``
+    item, a runner that failed to launch, is no start), as ``started_late`` judges it. A history that can't be read
+    counts as started, so the guard that asks fails closed."""
+    try:
+        return any(i.get("type") not in ("resource_event", "error") for i in og.first_items(sid, 5))
+    except Exception:  # noqa: BLE001 - unread: counted as a pass
+        return True
+
+
 def earlier_verifier_session(
     og: Omnigent, label: str, head: str, own: str = "", harness: str = ""
-) -> str:
-    """The id of the first verifier session, archived or not, labelled ``PR_LABEL`` ``label`` and ``HEAD_LABEL``
-    ``head``, else empty (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment
-    the other guard reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness
-    is no earlier pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose
-    harness can't be read still counts. Sessions that can't be listed are none known."""
+) -> dict:
+    """The first verifier session, archived or not, labelled ``PR_LABEL`` ``label`` and ``HEAD_LABEL`` ``head``, else
+    {} (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment the other guard
+    reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness is no earlier
+    pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose harness can't be
+    read still counts. An archived session that never got its brief (``briefed``) ran no pass (#4778); a live one
+    still counts, since its start may be briefing it now. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
         )
     except Exception:  # noqa: BLE001 - unread: no earlier session known
-        return ""
+        return {}
     found = [
         s
         for s in page.get("data", [])
@@ -10758,8 +10781,15 @@ def earlier_verifier_session(
         and (not harness or harness_of_session(s) in ("", harness_for(harness)))
     ]
     found.sort(key=lambda s: (str(s.get("created_at") or ""), str(s.get("id"))))
-    # with ``own`` (a session this start just made): the first one named is another only when it came before it
-    return str(found[0].get("id")) if found and found[0].get("id") != own else ""
+    for s in found:
+        # with ``own`` (a session this start just made, not briefed yet): one named is another only when it came first
+        if s.get("id") == own:
+            return {}
+        # ponytail: an unbriefed live session is a start in flight, so creation order arbitrates two starts as before;
+        # one whose archive failed blocks the head until reaped. Upgrade: a server-side claim on the head.
+        if not s.get("archived") or briefed(og, str(s.get("id"))):
+            return s
+    return {}
 
 
 def running_twin(og: Omnigent, label: str, role: str) -> str:

@@ -33,7 +33,7 @@ def open_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(approvals, "project", lambda **_k: (None, LOOP))
     monkeypatch.setattr(approvals, "pending_events", lambda _branch: 0)
     monkeypatch.setattr(approvals, "run_local_ci", lambda *a, **k: ran.append("gate") or {})
-    monkeypatch.setattr(approvals, "run_heavy", lambda *a, **k: ran.append("gate") or 0)
+    monkeypatch.setattr(approvals, "run_check", lambda *a, **k: ran.append("gate") or 0)
     return ran
 
 

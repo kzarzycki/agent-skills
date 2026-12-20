@@ -6,10 +6,7 @@ omnigent/tests/test_omnigent_host_rows.py (#4680)."""
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +42,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(approvals, "in_cloud", lambda: False)
     monkeypatch.setattr(approvals, "platform_tag", lambda: "os:linux")
-    monkeypatch.setattr(approvals, "host_said", set())
     return found
 
 
@@ -199,13 +195,10 @@ def test_an_unreadable_host_file_is_refused_naming_the_file(home: Path) -> None:
         ("", {}),
         ("agents: {}\n", {}),
         ("host:\n", {}),
-        (
-            "host:\n  max_swap_used_mb: 0\n  load_wait_seconds: 0\n  placement: manual\n",
-            {"max_swap_used_mb": 0, "load_wait_seconds": 0, "placement": "manual"},
-        ),
+        ("host:\n  max_load:\n  placement: manual\n", {"placement": "manual"}),
     ],
 )
-def test_an_absent_host_map_reads_empty_and_zero_is_allowed_where_it_means_something(
+def test_an_absent_host_map_reads_empty_and_a_key_with_no_value_sets_nothing(
     home: Path, text: str, found: dict[str, Any]
 ) -> None:
     machine(home, text)
@@ -335,131 +328,6 @@ def test_a_cloud_session_is_the_claude_cloud_route(
     )
     monkeypatch.setenv(approvals.CLOUD_KIND_VAR, "other")
     assert "cloud route other lacks" in refusal("net:forge-direct")
-
-
-# --- the orchestration host, the heavy wrapper and admission ---
-
-
-def test_is_orchestration_host_reads_the_host_file_then_supplied_rows(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert not approvals.is_orchestration_host()
-    machine(home, "host:\n  capabilities: [orchestration]\n")
-    assert approvals.orchestration_source() == f"{MACHINE} host.capabilities"
-    machine(home, "host: {}\n")
-    rows(
-        tmp_path,
-        monkeypatch,
-        [{"name": "mac-1", "status": "online", "capabilities": ["orchestration"]}],
-    )
-    assert approvals.orchestration_source() == "Omnigent /v1/hosts"
-    monkeypatch.delenv(approvals.HOSTS_JSON_VAR)
-    path = machine(home, "host:\n  capabilities: orchestration\n")
-    assert not approvals.is_orchestration_host()  # a broken file marks nothing, said once
-    assert not approvals.is_orchestration_host()
-    assert capsys.readouterr().err.count(str(path)) == 1
-
-
-def test_heavy_check_refuses_on_an_orchestration_host_naming_the_file(home: Path) -> None:
-    machine(home, "host:\n  capabilities: [orchestration]\n")
-    env = {**os.environ, "HOME": str(home), "XDG_CACHE_HOME": str(home / "cache")}
-    ran = subprocess.run(
-        [sys.executable, str(GATEKEEPER), "heavy", "--check"],
-        capture_output=True,
-        text=True,
-        cwd=home,
-        env=env,
-        timeout=60,
-        check=False,
-    )
-    assert ran.returncode == approvals.DEFAULT_MACHINE_EXIT
-    assert (
-        f"heavy: refused on orchestration host ({MACHINE} host.capabilities: capability `orchestration`)"
-        in ran.stderr
-    )
-
-
-def test_heavy_prefix_reads_the_host_heavy_wrapper(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.delenv(approvals.HEAVY_WRAPPED, raising=False)
-    monkeypatch.setattr(approvals, "heavy_probed", {})
-    script = tmp_path / "wrap"
-    script.write_text('#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n')
-    script.chmod(0o755)
-    assert approvals.heavy_argv(["true"]) == ["true"]
-    machine(home, f"host:\n  heavy_wrapper: {script} --p='A B'\n")
-    assert approvals.heavy_argv(["true"]) == [str(script), "--p=A B", "true"]
-    path = machine(home, f"host:\n  heavy_wrapper: {script}\n  max_load_1m: 4\n")
-    assert approvals.heavy_argv(["true"]) == [
-        "true"
-    ]  # never fails the gate: the broken file reads as absent
-    assert str(path) in capsys.readouterr().err
-
-
-def test_admission_reads_max_load_and_load_wait_seconds_from_the_host_map(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("GATE_SLOTS", "1")
-    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
-    monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(approvals, "host_load", lambda: {"load_1m": 12.0, "swap_used_mb": 0})
-    machine(home, "host:\n  max_load: 4\n  load_wait_seconds: 0.05\n")
-    with pytest.raises(
-        approvals.MachineFault, match=r"gave up after 0.05 s \(waiting on host load"
-    ):
-        approvals.take_slot()
-    machine(home, "host:\n  max_load: 16\n")
-    fd, _path = approvals.take_slot()
-    assert fd is not None
-    os.close(fd)
-
-
-# --- fix pass 1: admission takes this host's Omnigent max_load (the rows' strict reading is omnigent-agents', #4680) ---
-
-
-def admitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: float) -> bool:
-    """Whether a heavy slot is admitted at 1-minute load `load` within a short wait."""
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("GATE_SLOTS", "1")
-    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
-    monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(approvals, "DEFAULT_LOAD_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(approvals, "host_load", lambda: {"load_1m": load, "swap_used_mb": 0})
-    try:
-        fd, _path = approvals.take_slot()
-    except approvals.MachineFault:
-        return False
-    assert fd is not None
-    os.close(fd)
-    return True
-
-
-def test_admission_takes_this_hosts_omnigent_max_load_where_the_host_file_sets_none(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows(tmp_path, monkeypatch, [{"name": "mac-1", "status": "online", "max_load": 4}])
-    assert not admitted(tmp_path, monkeypatch, 12.0)  # Omnigent's 4 holds
-    assert admitted(tmp_path, monkeypatch, 2.0)
-    machine(home, "host:\n  max_load: 16\n")  # the host file's own max_load wins
-    assert admitted(tmp_path, monkeypatch, 12.0)
-
-
-def test_admission_on_a_standalone_host_starts_no_omnigent_command(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (home / ".omnigent").mkdir()
-    (home / ".omnigent" / "config.yaml").write_text("server: http://127.0.0.1:1\n")
-    monkeypatch.setattr(
-        approvals, "host_rows", lambda: pytest.fail("a standalone admission read the host rows")
-    )
-    assert admitted(tmp_path, monkeypatch, 12.0)  # no max_load anywhere: no limit
-    monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
-    monkeypatch.setattr(
-        approvals, "host_rows", lambda: (_ for _ in ()).throw(approvals.Refused("down"))
-    )
-    assert admitted(tmp_path, monkeypatch, 12.0)  # rows that can't be read never fail admission
 
 
 # --- the repo no longer names hosts ---

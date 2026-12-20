@@ -97,10 +97,10 @@ RULES: dict[str, tuple[Any, ...]] = {
     "how-not-whether": ({"worker", "lead"}, ("never whether",)),
     # A cloud worker's brief (PR_PREAMBLE) tells it the branch; a host worker never needs the line.
     "cloud-push-own-branch": ({"worker@cloud", "lead"}, ("`claude/…`",)),
-    # A host worker's runs take its lead's lock (HOST_RUN_NOTE), so the lead's parallel workers hold one heavy slot (#497).
+    # A host worker's runs take its lead's lock (HOST_RUN_NOTE), so the lead's parallel workers run one heavy step (#497).
     "lead-heavy-lock": (
         {"worker@host"},
-        ("`LOOP_HEAVY_LOCK=<path>`", "approvals.py heavy", "affected-tests"),
+        ("`LOOP_HEAVY_LOCK=<path>", "$GATEKEEPER_RUN_PREFIX", "test:changed"),
     ),
     # Resolving a thread is GraphQL, which answers 403 in a cloud session (PR_PREAMBLE).
     "cloud-thread-resolution": ({"worker@cloud"}, ("review thread", "leave it to the lead")),

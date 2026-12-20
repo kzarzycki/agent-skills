@@ -90,7 +90,10 @@ def test_a_valid_targets_map_and_spec_required_pass() -> None:
             "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
             "targets.dev.risk.levels[1].merge: 'owners'",
         ),
-        ("targets:\n  dev:\n    checks: {cost: {cores: 2}}\n", "targets.dev.checks.cost: lacks gb"),
+        (
+            "targets:\n  dev:\n    checks: {cost: {cores: 2}}\n",
+            "targets.dev.checks.cost: is gone (#4757)",
+        ),
         (
             "targets:\n  dev:\n    land: {auto_land: }\n",
             "targets.dev.land.auto_land: must be true or false",

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.112 - 2026-12-20
+
+- The gatekeeper ships no guard script: `push_merge_guard.py`, `hold_guard.py` and `_guard_common.py` moved to the `guards` skill (#4756). `hook_sync.py` moves a pre-push hook naming a moved script to the guards skill's copy instead of dropping it, and rewrites `gatekeeper-hooks` entries to `guards-hooks`. The Push guards section moved to the guards skill. See [MIGRATING.md](../../MIGRATING.md).
+
 ## 0.37.111 - 2026-12-20
 
 - Risk levels are one `risk.levels` table in `.gatekeeper.yml`: the levels lowest first, each with its `when`, `label` and requirements (`spec`, `merge`, `rerun`), and level names are data (no level name in `gatekeeper.py` outside the default table). The settings before it (`levels`, `risk.paths`, `risk.labels`, `risk.always`, `risk.verifier`, `risk.critical_paths`, `risk.merge_paths`) are refused, each with a line naming its replacement; `spec.auto` no longer changes a level. MIGRATING.md has the conversion (#4753).

@@ -138,19 +138,13 @@ host:
   capabilities: [os:macos, tool:xcode, orchestration]   # <namespace>:<name>, or a plain lower-case name
   placement: auto                  # auto (default), or manual: only a run that names this host
   max_load: 8                      # the 1-minute load average ceiling
-  min_available_mb: 2048
-  max_swap_used_mb: 0
-  load_wait_seconds: 60
-  heavy_wrapper: none              # or a command prefix heavy runs go under; unset: the host gate slot
 ```
 
-`heavy_wrapper` is how heavy runs are throttled here, in the host gate slot's place: unset, the slot as before,
-its lock files in the gatekeeper folder of `${XDG_CACHE_HOME:-~/.cache}` (`gate-host` reads the same folder; a host
-where an older pack still names the folder after the loop shares no slot with this one until both run one
-release); `none`, every heavy run starts directly, with no slot (a pod or a VM of its own); a command prefix, which
-`check` refuses unless a shell could split it, runs each heavy step as `<prefix> <command>` with no slot. A custom
-wrapper must forward `LOOP_HEAVY_WRAPPED`, `GATE_SLOTS`, and (when set) `LOOP_HEAVY_ADMITTED` to the step (so a wrapper
-that clears the environment uses a small script that forwards them, e.g. `exec env -i PATH=/bin:/usr/bin HOME="$HOME" ${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} ${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} ${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} "$@"`).
+How many heavy runs this host takes at once is not here: it is the resources package's optional queue
+(`~/.agents/resources.yml`, its `agent-limits` skill), which the gatekeeper reaches through
+`GATEKEEPER_RUN_PREFIX`; `gate-host` reads the slot files that queue holds, in the gatekeeper folder of
+`${XDG_CACHE_HOME:-~/.cache}`. The keys that queue replaced (`heavy_wrapper`, `min_available_mb`,
+`max_swap_used_mb`, `load_wait_seconds`) are refused here with one line naming their new home (MIGRATING.md).
 
 A `placement: {hosts: [...]}` list is refused, naming what replaced it: each host's capabilities and the repo's
 `land.needs` in `.gatekeeper.yml`, with `placement: auto`. So is `.gatekeeper.yml`'s `loop.gate_exclude_hosts` on a
@@ -475,7 +469,10 @@ in the VM: its line reads `cloud start, cpu not judged, …`, and on another hos
 1200), since the bridge adds about 150 MB, unless a host's row sets `cloud_min_mb` (a `bridge-` host, 909 MB, has 250) and the variable is unset: no row's `min_mb` and no
 `OMNIGENT_MIN_AVAILABLE_MB[_<HOST>]` applies to it. `capacity --cloud` judges a cloud start. They print `<host> over capacity, waiting: …` and fail after
 `OMNIGENT_CAPACITY_WAIT_SECONDS` (default 600), since sessions on an overloaded host time out and
-fail; a queue that would rather wait sets it longer. Another host's `/proc/meminfo`
+fail; a queue that would rather wait sets it longer. A host that had to wait has room only on two readings in a row,
+printed as `<host> has room again: …`, and `start`'s retry after a brief that missed its confirm window waits the same
+way first, so a saturated host is refused rather than given a second session that misses its brief too; a reading
+that can't be read once the host was over is no room (#4778). Another host's `/proc/meminfo`
 (`MemAvailable`) and `/proc/loadavg` are read through a live session on it (not archived, not
 failed), newest first, up to 3; a host that can't be read (no live session, failed reads, or no
 `/proc`, as on a Mac) starts unchecked with the line `<host>: load and memory not readable
@@ -630,9 +627,10 @@ the record's own `harness` is the transport, `acp`. A host session keeps the fil
 **Placement by needs (#3133, #4040).** A repo declares only what a step needs: `land.needs`, capabilities such as
 `env:loop-work` or `net:forge-direct` in `.gatekeeper.yml` (read through `loop_config.py` from origin's base branch),
 matched against each Omnigent host's generic `capabilities` (`GET /v1/hosts`; the gatekeeper's policy.md lists the
-namespaces). `start` and `run` of a lead (`--role .../lead.md`), of any session given `--needs <capability>...`
-(which replaces the policy's), and of a session with no `--host` in a repo whose policy sets `land.needs` place the
-session, so in normal flow `land` is never refused for placement; no `land.needs` leaves the start as it was. A cloud
+namespaces). `start` and `run` of a session that may land place it: a lead (`--role .../lead.md`), by the policy's `land.needs`,
+or any session given `--needs <capability>...` (which replaces the policy's), so in normal flow `land` is never refused
+for placement. Any other child, a verifier or a worker, starts where it would without the policy (#4778), and no
+`land.needs` leaves the start as it was. A cloud
 agent's route must offer them: the built-in `claude-cloud` route offers `os:linux` and `env:loop-work`, and any other
 route (`LOOP_CLOUD_KIND`) nothing, so a cloud agent needing more fails closed. A host session stays on this host when
 it offers them; else a lead goes to the host automatic placement may pick (online, not `placement: manual`, without the
@@ -1189,7 +1187,7 @@ to come from a finished one, so a child whose `run` died is re-attached with `wa
 which finishes it on return, never reaped. Run `reap --children
 "$OMNIGENT_RUNNER_PRIMARY_SESSION_ID"` only once every child's report is in or the child is
 given up, as the last step before your own report. Never `DELETE` a session: it erases the
-transcript. A verifier session carries `omni.head=<sha>`, the PR head it was started on; `start` refuses a Codex verifier when any earlier verifier session of that repo, PR and head exists (running, finished or archived, not a failed one), linking the first session, and a start that loses a same-second race to it is abandoned (#2987). `start` refuses a second worker or verifier of a PR while one with the same `omni.role` and `omni.pr` runs, naming it,
+transcript. A verifier session carries `omni.head=<sha>`, the PR head it was started on; `start` refuses a Codex verifier when any earlier verifier session of that repo, PR and head exists (running, finished or archived, not a failed one, nor an archived one whose history shows it never got its brief, #4778), linking the first session and naming the harness it ran, and a start that loses a same-second race to it is abandoned (#2987). `start` refuses a second worker or verifier of a PR while one with the same `omni.role` and `omni.pr` runs, naming it,
 since a twin repeats the first's whole run on the same head; `reap --force <that session>` stops and finishes the running
 one, its open PR included, and the start then goes on. An idle kept `--pr` worker is no twin: `start --pr` replaces it.
 
