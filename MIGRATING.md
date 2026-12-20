@@ -1,0 +1,54 @@
+# Migrating `.gatekeeper.yml`
+
+A key the gatekeeper no longer reads is refused, with one line naming the key that replaces it, and no alias keeps it
+working: an agent converts a repo's `.gatekeeper.yml` when the repo takes the release. A template that ships a
+`.gatekeeper.yml` is converted the same way, in the repo that holds it.
+
+## Risk levels as one table (#4753, Part D of #611)
+
+`risk.levels` is the one place risk is configured: the levels lowest first, each with the `when` that raises a change to
+it and what it asks (`spec`, `merge`, `rerun`). A change takes the highest level whose `when` holds, else the first.
+
+| Refused key | Replacement |
+|---|---|
+| `levels.<name>.spec`, `.merge`, `.rerun` | the same keys on that level's row in `risk.levels` |
+| `risk.paths` | `when: {paths: [...]}` on the level it raised to (`high` by default) |
+| `risk.labels` | `when: {labels: [...]}` on that level |
+| `risk.always` | `when: {always: true}` on that level |
+| `risk.verifier` | `when: {verifier: true}` on that level |
+| `risk.critical_paths`, `risk.merge_paths` | `when: {paths: [...]}` on the top level (`critical` by default) |
+| `spec.auto: true` setting `high` to `{spec: approval, merge: gates}` | write `spec: approval` and `merge: gates` on the `high` row; `spec.auto` itself still decides which specs a `policy` level approves |
+
+Before (`.gatekeeper.yml`):
+
+```yaml
+spec: {auto: true}
+levels:
+  high: {rerun: true}
+risk:
+  paths: [.github/**]
+  critical_paths: [src/orders/**]
+```
+
+After:
+
+```yaml
+spec: {auto: true}
+risk:
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when: {paths: [.github/**]}
+      spec: approval
+      merge: gates
+      rerun: true
+    - name: critical
+      label: risk:critical
+      when: {paths: [src/orders/**]}
+      merge: approval
+```
+
+A `when` or `label` on the first level, one label on two levels and an empty list are refused. A `targets.<branch>`
+entry's `levels` goes in its `risk.levels` the same way. This repository's own `.gatekeeper.yml` is the converted
+example; no template in this repository sets these keys.
