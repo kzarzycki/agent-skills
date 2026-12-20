@@ -307,8 +307,8 @@ def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
     [
         (
             "repo",
-            "practice: {test: tdd}\n",
-            "practice is a repo policy key: it belongs in .gatekeeper.yml",
+            "plan: {always: true}\n",
+            "plan is a repo policy key: it belongs in .gatekeeper.yml",
         ),
         (
             "repo",
