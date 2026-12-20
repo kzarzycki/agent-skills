@@ -126,6 +126,7 @@ workflow:
     plan: writing-plans            # intent, spec, plan, build, review, land: a skill name each
     test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
   stalled_after_hours: 4           # the supervisor's `check stalled --stalled-after-hours`
+  max_passes: 3                    # the verifier pass budget `loop.py brief` enforces, one scoped pass past it (#4832)
   session_required: true           # loop.py's claim refuses a run with no session URL
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 ```

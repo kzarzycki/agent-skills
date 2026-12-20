@@ -29,8 +29,8 @@ def _load() -> Any:
 LC = _load()
 
 TOPOLOGY = """\
-verifier:
-  max_passes: 3
+land:
+  batch_size: 3
 risk:
   levels:
     - {name: low}
@@ -42,6 +42,7 @@ branches:
     risk: {levels: [{name: low}]}
   dev:
     spec: {required: false}
+    land: {require_trail: false}
     verifier: {cross_family: required}
     checks: {full: mise run check-full}
   main:
@@ -143,9 +144,9 @@ def test_target_policy_deep_merges_maps_and_replaces_lists_without_touching_the_
     before = repr(data)
     dev, key = LC.target_policy(data, "dev")
     assert key == "dev" and "branches" not in dev
-    assert dev["verifier"] == {
-        "max_passes": 3,
-        "cross_family": "required",
+    assert dev["land"] == {
+        "batch_size": 3,
+        "require_trail": False,
     }  # a map merges key by key
     assert dev["checks"] == {"full": "mise run check-full"}
     project, key = LC.target_policy(data, "project/acme")
@@ -196,7 +197,7 @@ def repo(tmp_path: Path) -> Path:
             "loop.ignore_branches moved to .agents/guards.yml",
         ),
         ("loop:\n  ignore_branches: spike/*\n", "loop.ignore_branches moved to .agents/guards.yml"),
-        ("loop:\n  cap: 3\n", "loop.cap is a repo policy key: it belongs in .gatekeeper.yml"),
+        ("loop:\n  cap: 3\n", "loop.cap moved to .agents/loop.yml's `workflow.max_passes`"),
         ("loop: [x]\n", "loop: must be a map"),
     ],
 )
@@ -256,12 +257,10 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
 def test_target_policy_shares_nothing_with_its_input() -> None:
     data = check(TOPOLOGY)
     plain, _ = LC.target_policy(data, "feature/x")
-    plain["verifier"]["max_passes"] = 0
+    plain["land"]["batch_size"] = 0
     dev, _ = LC.target_policy(data, "dev")
     dev["risk"]["levels"].append({"name": "x"})
-    assert data["verifier"]["max_passes"] == 3 and [
-        row["name"] for row in data["risk"]["levels"]
-    ] == [
+    assert data["land"]["batch_size"] == 3 and [row["name"] for row in data["risk"]["levels"]] == [
         "low",
         "high",
     ]

@@ -212,7 +212,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "independent-rerun": ({"lead"}, ("`risk.levels[].rerun`",)),
     # A clean catch-up carries the verdict and the go with no setting (#2966).
     "carried-verdict": ({"lead"}, ("Carried verdicts",)),
-    "cap-line": ({"lead"}, ("`Cap: #<follow-up>`", "passes by default")),
+    "cap-line": ({"lead"}, ("`workflow.max_passes`", "3 passes by default")),
     # Every run goes to the cloud first, one rule in one place (#1119, #2469); the report says where each went.
     "placement": ({"lead"}, ("cloud", "host")),
     # A lead's own run is one claude-cloud-run call; LOOP_HOST_RUN only past it (#1233).

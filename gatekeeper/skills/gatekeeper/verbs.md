@@ -16,7 +16,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses (an `issue_lint.since` included), its mise tasks and workflows run the scripts with uv, and its Issue Forms match the policy (github-tracker's issue_forms.py --check, where installed); exit 0 or 1
     uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR body's `## Evidence` (and demo form) alone, the check merge runs; exit 0 or 1
     uv run scripts/approvals.py check build|merge <pr> --json   # one JSON document, {point, pr, issue, ok, state, exit, lines, errors}, with the verb's exit code: 0 allowed, 1 refused, 3 waiting, 4 outside; a forge read error is a document too (`errors`, exit 1)
-    uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past `--stalled-after-hours` (the loop's `workflow.stalled_after_hours`, default 4) with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
+    uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head) and idle past `--stalled-after-hours` (the loop's `workflow.stalled_after_hours`, default 4) with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only|--all]] [--wait] [--json]  # land named PR(s) (default --only) or every landable PR (bare or --all); exit 0, 1 or 3
     uv run scripts/gatekeeper.py auto-land <pr> [--dry-run]  # opt-in forge auto-land: squash-merge <pr> pinned to its head when origin/<base> sets land.auto_land: true, no land.queue is set, and check merge passes with merge: gates; exit 0 when merged or safely skipped
     uv run scripts/approvals.py approve <spec|plan> <issue> [--withdraw]  # on a person's word; --withdraw supersedes the approval, removes approved:<point> and restores needs-owner
@@ -98,7 +98,7 @@ reviews, a review counting only when its body starts `Verifier (<family>), pass 
 PR's author, the account running this or an account that can write to the repo posted it, since anyone can review a
 public repo: every one on the newest
 pass's commit says `SATISFIED: yes` with 0 blocker and 0 major, and that commit is the head itself, or the head carries that commit's verdict (`verdict on <old> carried`): it holds the same tree whatever its commits, or every commit since only takes the base in with no hand edit (clean merges of main, or a clean rebase), since any other
-commit after a verdict needs one of its own; at the cap or later, a verdict with no blocker, no run missing and open majors or minors lands once the PR body records the lead's decision (`Cap: #<follow-up>`), which replaces the satisfied verdict (the merge policy still decides whether the PR needs a go); no unresolved
+commit after a verdict needs one of its own; no unresolved
 review thread; no review whose latest state is `CHANGES_REQUESTED`; and a newest `## Demo` comment, where a trusted
 author posted one, that embeds its videos and screenshots as user-attachments (`demo.sh`), which `check build` checks too. Then it waits (exit 3, one line per wait; the approvals workflow maps it to a `pending`
 status) for the newest run of each check the base branch requires, as `land` reads them, to be green on the head,
@@ -597,7 +597,7 @@ running this counts as a writer, by its own permissions on the repo.
 
 The policy file, `.gatekeeper.yml` (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key. `checks` holds the repo's check
-commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `cap`, `required`, `local_ci_env`,
+commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `required`, `local_ci_env`,
 `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec`, `merge` and `reviewed_by` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
 record of `local-ci --record --rerun` on origin that an app pushed (a CI run on the head) or that a verifier pass on

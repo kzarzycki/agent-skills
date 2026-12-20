@@ -195,11 +195,9 @@ expected-failures list keeps the test running and its cost on every PR, so the g
 none: a project's entries become skips. A project's repo check refuses a skip or `xfail` whose
 reason links no issue. A skip for the environment (a missing tool) needs no issue.
 
-## The cap
+## No pass budget
 
-The cap is 3 passes, unless the project's .gatekeeper.yml sets its own as `verifier.max_passes`. It is the last verifier pass that runs on its own: a head at it with a blocker
-or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads, and `loop.py brief`
-starts no pass past the cap's one scoped pass without it. A pass the repo's `verifier.cross_family` policy cannot land (the author's own family under `required`, or under `preferred` without a valid `Harnesses:` proof) is not counted toward the cap; pass numbers stay as they are. `gatekeeper.py` reads the default from this line, the one place to change it.
+The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (engineering-loop, The pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
 
 ## A spec-only finding
 

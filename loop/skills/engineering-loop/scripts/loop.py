@@ -161,6 +161,80 @@ def workflow() -> dict[str, Any]:
     return found
 
 
+# the verifier pass budget (#4832): `workflow.max_passes` in .agents/loop.yml, which only the loop reads, since the
+# gatekeeper judges a head on its verdict alone and never counts passes
+MAX_PASSES_DEFAULT = 3
+
+
+def max_passes() -> int:
+    """The loop's pass budget: `workflow.max_passes`, else MAX_PASSES_DEFAULT; a value that is no whole number of at least
+    1 is refused, naming the key, since a silent default would let a typo spend passes the project capped."""
+    value = workflow().get("max_passes", MAX_PASSES_DEFAULT)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise gatekeeper.Refused(
+            f".agents/loop.yml's `workflow.max_passes` must be a whole number of at least 1, not {value!r}"
+        )
+    return value
+
+
+def unlandable_passes(pull: dict[str, Any], loop: str | None, only: set[int] | None = None) -> int:
+    """How many verifier passes (#4589) the repo's family policy cannot land, which the budget does not count: a pass whose
+    every verdict is the author's own family (kindred), under `verifier.cross_family: required` (legacy `same_family:
+    never`). A risk-level limit, an omitted setting and a pass of another family land as the budget counts them. With
+    `only`, just those pass numbers."""
+    limit = gatekeeper.cross_family_limit(gatekeeper.settings(loop).get("verifier", {}))
+    verdicts = gatekeeper.passes(pull)
+    if limit != "never" or isinstance(verdicts, str):
+        return 0
+    author = gatekeeper.author_family(pull)
+    by_number: dict[int, list[dict[str, str]]] = {}
+    for _, number, lines in verdicts:
+        if only is None or number in only:
+            by_number.setdefault(number, []).append(lines)
+    return sum(
+        all(gatekeeper.kindred(lines["Family"], author) for lines in in_pass)
+        for in_pass in by_number.values()
+    )
+
+
+def contained_passes(pull: dict[str, Any]) -> tuple[set[int], set[int]]:
+    """The verifier pass numbers on the PR, and those among them with a verdict on a commit the head contains (the head
+    itself, or an ancestor by GitHub's compare). A commit GitHub can't compare counts as contained, so a forge failure
+    never frees a pass."""
+    verdicts = gatekeeper.passes(pull)
+    if isinstance(verdicts, str):
+        return set(), set()
+    head, every, kept = pull["headRefOid"].lower(), set(), set()
+    for commit, number, _ in verdicts:
+        every.add(number)
+        try:
+            inside = commit == head or gatekeeper.compare(commit, head)["behind_by"] == 0
+        except Exception:  # noqa: BLE001 - any forge failure keeps the pass counted
+            inside = True
+        if inside:
+            kept.add(number)
+    return every, kept
+
+
+def over_budget(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
+    """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass, the lead stops or redirects
+    (narrow the change and file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of
+    spending another pass. Passes the family policy cannot land (unlandable_passes) and passes on a commit the head
+    no longer contains (a force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not
+    counted; the numbering stays as it is."""
+    budget = max_passes()
+    if number <= budget + 1:
+        return None
+    every, kept = contained_passes(pull)
+    if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= budget + 1:
+        return None
+    return (
+        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect"
+        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate for a go,"
+        " or park or close the PR"
+    )
+
+
 def recorded_session_field() -> int | None:
     """The `Session` field's REST id the loop config records (`workflow.session_field_id` in .agents/loop.yml, written
     by `session-field`), None without one: REST shows the id only on an issue that carries a value, so a repo where
@@ -1103,7 +1177,7 @@ def brief(
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
     if number is None:
         number = max((n for _, n, _ in reviewed), default=0) + 1
-    if over := gatekeeper.over_cap(pull, number, policy):
+    if over := over_budget(pull, number, policy):
         raise gatekeeper.Refused(f"PR #{pr}: {over}")
     # the PR's own base, so a stacked PR gets its real base and not the default branch's
     base = gatekeeper.merge_base(pull["baseRefName"], head)
@@ -1192,7 +1266,7 @@ def brief(
                     "- Repeated findings: "
                     + ", ".join(f"{name} (reported {n} times)" for name, n in again.items())
                     + ". The fix needs one design note naming the class and the single mechanism that replaces the"
-                    " patches, or the lead's `Cap:` exit: review that note, not another patch"
+                    " patches: review that note, not another patch"
                 )
             # R2: a delta pass mutates the production change for each prior finding being closed, and these mutants
             if mutants := gatekeeper.mutants_listed(prior):

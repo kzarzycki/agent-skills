@@ -128,7 +128,7 @@ def test_check_help_says_what_check_does():
         in flat
     )  # not under the exit-1 rule
     assert "eligible to land" in flat and "no go or gate record" in flat  # stalled's two cases
-    assert "an unsatisfied one once the cap is reached" in flat  # verified at the cap
+    assert "once the cap is reached" not in flat  # the gatekeeper counts no passes (#4832)
 
 
 def flat_text(text):
@@ -203,7 +203,7 @@ def test_carry_text_says_a_clean_base_merge_or_rebase_carries_with_no_setting_29
     skill = flat_text(SKILL.read_text())
     for text in (policy, skill):
         assert "carry_over_main" not in text
-    cap = skill.split("## The cap", 1)[1].split("## ", 1)[0]
+    cap = skill.split("## The pass budget", 1)[1].split("## ", 1)[0]
     assert (
         "opt-in" not in cap and "opts in" not in cap
     )  # the carry itself: the registry's carried-verdict
@@ -248,7 +248,4 @@ def test_the_review_paragraph_states_the_carry_and_cap_bounds():
         in usage
     )
     assert "clean merges of main, or a clean rebase" in usage
-    assert (
-        "no blocker, no run missing and open majors or minors lands once the PR body records"
-        in usage
-    )
+    assert "lands once the PR body records" not in usage  # no `Cap:` line lands a verdict (#4832)

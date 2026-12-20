@@ -32,16 +32,16 @@ def test_a_legacy_layout_fails_at_the_start_with_the_migration_line(
 
 
 def test_a_policy_off_this_pack_s_schema_fails_naming_the_key(tmp_path: Path) -> None:
-    work = init_repo(tmp_path, {".gatekeeper.yml": "verifier:\n  max_passes: many\n"})
+    work = init_repo(tmp_path, {".gatekeeper.yml": "land:\n  batch_size: many\n"})
     done = policy(work)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "policy: .gatekeeper.yml's `verifier.max_passes` must be a whole number" in done.stdout
+    assert "policy: .gatekeeper.yml's `land.batch_size` must be a whole number" in done.stdout
 
 
 def test_the_base_s_policy_is_read_not_the_checkout_s(tmp_path: Path) -> None:
-    work = init_repo(tmp_path, {".gatekeeper.yml": "verifier:\n  max_passes: many\n"})
+    work = init_repo(tmp_path, {".gatekeeper.yml": "land:\n  batch_size: many\n"})
     (work / ".gatekeeper.yml").write_text(
-        "verifier:\n  max_passes: 3\n"
+        "verifier:\n  cross_family: required\n"
     )  # a fix not yet on the base
     assert policy(work).returncode == 1
 
@@ -50,7 +50,7 @@ def test_the_base_s_policy_is_read_not_the_checkout_s(tmp_path: Path) -> None:
     ("files", "said"),
     [
         (
-            {".gatekeeper.yml": "verifier:\n  max_passes: 3\n"},
+            {".gatekeeper.yml": "verifier:\n  cross_family: required\n"},
             "policy: this pack reads the base's .gatekeeper.yml",
         ),
         ({"README.md": "hi\n"}, "policy: the base has no .gatekeeper.yml"),
