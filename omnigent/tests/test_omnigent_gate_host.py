@@ -134,8 +134,9 @@ def test_a_host_without_room_or_offline_is_skipped(
 
 
 def test_the_chooser_is_the_one_start_uses_not_a_second_copy() -> None:
-    """Both call host_capacity by name, through the module, so a patched or changed rule reaches both; none of the
-    capacity rule (host_limits, the memory and load floors) is written again beside it."""
+    """Both reach host_capacity by name (start through wait_for_room), through the module, so a patched or changed
+    rule reaches both; none of the capacity rule (host_limits, the memory and load floors) is written again beside
+    it."""
 
     def calls(fn: object) -> set[str]:
         return {
@@ -145,7 +146,9 @@ def test_the_chooser_is_the_one_start_uses_not_a_second_copy() -> None:
         }
 
     assert "host_capacity" in calls(omnigent_agent.pick_gate_host)
-    assert "host_capacity" in calls(omnigent_agent.start)
+    # start waits through wait_for_room (#4778), which asks host_capacity
+    assert "wait_for_room" in calls(omnigent_agent.start)
+    assert "host_capacity" in calls(omnigent_agent.wait_for_room)
     assert "host_unfit" in calls(omnigent_agent.pick_gate_host)  # the rule a start's placement uses
     source = inspect.getsource(omnigent_agent.pick_gate_host)
     assert not {"MIN_AVAILABLE_MB", "MAX_LOAD_PER_CORE", "host_row", "HOST_LIMITS"} & set(
