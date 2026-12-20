@@ -181,7 +181,7 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     settings = json.loads((consumer / ".claude" / "settings.json").read_text())
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     new = [c for c in commands if "/.claude/hooks/gatekeeper-hooks/" in c]
-    assert len(new) == 4
+    assert len(new) == 5
     assert not (
         consumer / ".claude" / "hooks" / "engineering-hooks" / "hooks" / "heavy_run_guard.py"
     ).exists()

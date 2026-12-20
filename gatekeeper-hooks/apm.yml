@@ -1,6 +1,6 @@
 name: gatekeeper-hooks
 version: 0.37.104
-description: The gatekeeper's Claude Code PreToolUse hooks (push, hold, heavy-run and secret guards), a package of their own that APM deploys to Claude only
+description: The gatekeeper's Claude Code PreToolUse hooks (push, hold, heavy-run, secret and approve guards), a package of their own that APM deploys to Claude only
 author: Krzysztof Zarzycki
 target: claude
 dependencies:

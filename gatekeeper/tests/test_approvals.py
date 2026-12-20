@@ -4001,12 +4001,6 @@ def refuse_merge_method(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
     return "PR #7: merge method refused"
 
 
-def refuse_session(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
-    said = "PR #7: its `Impl:` line has no session part"
-    mp.setattr(approvals, "tracking_gaps", lambda _pull, _issues, _loop: [said])
-    return said
-
-
 def refuse_head_proof(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
     mp.setattr(approvals, "head_proof", lambda _loop: {"status": "local-ci", "env": []})
     mp.setattr(approvals, "proved", lambda _head, _status: False)
@@ -4032,7 +4026,6 @@ def refuse_inexact_revert(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
     [
         refuse_cross_repository,
         refuse_merge_method,
-        refuse_session,
         refuse_head_proof,
         refuse_unsignable,
         refuse_inexact_revert,
@@ -5230,7 +5223,7 @@ def test_a_batch_squash_lands_the_gated_tree_on_the_commit_before_it(
 
 OPTED = add(LOOP, "loop", "required: false\n")
 OUTSIDE = (
-    "PR #7 is outside the loop (.gatekeeper.yml `required: false`, no verifier review, claim, approval record, loop label,"
+    "PR #7 is outside the loop (.gatekeeper.yml `required: false`, no verifier review, `Impl:` line, approval record, loop label,"
     " revert or bot exemption): land refuses it, and its author merges it"
 )
 
@@ -5782,8 +5775,7 @@ def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
         "review",
         "spec-record",
         "plan-record",
-        "claim",
-        "handover",
+        "impl",
         "pr-loop-label",
         "issue-loop-label",
         "revert",
@@ -5795,8 +5787,6 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
     said = {
         "spec-record": record("spec", "loop", spec="as written x"),
         "plan-record": record("plan", "loop", plan="as written x"),
-        "claim": "Assigned: @worker\n\nBy: loop\nPR: #7",
-        "handover": "Handover: @worker\n\nBy: claim",
     }
     linked = issue(1, "kind:bug", *(["loop:hold"] if trail == "issue-loop-label" else []))
     if trail in said:
@@ -5805,18 +5795,24 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
         mine["labels"]["nodes"].append({"name": "loop:queued"})
     if trail == "revert":
         mine["body"] = "Reverts #3\n\n## Evidence\n\nwrong\n"
+    if trail == "impl":  # the signature of the agent that built it (#4679)
+        mine["body"] = "## Evidence\n\nlog\n\nImpl: cc/opus/high\n"
     mine["closingIssuesReferences"]["nodes"] = [linked]
     assert approvals.outside(mine, OPTED) is None
     assert approvals.outside({**mine, "reviews": {"nodes": []}, "body": ""}, LOOP) is None
 
 
-def test_a_claim_a_bot_wrote_is_no_trail(landing: dict[str, Any]) -> None:
+@pytest.mark.parametrize(
+    "record", ["Assigned: @worker\n\nBy: loop\nPR: #7", "Handover: @worker\n\nBy: claim"]
+)
+def test_a_claim_is_no_trail(landing: dict[str, Any], record: str) -> None:
+    """The gatekeeper reads no claim (#4679): a loop PR's trail is its `Impl:` line, which the loop writes as it opens
+    the PR, before any claim could matter here; a quoted one is an example, not the PR's own."""
     mine = landing["pull"]
     mine["reviews"]["nodes"] = []
-    claimed = note(
-        "Assigned: @worker\n\nBy: loop", author={"__typename": "Bot", "login": "dependabot"}
-    )
-    mine["closingIssuesReferences"]["nodes"] = [issue(1, "kind:bug", comments=(claimed,))]
+    mine["closingIssuesReferences"]["nodes"] = [issue(1, "kind:bug", comments=(record,))]
+    assert approvals.outside(mine, OPTED) == OUTSIDE
+    mine["body"] = "## Evidence\n\n```\nImpl: cc/opus/high\n```\n"
     assert approvals.outside(mine, OPTED) == OUTSIDE
 
 
@@ -7971,7 +7967,7 @@ def test_check_build_passes_as_today_when_no_other_open_pr_closes_its_issue(
     assert approvals.main(["check", "build", "7"]) == 0
     assert capsys.readouterr().out == ""
     assert [args[:2] for args in calls] == [("pr", "list")]
-    assert (1, "loop", True) in assigned
+    assert assigned == []  # building's claim is engineering-loop's `loop.py claim --pr` (#4679)
 
 
 def test_check_build_counts_only_this_repos_issue_when_another_pr_closes_the_same_number_elsewhere(
@@ -8049,38 +8045,12 @@ def test_being_assigned_is_no_go_ahead() -> None:
     ]
 
 
-def test_building_records_the_claim_where_none_is_and_the_pr_follows(
-    assigned: list[tuple[Any, ...]],
-) -> None:
-    """A record on each issue with no active claim, assigned or not (#4287); an assignee only where the issue has none."""
-    free = held(approved(1), events=(labelled("ann"),))
-    claimed = held(approved(2), "ann", events=(labelled("ann"),))
-    assert approvals.claim(pull(), [free, claimed]) == []
-    assert assigned == [
-        (1, "Assigned: @ann\nBy: loop\nPR: #7\n"),
-        (1, "ann", True),
-        (2, "Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\n"),
-        (7, "ann", True),
-    ]
-    assigned.clear()
-    recorded = {
-        **claimed,
-        "comments": {
-            "nodes": [
-                *claimed["comments"]["nodes"],
-                note(approvals.fold("Assigned: @ann", details="By: loop\nPR: #7")),
-            ]
-        },
-    }
-    assert approvals.claim(held(pull(), "ann"), [recorded]) == []
-    assert assigned == []
-
-
-def test_check_build_claims_only_once_every_proof_holds(
+def test_check_build_assigns_no_one_whether_or_not_its_proofs_hold(
     monkeypatch: pytest.MonkeyPatch,
     assigned: list[tuple[Any, ...]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Building's claim and assignment are engineering-loop's `loop.py claim --pr`, run once this passes (#4679)."""
     in_project(monkeypatch)
     pr = pull()
     pr["closingIssuesReferences"]["nodes"] = [
@@ -8093,31 +8063,8 @@ def test_check_build_claims_only_once_every_proof_holds(
         held(specced(1, "kind:bug"))
     ]  # the policy approves a bug
     assert approvals.main(["check", "build", "7"]) == 0
-    assert (1, "loop", True) in assigned
+    assert assigned == []
     capsys.readouterr()
-
-
-def test_a_refused_assignment_is_reported_and_never_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(number: int, login: str, add: bool) -> None:
-        raise subprocess.CalledProcessError(1, "gh", stderr="Validation Failed")
-
-    monkeypatch.setattr(approvals, "assign", refuse)
-    assert approvals.claim(pull(), [held(approved(1), events=(labelled("ann"),))]) == [
-        "#1: could not assign @ann (Validation Failed)"
-    ]
-
-
-def test_a_refused_record_leaves_the_issue_unassigned_and_says_so(
-    monkeypatch: pytest.MonkeyPatch, assigned: list[tuple[Any, ...]]
-) -> None:
-    def refuse(number: int, body: str) -> None:
-        raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 403: issue is locked")
-
-    monkeypatch.setattr(approvals, "comment", refuse)
-    assert approvals.claim(pull(), [held(approved(1), events=(labelled("ann"),))]) == [
-        "#1: did not assign @ann: could not record the claim (HTTP 403: issue is locked)"
-    ]
-    assert assigned == []  # no assignment release would read as a person's
 
 
 FORK, THEM = "https://github.com/me/fork.git", "git@github.com:them/fork"
@@ -10305,14 +10252,10 @@ def test_in_a_cloud_session_each_command_completes_with_no_graphql_call_past_the
     out = capsys.readouterr().out
     assert "has no `Approved: spec`" not in out and "verifier" not in out.lower(), out
     posted = [path for path, _data in cloud.writes]
-    assert (
-        posted
-        == [
-            "repos/{owner}/{repo}/issues/1/comments",  # check build's `Assigned:` record, which names the claim (#4287)
-            "repos/{owner}/{repo}/issues/7/comments",  # local-ci's pass
-            "repos/{owner}/{repo}/pulls/7/reviews",  # verdict's review
-        ]
-    )
+    assert posted == [
+        "repos/{owner}/{repo}/issues/7/comments",  # local-ci's pass
+        "repos/{owner}/{repo}/pulls/7/reviews",  # verdict's review
+    ]
 
 
 def test_without_graphql_check_merge_still_fails_a_missing_proof(

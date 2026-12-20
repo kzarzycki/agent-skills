@@ -233,7 +233,6 @@ def setup_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str, tree: s
     monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
     monkeypatch.setattr(approvals, "project", project)
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
-    monkeypatch.setattr(approvals, "session_notice", list)
     return approvals.setup()
 
 

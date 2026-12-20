@@ -1698,7 +1698,7 @@ Ask the owner your own questions on your own question card (`sys_ask_user_questi
 Write your final report to {report}. End every turn with one line that opens with an ending word and gives the report path on that same line: `DONE: <result in one line>. Report: {report}`, `STILL WORKING: waiting on <verifier, worker, lead, CI or a session id>. Report: {report}`, `USER NEEDED: <the question>. Report: {report}`. The supervisor routes on that line, and the owner reads it.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
 A wait on a person (a decision, an approval, a pick, a sign-off) ends `USER NEEDED`, never `STILL WORKING`. Only a message that starts with `Park: ` tells you to park; after it, end `PARKED: <why>. Report: {report}`, and never otherwise.
-Your own session link is the `OMNIGENT_SESSION_LINK=<link>` line atop this brief (`<server>/c/<your session id>`, nothing after the id): put `OMNIGENT_SESSION_LINK=<link>` before each `approvals.py` call that claims or builds (`check build`, `claim`), since a shell keeps no variable between calls, so the claim names you and not the session your runner started under. With no such line, set nothing: the claim records no session.
+Your own session link is the `OMNIGENT_SESSION_LINK=<link>` line atop this brief (`<server>/c/<your session id>`, nothing after the id): put `OMNIGENT_SESSION_LINK=<link>` before each engineering-loop `loop.py` call that claims or releases (`claim <issue>`, `claim --pr <pr>`, `release <issue>`), since a shell keeps no variable between calls, so the claim names you and not the session your runner started under. With no such line, set nothing: the claim records no session.
 
 """
 
@@ -7707,7 +7707,7 @@ def start(
         # of its tree, which is not the lead when the lead was started under another session
         link = f"OMNIGENT_SESSION_LINK={og.base}/c/{sid}\n" if top_level and not pr else ""
         # a lead's signature carries its session (`Impl: <signature> · Session: <link>`), so the one line it copies into
-        # its PR body names the session behind the PR (#2825); `gatekeeper check session` fails a PR that lacks it
+        # its PR body names the session behind the PR (#2825), a convention nothing gates on (#4679)
         named = f" · Session: {og.base}/c/{sid}" if link else ""
         full = f"AGENT_SIGNATURE={sig}{named}\n" + link + body
         text = message(full)
@@ -9582,7 +9582,7 @@ def wait_note(memo: dict, comment: dict) -> None:
         waits[pr[1]] = {"what": found["what"], "deadline": found["deadline"]}
 
 
-# a claim record's `Session: <link>` details line, which gatekeeper's `check build` writes (#2324)
+# a claim record's `Session: <link>` details line, which engineering-loop's `loop.py claim` writes (#2324, #4679)
 SESSION_LINE = re.compile(r"^Session: (\S+)[ \t]*$", re.MULTILINE)
 SESSION_FIELD = "Session"  # the account's issue field naming the session that holds an issue
 SESSION_FIELD_TRIES = 3  # reads and writes of one issue's field before the supervisor leaves it
@@ -9604,8 +9604,8 @@ def session_note(memo: dict, comment: dict) -> None:
 
 def session_field_round(repo: str, memo: dict) -> str | None:
     """Set each issue's ``Session`` field to the link its claim record names (``session_note``) when the field is empty
-    or differs, through gatekeeper's own ``issue_field`` and ``set_issue_field`` (GraphQL), which a cloud session's
-    claim cannot call: the host is where this runs, and the field is the account's, so no repo states anything. One
+    or differs, through the gatekeeper's GitHub adapter's ``issue_field`` and ``set_issue_field`` (GraphQL), which a
+    cloud session's claim cannot call: the host is where this runs, and the field is the account's, so no repo states anything. One
     REST read of the issue first, which skips a field already equal and a pull request (no field). An account without
     the field is said once and asked no more this run; a failed read or write is tried ``SESSION_FIELD_TRIES`` times
     over the next polls. Returns the one note to log, else None; a rate limit raises with every record kept."""
@@ -9623,11 +9623,11 @@ def session_field_round(repo: str, memo: dict) -> str | None:
             ]
             if "pull_request" not in data and item["link"] not in have:
                 with environ_set(GH_REPO=repo):  # gatekeeper's calls fill {owner}/{repo} from it
-                    field, node = gk.issue_field(int(number), SESSION_FIELD)
+                    field, node = gk.github.issue_field(int(number), SESSION_FIELD)
                     if field is None:
                         memo["fieldless"] = True
                         return f"{repo}: the account has no `{SESSION_FIELD}` issue field, so none is set"
-                    gk.set_issue_field(node, field, item["link"])
+                    gk.github.set_issue_field(node, field, item["link"])
         except RateLimited:
             raise
         except Exception as e:  # noqa: BLE001 - tried again at the next poll, up to SESSION_FIELD_TRIES
@@ -9787,7 +9787,7 @@ def queue_alarms(repo: str, memo: dict, now: float | None = None) -> list[tuple[
     return said
 
 
-# a PR's `Waiting on: <what>` record (gatekeeper's `record waiting`, #2501), its `Deadline:` and `Cleared:` lines folded under it
+# a PR's `Waiting on: <what>` record (engineering-loop's `loop.py record waiting`, #2501), its `Deadline:` and `Cleared:` lines folded under it
 WAIT_DEADLINE = re.compile(r"^Deadline: (\S+)[ \t]*$", re.MULTILINE)
 WAIT_CLEARED = re.compile(r"^Cleared: \S+", re.MULTILINE)
 
@@ -9821,7 +9821,7 @@ def wait_last(comments: list) -> dict | None:
     return None
 
 
-# a PR's `Owner: <the lead's session link>` record, which gatekeeper's `check build` writes (#2494)
+# a PR's `Owner: <the lead's session link>` record, which engineering-loop's `loop.py claim --pr` writes (#2494)
 OWNER_LINK = re.compile(r"^Owner: \S*/c/([\w-]+)[ \t]*$")
 
 
@@ -15827,7 +15827,7 @@ def supervise_registry(
             hours = (now - last["deadline"]) / 3600
             say(
                 f"{repo}#{pr} has waited on {last['what']} past its deadline ({hours:.0f} h): ask for the go,"
-                f" or clear the record (`record waiting {pr} --clear`)",
+                f" or clear the record (`loop.py record waiting {pr} --clear`)",
                 lead,
                 f"wait-due:{repo}:{pr}:{last['deadline']:.0f}",
                 "wait-due",

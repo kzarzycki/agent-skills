@@ -102,7 +102,7 @@ The assignee says whose issue it is; who is working on it shows in its board col
   closes too, naming that PR and its branch, since each build runs its own verifier, gate
   and queue.
 - When building starts and no one is assigned, the loop assigns the approver, and the PR
-  gets its issue's assignee (`check build` does both, github.md, Assignee).
+  gets its issue's assignee (`loop.py claim --pr` does both, github.md, Assignee).
 - Parked or dropped, the loop removes only an assignment it made; a claim the owner made
   stays.
 - Agents are never assignees, since the column, not the assignee, says which agent is on it.

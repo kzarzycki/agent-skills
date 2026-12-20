@@ -22,7 +22,6 @@ NO_REVIEW = "PR #12: no verifier review posted (approvals.py verdict)"
 HEAD = "abc1234"  # _bot_pr's head
 PACK_BUMP = "claude/ready-pack-bump-engineering-v0.99.0"
 REAL_PIN_TARGET = approvals.pin_target  # before the autouse stub
-REAL_TRACKING_GAPS = approvals.tracking_gaps  # before the harness's `untracked` stub
 
 
 def lane(
@@ -105,7 +104,6 @@ def test_a_satisfied_low_risk_verdict_on_the_head_lands_it() -> None:
     loop = lane("required")
     pr = renovate(reviews=(verdict(),))
     assert approvals.gated("merge", pr, None, loop) == ([], [])
-    assert approvals.tracking_gaps(pr, [], loop) == []
     assert approvals.go_waits(pr, [], loop) == []
 
 
@@ -171,13 +169,20 @@ def test_the_default_lane_is_unchanged(verifier: str | None) -> None:
 # test fails when its seam reads exempting(), which a required lane never matches
 
 
-def test_a_required_lane_is_left_out_of_the_tracking_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    """tracking_exempt reads laning(): a Renovate PR has no `Impl:` line, claim or assignee, and owes none."""
-    monkeypatch.setattr(approvals, "tracking_gaps", REAL_TRACKING_GAPS)
+def test_a_required_lane_owes_no_impl_line_claim_or_assignee(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Renovate PR has no `Impl:` line, claim or assignee, and nothing asks for one, in the lane or out of it, since
+    the gatekeeper reads no agent bookkeeping (#4679); the lane still waives only what its policy names."""
     loop = lane("required", extra="loop:\n  session_required: true\n")
-    assert approvals.tracking_gaps(renovate(), [], loop) == []
-    unmatched = renovate("uv.lock", "src/app.py")  # the same PR outside the lane's paths owes them
-    assert any("no `Impl:` line" in line for line in approvals.tracking_gaps(unmatched, [], loop))
+    for pr in (
+        renovate(reviews=(verdict(),)),
+        renovate("uv.lock", "src/app.py", reviews=(verdict(),)),
+    ):
+        assert all(
+            "Impl:" not in line and "claim" not in line
+            for line in approvals.proof_gaps(pr, None, loop)[0]
+        )
 
 
 def test_a_required_lane_keeps_its_pr_in_an_opted_out_loop() -> None:

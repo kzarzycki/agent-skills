@@ -247,12 +247,14 @@ execution modes share the exact same `enforcement`, `craft`, and `adapters` cont
   adapter.
 - **Mode B — External deterministic workflow engine:** a state-machine or DAG workflow
   runner drives the same steps programmatically by calling `gatekeeper` (`check build`,
-  `check merge`, `check session`, `report`, and `land` all emit structured JSON with
+  `check merge`, `report`, and `land` all emit structured JSON with
   `--json` alongside exit codes `0`/`1`/`3`), passing the `craft` role briefs and
   contracts to `spawn` / `await`, and reacting to forge events directly.
 
-All durable workflow state (claims, approvals, verdicts, check records, holds, labels)
-lives on the forge under `enforcement`, never in a runner-local supervisor file. A team can
+All durable workflow state lives on the forge, never in a runner-local supervisor file: the
+proofs the gate reads (approvals, verdicts, check records, holds, labels) under `enforcement`,
+and the loop's bookkeeping (claims, `Owner:` and `Waiting on:` records, the issue `Session`
+field), which no gate reads, under `flow` (#4679). A team can
 move between Mode A and Mode B — or swap runner adapters — without rewriting repo policy,
 gates, or `craft` skills.
 

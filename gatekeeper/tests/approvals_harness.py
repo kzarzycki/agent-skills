@@ -85,11 +85,9 @@ AUTOUSE = (
     "assigned",
     "board_risks",
     "graphql_answers",
-    "session_fields",
     "merging",
     "reran",
     "green_base",
-    "untracked",
 )
 
 
@@ -221,14 +219,6 @@ def reran(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def untracked(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every loop PR holds the tracking rules (`Impl:`, an active claim, assignees, tracking_gaps, #4287), instead of
-    the fixtures carrying them; a module of those rules sets `TRACKING = True` and gets the real check."""
-    if not getattr(request.module, "TRACKING", False):
-        monkeypatch.setattr(approvals, "tracking_gaps", lambda _pull, _issues, _loop: [])
-
-
-@pytest.fixture
 def green_base(monkeypatch: pytest.MonkeyPatch) -> None:
     """The base's latest push run is green, instead of read from the forge (red_base, #2565); test_approvals_red_base.py
     puts the real read back."""
@@ -279,7 +269,8 @@ def board_risks(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 @pytest.fixture
 def assigned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """Every assignee approvals.py adds or removes, and the record claim() comments, instead of making the call."""
+    """Every assignee approvals.py adds or removes, and the `Assigned:` record engineering-loop's claim comments
+    (loop.py, run against this module by loop/tests/loop_claims.py), instead of making the call."""
     calls: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
         approvals, "assign", lambda number, login, add: calls.append((number, login, add))
@@ -287,7 +278,7 @@ def assigned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     real = approvals.comment
 
     def comment(number: int, body: str) -> None:
-        if body.startswith(approvals.ASSIGNED):
+        if body.startswith("Assigned: @"):
             calls.append((number, approvals.machine(body)))
         else:
             real(number, body)
@@ -300,55 +291,6 @@ def assigned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 def graphql_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test starts as a run that has not seen GraphQL refused."""
     monkeypatch.setattr(approvals.github, "_rest_only", False)
-
-
-@pytest.fixture
-def session_fields(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """Every test starts outside Omnigent, with a run that has looked up no `Session` field; the field's lookups, over
-    GraphQL and REST, answer that the account has it, and each lookup and write is recorded here instead of reaching
-    GitHub."""
-    calls: list[tuple[Any, ...]] = []
-    for name in (
-        "LOOP_SESSION_URL",
-        "OMNIGENT_SESSION_URL",
-        "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
-        "OMNIGENT_SESSION_ID",
-        "OMNIGENT_SESSION_LINK",
-        "RUNNER_SERVER_URL",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(approvals, "unfielded", None, raising=False)
-    monkeypatch.setattr(approvals, "rest_field", None, raising=False)
-
-    def lookup(number: int, name: str) -> tuple[str | None, str]:
-        calls.append(("lookup", number, name))
-        return "FIELD", f"ISSUE_{number}"
-
-    monkeypatch.setattr(approvals, "issue_field", lookup, raising=False)
-    monkeypatch.setattr(
-        approvals,
-        "set_issue_field",
-        lambda issue, field, text: calls.append(("set", issue, field, text)),
-        raising=False,
-    )
-
-    def exists(name: str) -> bool:
-        calls.append(("rest exists", name))
-        return True
-
-    def field_id(name: str) -> int | None:
-        calls.append(("rest id", name))
-        return 42
-
-    monkeypatch.setattr(approvals, "rest_has_issue_field", exists, raising=False)
-    monkeypatch.setattr(approvals, "rest_issue_field_id", field_id, raising=False)
-    monkeypatch.setattr(
-        approvals,
-        "rest_set_issue_field",
-        lambda number, field, text: calls.append(("rest set", number, field, text)),
-        raising=False,
-    )
-    return calls
 
 
 __all__ = [
@@ -417,10 +359,8 @@ __all__ = [
     "required",
     "reran",
     "rest_comment",
-    "session_fields",
     "specced",
     "status",
-    "untracked",
     "verdict_on",
     "writers",
 ]

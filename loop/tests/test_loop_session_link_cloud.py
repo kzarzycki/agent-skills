@@ -1,10 +1,16 @@
-"""A cloud lead has no server variables, so the `Owner:` record takes its session link from the one it was given (#2495)."""
+"""A cloud lead has no server variables, so the `Owner:` record `loop.py claim --pr` writes takes its session link from
+the one it was given (#2495; moved from the gatekeeper's `check build`, #4679)."""
 
 from __future__ import annotations
 
 import pytest
-from approvals_harness import approvals
-from test_approvals_owner_record import LINK, build, owner_notes, posted  # noqa: F401
+from loop_claims import (  # noqa: F401  (fixtures; claim_harness is autouse)
+    claim_harness,
+    claims,
+    session_fields,
+)
+from test_loop import loop
+from test_loop_owner_record import LINK, build, owner_notes, posted  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +43,7 @@ def test_a_value_that_is_not_a_session_link_names_no_session(
     monkeypatch: pytest.MonkeyPatch, given: str
 ) -> None:
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", given)
-    assert approvals.session_link() is None
+    assert loop.session_link() is None
 
 
 def test_the_given_link_wins_over_the_server_variables(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,7 +51,7 @@ def test_the_given_link_wins_over_the_server_variables(monkeypatch: pytest.Monke
     monkeypatch.setenv("RUNNER_SERVER_URL", "https://a.test")
     monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "root")
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", LINK)
-    assert approvals.session_link() == LINK
+    assert loop.session_link() == LINK
 
 
 def test_a_malformed_given_link_names_no_session_whatever_the_server_variables_hold(
@@ -55,4 +61,4 @@ def test_a_malformed_given_link_names_no_session_whatever_the_server_variables_h
     monkeypatch.setenv("RUNNER_SERVER_URL", "https://a.test")
     monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "root")
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", "https://example.test/c/id?token=abc")
-    assert approvals.session_link() is None
+    assert loop.session_link() is None
