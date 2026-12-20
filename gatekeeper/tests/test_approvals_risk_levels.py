@@ -229,9 +229,8 @@ def test_the_defaults_are_low_high_and_critical() -> None:
         "critical": {**blank, "label": "risk:critical", "spec": "policy", "merge": "approval"},
     }
     assert approvals.levels(loop_md()) == expected
-    # the settings before the table: `spec.auto: true` sets the second level to {approval, gates}
-    auto = approvals.levels(loop_md("spec:\n  auto: true\n"))
-    assert auto == {**expected, "high": {**expected["high"], "spec": "approval", "merge": "gates"}}
+    # `spec.auto: true` changes no level's requirements
+    assert approvals.levels(loop_md("spec:\n  auto: true\n")) == expected
     # a row keeps the defaults of the keys it leaves out: `policy` for the spec, the gates for the merge
     named = approvals.levels(loop_md("risk:\n  levels:\n    - name: low\n    - name: high\n"))
     assert named["high"] == {**blank, "spec": "policy", "merge": "gates"}

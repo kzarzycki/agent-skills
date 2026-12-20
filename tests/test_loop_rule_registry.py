@@ -208,8 +208,8 @@ RULES: dict[str, tuple[Any, ...]] = {
     "r6-queue-cross-change": ({"lead"}, ("`approvals.py queue-select`", "floor", "is refused")),
     # Step 9 reads the queue's run instead of waiting on a push run that tests nothing.
     "r7-after-merge-untested": ({"lead"}, ("the queue tested",)),
-    # gatekeeper.md levels.<level>.rerun, off by default.
-    "independent-rerun": ({"lead"}, ("`levels.<level>.rerun`",)),
+    # gatekeeper.md risk.levels[].rerun, off by default.
+    "independent-rerun": ({"lead"}, ("`risk.levels[].rerun`",)),
     # A clean catch-up carries the verdict and the go with no setting (#2966).
     "carried-verdict": ({"lead"}, ("Carried verdicts",)),
     "cap-line": ({"lead"}, ("`Cap: #<follow-up>`", "passes by default")),
