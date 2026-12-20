@@ -124,3 +124,10 @@ def test_the_supervisor_passes_the_loops_idle_limit_to_check_stalled(tmp_path: P
 )
 def test_no_idle_limit_leaves_the_gatekeepers_default(tmp_path: Path, config: str | None) -> None:
     assert oa.stalled_limit(str(_repo(tmp_path, config))) == []
+
+
+@pytest.mark.parametrize("given", [[], "", 0, False])
+def test_a_falsy_non_map_new_section_is_refused_not_read_as_empty(given: Any) -> None:
+    """As gatekeeper.py's respelled: `verifier: []` beside `loop.cap` is no section to move the cap into."""
+    with pytest.raises(LC.ConfigError, match="verifier"):
+        check({"loop": {"cap": 5}, "verifier": given})

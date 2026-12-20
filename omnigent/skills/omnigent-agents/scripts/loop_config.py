@@ -650,7 +650,11 @@ def respelled(data: Any, where: str) -> tuple[Any, list[str]]:
             data = {new if name == old else name: value for name, value in data.items()}
             continue
         section = data[old]
-        target = data.get(new) or {}
+        target = data.get(new)
+        if (
+            target is None
+        ):  # unset or a section with nothing under it; a falsy non-map stays for the schema to refuse
+            target = {}
         if not (isinstance(section, dict) and old_key in section and isinstance(target, dict)):
             continue
         if new_key in target:
