@@ -811,7 +811,7 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     [
         (
             "loop:\n  forge_remote: 1.10\n",
-            ".gatekeeper.yml's `loop.forge_remote` must be a string, not 1.1",
+            ".gatekeeper.yml's `land.remote` must be a string, not 1.1",
         ),
         (
             "loop:\n  local_ci_env:\n    - 1.10\n",
