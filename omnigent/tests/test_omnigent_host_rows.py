@@ -83,7 +83,22 @@ def test_omnigent_rows_supply_the_hosts_and_exclude_offline_manual_and_orchestra
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rows(tmp_path, monkeypatch, ROWS)
-    found = approvals.matching(approvals.fleet({}, omnigent_agent.host_rows()), ["env:loop-work"])
+    found = omnigent_agent.matching(
+        omnigent_agent.fleet(approvals, {}, omnigent_agent.host_rows()), ["env:loop-work"]
+    )
+    assert [e.name for e in found] == ["mac-1", "worker-1", "claude-cloud"]
+
+
+def test_only_this_hosts_row_gains_its_platform_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moved with the matcher from the gatekeeper's `land` test (#4683): this host's row offers its own `os:` tag, another
+    host's row only the capabilities it lists."""
+    far = {"name": "far-1", "status": "online", "capabilities": ["env:loop-work"]}
+    rows(tmp_path, monkeypatch, [ROWS[0], far, ROWS[1]])
+    found = omnigent_agent.matching(
+        omnigent_agent.fleet(approvals, {}, omnigent_agent.host_rows()), ["os:linux"]
+    )
     assert [e.name for e in found] == ["mac-1", "worker-1", "claude-cloud"]
 
 
@@ -239,3 +254,17 @@ def test_a_host_row_without_placement_capabilities_or_max_load_reads_as_an_older
             "max_load": None,
         }
     ]
+
+
+def test_no_legacy_host_file_in_the_runner() -> None:
+    """No `key = value` host file, `placement.hosts` or `gate_exclude_hosts` code is left in omnigent_agent.py (#4040);
+    the gatekeeper's own test checks gatekeeper.py, which names no runner's file (#4683)."""
+    gone = (
+        "host_config_strict",
+        "placement.hosts",
+        "placement_hosts",
+        "gate_exclude_hosts",
+        "engineering-loop/host",
+    )
+    text = AGENT.read_text()
+    assert [word for word in gone if word in text] == []

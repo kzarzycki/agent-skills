@@ -1,6 +1,7 @@
-"""approvals.py: `approve` reads no session role (#4679). Refusing a worker, verifier or land session's approval (#3104) is
-guards' approve_guard.py, tested in guards/tests/test_approve_guard.py; a person or CI that runs `approve`
-records it whatever their environment holds."""
+"""approvals.py: `approve` reads no role of its caller (#4679). Refusing a worker, verifier or land approval (#3104) is
+guards' approve_guard.py, tested in guards/tests/test_approve_guard.py; a person or CI that runs `approve` records it
+whatever their environment holds. That gatekeeper names no runner's role variable is tests/test_skill_layers.py's
+guard (#4683)."""
 
 from __future__ import annotations
 
@@ -24,18 +25,12 @@ def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return posted
 
 
-@pytest.mark.parametrize("role", [None, "lead", "worker", "verifier", "land"])
-def test_approve_records_the_same_whatever_the_agent_role(
-    role: str | None,
+def test_approve_records_the_owners_approval(
     monkeypatch: pytest.MonkeyPatch,
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     posted = _stub_pr(monkeypatch)
-    if role is None:
-        monkeypatch.delenv("AGENT_ROLE", raising=False)
-    else:
-        monkeypatch.setenv("AGENT_ROLE", role)
     code = approvals.main(["approve", "merge", "7", "--head", HEAD])
     capsys.readouterr()
     assert code == 0

@@ -3389,9 +3389,9 @@ def cloud_default_host(og: Omnigent, needs: list[str]) -> str:
     return str(max(rows, key=lambda r: float(r.get("memory_available_mb") or 0))["name"])
 
 
-# --- Host rows, `match-hosts` and gate placement, which moved here from the gatekeeper (#4680): where a run goes is
-# scheduling, not gating. The gatekeeper asks `host-rows` for the rows its `land.needs` check and its host admission
-# read, and judges them with its own matcher (fleet, matching), which `match-hosts` uses too.
+# --- Host rows, `match-hosts` and gate placement, which moved here from the gatekeeper (#4680, its matcher fleet and
+# matching with #4683): where a run goes is scheduling, not gating. The gatekeeper reads no host rows: its `land.needs`
+# checks only the environment it runs in.
 
 # host rows supplied as a file ({"hosts": [...]}, as `hosts --json` prints them), by a test or by a caller that already
 # holds them: running with Omnigent without asking it
@@ -3472,9 +3472,39 @@ def host_rows() -> list[dict[str, Any]] | None:
     return rows
 
 
+def row_environment(gk: Any, row: dict[str, Any], local: bool) -> Any:
+    """A host row's environment (the gatekeeper's Environment): its capabilities, and the platform's `os:` tag for the
+    host running here; picked automatically only online, not `placement: manual` and not an orchestration host."""
+    own = [gk.platform_tag()] if local else []
+    caps = row["capabilities"]
+    automatic = (
+        row["status"] == "online" and row["placement"] != "manual" and ORCHESTRATION not in caps
+    )
+    return gk.Environment(
+        row["name"], "host", [*own, *(c for c in caps if c not in own)], OMNIGENT_HOSTS, automatic
+    )
+
+
+def fleet(gk: Any, host: dict[str, Any], rows: list[dict[str, Any]] | None) -> list[Any]:
+    """Every environment a step may go to: with Omnigent (`rows`) each host row in its order, without it this host
+    (outside a cloud session), then the cloud routes (`claude-cloud`, and `LOOP_CLOUD_KIND`'s)."""
+    if rows is not None:
+        here = None if gk.in_cloud() else gk.local_host_name(host)
+        hosts = [row_environment(gk, row, row["name"] == here) for row in rows]
+    else:
+        hosts = [] if gk.in_cloud() else [gk.standalone_environment(host)]
+    kinds = list(dict.fromkeys((gk.DEFAULT_CLOUD_KIND, gk.cloud_kind())))
+    return [*hosts, *(gk.cloud_environment(kind) for kind in kinds)]
+
+
+def matching(envs: list[Any], needs: list[str]) -> list[Any]:
+    """The environments a match may pick unasked (`automatic`) whose offers hold every need."""
+    return [env for env in envs if env.automatic and all(tag in env.offers for tag in needs)]
+
+
 def print_host_rows() -> int:
     """`host-rows`: host_rows as `{"hosts": [...]}`, `{"hosts": null}` when standalone; exit 1 with the refusal on
-    stderr when they can't be read. The gatekeeper's host_rows runs it."""
+    stderr when they can't be read."""
     try:
         rows = host_rows()
     except Fail as exc:
@@ -3502,7 +3532,7 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
             needs = gk.parse_tags(
                 [t for item in needs for t in re.split(r"[\s,]+", item) if t], "--needs"
             )
-        found = gk.matching(gk.fleet(gk.machine_host(), host_rows()), needs)
+        found = matching(fleet(gk, gk.machine_host(), host_rows()), needs)
     except gk.Refused as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -19364,7 +19394,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
         return print_hosts(args.server, args.json)
-    if args.cmd == "host-rows":  # read by the gatekeeper's host_rows: its output is the JSON alone
+    if args.cmd == "host-rows":  # its output is the JSON alone, for a caller that reads it
         return print_host_rows()
     if (
         args.cmd == "match-hosts"

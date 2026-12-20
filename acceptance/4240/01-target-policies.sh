@@ -4,7 +4,7 @@
 # every other merge gate; then the real CLI (`approvals.py check policy`) reads a clone's origin entry for its base.
 set -e
 root=$(pwd)
-uv run pytest -q -p no:cacheprovider gatekeeper/tests/test_approvals_target_policies.py gatekeeper/tests/test_gatekeeper_yml.py
+uv run pytest -q -p no:cacheprovider gatekeeper/tests/test_approvals_target_policies.py tests/test_gatekeeper_yml.py
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git init -q --bare -b main "$work/origin.git"

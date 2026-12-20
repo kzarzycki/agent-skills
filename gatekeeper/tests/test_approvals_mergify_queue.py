@@ -77,7 +77,7 @@ def test_land_queues_a_head_whose_qualify_ran_only_cheap_checks(
     untouched(mergify)
 
 
-def test_a_pr_body_keeps_its_session_link_when_it_is_handed_to_mergify(
+def test_a_pr_body_keeps_its_chat_link_when_it_is_handed_to_mergify(
     mergify: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     """A cloud session's link line may stay on GitHub, so land edits no PR body before the hand-over."""
