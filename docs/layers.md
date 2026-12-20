@@ -120,7 +120,6 @@ exceptions:
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
   orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
-  gatekeeper -> omnigent-agents: {reason: "its docs name the runner's supervisor and loop_config.py check", removed_by: "#4606"}
   omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
   omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
   omnigent-agents -> engineering-loop: {reason: "the runner starts the loop's roles and reads its deny list and gate-slot directory", removed_by: "#631"}
@@ -278,8 +277,9 @@ the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup
 layer first; its `workflow.stage_skills` names the skill for each loop stage (#4681). Where a step may run is no file's list of hosts: a repo declares what a step needs
 (`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
 `GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it
-is named), or, without Omnigent, against the `host:` block of `~/.agents/loop.local.yml` (#4040). The
-chief of staff's own supervision values are `cos.yml` in its home folder; it keeps no host table and no
+is named), or, without Omnigent, against the `host:` block of `~/.agents/loop.local.yml` (#4040).
+`land` itself checks only the environment it runs in, that `host:` block or a cloud session's route, and reads no
+host list (#4683). The chief of staff's own supervision values are `cos.yml` in its home folder; it keeps no host table and no
 model tiers.
 
 Only the gatekeeper reads the policy, and only the team's file, so a local answer and CI's

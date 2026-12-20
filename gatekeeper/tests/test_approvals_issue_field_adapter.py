@@ -1,7 +1,7 @@
 """The GitHub adapter's issue-field calls (github_adapter.py): over REST it checks a field exists, finds its id and
 writes its value; over GraphQL it reads a field and the issue's id in one query, writes its text and reads its database
 id. engineering-loop's claim sets the `Session` field through them (loop/tests/test_loop_session_field.py, #4679),
-and the omnigent-agents supervisor does too."""
+and the agent runner's supervisor does too."""
 
 from __future__ import annotations
 

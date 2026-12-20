@@ -165,3 +165,11 @@ One row per moved or renamed key, path or package. A refusal names the row's rep
 |---|---|---|---|
 | #4681 | `.gatekeeper.yml` `practice:` | `.agents/loop.yml` `workflow.stage_skills` | Move the section under `workflow:` as `stage_skills:` in `.agents/loop.yml`, keys and values unchanged, and delete it from `.gatekeeper.yml` (a project from `kzarzycki/project-templates` updates both files there). |
 | #4681 | the gatekeeper skill's `scripts/verifier_pass.py`, `verifier_metrics.py`, `loop_metrics.py` | engineering-loop's `scripts/` | Run them from the `engineering-loop` skill's folder. |
+
+## The gatekeeper reads no host list (#4683)
+
+`land.needs` checks only the environment `land` runs in; the host rows Omnigent declares feed placement alone.
+
+| Since | Was | Is now | What to change |
+|---|---|---|---|
+| #4683 | a host whose capabilities only Omnigent declared (`GET /v1/hosts`), in a repo that sets `land.needs` | `land` reads `~/.agents/loop.local.yml` `host.capabilities` on that host | Copy the host's capabilities into `host.capabilities` of its `~/.agents/loop.local.yml`; keep them in Omnigent too, which placement still reads. |

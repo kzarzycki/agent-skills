@@ -25,7 +25,8 @@ def report_status(tmp_path: Path, text: str, prior: str = NO_MUTANTS) -> int:
 def test_the_pass_2_report_that_was_refused_is_still_refused_and_the_refusal_says_what_to_write(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # the verifier's own pass-2 report for #3717, unedited: a major, a new mutant, a `Repro:` line, no `Caught by:`
+    # the verifier's own pass-2 report for #3717, its runner paths renamed (#4683): a major, a new
+    # mutant, a `Repro:` line, no `Caught by:`
     text = (FIXTURES / "pass2-new-mutant-with-repro.md").read_text()
     assert report_status(tmp_path, text) == 1
     out = capsys.readouterr().out
@@ -43,7 +44,7 @@ def test_the_same_report_rewritten_with_the_field_the_refusal_names_posts(tmp_pa
 
 
 def test_a_minor_with_a_new_mutant_posts_unedited(tmp_path: Path) -> None:
-    # the verifier's own pass-2 report for #3720 (F3, a minor), unedited: never refused
+    # the verifier's own pass-2 report for #3720 (F3, a minor), its runner paths renamed (#4683): never refused
     assert report_status(tmp_path, (FIXTURES / "pass2-minor-new-mutant.md").read_text()) == 0
 
 

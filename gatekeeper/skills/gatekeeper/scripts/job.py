@@ -870,7 +870,7 @@ def run_guardian(args: argparse.Namespace) -> int:
         write_record(record_path, record)
         safe_append_log(log_path, f"exit {exit_code}\n")
 
-        # No --on-exit: tell the session in $LOOP_NOTIFY (as omnigent_agent.py notify does), so a
+        # No --on-exit: tell the session in $LOOP_NOTIFY (as the agent runner's notify does), so a
         # detached job's end wakes a session that would otherwise never learn of it (#3718).
         notify = os.environ.get(LOOP_NOTIFY_ENV, "").strip()
         if args.on_exit:

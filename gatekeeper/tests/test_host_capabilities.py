@@ -1,7 +1,7 @@
-"""gatekeeper.py: what a host offers comes from Omnigent's generic host rows when running with it, else from the
-`host:` map of ~/.agents/loop.local.yml; `land.needs` fails closed where neither offers a need (#4040). The rows come
-from omnigent-agents' `host-rows`, which reads and checks them, and `match-hosts` is its verb: their tests moved to
-omnigent/tests/test_omnigent_host_rows.py (#4680)."""
+"""gatekeeper.py: what the environment `land` runs in offers comes from its own sources only: in a cloud session the
+cloud route's defaults, else the platform's `os:` tag and the `host:` map of ~/.agents/loop.local.yml; `land.needs`
+fails closed where it lacks a need (#4040). The gatekeeper reads no host list (#4683): picking another host that
+matches is the agent runner's job, and its tests are the runner's."""
 
 from __future__ import annotations
 
@@ -15,31 +15,17 @@ from approvals_harness import approvals
 
 ROOT = Path(__file__).resolve().parents[2]
 GATEKEEPER = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py"
-AGENT = ROOT / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "omnigent_agent.py"
 MACHINE = "~/.agents/loop.local.yml"
-ROWS = [
-    {"name": "mac-1", "status": "online", "capabilities": ["env:loop-work"], "placement": "auto"},
-    {"name": "worker-1", "status": "online", "capabilities": ["os:linux", "env:loop-work"]},
-    {"name": "off-1", "status": "offline", "capabilities": ["env:loop-work"]},
-    {
-        "name": "keep-1",
-        "status": "online",
-        "capabilities": ["env:loop-work"],
-        "placement": "manual",
-    },
-    {"name": "lead-1", "status": "online", "capabilities": ["orchestration", "env:loop-work"]},
-]
 
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home of the test's own, as host `mac-1` on Linux, standalone (no Omnigent), outside a cloud session."""
+    """A home of the test's own, as host `mac-1` on Linux, outside a cloud session."""
     found = tmp_path / "home"
     found.mkdir()
     monkeypatch.setenv("HOME", str(found))
     monkeypatch.setenv(approvals.HOST_NAME_VAR, "mac-1")
-    for var in (approvals.HOSTS_JSON_VAR, approvals.OMNIGENT_SERVER_VAR, approvals.CLOUD_KIND_VAR):
-        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv(approvals.CLOUD_KIND_VAR, raising=False)
     monkeypatch.setattr(approvals, "in_cloud", lambda: False)
     monkeypatch.setattr(approvals, "platform_tag", lambda: "os:linux")
     return found
@@ -50,14 +36,6 @@ def machine(home: Path, text: str) -> Path:
     path = home / ".agents" / "loop.local.yml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    return path
-
-
-def rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: list[dict[str, Any]]) -> Path:
-    """Omnigent's host rows supplied through LOOP_HOSTS_JSON."""
-    path = tmp_path / "hosts.json"
-    path.write_text(json.dumps({"hosts": found}))
-    monkeypatch.setenv(approvals.HOSTS_JSON_VAR, str(path))
     return path
 
 
@@ -91,16 +69,18 @@ def test_standalone_host_lacking_a_capability_fails_closed_naming_it_the_host_an
 ) -> None:
     machine(home, "host:\n  capabilities: [tool:xcode]\n")
     assert refusal("env:loop-work") == (
-        "land needs env:loop-work: host mac-1 lacks env:loop-work"
-        f" ({MACHINE} host.capabilities); matching environments: claude-cloud"
+        f"land needs env:loop-work: host mac-1 lacks env:loop-work ({MACHINE} host.capabilities)"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
-    assert refusal("device:phone").endswith("matching environments: none configured")
+    # picking another host is the runner's
+    assert "matching environments" not in refusal("device:phone")
 
 
 def test_a_host_with_no_file_fails_closed_naming_the_file(home: Path) -> None:
     assert refusal("env:loop-work") == (
         "land needs env:loop-work: host mac-1 lacks env:loop-work"
-        f" (runtime defaults; no host.capabilities in {MACHINE}); matching environments: claude-cloud"
+        f" (runtime defaults; no host.capabilities in {MACHINE})"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
     lands("net:forge-direct")  # a host offers it by default
 
@@ -205,110 +185,30 @@ def test_an_absent_host_map_reads_empty_and_a_key_with_no_value_sets_nothing(
     assert approvals.machine_host() == found
 
 
-# --- with Omnigent: generic host rows ---
+# --- no host list: only the environment land runs in ---
 
 
-def test_omnigent_rows_supply_the_hosts_and_exclude_offline_manual_and_orchestration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows(tmp_path, monkeypatch, ROWS)
-    found = approvals.matching(approvals.fleet({}, approvals.host_rows()), ["env:loop-work"])
-    assert [e.name for e in found] == ["mac-1", "worker-1", "claude-cloud"]
-
-
-def test_this_hosts_row_lacking_a_need_fails_closed_naming_omnigent(
+def test_a_runners_host_list_supplies_no_capability(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # the local file's capabilities don't count where Omnigent has this host's row
+    """A host list a runner would read (LOOP_HOSTS_JSON) listing this host with the need does not satisfy it: the
+    gatekeeper reads this host's file only, and runs no other skill's script to ask (#4683)."""
     machine(home, "host:\n  capabilities: [tool:xcode]\n")
-    rows(tmp_path, monkeypatch, [{**ROWS[0], "capabilities": []}, *ROWS[1:]])
-    assert refusal("tool:xcode") == (
-        "land needs tool:xcode: host mac-1 lacks tool:xcode (Omnigent /v1/hosts);"
-        " matching environments: none configured"
-    )
-    assert refusal("env:loop-work").endswith(
-        "(Omnigent /v1/hosts); matching environments: worker-1, claude-cloud"
-    )
-    lands("os:linux")  # this host's row gains its own platform tag
-
-
-def test_an_explicit_host_need_lands_on_this_hosts_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows(tmp_path, monkeypatch, ROWS)
-    lands("env:loop-work")
-    monkeypatch.setenv(approvals.HOST_NAME_VAR, "keep-1")  # a manual host runs what it is asked to
-    lands("env:loop-work")
-
-
-def test_a_host_omnigent_does_not_list_falls_back_to_its_local_file(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    machine(home, "host:\n  capabilities: [tool:xcode]\n")
-    rows(tmp_path, monkeypatch, ROWS[1:])
-    lands("tool:xcode")
-    assert f"({MACHINE} host.capabilities)" in refusal("device:phone")
-
-
-def test_host_rows_that_cannot_be_read_fail_closed_naming_where(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
     path = tmp_path / "hosts.json"
-    monkeypatch.setenv(approvals.HOSTS_JSON_VAR, str(path))
-    assert f"{approvals.HOSTS_JSON_VAR}={path}: the host rows can't be read" in refusal("os:linux")
-    path.write_text(json.dumps({"hosts": [{"name": "a", "capabilities": ["Bad"]}]}))
-    assert "'Bad' is no capability" in refusal("os:linux")
-    path.write_text(json.dumps({"hosts": [{"name": "a", "placement": "never"}]}))
-    assert "placement is 'never'" in refusal("os:linux")
+    row = {"name": "mac-1", "status": "online", "capabilities": ["env:loop-work"]}
+    path.write_text(json.dumps({"hosts": [row]}))
+    monkeypatch.setenv("LOOP_HOSTS_JSON", str(path))
 
+    def no_command(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("land.needs ran a command")
 
-FAKE_AGENT = """\
-import json, os, pathlib, sys
-assert sys.argv[1:] == ["host-rows"], sys.argv
-if os.environ.get("HOSTS_DOWN"):
-    print("Omnigent /v1/hosts can't be read: omnigent: the server can't be reached", file=sys.stderr)
-    sys.exit(1)
-config = pathlib.Path(os.environ["HOME"]) / ".omnigent" / "config.yaml"
-running = os.environ.get("OMNIGENT_SERVER") or config.is_file()
-print(json.dumps({"hosts": json.loads(os.environ["HOSTS"]) if running else None}))
-"""
-
-
-@pytest.fixture
-def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A stand-in for omnigent_agent.py whose `host-rows` prints $HOSTS when a server is named or its config exists
-    (null when standalone), or fails under $HOSTS_DOWN. Since #4680 the runner reads the server and the config itself;
-    it was a stand-in for `hosts --json`, which the gatekeeper ran with `--server` after reading them."""
-    script = tmp_path / "omnigent_agent.py"
-    script.write_text(FAKE_AGENT)
-    monkeypatch.setattr(approvals, "agent_script", lambda: script)
-    monkeypatch.setenv("HOSTS", json.dumps(ROWS))
-    monkeypatch.delenv("HOSTS_DOWN", raising=False)
-    return script
-
-
-def test_running_with_omnigent_asks_omnigent_agent_hosts(
-    agent: Path, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert approvals.host_rows() is None  # standalone: nothing names a server
-    monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
-    assert [row["name"] for row in approvals.host_rows() or []] == [r["name"] for r in ROWS]
-    monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR)
-    (home / ".omnigent").mkdir()
-    (home / ".omnigent" / "config.yaml").write_text("server: http://127.0.0.1:1\n")
-    assert approvals.host_rows() is not None
-    monkeypatch.setenv("HOSTS_DOWN", "1")
-    assert refusal("os:linux") == (
-        "Omnigent /v1/hosts can't be read: omnigent: the server can't be reached"
+    monkeypatch.setattr(approvals.subprocess, "run", no_command)
+    assert refusal("env:loop-work") == (
+        f"land needs env:loop-work: host mac-1 lacks env:loop-work ({MACHINE} host.capabilities)"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
-
-
-def test_without_the_omnigent_agents_skill_the_host_runs_standalone(
-    agent: Path, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
-    agent.unlink()
-    assert approvals.host_rows() is None
+    lands("tool:xcode")
+    assert not hasattr(approvals, "host_rows")
 
 
 # --- the claude-cloud route ---
@@ -324,7 +224,7 @@ def test_a_cloud_session_is_the_claude_cloud_route(
     lands("env:loop-work, os:linux")
     assert refusal("net:forge-direct") == (
         "land needs net:forge-direct: cloud route claude-cloud lacks net:forge-direct"
-        " (runtime defaults; a cloud route offers os:linux, env:loop-work); matching environments: none configured"
+        " (runtime defaults; a cloud route offers os:linux, env:loop-work)"
     )
     monkeypatch.setenv(approvals.CLOUD_KIND_VAR, "other")
     assert "cloud route other lacks" in refusal("net:forge-direct")
@@ -354,11 +254,9 @@ def test_no_legacy_host_file() -> None:
         "gate_exclude_hosts",
         "engineering-loop/host",
     )
-    for path in (GATEKEEPER, AGENT):
-        text = path.read_text()
-        if path == GATEKEEPER:
-            text = re.sub(r'\n    "gate_exclude_hosts": .*', "", text)  # MOVED_TO_HOSTS's refusal
-        assert [word for word in gone if word in text] == [], path
+    # MOVED_TO_HOSTS's refusal
+    text = re.sub(r'\n    "gate_exclude_hosts": .*', "", GATEKEEPER.read_text())
+    assert [word for word in gone if word in text] == []
     rules = (ROOT / "AGENTS.md").read_text()
     for phrase in ("loop.local.yml", ".gatekeeper.yml", "placement: manual"):
         assert phrase in rules, phrase
