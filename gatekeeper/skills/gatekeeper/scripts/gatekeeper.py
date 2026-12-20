@@ -1165,7 +1165,7 @@ def cross_family_limit(verifier: dict[str, Any]) -> str | None:
 
 
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
-    """`branches:` (#4240; was `branches:`) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
+    """`branches:` (#4240; was `targets:`) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
     TARGET_SECTIONS names, each read as the top-level section is (read_sections, its messages naming the entry). A
     section a target may not set, a nested `branches:` among them, is refused, never dropped as an unknown key is,
     since an entry that silently lost one would judge a PR by a rule nobody wrote. The entries, each {} for none."""
