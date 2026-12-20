@@ -16,6 +16,11 @@ dependencies:
     skills: [gh-quota, github-tracker]
   - git: kzarzycki/agent-skills/guards-hooks
     ref: guards-hooks-v0.37.116-dev
+  - git: kzarzycki/agent-skills/cloud-run
+    ref: cloud-run-v0.37.116-dev
+    skills: [cloud-run]
+  - git: kzarzycki/agent-skills/cloud-run-hooks
+    ref: cloud-run-hooks-v0.37.116-dev
   mcp: []
 includes: auto
 scripts: {}

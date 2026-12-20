@@ -1,4 +1,4 @@
-"""The guards PreToolUse hook refuses a heavy test or check run on a host (#1233)."""
+"""The cloud-run PreToolUse hook sends a heavy test or check run on a host to a cloud session (#1233, #4758)."""
 
 import importlib.util
 import json
@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[2] / "guards-hooks" / "hooks"
-SCRIPT = HOOKS / "heavy_run_guard.py"
-spec = importlib.util.spec_from_file_location("heavy_run_guard", SCRIPT)
+HOOKS = Path(__file__).resolve().parents[2] / "cloud-run-hooks" / "hooks"
+SCRIPT = HOOKS / "cloud_run_guard.py"
+spec = importlib.util.spec_from_file_location("cloud_run_guard", SCRIPT)
 assert spec and spec.loader
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
-# a host session the cloud route can run from: an Omnigent server is configured
-HOST = {"RUNNER_SERVER_URL": "http://127.0.0.1:1"}
+# a host session: no Omnigent server, no loop (#4758)
+HOST: dict[str, str] = {}
 HEAVY = [
     "pytest",
     "pytest -q",
@@ -97,7 +97,7 @@ LIGHT = [
     "pytest tests/test_a.py",
     "pytest -q tests/test_a.py::test_one",
     "pytest tests/test_a.py tests/test_b.py -k slow -x",
-    "uv run pytest engineering/tests/test_heavy_run_guard.py -q",
+    "uv run pytest cloud-run/tests/test_cloud_run_guard.py -q",
     "python3 -m pytest tests/test_a.py > out.txt 2>&1",
     "git status",
     "git commit -m 'pytest everything'",
@@ -130,14 +130,19 @@ LIGHT = [
 ]
 
 
+def pin(path: Path) -> None:
+    """The pin ``claude_cloud.py setup`` writes: the checkout's cloud environment."""
+    (path / ".claude").mkdir(exist_ok=True)
+    (path / ".claude" / "settings.local.json").write_text(
+        json.dumps({"remote": {"defaultEnvironmentId": "env_test"}})
+    )
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A repository that runs the loop with cloud workers: ``.git``, a ``.gatekeeper.yml`` and a loop config whose
-    ``cloud.worker`` is a cloud agent."""
+    """A plain checkout with a pinned cloud environment: no ``.gatekeeper.yml``, no loop config, no Omnigent."""
     (tmp_path / ".git").mkdir()
-    (tmp_path / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
-    (tmp_path / ".agents").mkdir()
-    (tmp_path / ".agents" / "loop.yml").write_text("cloud:\n  worker: claude-cloud\n  gate: test\n")
+    pin(tmp_path)
     return tmp_path
 
 
@@ -149,7 +154,7 @@ def refused(command: str, cwd: Path, env: dict[str, str] = HOST) -> str | None:
     """The refusal the hook gives, None when it allows the call (silently)."""
     code, line = guard.verdict(call(command, cwd), env)
     if code == 0:
-        assert line == "", line
+        assert line in ("", guard.NOTICE), line  # an unpinned checkout only gets the notice
         return None
     assert code == 2
     return line
@@ -161,7 +166,7 @@ def test_a_heavy_command_on_a_host_is_refused_naming_its_cloud_run_call(
 ) -> None:
     reason = refused(command, repo)
     assert reason is not None, command
-    assert f"claude-cloud-run --checkout {repo} -- " in reason
+    assert f"run --checkout {repo} -- " in reason
     assert command.strip().split("\n")[0] in reason  # the exact command, in the call and fallback
     assert "LOOP_HOST_RUN=<reason>" in reason
 
@@ -191,17 +196,6 @@ def test_an_empty_fallback_reason_is_no_fallback(repo: Path) -> None:
 def test_a_cloud_session_is_allowed(repo: Path) -> None:
     assert refused("pytest", repo, {**HOST, "CLAUDE_CODE_REMOTE": "true"}) is None
     assert refused("pytest", repo, {**HOST, "CLAUDE_CODE_REMOTE": "false"}) is not None
-
-
-def test_a_repo_without_gatekeeper_yml_or_with_host_workers_is_allowed(repo: Path) -> None:
-    (repo / ".agents" / "loop.yml").write_text(
-        "cloud:\n  worker: none  # the suite needs a device\n"
-    )
-    assert refused("pytest", repo) is None
-    (repo / ".agents" / "loop.yml").unlink()  # unset: the default cloud worker
-    assert refused("pytest", repo) is not None
-    (repo / ".gatekeeper.yml").unlink()
-    assert refused("pytest", repo) is None
 
 
 def test_outside_any_repository_it_allows(tmp_path: Path) -> None:
@@ -244,7 +238,7 @@ def test_the_hook_refuses_with_exit_2_and_the_reason_on_stderr(repo: Path) -> No
     done = run_hook(json.dumps(call("uv run pytest -q", repo)), repo, HOST)
     assert done.returncode == 2 and done.stdout == ""
     assert (
-        "claude-cloud-run" in done.stderr
+        "claude_cloud.py" in done.stderr
         and "LOOP_HOST_RUN=<reason> uv run pytest -q" in done.stderr
     )
     allowed = run_hook(json.dumps(call("git status", repo)), repo, HOST)
@@ -253,50 +247,22 @@ def test_the_hook_refuses_with_exit_2_and_the_reason_on_stderr(repo: Path) -> No
     assert cloud.returncode == 0 and cloud.stderr == ""
 
 
-@pytest.mark.parametrize("command", ["pytest", "mise run check", "cd x && cargo test"])
-def test_without_an_omnigent_server_a_heavy_run_stays_here_with_one_notice_line(
-    repo: Path, command: str
-) -> None:
-    """Plain Claude Code (no RUNNER_SERVER_URL) can't take the cloud route, so nothing is blocked."""
-    code, line = guard.verdict(call(command, repo), {})
-    assert code == 0 and line == guard.NOTICE and "\n" not in line
-    assert "stayed on this machine" in line and "references/cloud-worker.md, Cloud worker" in line
-    assert guard.verdict(call(command, repo), {"RUNNER_SERVER_URL": ""})[0] == 0  # empty: unset
-    done = run_hook(json.dumps(call(command, repo)), repo)  # the hook's own environment
-    assert done.returncode == 0 and done.stderr == guard.NOTICE + "\n"
-
-
-def test_without_an_omnigent_server_a_light_run_gets_no_notice(repo: Path) -> None:
-    assert guard.verdict(call("git status", repo), {}) == (0, "")
-    assert guard.verdict(call("LOOP_HOST_RUN=x pytest", repo), {}) == (0, "")
-
-
 def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     hooks = json.loads((HOOKS / "hooks-claude.json").read_text())
     (group,) = hooks["hooks"]["PreToolUse"]
     assert group["matcher"] == "Bash"
-    hook, secrets, pushes, holds, approvals = group[
-        "hooks"
-    ]  # the secret-env (#2359), push-merge (#2602), hold (#2998) and approve (#4679) guards ride beside it
-    # each command warns about and skips a missing script and runs the script otherwise (#2773, #3885;
-    # test_hook_fail_open.py runs them), in the shape apm 0.39.3 still deploys: a brace group or an assignment is
-    # refused as unverifiable (#3395), so the existence test is written twice
-    for entry, name in (
-        (hook, "heavy_run_guard.py"),
-        (secrets, "secret_env_guard.py"),
-        (pushes, "push_merge_guard.py"),
-        (holds, "hold_guard.py"),
-        (approvals, "approve_guard.py"),
-    ):
-        script = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"'
-        warn = f'echo "guards-hooks: hooks/{name} is missing, so its guard is off" >&2'
-        assert (
-            entry["command"]
-            == f"[ -f {script} ] || {warn}; [ -f {script} ] || exit 0; python3 {script}"
-        )
+    (entry,) = group["hooks"]
+    # the command warns about and skips a missing script and runs the script otherwise (#2773, #3885), in the shape
+    # apm 0.39.3 still deploys: a brace group or an assignment is refused as unverifiable (#3395)
+    script = '"${CLAUDE_PLUGIN_ROOT}/hooks/cloud_run_guard.py"'
+    warn = 'echo "cloud-run-hooks: hooks/cloud_run_guard.py is missing, so its guard is off" >&2'
+    assert (
+        entry["command"]
+        == f"[ -f {script} ] || {warn}; [ -f {script} ] || exit 0; python3 {script}"
+    )
     # no plugin.json "hooks" field: APM would then deploy the hook to every target, Codex too
     plugin = json.loads(
-        (HOOKS.parents[1] / "engineering" / ".claude-plugin" / "plugin.json").read_text()
+        (HOOKS.parents[1] / "cloud-run" / ".claude-plugin" / "plugin.json").read_text()
     )
     assert "hooks" not in plugin
 
@@ -325,7 +291,7 @@ def loop_checkout(path: Path, loop: bool = True) -> Path:
     path.mkdir(parents=True)
     (path / ".git").mkdir()
     if loop:
-        (path / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+        pin(path)
     return path
 
 
@@ -345,7 +311,7 @@ def test_a_cd_into_another_checkout_is_judged_and_run_there(repo: Path, tmp_path
     tree = repo / ".worktrees" / "pr-7"
     tree.mkdir(parents=True)
     (tree / ".git").write_text("gitdir: elsewhere\n")
-    (tree / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    pin(tree)
     reason = refused("cd .worktrees/pr-7 && mise run check", repo)
     assert reason is not None and f"--checkout {tree} -- 'mise run check'" in reason
     # a cd into the checkout's own root goes from the call, as the session runs there
@@ -361,7 +327,7 @@ def test_a_cd_it_cannot_follow_allows_what_comes_after(repo: Path) -> None:
 def suggested(reason: str | None) -> tuple[str, str]:
     """The ``--checkout`` and the command of the refusal's ``claude-cloud-run`` call."""
     assert reason is not None
-    line = next(x for x in reason.splitlines() if "claude-cloud-run --checkout" in x)
+    line = next(x for x in reason.splitlines() if "run --checkout" in x)
     words = shlex.split(line.strip())
     return words[words.index("--checkout") + 1], words[words.index("--") + 1]
 
@@ -391,7 +357,7 @@ def test_every_cd_of_the_suggested_command_runs_inside_the_cloud_clone(
     tree = repo / ".worktrees" / "pr-7"
     tree.mkdir(parents=True)
     (tree / ".git").write_text("gitdir: elsewhere\n")
-    (tree / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    pin(tree)
     checkout, cloud = suggested(refused(command.format(other=other), repo))
     assert checkout == str(other if where == "other" else tree)
     assert cloud == run
@@ -412,7 +378,7 @@ def test_a_cd_outside_the_checkout_gets_the_fallback_alone(
     other = loop_checkout(tmp_path / "other")
     command = command.format(other=other, outside=tmp_path.parent)
     reason = refused(command, repo)
-    assert reason is not None and "claude-cloud-run --checkout" not in reason
+    assert reason is not None and "run --checkout" not in reason
     assert f"goes outside {other}" in reason
     assert reason.endswith(f"LOOP_HOST_RUN=<reason> {command}")
 
@@ -446,77 +412,8 @@ def test_a_suggested_call_never_names_a_host_directory(
     reason = refused(command, repo)
     assert reason is not None
     if run is None:
-        assert "claude-cloud-run --checkout" not in reason
+        assert "run --checkout" not in reason
         assert reason.endswith(f"LOOP_HOST_RUN=<reason> {command}")
         return
     checkout, cloud = suggested(reason)
     assert checkout == str(repo) and cloud == run and str(repo) not in cloud
-
-
-def test_the_refusal_names_the_omnigent_agents_launcher_not_the_deprecated_forwarder(
-    repo: Path,
-) -> None:
-    """#3280: the named path exists and runs without the forwarder's deprecation notice."""
-    pack = HOOKS.parents[1]
-    reason = refused("pytest", pack)  # the pack checkout holds the skill, so the path resolves
-    assert reason is not None
-    call_line = next(x for x in reason.splitlines() if "claude-cloud-run --checkout" in x)
-    script = Path(shlex.split(call_line)[1])
-    assert script.parts[-4:] == ("skills", "omnigent-agents", "scripts", "omnigent_agent.py")
-    assert script.is_file()
-    assert "orchestrating-agents" not in reason
-    done = subprocess.run(
-        [sys.executable, str(script), "--help"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert "deprecated" not in done.stdout + done.stderr
-
-
-def test_the_refusal_placeholder_names_the_omnigent_agents_skill(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(guard, "__file__", str(repo / "x" / "hooks" / "heavy_run_guard.py"))
-    assert guard.launcher(repo) == "<omnigent-agents>/scripts/omnigent_agent.py"
-
-
-@pytest.mark.parametrize(
-    "legacy_file",
-    ["docs/agents/gatekeeper.md", "docs/agents/loop.md"],
-)
-def test_legacy_layout_without_gatekeeper_yml_fails_closed(
-    tmp_path: Path, legacy_file: str
-) -> None:
-    """#4188: legacy docs/agents/{gatekeeper,loop}.md without .gatekeeper.yml fails closed on heavy/poll commands."""
-    legacy = tmp_path / "legacy"
-    (legacy / ".git").mkdir(parents=True)
-    target = legacy / legacy_file
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("# legacy\n")
-
-    code, stderr = guard.verdict(
-        {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "cwd": str(legacy)},
-        {guard.RUNNER: "http://example.invalid"},
-    )
-    assert code == 2, stderr
-    assert legacy_file in stderr and ".gatekeeper.yml" in stderr
-
-    code_poll, stderr_poll = guard.verdict(
-        {"tool_name": "Bash", "tool_input": {"command": "sleep 60"}, "cwd": str(legacy)},
-        {},
-    )
-    assert code_poll == 2, stderr_poll
-    assert legacy_file in stderr_poll and ".gatekeeper.yml" in stderr_poll
-
-
-def test_genuinely_ungated_repo_stays_allowed(tmp_path: Path) -> None:
-    """#4188: a repo with neither .gatekeeper.yml nor legacy docs/agents/{gatekeeper,loop}.md exits 0."""
-    ungated = tmp_path / "ungated"
-    (ungated / ".git").mkdir(parents=True)
-    code, stderr = guard.verdict(
-        {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "cwd": str(ungated)},
-        {guard.RUNNER: "http://example.invalid"},
-    )
-    assert code == 0 and stderr == ""

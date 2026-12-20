@@ -15,7 +15,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "guards/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "resources/tests", "content/skills/demo-video/tests"]
+testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "guards/tests", "cloud-run/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "resources/tests", "content/skills/demo-video/tests"]
 pythonpath = ["."]
 # tools/test_map_plugin.py: a nested pytest never inherits this run's PYTEST_ADDOPTS, and a subprocess runs under its test's context
 # -n auto --dist loadfile: every run is parallel by default, so a bare `pytest` costs what `mise run test` does (#1610);
@@ -39,7 +39,7 @@ relative_files = true
 parallel = true
 # The one list of what the nightly measures (its bare `--cov` reads it; tests/test_packages.py holds it to the repo's layout): every
 # package that has tests, plus `tools` and the top-level `tests`, so a test's own lines give it a context in the map (#1400).
-source = ["engineering", "gatekeeper", "guards", "loop", "github", "chief-of-staff", "omnigent", "resources", "tools", "tests"]
+source = ["engineering", "gatekeeper", "guards", "cloud-run", "loop", "github", "chief-of-staff", "omnigent", "resources", "tools", "tests"]
 patch = ["subprocess"]
 
 [tool.ruff]
@@ -49,7 +49,7 @@ line-length = 100
 # .agents/plugins/ carries its package's tests, which the per-file ignores below never reach.
 extend-exclude = [".agents", ".claude"]
 # Shipped scripts run on a consumer's own `python3`; macOS ships 3.9.
-per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
+per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "cloud-run-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
 
 [tool.ruff.lint.per-file-ignores]
 # A module of approvals tests imports a non-autouse fixture it takes from the harness by name (with

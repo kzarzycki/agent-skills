@@ -189,7 +189,7 @@ def head_branch(root: Path) -> str | None:
 
 def ignore_branches_of(text: str, load=None):
     """``ignore_branches`` in a guards.yml's ``text``: its list of globs, None where it sets none, UNREAD where it
-    can't be read for sure (the guard stays on). Read by ``load``, a YAML loader the caller brings (heavy_run_guard's
+    can't be read for sure (the guard stays on). Read by ``load``, a YAML loader the caller brings (a hook's
     PyYAML, where it is installed), else by ``_ignore_branches_by_line``, so this module imports only the standard
     library."""
     if load is None:
@@ -282,7 +282,7 @@ def ignore_patterns(root: Path, load=None) -> list[str]:
 def branch_ignored(cwd: Path, branch: str | None = None, load=None) -> bool:
     """Whether ``ignore_branches`` in ``.agents/guards.yml`` (ignore_patterns) names ``branch``, by default the one
     checked out where ``cwd`` is (head_branch), as a ``fnmatch`` glob (``spike/*``): the guards that read it
-    (heavy_run_guard, push_merge_guard) leave work on such a branch alone. A detached HEAD is never ignored. ``load``
+    (poll_loop_guard, push_merge_guard) leave work on such a branch alone. A detached HEAD is never ignored. ``load``
     as ignore_branches_of takes it."""
     root = repo_root(cwd)
     if root is None:

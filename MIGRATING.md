@@ -156,6 +156,23 @@ One row per moved or renamed key, path or package. A refusal names the row's rep
 | #4756 | pre-push hook `.agents/skills/gatekeeper/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`) | `.agents/skills/guards/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`), every target | the gatekeeper ships no guard script, so a stale path fails loudly instead of the guard going off; `hook_sync.py` moves the entry. A template repo's `_precommit_hooks.yml.jinja` takes the same path update |
 | #4756 | `.agents/loop.yml` `loop.ignore_branches` (and `loop.local.yml`) | `.agents/guards.yml` `ignore_branches` (and `guards.local.yml`) | `loop_config.py check` refuses `loop.ignore_branches`, naming `.agents/guards.yml` |
 
+## Cloud run: a package of its own, and the hook that sends heavy runs there (#4758, Part D of #611)
+
+Running a command in a Claude cloud session no longer needs the loop or Omnigent. The `cloud-run` package holds the cloud
+scripts and `cloud-run-hooks` the hook; the heavy-run hook is named for what it does and has its own switch. One row per
+moved or renamed path, key or package.
+
+| Since | Was | Now | What refuses the old one |
+|---|---|---|---|
+| #4758 | `omnigent-agents/scripts/claude_cloud.py`, `claude_environments.py` | the `cloud-run` skill's `scripts/claude_cloud.py`, `claude_environments.py`; `omnigent` and `loop` depend on the package | the old paths are gone; `orchestrating-agents/scripts/claude_cloud.py` and `claude_environments.py` still forward, now to `cloud-run` |
+| #4758 | hook `guards-hooks/hooks/heavy_run_guard.py` (`heavy_run_guard`) | hook `cloud-run-hooks/hooks/cloud_run_guard.py` (`cloud_run_guard`), package `cloud-run-hooks` (Claude only) | `hook_sync.py` drops the pruned entry; the install adds the new one |
+| #4758 | the hook's poll-loop check, inside `heavy_run_guard` | `guards-hooks/hooks/poll_loop_guard.py` (it no longer reads `cloud.worker`: a gated repo that is not looped off or ignored is checked) | none; same refusal |
+| #4758 | `.agents/loop.yml` `cloud.worker: none`, or `Engineering loop: off`, or `.agents/guards.yml` `ignore_branches`, switching the heavy-run hook off | `guard: off` and `ignore_branches: [...]` in `.agents/cloud-run.yml` (`cloud-run.local.yml` for this checkout, the same two names under `~/.agents/`) | the hook reads none of the old three, so a project that relied on one sees heavy runs refused until it writes the new file |
+| #4758 | the hook acted where `.gatekeeper.yml` and `RUNNER_SERVER_URL` were set, naming `omnigent_agent.py claude-cloud-run` | it acts in a checkout whose cloud environment is pinned (`claude_cloud.py setup`, `.claude/settings.local.json`), naming `claude_cloud.py run --checkout <dir> -- <cmd>`; a checkout without a pin gets one stderr line and the run goes ahead | nothing refuses; a repo with no pin stops being refused |
+
+`omnigent_agent.py claude-cloud-run` stays (it also records the proof log and gate records for the loop). `claude_cloud.py run`
+is the same route without Omnigent: it refuses a dirty or unpushed checkout instead of pushing for you.
+
 ## Stage skills and loop scripts leave the gatekeeper (#4681, Part D of #611)
 
 `check setup` (the gatekeeper) or `loop_config.py check` (omnigent-agents) names each moved setting it still finds.

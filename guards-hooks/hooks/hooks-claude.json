@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/heavy_run_guard.py\" ] || echo \"guards-hooks: hooks/heavy_run_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/heavy_run_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/heavy_run_guard.py\"",
+            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/poll_loop_guard.py\" ] || echo \"guards-hooks: hooks/poll_loop_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/poll_loop_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/poll_loop_guard.py\"",
             "timeout": 10
           },
           {
