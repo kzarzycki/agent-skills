@@ -231,6 +231,7 @@ def test_validation_refuses_an_unknown_key_naming_the_nearest_one(
 # a loop.yml from a newer pack (#4790): a made-up top-level key, nested keys at two depths, one in `loop:`
 NEWER = (
     "agents:\n  model: m-repo\n  colour: red\n  verifier: {model: m-v, flavour: x, fallback: [{harness: agy, route: r}]}\n"
+    "  lead: {by_size: {S: {model: m-s, tier: 2}}}\n"
     "future_key: {a: 1}\nloop:\n  ignore_branches: [spike/*]\n  ignore_tags: [x]\n"
 )
 SKIPPED = (
@@ -238,6 +239,7 @@ SKIPPED = (
     "agents.colour",
     "agents.verifier.flavour",
     "agents.verifier.fallback[0].route",
+    "agents.lead.by_size.S.tier",
     "loop.ignore_tags",
 )
 
@@ -252,6 +254,7 @@ def test_unknown_key_an_ordinary_read_returns_the_rest_and_names_each_key_once(
     assert LC.resolve(config, "lead")["effort"] == ("high", "machine")
     assert LC.resolve(config, "verifier")["fallback"][0] == [{"harness": "agy"}]
     assert LC.ignored_branches(config) == (["spike/*"], str(repo / ".agents/loop.yml"))
+    assert LC.resolve(config, "lead", lambda: {"size": "S"})["model"] == ("m-s", "repo")
     names = {key for key, _, _ in config.leaves()}
     assert not names & {"future_key", "agents.colour", "loop.ignore_tags", "agents.later_key"}, (
         names
@@ -264,6 +267,8 @@ def test_unknown_key_an_ordinary_read_returns_the_rest_and_names_each_key_once(
     assert len(lines) == len(SKIPPED) + 1, lines
     LC.load_config(repo)  # a second read in the same process names nothing again
     assert capsys.readouterr().err == ""
+    given = LC.parse(NEWER, "f")  # a caller's own data is never pruned under it
+    assert LC.validate(given, "f", "repo", strict=False) != given == LC.parse(NEWER, "f")
 
 
 def test_unknown_key_every_ordinary_cli_read_runs_on(tmp_path: Path, repo: Path) -> None:
