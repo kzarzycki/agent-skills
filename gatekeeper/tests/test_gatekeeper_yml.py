@@ -507,3 +507,58 @@ def test_the_two_schemas_name_the_same_keys() -> None:
             assert set(ours[name][2]) == set(section)
         else:
             assert set(ours[name]) == set(section), name
+
+
+# --- #4755: every old key is refused, by the gatekeeper and by the pre-commit check, naming its replacement ---
+
+OLD_KEYS = [
+    *(
+        (
+            f"{old}:\n  {key}: x\n" if key else f"{old}: {{}}\n",
+            f"{old}.{key}" if key else old,
+            f"{new}.{key2}" if key2 else new,
+        )
+        for (old, key), (new, key2) in gk.RENAMED.items()
+    ),
+    *(
+        (f"loop:\n  {key}: 1\n", f"loop.{key}", f".agents/loop.yml as `workflow.{key}`")
+        for key in gk.TO_WORKFLOW
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "old", "new"), OLD_KEYS, ids=[old for _, old, _ in OLD_KEYS])
+def test_old_key_is_refused_by_the_gatekeeper_naming_its_replacement(
+    text: str, old: str, new: str
+) -> None:
+    with pytest.raises(gk.Refused) as refused:
+        gk.settings(gk.Policy(text))
+    said = str(refused.value)
+    assert said.startswith(f".gatekeeper.yml's `{old}` ") and "(#4755)" in said and new in said
+    assert "\n" not in said  # one line
+
+
+@pytest.mark.parametrize(("text", "old", "new"), OLD_KEYS, ids=[old for _, old, _ in OLD_KEYS])
+def test_old_key_is_refused_by_the_pre_commit_check_naming_its_replacement(
+    text: str, old: str, new: str
+) -> None:
+    with pytest.raises(loop_config.ConfigError) as refused:
+        loop_config.validate_gatekeeper(
+            loop_config.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml"
+        )
+    said = str(refused.value)
+    assert said.startswith(f".gatekeeper.yml: {old}: ") and "(#4755)" in said
+    assert new.replace("`", "").split(" as ")[-1] in said
+
+
+def test_old_key_in_a_branch_entry_is_refused_naming_the_entry() -> None:
+    text = "branches:\n  dev:\n    loop: {cap: 2}\n"
+    with pytest.raises(
+        gk.Refused,
+        match=r"`branches\.dev`'s `loop\.cap` is renamed \(#4755\): write it as `verifier\.max_passes`",
+    ):
+        gk.settings(gk.Policy(text))
+    with pytest.raises(loop_config.ConfigError, match=r"branches\.dev: loop\.cap: is renamed"):
+        loop_config.validate_gatekeeper(
+            loop_config.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml"
+        )

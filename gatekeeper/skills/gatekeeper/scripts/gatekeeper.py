@@ -736,7 +736,9 @@ def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
             )
     branches = parsed.get("branches")
     for pattern, entry in branches.items() if isinstance(branches, dict) else ():
-        if isinstance(entry, dict) and (said := old_spelling(entry, f"{file}'s `branches.{pattern}`")):
+        if isinstance(entry, dict) and (
+            said := old_spelling(entry, f"{file}'s `branches.{pattern}`")
+        ):
             return said
     return None
 
@@ -1029,7 +1031,9 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                     )
                 if key in MOVED_TO_HOSTS:
                     raise Refused(f"{file}'s `loop.{key}` is gone (#4040): {MOVED_TO_HOSTS[key]}")
-            typed(ignored(section, name, file), SCHEMA["loop"], name, file)  # nothing is left to set here
+            typed(
+                ignored(section, name, file), SCHEMA["loop"], name, file
+            )  # nothing is left to set here
         elif name == "checks":
             data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
         elif name == "tracker":
@@ -8147,7 +8151,9 @@ def setup_env_check(pull: dict[str, Any]) -> None:
         if output:
             print(f"PR #{pull['number']}: {output}")
         elif done.returncode:
-            print(f"PR #{pull['number']}: the setup-script check (env-sync) exited {done.returncode}")
+            print(
+                f"PR #{pull['number']}: the setup-script check (env-sync) exited {done.returncode}"
+            )
     except Exception as exc:  # noqa: BLE001 -- the PR has landed: a failed check only says so
         print(
             f"PR #{pull.get('number')}: setup-script check failed: {stderr_of(exc)}",
