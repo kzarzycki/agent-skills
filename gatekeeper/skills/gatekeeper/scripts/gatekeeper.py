@@ -4324,11 +4324,11 @@ def held(lines: dict[str, str]) -> bool:
     return lines.get("SATISFIED", "").lower().split()[:1] == ["yes"] and counts(lines) == (0, 0)
 
 
-def unlandable_passes(pull: dict[str, Any], loop: str | None) -> int:
+def unlandable_passes(pull: dict[str, Any], loop: str | None, only: set[int] | None = None) -> int:
     """How many verifier passes (#4589) the repo's family policy cannot land, which the cap does not count: a pass whose
     every verdict is the author's own family (kindred), under `verifier.cross_family: required` (legacy `same_family:
     never`). A risk-level limit (legacy `low`, `high`), an omitted setting
-    and a pass of another family land as the cap counts them, so they count."""
+    and a pass of another family land as the cap counts them, so they count. With `only`, just those pass numbers."""
     limit = cross_family_limit(settings(loop).get("verifier", {}))
     verdicts = passes(pull)
     if limit != "never" or isinstance(verdicts, str):
@@ -4336,7 +4336,8 @@ def unlandable_passes(pull: dict[str, Any], loop: str | None) -> int:
     author = author_family(pull)
     by_number: dict[int, list[dict[str, str]]] = {}
     for _, number, lines in verdicts:
-        by_number.setdefault(number, []).append(lines)
+        if only is None or number in only:
+            by_number.setdefault(number, []).append(lines)
     held = 0
     for in_pass in by_number.values():
         if not all(kindred(lines["Family"], author) for lines in in_pass):
@@ -4345,13 +4346,33 @@ def unlandable_passes(pull: dict[str, Any], loop: str | None) -> int:
     return held
 
 
+def contained_passes(pull: dict[str, Any]) -> tuple[set[int], set[int]]:
+    """The verifier pass numbers on the PR, and those among them with a verdict on a commit the head contains (the head
+    itself, or an ancestor by GitHub's compare). Fail-closed for the cap: a commit GitHub can't compare counts as contained."""
+    verdicts = passes(pull)
+    if isinstance(verdicts, str):
+        return set(), set()
+    head, every, kept = pull["headRefOid"].lower(), set(), set()
+    for commit, number, _ in verdicts:
+        every.add(number)
+        try:
+            inside = commit == head or compare(commit, head)["behind_by"] == 0
+        except Exception:  # noqa: BLE001 - any forge failure keeps the pass counted
+            inside = True
+        if inside:
+            kept.add(number)
+    return every, kept
+
+
 def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     """Why pass `number` may not start: past the cap's one pass (the lead's fix-the-open-items option), it needs the lead's
     `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on.
-    Passes the family policy cannot land (unlandable_passes) are not counted; the numbering stays as it is."""
+    Passes the family policy cannot land (unlandable_passes) and passes on a commit the head no longer contains (a force-push,
+    as Renovate does onto a reused PR, replaced the change they reviewed) are not counted; the numbering stays as it is."""
     if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
         return None
-    if number - unlandable_passes(pull, loop) <= cap(loop) + 1:
+    every, kept = contained_passes(pull)
+    if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= cap(loop) + 1:
         return None
     return (
         f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
