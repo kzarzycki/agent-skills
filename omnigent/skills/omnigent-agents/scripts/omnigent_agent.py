@@ -3524,6 +3524,15 @@ _CONFIGS: dict[
 SETUP_FLAG: list[str] = [""]
 
 
+def harness_off(harness: str) -> str | None:
+    """Why the account switched `harness` off (`harnesses: {<name>: off}`, #4630), else None. The account is this one:
+    its two files are read here, whatever host the session runs on and whatever setup it selects."""
+    try:
+        return LOOP_CONFIG.harness_off(harness)
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(str(e)) from None
+
+
 def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None = None) -> Any:
     """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here (``--setup``'s
     file, ``SETUP_FLAG``, in place of ~/.agents/loop.yml), the repo's
@@ -19424,7 +19433,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 author=args.author,
                 model=args.model,
                 cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),
-                off=lambda h: LOOP_CONFIG.harness_off(loop_cfg, h),
+                off=harness_off,
                 can_run=lambda h: (
                     "no agy on this host: needs --host"
                     if h == "agy" and not args.host and not local_offers_agy(og)
@@ -19461,12 +19470,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 f"\n{harnesses_line}",
                 file=sys.stderr,
             )
-        if args.cmd in ("run", "start") and (started := harness_for(args.agent)):
-            # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's
-            # included; the account is this one, so its files are read here whatever host the session runs on
-            off_cfg = agent_config(str(args.workspace or os.getcwd()))
-            if why := LOOP_CONFIG.harness_off(off_cfg, started):
-                raise Fail(f"{args.agent}: {why}")
+        # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's included,
+        # whether the agent is named by its harness or registered on one
+        if (
+            args.cmd in ("run", "start")
+            and (started := harness_for(args.agent) or harness_for(og.harness(args.agent)))
+            and (why := harness_off(started))
+        ):
+            raise Fail(f"{args.agent}: {why}")
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)

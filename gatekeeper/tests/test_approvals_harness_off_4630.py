@@ -25,6 +25,24 @@ def test_agy_verdict_independent_until_the_account_switches_agy_off(
     assert any("verifier.same_family: never" in line for line in found)
 
 
+def test_the_cloud_and_local_claude_switches_are_two(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cloud, local = "claude-cloud/sonnet-5.5/high", "claude/sonnet-5.5/high"
+    _account(monkeypatch, tmp_path, "harnesses: {claude-cloud: off}\n")
+    assert _merge_proofs("codex/terra-6.1/med", local, monkeypatch) == []
+    assert any(
+        "verifier.same_family: never" in line
+        for line in _merge_proofs("codex/terra-6.1/med", cloud, monkeypatch)
+    )
+    _account(monkeypatch, tmp_path, "harnesses: {claude: off}\n")
+    assert _merge_proofs("codex/terra-6.1/med", cloud, monkeypatch) == []
+    assert any(
+        "verifier.same_family: never" in line
+        for line in _merge_proofs("codex/terra-6.1/med", local, monkeypatch)
+    )
+
+
 def test_switching_agy_off_leaves_other_harnesses_independent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -4037,8 +4037,8 @@ def harness_word(name: str | None) -> str:
 
 def harnesses_off() -> set[str]:
     """The harnesses the account switched off (`harnesses: {<name>: off}` in ~/.agents/loop.yml or loop.local.yml,
-    #4630) among `claude`, `codex` and `agy`: a verdict heading can't tell `claude-cloud` from `claude`, so that key
-    counts for neither. A file that can't be read or parsed names none here; `loop_config.py check` refuses it."""
+    #4630): `claude`, `claude-cloud`, `codex` or `agy`. A file that can't be read or parsed names none here;
+    `loop_config.py check` refuses it."""
     off: set[str] = set()
     for name in ("loop.yml", "loop.local.yml"):
         try:
@@ -4062,8 +4062,10 @@ def kindred(family: str, author: str | None) -> bool:
     if SAME_FAMILY.search(family):
         return True
     word = kin(family)
-    # a verdict from a harness the account switched off is no second opinion: that harness must not have run (#4630)
-    if harness_word(family) in harnesses_off():
+    # a verdict from a harness the account switched off is no second opinion: that harness must not have run (#4630);
+    # the heading's own word decides between `claude` and `claude-cloud`, two switches
+    heading = re.match(r"[^/,\s]*", family.strip())[0].lower()  # type: ignore[index]
+    if (heading if heading == "claude-cloud" else harness_word(family)) in harnesses_off():
         return True
     return word in ("", "?", "unknown") or author == "?" or word == author
 

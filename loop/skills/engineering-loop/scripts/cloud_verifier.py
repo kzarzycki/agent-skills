@@ -2136,8 +2136,11 @@ def configured(args: argparse.Namespace) -> None:
         config = config_module.load_config(root)
     except config_module.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
-    if args.command == "verify" and (why := config_module.harness_off(config, harness)):
-        raise Refused(why)  # the account's `harnesses: {<name>: off}` (#4630)
+    try:  # the account's `harnesses: {<name>: off}` (#4630), on both routes: `thread` runs Codex
+        if why := config_module.harness_off(harness):
+            raise Refused(why)
+    except config_module.ConfigError as e:
+        raise Refused(f"loop config: {e}") from None
     if args.model and (args.effort or harness != "codex"):
         return
     got = config_module.resolve(config, "verifier", lambda: {"risk": pr_risk(args.pr)})
@@ -2227,7 +2230,7 @@ def command(argv: list[str] | None) -> int:
         choices=["codex", "claude", "agy"],
         default="codex",
         help="the verifier's harness, as the loop config names it: codex for a Claude-written PR, claude for a"
-        " Codex-written one, agy when Codex has no quota (exit 5: no agy login here, use a host)",
+        " Codex-written one, agy where the account has not switched it off (exit 5: no agy login here, use a host)",
     )
     v.add_argument("--model", help="the model id; the harness's own config decides when unset")
     v.add_argument(

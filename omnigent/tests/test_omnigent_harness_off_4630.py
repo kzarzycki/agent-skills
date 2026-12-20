@@ -1,6 +1,8 @@
 """#4630: an account's `harnesses: {<name>: off}` refuses a start on that harness, naming the setting, and the
 verifier fallback walks past it to the next entry."""
 
+# ruff: noqa: F811  (a fixture imported by name is redefined as a test parameter)
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,14 +25,14 @@ LC = omnigent_agent.LOOP_CONFIG
 OFF = "harnesses: {agy: off}\n"
 
 
-def test_harness_off_start_refuses_naming_the_setting(og, role_file, capsys) -> None:  # noqa: F811
+def test_harness_off_start_refuses_naming_the_setting(og, role_file, capsys) -> None:
     loop_yml(CONFIG + OFF)
     assert omnigent_agent.main(["start", "agy", "t", "b.md", "r.md", "--harness", "agy"]) != 0
     assert "harnesses: {agy: off}" in capsys.readouterr().err
     assert made(og) == []
 
 
-def test_harness_off_verifier_fallback_walks_past_it(og, role_file, monkeypatch) -> None:  # noqa: F811
+def test_harness_off_verifier_fallback_walks_past_it(og, role_file, monkeypatch) -> None:
     loop_yml(CONFIG + OFF)
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
     omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
@@ -41,23 +43,77 @@ def test_harness_off_verifier_fallback_walks_past_it(og, role_file, monkeypatch)
     assert line.endswith(f"claude/{CLAUDE_M}=selected")
 
 
-def test_harness_off_verifier_asked_for_by_flag_refuses(og, role_file, capsys) -> None:  # noqa: F811
+def test_harness_off_verifier_asked_for_by_flag_refuses(og, role_file, capsys) -> None:
     loop_yml(CONFIG + OFF)
     assert start(og, role_file, "v1", "--harness", "agy") != 0
     assert "harnesses: {agy: off}" in capsys.readouterr().err
     assert made(og) == []
 
 
-def test_harness_off_is_for_the_account_files_only(tmp_path: Path) -> None:
+def _account(tmp_path: Path, setup: str = "", machine: str = "") -> tuple[Path, Path]:
     home, repo = tmp_path / "home", tmp_path / "repo"
     (home / ".agents").mkdir(parents=True)
     (repo / ".agents").mkdir(parents=True)
-    (home / ".agents" / "loop.yml").write_text(OFF)
-    assert LC.harness_off(LC.load_config(repo, home=home), "agy") is not None
-    assert LC.harness_off(LC.load_config(repo, home=home), "codex") is None
+    if setup:
+        (home / ".agents" / "loop.yml").write_text(setup)
+    if machine:
+        (home / ".agents" / "loop.local.yml").write_text(machine)
+    return home, repo
+
+
+def test_harness_off_reads_the_setup_and_the_machine_file_and_names_the_file(
+    tmp_path: Path,
+) -> None:
+    home, _ = _account(tmp_path, setup=OFF, machine="harnesses: {codex: off}\n")
+    assert str(home / ".agents" / "loop.yml") in LC.harness_off("agy", home)
+    assert str(home / ".agents" / "loop.local.yml") in LC.harness_off("codex", home)
+    assert LC.harness_off("claude", home) is None
+
+
+def test_harness_off_is_refused_in_a_repo_file_and_only_off_is_a_value(tmp_path: Path) -> None:
+    home, repo = _account(tmp_path, setup=OFF)
     (repo / ".agents" / "loop.yml").write_text(OFF)
     with pytest.raises(LC.ConfigError, match="never in a repo file"):
         LC.load_config(repo, home=home)
-    (repo / ".agents" / "loop.yml").write_text("harnesses: {agy: on}\n")
-    with pytest.raises(LC.ConfigError):
-        LC.load_config(repo, home=home)
+    (repo / ".agents" / "loop.yml").unlink()
+    (home / ".agents" / "loop.yml").write_text("harnesses: {agy: on}\n")  # the account file itself
+    with pytest.raises(LC.ConfigError, match="not one of off"):
+        LC.harness_off("agy", home)
+    (home / ".agents" / "loop.local.yml").write_text("harnesses: {agy: on}\n")
+    (home / ".agents" / "loop.yml").write_text("")
+    with pytest.raises(LC.ConfigError, match="not one of off"):
+        LC.harness_off("agy", home)
+
+
+def test_harness_off_survives_a_setup_file_that_replaces_the_account_s(
+    og,
+    role_file,
+    tmp_path,
+    capsys,
+) -> None:
+    loop_yml(CONFIG + OFF)
+    other = tmp_path / "other.yml"
+    other.write_text(CONFIG)  # a valid setup with agent defaults only
+    assert (
+        omnigent_agent.main(
+            ["start", "agy", "t", "b.md", "r.md", "--harness", "agy", "--setup", str(other)]
+        )
+        != 0
+    )
+    assert "harnesses: {agy: off}" in capsys.readouterr().err
+    assert made(og) == []
+
+
+def test_harness_off_refuses_an_agent_registered_on_that_harness(og, role_file, capsys) -> None:
+    loop_yml(CONFIG + OFF)
+    og.harnesses["reviewer"] = "antigravity-native"
+    assert omnigent_agent.main(["start", "reviewer", "t", "b.md", "r.md"]) != 0
+    assert "harnesses: {agy: off}" in capsys.readouterr().err
+    assert made(og) == []
+
+
+def test_harness_off_run_refuses_too(og, role_file, capsys) -> None:
+    loop_yml(CONFIG + OFF)
+    assert omnigent_agent.main(["run", "agy", "t", "b.md", "r.md", "--harness", "agy"]) != 0
+    assert "harnesses: {agy: off}" in capsys.readouterr().err
+    assert made(og) == []

@@ -1032,20 +1032,27 @@ def resolve(
     return out
 
 
-def harnesses_off(config: Config) -> dict[str, str]:
-    """Each harness the account switched off (`harnesses: {<name>: off}`) with the file that says so."""
-    return {
-        name: layer.path
-        for layer in config.layers
-        if isinstance(layer.data.get("harnesses"), dict)
-        for name, value in layer.data["harnesses"].items()
-        if value == "off"
-    }
+def harnesses_off(home: Path | None = None) -> dict[str, str]:
+    """Each harness the account switched off (`harnesses: {<name>: off}`) with the file that says so, read from
+    `~/.agents/loop.yml` and `~/.agents/loop.local.yml` themselves: the switch is the machine's login, so a
+    `--setup` file or a checkout's `setup:` (which replace the first for the defaults) never drops it, and the
+    gatekeeper reads the same two files. A file that does not parse or validate is a `ConfigError`."""
+    off: dict[str, str] = {}
+    for rel, layer in ((SETUP_FILE, "setup"), (LOCAL_FILE, "machine")):
+        path = home_dir(home) / rel
+        text = _read_file(path)
+        given = (
+            validate(parse(text, str(path)), str(path), layer).get("harnesses")
+            if text is not None
+            else None
+        )
+        off |= {name: str(path) for name, value in (given or {}).items() if value == "off"}
+    return off
 
 
-def harness_off(config: Config, harness: str) -> str | None:
+def harness_off(harness: str, home: Path | None = None) -> str | None:
     """Why `harness` may not run (the setting and its file), or None where it is on."""
-    path = harnesses_off(config).get(harness)
+    path = harnesses_off(home).get(harness)
     return (
         None
         if path is None

@@ -131,7 +131,7 @@ login the work must not reach (agy on a personal Google account), a reason that 
 `check` refuses it in a repo or checkout file. `start` and `run` refuse an off harness naming the setting and its file,
 a verifier's candidate walk (`agents.verifier.harness`, then `fallback`) skips it as unavailable, and
 `cloud_verifier.py verify` refuses it. The gatekeeper reads the same key and counts no verdict of an off `claude`, `codex`
-or `agy` as the other family's. `harness_off(config, harness)` returns the refusal text, else None.
+or `agy` as the other family's. `harness_off(harness)` reads the account's two files themselves (a `--setup` file or a checkout's `setup:` never drops the switch) and returns the refusal text, else None; `claude` and `claude-cloud` are two switches.
 
 `loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
 refuses one here, naming it. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,
