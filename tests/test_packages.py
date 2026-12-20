@@ -29,7 +29,7 @@ from engineering.tests.test_consumer_e2e import (
 )
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
+PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "resources")
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [

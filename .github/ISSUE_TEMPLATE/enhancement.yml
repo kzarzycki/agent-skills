@@ -21,6 +21,7 @@ body:
         - area:github
         - area:loop
         - area:omnigent
+        - area:resources
         - area:playwright
         - area:research
         - area:utilities
