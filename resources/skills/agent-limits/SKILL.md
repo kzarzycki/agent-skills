@@ -19,8 +19,14 @@ host that does not use it behaves as before.
     80% of total RAM (pressure slows agents before anything is killed), `CPUWeight=50`, set on the
     slice with `systemctl --user set-property --runtime`, so all agents on the host share one cap
     (the last launcher to start sets it, so keep the overrides the same across shells).
-  - macOS: `taskpolicy -b` (background CPU and disk priority, inherited by children). No memory
-    cap: macOS compresses and swaps instead of killing.
+  - macOS: `taskpolicy -b` (background CPU and disk priority, inherited by children), under a
+    watchdog: the child runs in its own process group (never `RLIMIT_AS`, which breaks JVM, Swift
+    and Node), and the launcher polls every `AGENT_LIMITS_WATCHDOG_INTERVAL` seconds (default 3).
+    Memory pressure `warn` is said once and kills nothing. Pressure `critical`, host swap over
+    `AGENT_LIMITS_MAX_SWAP_USED_MB` (default `queue.memory.max_swap_used_mb`), or the group's
+    resident memory over `AGENT_LIMITS_MEMORY_MAX_MB` sends the group SIGTERM, SIGKILL after
+    `AGENT_LIMITS_KILL_GRACE` seconds (default 10), prints an `agent-limits: oom-kill {json}`
+    line, writes it to the file `OOM_RERUN_MARKER` names, and exits 86, which `oom-rerun` reruns once.
   - `AGENT_LIMITS_MEMORY_HIGH` and `AGENT_LIMITS_MEMORY_MAX` override the two sizes (any systemd
     size, `6G` or `75%`); there is no config file.
   - `--show` prints the backend, the limits it would apply and what `agents.slice` holds now, and warns when the host has no
@@ -30,7 +36,8 @@ host that does not use it behaves as before.
     without limits by surprise is the failure this exists to prevent.
 - [scripts/oom_rerun.py](scripts/oom_rerun.py): `oom-rerun <command...>` runs the command and
   reruns it once, saying so in one `oom-rerun:` line on stderr, when it exited 137 and the
-  slice's `memory.events` `oom_kill` count rose during the run. Any other failure, or a host whose
+  slice's `memory.events` `oom_kill` count rose during the run, or exited 86 with the marker the
+  macOS watchdog of agent-limits writes. Any other failure, or a host whose
   `memory.events` is unreadable, is never rerun. A caller wraps a gate run in it; the gatekeeper
   takes no part. `OOM_RERUN_MEMORY_EVENTS` names another `memory.events` file.
 - [scripts/heavy.py](scripts/heavy.py): `heavy [--plan] [--] <command...>`, the host queue, off
@@ -42,7 +49,17 @@ host that does not use it behaves as before.
     memory:                   # wait while another heavy run runs and memory is past a limit
       min_available_mb: 4096
       max_swap_used_mb: 2048
+    lock_dir: /Users/Shared/agent-queue   # optional: one queue folder for every local account
   ```
+
+  - `queue.lock_dir` (an absolute path, `~` expanded) holds the slot and run-marker files in place
+    of `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/`, so two OS accounts on one machine share one count.
+    It is created mode 1777 when missing, files are opened mode 0666 whatever the umask, and a
+    pid that answers `EPERM` to a signal-0 probe is a live process of another account, never stale.
+    Every account sets the same `lock_dir` in its own `~/.agents/resources.yml`.
+  - On macOS a run also waits while another heavy run holds the queue and the kernel's memory
+    pressure is `warn` or `critical` (`sysctl kern.memorystatus_vm_pressure_level`, else
+    `memory_pressure -Q`), naming the level and the compressor's size (`vm_stat`) in the wait line.
 
   - `queue.slots` takes the first free `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock` (the
     files older packs use, so old and new packs on one host share one count), exports

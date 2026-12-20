@@ -10,7 +10,17 @@ The queue is personal and off by default: `~/.agents/resources.yml` turns each p
       memory:                   # wait for free memory while another heavy run is running
         min_available_mb: 4096
         max_swap_used_mb: 2048
+      lock_dir: /Users/Shared/agent-queue   # optional: where the slot files live (shared by local accounts)
 
+- `queue.lock_dir` names the folder of the slot and run-marker files (an absolute path, `~` expanded)
+  in place of `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/`, so two OS accounts on one machine share one
+  count. It is created when missing (mode 1777: every account may add files, only an owner may remove
+  its own) and each file is opened mode 0666 whatever the umask. The lock is a kernel `flock`, so a
+  slot another account holds reads as held; a pid in a file that signals `EPERM` is alive, never stale.
+- On macOS a run also waits while another heavy run holds the queue and the kernel's memory pressure
+  is `warn` (2) or `critical` (4) (`sysctl kern.memorystatus_vm_pressure_level`, else
+  `memory_pressure -Q`), naming the level and the compressor's size in the wait line. As for every memory
+  wait, it ends once the runs ahead finish.
 - `queue.slots` takes the first free of `gate.1.lock` .. `gate.<slots>.lock` in
   `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/` (an exclusive flock, with the holder's pid in the file),
   the path and format older packs use, so old and new packs on one host share one count. It exports
@@ -49,9 +59,11 @@ Test seams: `RESOURCES_MEMINFO`, `RESOURCES_SELF_CGROUP` and `RESOURCES_CGROUP_R
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import math
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -76,6 +88,11 @@ OLD_KEYS = {
     "load_wait_seconds": "nothing: a memory wait ends once the runs ahead finish, so remove it",
 }
 MEMORY_KEYS = ("min_available_mb", "max_swap_used_mb")
+QUEUE_KEYS = ("slots", "memory", "lock_dir")
+PRESSURE_NAMES = {1: "normal", 2: "warn", 4: "critical"}
+PRESSURE_WAIT = 2  # macOS memory pressure from this level (warn) holds a run
+# the shared queue folder queue.lock_dir names, set by admit() for this process (None: the default folder)
+lock_dir: Path | None = None
 
 
 class ConfigError(Exception):
@@ -155,8 +172,8 @@ def number(value: Any, where: str, positive: bool) -> float:
 
 def queue_config(path: Path | None = None) -> dict[str, Any]:
     """`~/.agents/resources.yml`'s `queue`, checked: {} where the file, the key or both parts are
-    absent; else `slots` (a whole number from 1) and `memory` ({min_available_mb, max_swap_used_mb},
-    either one), each only when set. Anything else is refused naming the file and the key."""
+    absent; else `slots` (a whole number from 1), `memory` ({min_available_mb, max_swap_used_mb},
+    either one) and `lock_dir` (an absolute path, `~` expanded), each only when set. Anything else is refused naming the file and the key."""
     path = path or config_path()
     try:
         text = path.read_text(encoding="utf-8")
@@ -176,11 +193,21 @@ def queue_config(path: Path | None = None) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for key, value in queue.items():
         where = f"{path}'s `queue.{key}`"
-        if key not in ("slots", "memory"):
+        if key not in QUEUE_KEYS:
             raise ConfigError(
-                f"{path}'s `queue` has an unknown key `{key}`: it takes `slots` and `memory`"
+                f"{path}'s `queue` has an unknown key `{key}`: it takes `slots`, `memory` and `lock_dir`"
             )
         if value is None:
+            continue
+        if key == "lock_dir":
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"{where} must be a non-empty path, not {value!r}")
+            folder_path = Path(value.strip()).expanduser()
+            if not folder_path.is_absolute():
+                raise ConfigError(
+                    f"{where} must be an absolute path (or start with ~), not {value!r}"
+                )
+            found["lock_dir"] = str(folder_path)
             continue
         if key == "slots":
             if type(value) is not int or value < 1:
@@ -294,6 +321,59 @@ def available_mb() -> int | None:
     return None
 
 
+def probe(command: list[str]) -> str | None:
+    """A command's stdout, None where it is missing or fails: the one seam of the macOS probes."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def parse_pressure(text: str) -> int | None:
+    """The kernel's memory pressure level from `sysctl -n kern.memorystatus_vm_pressure_level` (1, 2 or 4),
+    or from `memory_pressure -Q` (a line naming normal, warn or critical); None for neither."""
+    text = text.strip()
+    if text.isdigit():
+        return int(text) if int(text) in PRESSURE_NAMES else None
+    for level, name in PRESSURE_NAMES.items():
+        if re.search(rf"\b{name}\b", text, re.IGNORECASE):
+            return level
+    return None
+
+
+def pressure_level() -> int | None:
+    """macOS's memory pressure level (1 normal, 2 warn, 4 critical), None where neither probe answers."""
+    for command in (
+        ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+        ["memory_pressure", "-Q"],
+    ):
+        if (said := probe(command)) is not None and (level := parse_pressure(said)) is not None:
+            return level
+    return None
+
+
+def compressor_mb(text: str | None = None) -> int | None:
+    """Memory the macOS compressor occupies, in whole MiB, from `vm_stat` (`Pages occupied by compressor`);
+    None where it can't be read."""
+    said = text if text is not None else probe(["vm_stat"])
+    if not said or not (size := re.search(r"page size of (\d+) bytes", said)):
+        return None
+    if pages := re.search(r"^Pages occupied by compressor:\s*(\d+)\.", said, re.MULTILINE):
+        return int(pages[1]) * int(size[1]) // (1 << 20)
+    return None
+
+
+def pressure_wait_reason() -> str | None:
+    """Why a run waits for macOS memory pressure now, None when it is normal or unreadable."""
+    level = pressure_level()
+    if level is None or level < PRESSURE_WAIT:
+        return None
+    compressed = compressor_mb()
+    extra = f", compressor {compressed} MiB" if compressed is not None else ""
+    return f"macOS memory pressure {PRESSURE_NAMES[level]} (level {level}){extra}"
+
+
 def swap_used_mb() -> int | None:
     """Swap in use in whole MiB: /proc/meminfo, else macOS's `sysctl vm.swapusage`; None for neither."""
     kib = meminfo()
@@ -310,6 +390,8 @@ def swap_used_mb() -> int | None:
 
 def memory_wait_reason(memory: dict[str, float]) -> str | None:
     """Why a run waits for memory now, None when it may start."""
+    if (reason := pressure_wait_reason()) is not None:
+        return reason
     if (floor := memory.get("min_available_mb")) is not None:
         free = available_mb()
         if free is not None and free < floor:
@@ -325,12 +407,54 @@ def memory_wait_reason(memory: dict[str, float]) -> str | None:
 
 
 def folder() -> Path:
+    if lock_dir is not None:
+        return lock_dir
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ.get("HOME", "~"), ".cache")
     return Path(cache) / SLOT_FOLDER
 
 
 def slot_path(number: int) -> Path:
     return folder() / f"gate.{number}.lock"
+
+
+def make_folder() -> None:
+    """Create the queue folder. A shared one (queue.lock_dir) is made mode 1777, whatever the umask, so every
+    local account can add its files and none can remove another's; the default one stays the user's own."""
+    folder().mkdir(parents=True, exist_ok=True)
+    if lock_dir is not None:
+        with contextlib.suppress(OSError):  # a folder another account made keeps its mode
+            os.chmod(lock_dir, 0o1777)
+
+
+def open_shared(path: Path | str, flags: int) -> int:
+    """Open a queue file, creating it mode 0666 when it is new (fchmod, since the umask would trim it) so another
+    account can open it. An existing file is opened without O_CREAT, which Linux's protected_regular refuses on
+    a file another account owns in a sticky folder."""
+    while True:
+        try:
+            return os.open(path, flags)
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o666)
+        return fd
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process runs: `EPERM` from the signal-0 probe means it runs under another account."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+    return True
 
 
 def write_state(fd: int, text: str) -> None:
@@ -430,7 +554,7 @@ def take_slot(slots: int, sayer: Sayer) -> tuple[int, Path]:
     """The first free slot of 1..slots, polling until one frees: its fd and path."""
     while True:
         for number in range(1, slots + 1):
-            fd = os.open(slot_path(number), os.O_WRONLY | os.O_CREAT, 0o644)
+            fd = open_shared(slot_path(number), os.O_WRONLY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -451,6 +575,9 @@ def remove_stale(path: Path) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with contextlib.suppress(OSError):
+            owner = os.read(fd, 64).decode(errors="replace").strip()
+            if owner.isdigit() and pid_alive(int(owner)):
+                return  # EPERM too: a run of another account is never stale
             os.unlink(path)
     except BlockingIOError:
         pass
@@ -464,7 +591,7 @@ def take_marker() -> tuple[int, Path]:
     this run's open and its lock is opened again, since a lock on an unlinked file shows no one."""
     path = folder() / f"heavy.{os.getpid()}.lock"
     while True:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+        fd = open_shared(path, os.O_WRONLY)
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             if os.stat(path).st_ino == os.fstat(fd).st_ino:
@@ -482,9 +609,11 @@ def wait_for_memory(memory: dict[str, float], mine: Path, sayer: Sayer) -> None:
 
 
 def plan(queue: dict[str, Any]) -> str:
-    if not queue:
+    if not (queue.get("slots") or queue.get("memory")):
         return f"heavy: queue off ({config_path()} sets no `queue`): every run starts at once"
     parts = [f"slots {queue['slots']}" if "slots" in queue else "no slots"]
+    if "lock_dir" in queue:
+        parts.append(f"lock_dir {queue['lock_dir']}")
     if memory := queue.get("memory"):
         parts.append("memory " + ", ".join(f"{k} {v:g}" for k, v in memory.items()))
     return f"heavy: {'; '.join(parts)}"
@@ -493,6 +622,8 @@ def plan(queue: dict[str, Any]) -> str:
 def admit(queue: dict[str, Any], env: dict[str, str]) -> list[int]:
     """Take what the queue asks for this run, in order: the lead lock, a slot or a run marker, then the memory
     wait; the fds to keep open across exec, and `env` given what the command reads."""
+    global lock_dir
+    lock_dir = Path(shared) if (shared := queue.get("lock_dir")) else None
     fds: list[int] = []
     if (lead := take_lead_lock(env)) is not None:
         fds.append(lead)
@@ -500,13 +631,13 @@ def admit(queue: dict[str, Any], env: dict[str, str]) -> list[int]:
     if not (slots or memory):
         env[ADMITTED] = "1"
         return fds
-    folder().mkdir(parents=True, exist_ok=True)
+    make_folder()
     sayer = Sayer()
     fd, path = take_slot(slots, sayer) if slots else take_marker()
     fds.append(fd)
-    if memory:
+    if memory or platform.system() == "Darwin":
         write_state(fd, f"{WAITING}\n")
-        wait_for_memory(memory, path, sayer)
+        wait_for_memory(memory or {}, path, sayer)
     write_state(fd, f"{os.getpid()}\n")
     env[ADMITTED] = "1"
     if slots:
