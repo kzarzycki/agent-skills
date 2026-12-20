@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.117 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.116 - 2026-12-20
 
 - The loop's workflow keys live in `.agents/loop.yml`'s `workflow:`: `loop.py` reads `workflow.session_required` and `workflow.session_field_id` there (and `session-field` writes the id there), never the policy, and `cloud_verifier.py env-sync --landed` checks a landing's setup script for the gatekeeper (#4755).
