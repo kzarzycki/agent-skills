@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.117 - 2026-12-20
+
+- `check merge` and `land` no longer warn that the base is red because of a non-`push` run (such as an `issues`-event workflow) or a cancelled, superseded run: `red_base()` reads only failed `push` runs (#4861).
+
 ## 0.37.116 - 2026-12-20
 
 - gatekeeper: `land.needs` checks only the environment `land` runs in: a cloud session's route defaults, else the platform's `os:` tag and `~/.agents/loop.local.yml`'s `host.capabilities`. It reads no host list and runs no other skill's script, and its refusal no longer lists other matching environments, since picking a host is the agent runner's job. The host-row lookup, its matcher and the `LOOP_HOSTS_JSON` host list are gone; the deny list's link allowance is `CHAT_LINK`. A layer test fails when a file under `gatekeeper/` (its CHANGELOG aside) names the runner, its script lookup, its env vars or its role (#4683).
