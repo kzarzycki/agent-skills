@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.112 - 2026-12-20
 
 - New skill package `guards` (#4756), which depends on nothing and ships to every target: `push_merge_guard.py`, `hold_guard.py` and their shell parser `_guard_common.py`, moved out of the gatekeeper, as git's pre-push hook for any agent or person, Codex-only installs included. `hold_guard` reads holds itself. Settings live in `.agents/guards.yml` (and the gitignored `.agents/guards.local.yml`): `ignore_branches` replaces `loop.ignore_branches`, and the guards read no `.agents/loop.yml` for it. See [MIGRATING.md](../../MIGRATING.md).

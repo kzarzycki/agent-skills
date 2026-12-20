@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- Heavy runs go behind the host's queue (#4757): `mutate.py` runs the head and each patch behind `GATEKEEPER_RUN_PREFIX` and has no short lane or host slot of its own; its log's line 3 is `head: exit <n> in <s> s`, and the head run always runs. references/long-runs.md is the host queue, the resources package's `heavy`.
+
 ## 0.37.112 - 2026-12-20
 
 - `loop` depends on the `guards-hooks` package (renamed from `gatekeeper-hooks`); the ignored-branches setting is `.agents/guards.yml`'s `ignore_branches`, not `loop.ignore_branches` (#4756).
