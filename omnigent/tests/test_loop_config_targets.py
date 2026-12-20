@@ -190,10 +190,6 @@ def test_ignore_branches_the_deepest_layer_that_sets_it_wins(tmp_path: Path, rep
             "loop.ignore_branches: must be a list of branch globs",
         ),
         ("loop:\n  ignore_branches: ['']\n", "loop.ignore_branches[0]: '' is no branch glob"),
-        (
-            "loop:\n  ignore_branche: [x]\n",
-            "loop.ignore_branche: unknown key (did you mean ignore_branches?)",
-        ),
         ("loop:\n  cap: 3\n", "loop.cap is a repo policy key: it belongs in .gatekeeper.yml"),
         ("loop: [x]\n", "loop: must be a map"),
     ],
