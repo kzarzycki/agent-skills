@@ -178,7 +178,7 @@ def test_affected_tests_reads_the_bootstrap_file_and_resets_after(
 def test_local_ci_record_runs_the_gate_the_bootstrap_file_names(
     clone: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The real `local-ci --record` on the PR that adds the file: its gate is the file's `checks.gate` (`echo
+    """The real `local-ci --record` on the PR that adds the file: its gate is the file's `checks.full` (`echo
     strict-gate`), which ran and passed, said once."""
     on_branch(clone, STRICT)
     monkeypatch.setattr(gk, "pack_behind", lambda _path: None)
@@ -364,11 +364,11 @@ def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_conf
 @pytest.mark.parametrize(
     ("policy", "loop", "named"),
     [
-        ("checks:\n  gaet: x\n", "", "checks.gaet: unknown key (did you mean gate?)"),
+        ("checks:\n  fulll: x\n", "", "checks.fulll: unknown key (did you mean full?)"),
         (
             "checks:\n  machine_exit: seventy\n",
             "",
-            "checks.machine_exit: 'seventy' is not a whole number",
+            "checks.not_ready_exit: 'seventy' is not a whole number",
         ),
         (ROW.format("when: {verifier: yes}"), "", "when.verifier: 'yes' is not true or false"),
         ("agents:\n  lead: {}\n", "", "agents is an operational key"),
@@ -411,10 +411,10 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
             "spec: 'gates' is not one of policy, approval",
         ),
         ("checks:\n  steps:\n    - {name: a, command: x}\n", "checks.steps[0]: lacks where"),
-        ("bot:\n  dep:\n    branch: deps/\n", "bot.dep: lacks paths"),
+        ("bot:\n  dep:\n    branch: deps/\n", "bot_lanes.dep: lacks paths"),
         (
             "bot:\n  dep:\n    paths: [uv.lock]\n    waive: [verifier]\n",
-            "bot.dep.waive names verifier; it may name issue, evidence",
+            "bot_lanes.dep.waive names verifier; it may name issue, evidence",
         ),
         ("checks:\n  gate: a\n  gate: b\n", "'gate' is set twice"),
     ],
@@ -476,12 +476,12 @@ def test_load_gatekeeper_reads_origins_file_never_the_working_trees(clone: Path)
     on_main(clone, STRICT)
     (clone / ".gatekeeper.yml").write_text(WEAK)
     data, where = loop_config.load_gatekeeper(clone)
-    assert where == "origin/main:.gatekeeper.yml" and data["checks"]["gate"] == "echo strict-gate"
+    assert where == "origin/main:.gatekeeper.yml" and data["checks"]["full"] == "echo strict-gate"
     data, where = loop_config.load_gatekeeper(clone, working_tree=True)
-    assert data["checks"]["gate"] == "true" and where.endswith(".gatekeeper.yml")
+    assert data["checks"]["full"] == "true" and where.endswith(".gatekeeper.yml")
     # a newer key on main never stops an older pack's read; a strict check refuses it
     on_main(clone, STRICT + "newer:\n  key: 1\n")
-    assert loop_config.load_gatekeeper(clone)[0]["checks"]["gate"] == "echo strict-gate"
+    assert loop_config.load_gatekeeper(clone)[0]["checks"]["full"] == "echo strict-gate"
     with pytest.raises(loop_config.ConfigError, match="newer: unknown key"):
         loop_config.load_gatekeeper(clone, strict=True)
 
@@ -492,9 +492,8 @@ def test_the_two_schemas_name_the_same_keys() -> None:
     ours = loop_config.GATEKEEPER_SCHEMA
     theirs = {
         **gk.SCHEMA,
-        "bot": gk.SCHEMA["bot"],
         "tracker": dict.fromkeys(gk.TRACKED),
-        "targets": dict.fromkeys(gk.TARGET_SECTIONS),
+        "branches": dict.fromkeys(gk.TARGET_SECTIONS),
     }
     assert set(ours) == set(theirs)
     assert (
@@ -502,8 +501,8 @@ def test_the_two_schemas_name_the_same_keys() -> None:
     )  # #4240: the sections a target entry may set
     for name, section in theirs.items():
         if name in (
-            "bot",
-            "targets",
+            "bot_lanes",
+            "branches",
         ):  # a map of logins (or of branch globs), each holding these keys
             assert set(ours[name][2]) == set(section)
         else:

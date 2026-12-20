@@ -194,7 +194,7 @@ jobs:
         run: mise run check
       # The nightly's per-test durations (#2445): the file `shards --durations` reads, kept beside the test map. Nothing in
       # this repo's CI reads it yet: `affected-tests`' estimate reads it from GATE_DURATIONS where that verb runs, and this
-      # repo's selector (`checks.affected`) lists no tests to estimate, so the fail-fast stays off here (#2445's open question).
+      # repo's selector (`checks.changed`) lists no tests to estimate, so the fail-fast stays off here (#2445's open question).
       # A red suite still leaves a map (#1400): the run above went red on a failed test, which the steps below run past
       # (`!cancelled()`), and the job stays red. The map is pruned to the tests that passed, then checked: one that measures no
       # source file or names fewer tests than ran fails this step, so no empty map is saved and the selector's "map is empty" is never

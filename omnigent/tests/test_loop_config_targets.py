@@ -1,5 +1,5 @@
-"""loop_config.py (#4240): `.gatekeeper.yml`'s `targets:` (per-base-branch policy entries, each checked as the
-top-level section it overrides) and `loop.spec_required`, and the moved `loop.ignore_branches` of
+"""loop_config.py (#4240): `.gatekeeper.yml`'s `branches:` (was `targets:`; per-base-branch policy entries, each
+checked as the top-level section it overrides) and `spec.required`, and the moved `loop.ignore_branches` of
 `.agents/loop(.local).yml`, refused where it used to live."""
 
 from __future__ import annotations
@@ -29,19 +29,21 @@ def _load() -> Any:
 LC = _load()
 
 TOPOLOGY = """\
-loop:
-  cap: 3
+verifier:
+  max_passes: 3
 risk:
   levels:
     - {name: low}
     - {name: high, label: "risk:high", when: {paths: [".github/**"]}}
-targets:
+branches:
   "project/*":
-    loop: {required: false, spec_required: false}
+    land: {require_trail: false}
+    spec: {required: false}
     risk: {levels: [{name: low}]}
   dev:
-    loop: {spec_required: false}
-    checks: {gate: mise run check-full}
+    spec: {required: false}
+    verifier: {cross_family: required}
+    checks: {full: mise run check-full}
   main:
     risk:
       levels:
@@ -54,60 +56,60 @@ def check(text: str, strict: bool = True) -> dict[str, Any]:
     return LC.validate_gatekeeper(LC.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml", strict)
 
 
-# ── targets: in .gatekeeper.yml ──────────────────────────────────────────────────────────────────────────────────────
+# ── branches: in .gatekeeper.yml ──────────────────────────────────────────────────────────────────────────────────────
 
 
 def test_a_valid_targets_map_and_spec_required_pass() -> None:
     data = check(TOPOLOGY)
-    assert data["targets"]["dev"]["loop"] == {"spec_required": False}
-    assert check("loop:\n  spec_required: false\n")["loop"]["spec_required"] is False
+    assert data["branches"]["dev"]["spec"] == {"required": False}
+    assert check("spec:\n  required: false\n")["spec"]["required"] is False
 
 
 @pytest.mark.parametrize(
     ("text", "named"),
     [
         (
-            "targets:\n  dev:\n    bot: {x: {paths: [a]}}\n",
-            "targets.dev.bot: not a section a target may set",
+            "branches:\n  dev:\n    bot_lanes: {x: {paths: [a]}}\n",
+            "branches.dev.bot_lanes: not a section a target may set",
         ),
         (
-            "targets:\n  dev:\n    tracker: {}\n",
-            "targets.dev.tracker: not a section a target may set",
+            "branches:\n  dev:\n    tracker: {}\n",
+            "branches.dev.tracker: not a section a target may set",
         ),
         (
-            "targets:\n  dev:\n    targets: {main: {}}\n",
-            "targets.dev.targets: a target entry holds no",
+            "branches:\n  dev:\n    branches: {main: {}}\n",
+            "branches.dev.branches: a branch entry holds no",
         ),
         (
-            "targets:\n  dev:\n    loop: {spec_requird: false}\n",
-            "targets.dev.loop.spec_requird: unknown key",
+            "branches:\n  dev:\n    spec: {requird: false}\n",
+            "branches.dev.spec.requird: unknown key",
         ),
         (
-            "targets:\n  dev:\n    loop: {spec_required: no}\n",
-            "targets.dev.loop.spec_required: 'no' is not",
+            "branches:\n  dev:\n    spec: {required: no}\n",
+            "branches.dev.spec.required: 'no' is not",
         ),
         (
-            "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
-            "targets.dev.risk.levels[1].merge: 'owners'",
+            "branches:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
+            "branches.dev.risk.levels[1].merge: 'owners'",
         ),
         (
-            "targets:\n  dev:\n    checks: {cost: {cores: 2}}\n",
-            "targets.dev.checks.cost: is gone (#4757)",
+            "branches:\n  dev:\n    checks: {cost: {cores: 2}}\n",
+            "branches.dev.checks.cost: is gone (#4757)",
         ),
         (
-            "targets:\n  dev:\n    land: {auto_land: }\n",
-            "targets.dev.land.auto_land: must be true or false",
+            "branches:\n  dev:\n    land: {auto_land: }\n",
+            "branches.dev.land.auto_land: must be true or false",
         ),
-        ("targets:\n  dev: [loop]\n", "targets.dev: must be a map of policy sections"),
-        ("targets: [dev]\n", "targets: must be a map of branch names or globs"),
-        ("loop:\n  spec_required: maybe\n", "loop.spec_required: 'maybe' is not true or false"),
+        ("branches:\n  dev: [loop]\n", "branches.dev: must be a map of policy sections"),
+        ("branches: [dev]\n", "branches: must be a map of branch names or globs"),
+        ("spec:\n  required: maybe\n", "spec.required: 'maybe' is not true or false"),
         (
             "loop:\n  ignore_branches: [spike/*]\n",
             "loop.ignore_branches: moved to .agents/guards.yml",
         ),
         (
-            "targets:\n  dev:\n    loop: {gate_exclude_hosts: [x]}\n",
-            "targets.dev.loop.gate_exclude_hosts: is gone",
+            "branches:\n  dev:\n    loop: {gate_exclude_hosts: [x]}\n",
+            "branches.dev.loop.gate_exclude_hosts: is gone",
         ),
     ],
 )
@@ -122,9 +124,9 @@ def test_targets_entries_are_checked_strictly_with_the_top_level_validators(
 def test_a_section_a_target_may_not_set_is_refused_even_on_a_lenient_read() -> None:
     """A lenient read (an older pack reading the base) drops an unknown key, never a target section it can't apply,
     since an entry that silently lost a section would judge PRs by a rule nobody wrote."""
-    with pytest.raises(LC.ConfigError, match="targets.dev.targets"):
-        check("targets:\n  dev:\n    targets: {}\n", strict=False)
-    assert check("targets:\n  dev:\n    loop: {newer: 1}\n", strict=False)["targets"]["dev"]
+    with pytest.raises(LC.ConfigError, match="branches.dev.branches"):
+        check("branches:\n  dev:\n    branches: {}\n", strict=False)
+    assert check("branches:\n  dev:\n    loop: {newer: 1}\n", strict=False)["branches"]["dev"]
 
 
 def test_resolution_exact_name_beats_globs_and_the_first_declared_glob_wins() -> None:
@@ -140,22 +142,25 @@ def test_target_policy_deep_merges_maps_and_replaces_lists_without_touching_the_
     data = check(TOPOLOGY)
     before = repr(data)
     dev, key = LC.target_policy(data, "dev")
-    assert key == "dev" and "targets" not in dev
-    assert dev["loop"] == {"cap": 3, "spec_required": False}  # a map merges key by key
-    assert dev["checks"] == {"gate": "mise run check-full"}
+    assert key == "dev" and "branches" not in dev
+    assert dev["verifier"] == {
+        "max_passes": 3,
+        "cross_family": "required",
+    }  # a map merges key by key
+    assert dev["checks"] == {"full": "mise run check-full"}
     project, key = LC.target_policy(data, "project/acme")
     assert key == "project/*" and project["risk"] == {"levels": [{"name": "low"}]}
     replaced, _ = LC.target_policy(
         {
             "risk": {"levels": [{"name": "a"}, {"name": "b"}]},
-            "targets": {"x": {"risk": {"levels": [{"name": "c"}]}}},
+            "branches": {"x": {"risk": {"levels": [{"name": "c"}]}}},
         },
         "x",
     )
     assert replaced["risk"]["levels"] == [{"name": "c"}]  # a list replaces
     assert repr(data) == before  # nothing mutated
     plain, key = LC.target_policy(data, "feature/x")
-    assert key is None and plain == {k: v for k, v in data.items() if k != "targets"}
+    assert key is None and plain == {k: v for k, v in data.items() if k != "branches"}
 
 
 # ── loop.ignore_branches moved to .agents/guards.yml (#4756) ────────────────────────────────────────────────────────
@@ -237,7 +242,7 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
     done = run()
     assert (
         done.returncode == 1
-        and "targets.release/*.select: not a section a target may set" in done.stderr
+        and "branches.release/*.select: not a section a target may set" in done.stderr
     )
     (repo / ".gatekeeper.yml").write_text(TOPOLOGY)
     (repo / ".agents" / "loop.yml").write_text("loop:\n  ignore_branches: [spike/*]\n")
@@ -251,10 +256,12 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
 def test_target_policy_shares_nothing_with_its_input() -> None:
     data = check(TOPOLOGY)
     plain, _ = LC.target_policy(data, "feature/x")
-    plain["loop"]["cap"] = 0
+    plain["verifier"]["max_passes"] = 0
     dev, _ = LC.target_policy(data, "dev")
     dev["risk"]["levels"].append({"name": "x"})
-    assert data["loop"]["cap"] == 3 and [row["name"] for row in data["risk"]["levels"]] == [
+    assert data["verifier"]["max_passes"] == 3 and [
+        row["name"] for row in data["risk"]["levels"]
+    ] == [
         "low",
         "high",
     ]
@@ -266,12 +273,12 @@ def test_land_needs_placement_reads_the_default_branchs_target_entry(tmp_path: P
 
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     (tmp_path / ".gatekeeper.yml").write_text(
-        "land:\n  needs: [env:loop-work]\ntargets:\n  main:\n    land: {needs: [net:forge-direct]}\n"
+        "land:\n  needs: [env:loop-work]\nbranches:\n  main:\n    land: {needs: [net:forge-direct]}\n"
     )
     needs, where = omnigent_agent.policy_needs(tmp_path)
-    assert needs == ["net:forge-direct"] and where.endswith("(targets.main)")
+    assert needs == ["net:forge-direct"] and where.endswith("(branches.main)")
     (tmp_path / ".gatekeeper.yml").write_text(
-        "land:\n  needs: [env:loop-work]\ntargets:\n  dev:\n    land: {needs: [net:forge-direct]}\n"
+        "land:\n  needs: [env:loop-work]\nbranches:\n  dev:\n    land: {needs: [net:forge-direct]}\n"
     )
     needs, where = omnigent_agent.policy_needs(tmp_path)
-    assert needs == ["env:loop-work"] and "targets" not in where
+    assert needs == ["env:loop-work"] and "branches" not in where

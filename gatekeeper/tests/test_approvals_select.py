@@ -17,7 +17,7 @@ from test_approvals import put_policy
 # test_approvals_land_record, so the name is taken here, at import, before the fixture replaces it
 HEAD_RECORDED = approvals.head_recorded
 
-# the project's `checks.affected` command: it logs that it ran, so a test sees whether the cut let it through
+# the project's `checks.changed` command: it logs that it ran, so a test sees whether the cut let it through
 SELECTOR = """import pathlib, sys
 (pathlib.Path(__file__).parent / "ran.log").open("a").write("selector\\n")
 """
@@ -50,7 +50,7 @@ WHOLE = SELECT.replace(
 
 @pytest.fixture
 def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A clone on a branch of its own whose base holds a .gatekeeper.yml with a `checks.affected` selector and the
+    """A clone on a branch of its own whose base holds a .gatekeeper.yml with a `checks.changed` selector and the
     policy `start(policy)` gives; `commit(path)` commits a file on the branch, `ran()` lists what ran."""
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     tools = tmp_path / "tools"
@@ -92,7 +92,7 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             (repo / path).parent.mkdir(parents=True, exist_ok=True)
             target = (
                 repo / path
-            )  # appended to, as a YAML comment, so a changed policy keeps its `checks.affected`
+            )  # appended to, as a YAML comment, so a changed policy keeps its `checks.changed`
             target.write_text(
                 (target.read_text() if target.exists() else "") + f"# changed {path}\n"
             )
@@ -137,7 +137,7 @@ def test_a_check_still_running_at_timeouts_run_is_stopped_and_exits_124(
     monkeypatch: pytest.MonkeyPatch,
     capsys: Any,
 ) -> None:
-    """#2346: a `select.checks` command is held to `timeouts.run` like the `checks.affected` run: killed with its
+    """#2346: a `select.checks` command is held to `timeouts.run` like the `checks.changed` run: killed with its
     process group, exit 124, one line naming the budget."""
     worker["start"](HANGING)
     worker["commit"]("apm.yml")
@@ -386,7 +386,7 @@ def test_a_diff_git_cannot_list_runs_the_selector(worker: dict[str, Any]) -> Non
     assert worker["ran"]() == ["selector"]
 
 
-# uncommitted work: the cut can't tell what the run is on, so the `checks.affected` command runs
+# uncommitted work: the cut can't tell what the run is on, so the `checks.changed` command runs
 
 
 def test_an_uncommitted_build_input_on_a_docs_head_runs_the_selector(
@@ -540,7 +540,7 @@ def test_land_finds_the_prs_record_from_any_checkout(
     assert HEAD_RECORDED({"number": 7, "headRefOid": head, "baseRefName": "main"})
 
 
-# --- #2217: the narrowest set affected-tests can name, with no `checks.affected` or no base ---
+# --- #2217: the narrowest set affected-tests can name, with no `checks.changed` or no base ---
 
 
 @pytest.mark.parametrize(
@@ -571,7 +571,7 @@ def test_without_the_line_the_select_cut_runs_then_the_full_check(
 def test_a_build_input_without_the_line_says_the_full_check_runs(
     worker: dict[str, Any], capsys: Any
 ) -> None:
-    """With no `checks.affected`, the build input's line names no command that isn't there."""
+    """With no `checks.changed`, the build input's line names no command that isn't there."""
     worker["start"](SELECT, selector=False)
     worker["commit"]("src/app.py")
     assert approvals.main(["affected-tests"]) == 0
@@ -580,7 +580,7 @@ def test_a_build_input_without_the_line_says_the_full_check_runs(
         "build input src/app.py: the cut can't settle it" in said
         and "the project's full check runs" in said
     )
-    assert "the `checks.affected` command runs" not in said
+    assert "the `checks.changed` command runs" not in said
 
 
 def test_a_non_product_change_without_the_line_selects_zero_and_says_so(
@@ -707,7 +707,7 @@ def test_list_mode_build_input_fallback_prints_reason_and_command(
 def test_list_mode_without_affected_command_prints_full_check(
     worker: dict[str, Any], capsys: Any
 ) -> None:
-    """#4245: --list falls back to mise run check when checks.affected is not set."""
+    """#4245: --list falls back to mise run check when checks.changed is not set."""
     worker["start"](SELECT, selector=False)
     worker["commit"]("src/app.py")
     assert approvals.main(["affected-tests", "--list"]) == 0
@@ -715,7 +715,7 @@ def test_list_mode_without_affected_command_prints_full_check(
     assert worker["ran"]() == []
     assert out.out.strip() == "mise run check"
     assert "affected-tests: build input src/app.py: the cut can't settle it" in out.err
-    assert "names no `checks.affected` selector" in out.err
+    assert "names no `checks.changed` selector" in out.err
 
 
 def test_list_mode_whole_suite_under_ci_prints_ci_reason_and_checks(

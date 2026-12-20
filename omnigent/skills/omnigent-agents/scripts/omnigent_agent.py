@@ -3279,7 +3279,7 @@ def flag_needs(args: argparse.Namespace) -> list[str]:
 
 def policy_needs(workspace: Path) -> tuple[list[str], str]:
     """The repo's `land.needs` and where it was read: its .gatekeeper.yml on origin's base branch
-    (`loop_config.load_gatekeeper`), with that branch's `targets:` entry over it (`target_policy`, #4240), so a branch
+    (`loop_config.load_gatekeeper`), with that branch's `branches:` entry over it (`target_policy`, #4240), so a branch
     never changes what its own start is judged by; ([], "") outside a checkout or where the policy sets none. A policy
     that does not parse or validate is a `Fail` naming it."""
     root = checkout_root(str(workspace))
@@ -3290,7 +3290,7 @@ def policy_needs(workspace: Path) -> tuple[list[str], str]:
     except LOOP_CONFIG.ConfigError as e:
         raise Fail(f"land.needs: {e}") from None
     data, target = LOOP_CONFIG.target_policy(data, LOOP_CONFIG.default_base(Path(root)))
-    where = f"{where} (targets.{target})" if target else where
+    where = f"{where} (branches.{target})" if target else where
     land = data.get("land") if isinstance(data.get("land"), dict) else {}
     return parse_needs(list(land.get("needs") or []), f"{where}'s land.needs"), where
 
@@ -5867,7 +5867,7 @@ EVENTS = _load_events()
 
 class CloudWorker(NamedTuple):
     """The loop config's cloud worker: the cloud agent (``cloud.worker``), its gate task (``cloud.gate``, ``""``: the
-    policy's ``checks.gate``) and the claude.ai environment's name (``cloud.env``, ``""``: none named)."""
+    policy's ``checks.full``) and the claude.ai environment's name (``cloud.env``, ``""``: none named)."""
 
     agent: str
     gate: str
@@ -14090,6 +14090,19 @@ def loop_config_loads(_: Path) -> None:
         raise Fail(f"loop config: {e}") from None
 
 
+def stalled_limit(workspace: str) -> list[str]:
+    """The `--stalled-after-hours` flag for `check stalled` in ``workspace``: the loop config's
+    ``workflow.stalled_after_hours`` (#4755), which the gatekeeper never reads itself; none where it is unset or the
+    config does not load, so the gatekeeper keeps its own default."""
+    try:
+        hours, _ = LOOP_CONFIG.load_config(checkout_root(workspace) or None).value(
+            "workflow", "stalled_after_hours"
+        )
+    except LOOP_CONFIG.ConfigError:
+        return []
+    return ["--stalled-after-hours", str(hours)] if isinstance(hours, int) else []
+
+
 class Sweep:
     """One `check stalled` run in the checkout at ``workspace``, through the installed gatekeeper (``installed``,
     outside the checkout, so it judges by the base's code and policy), started detached so the supervisor's poll goes
@@ -14103,7 +14116,8 @@ class Sweep:
         self.out = tempfile.TemporaryFile()  # noqa: SIM115 - outlives this call: closed by output or stop
         try:
             self.proc = subprocess.Popen(
-                ["uv", "run", "-q", "--script", str(folder / "gatekeeper.py"), "check", "stalled"],
+                ["uv", "run", "-q", "--script", str(folder / "gatekeeper.py"), "check", "stalled"]
+                + stalled_limit(workspace),
                 cwd=workspace,
                 stdin=subprocess.DEVNULL,
                 stdout=self.out,

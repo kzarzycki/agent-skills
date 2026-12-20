@@ -300,12 +300,12 @@ def test_a_selection_that_cannot_start_did_not_run(
 def test_a_red_head_with_no_selector_did_not_run(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With no `checks.affected` the selection runs nothing and exits 0, which a rerun would read as a flake
+    """With no `checks.changed` the selection runs nothing and exits 0, which a rerun would read as a flake
     that passed: it ran no test, so it says so instead (#2275)."""
     red = red_with_loop(worker, "")
     code, err = rerun(worker, red, capsys)
     assert code == approvals.DID_NOT_RUN
-    assert "names no `checks.affected` selector" in err and "Flaky" not in err
+    assert "names no `checks.changed` selector" in err and "Flaky" not in err
     assert worker["ran"]() == []
 
 

@@ -105,7 +105,7 @@ def test_the_cloud_is_the_default_and_none_opts_out() -> None:
     )
     assert (
         "Without `cloud.worker` the same holds with `claude-cloud` as the agent and the policy's"
-        " `checks.gate` as the gate" in section
+        " `checks.full` as the gate" in section
     )
     assert "Without `cloud.worker` nothing" not in section  # the opt-in it replaced
     assert (
@@ -215,7 +215,7 @@ def test_practice_test_and_pbt_role_hooks() -> None:
     assert "workflow.stage_skills.test" in skill and "| Test," in skill
     assert "financial/math/aggregation" in lead and "sync/merge/idempotency" in lead
     assert "priorities-<pr>.md" in lead and "critical spec invariants" in lead
-    assert "checks.affected" in standards and "timeouts.test_budget" in standards
+    assert "checks.changed" in standards and "timeouts.test_budget" in standards
     assert "shrunk counterexample" in standards
     assert "workflow.stage_skills" in worker and "`pr` profile" in worker and "mutate.py" in worker
     assert "spec-declared invariant" in verifier and "`verify` profile" in verifier

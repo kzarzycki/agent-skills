@@ -136,7 +136,7 @@ def local_sha(cwd: Path | str | None, ref: str) -> str | None:
         return None
 
 
-FORGE_SETTING = re.compile(r"^\s*forge_remote:\s*[\"']?([\w.-]+)", re.MULTILINE)
+FORGE_SETTING = re.compile(r"^\s*(?:forge_remote|remote):\s*[\"']?([\w.-]+)", re.MULTILINE)
 # each (checkout, remote)'s default branch as default_branch found it, so a run asks the remote once: the policy, the
 # forge's remote and the gate's base are read many times, and each ask is a network call
 DEFAULT_BRANCHES: dict[tuple[str, str], str | None] = {}
@@ -176,7 +176,7 @@ def default_branch(
 
 def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None = None) -> str:
     """The remote the forge's repo is on, for the checkout at `cwd`: the current branch's upstream's remote
-    (`git rev-parse --abbrev-ref @{u}`), else `loop.forge_remote` in .gatekeeper.yml as origin's default branch holds it (never the working tree's), else `origin`.
+    (`git rev-parse --abbrev-ref @{u}`), else `land.remote` in .gatekeeper.yml as origin's default branch holds it (never the working tree's), else `origin`.
     A worktree whose branch tracks a fork then fetches, pushes and reads policy from the fork's repo, whatever
     `origin` is. Both the gatekeeper and omnigent-agents' `claude-cloud-run` call it, so they agree. A name that is
     no remote of the checkout is passed over. `git` runs one git call and returns its output (default: `run` in
