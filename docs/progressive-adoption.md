@@ -23,12 +23,16 @@ See [Planes, packages and contracts](layers.md) for the full architectural DAG a
 Install `gatekeeper` (plus `guards`, and `guards-hooks` if using Claude Code) and commit a minimal `.gatekeeper.yml` at your repo root:
 
 ```yaml
-loop:
-  required: false        # developers and agents can still merge outside the loop
+risk:
+  levels:
+    - name: low
+      reviewed_by: person  # a colleague's GitHub approval on the head commit is the review
 
 checks:
-  gate: mise run check   # the merge check `local-ci` and CI verify
+  gate: mise run check     # the merge check `local-ci` and CI verify
 ```
+
+`reviewed_by: person` makes `check merge` and `land` wait for a GitHub review approving the PR's head commit by someone with write access who is not its author; a push after the approval puts the PR back to waiting. Agents use the developer's own GitHub login (separate agent accounts are not supported yet), so a PR an agent opens is the developer's, and a colleague approves it. A PR still needs an issue with an approved spec; set `loop.spec_required` to `false` where PRs merge without one. Once a verifier runs (Rung 3), `reviewed_by: either`, the default, takes its pass or a person's approval.
 
 Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and, with the `guards` skill, stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `guards-hooks` (`target: claude`, depends on `guards`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
 
