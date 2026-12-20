@@ -2202,7 +2202,7 @@ def test_start_waits_while_the_host_is_over_capacity(
         omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert og.sessions == {}
 
-    idles = iter([3.0, 25.0])
+    idles = iter([3.0, 25.0, 25.0])  # a host that waited has room on two readings in a row (#4778)
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: next(idles))
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 60)
     omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
@@ -4839,7 +4839,7 @@ def test_a_host_without_a_row_is_judged_per_core_and_waited_for(
     assert omnigent_agent.main(argv) == 1  # 5 per core over 2 cores
     og.procs["far"]["/proc/loadavg"] = "8.0 1 1"
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 60)
-    reads = iter(["9.0 1 1", "8.0 1 1"])  # over, then exactly the most per core
+    reads = iter(["9.0 1 1", "8.0 1 1", "8.0 1 1"])  # over, then exactly the most per core twice
     real = og.read_file
     og.read_file = lambda sid, path: (  # type: ignore[method-assign]
         next(reads) if path == "/proc/loadavg" else real(sid, path)
