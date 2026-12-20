@@ -942,3 +942,58 @@ def test_route_rules_are_deterministic_for_all_new_3697_kinds() -> None:
         "rule",
         "act",
     )
+
+
+# --- 4b. Wedged-turn post is made from a re-read (#4773) ---------------------------------------
+
+
+class Rereads(FullLeads):
+    """A running lead with one queued input and 15+ minutes of silent history; ``after`` changes
+    what its second ``info``/``items`` read shows."""
+
+    def __init__(self, after: str, **histories: list[dict]) -> None:
+        super().__init__(**histories)
+        self.after, self.info_reads, self.item_reads = after, {}, {}
+
+    def info(self, sid: str) -> dict:
+        n = self.info_reads[sid] = self.info_reads.get(sid, 0) + 1
+        info = super().info(sid)
+        if n > 1 and self.after == "drained":
+            info["pending_inputs"] = []
+        if n > 1 and self.after == "info_error":
+            raise omnigent_agent.Gone("timeout")
+        return info
+
+    def items(self, sid: str) -> list[dict]:
+        n = self.item_reads[sid] = self.item_reads.get(sid, 0) + 1
+        items = list(super().items(sid))
+        if n > 1 and self.after == "items_error":
+            raise omnigent_agent.Gone("timeout")
+        if n > 1 and self.after == "resumed":
+            items.append(base.ending("carried on", 0))
+        return items
+
+
+@pytest.mark.parametrize(
+    ("after", "posts"),
+    [
+        ("nothing", 1),  # a real wedge: the re-read shows the same silence
+        ("resumed", 0),  # a foreground call returned since the poll
+        ("drained", 0),  # the queued input was taken
+        ("info_error", 0),  # an unreadable session is never posted from the stale snapshot
+        ("items_error", 0),
+    ],
+)
+def test_wedged_turn_is_posted_from_a_re_read(
+    after: str, posts: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "w1")
+    og = Rereads(after, w1=[base.told("brief", 2000), base.ending("Working on fix", 1000)])
+    og.snaps["w1"] = {
+        "status": "running",
+        "pending_inputs": [{"content": [{"text": "status update?"}]}],
+    }
+    base.supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert len([p for p in base.posted(og) if "wedged turn" in p]) == posts
+    assert og.info_reads["w1"] >= 2  # the re-read happened

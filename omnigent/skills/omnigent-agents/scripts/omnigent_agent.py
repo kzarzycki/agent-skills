@@ -17496,6 +17496,14 @@ def supervise_registry(
         )
         if idle_s < WEDGED_TURN_SECONDS or not confirmed_wait:
             return
+        try:  # post only from a fresh read: the poll's snapshot is minutes old by now (#4773)
+            fresh_info = og.info(sid)
+            if not fresh_info.get("pending_inputs"):
+                return  # the queued input was taken since the poll
+            if (agent_progress_at(og.items(sid)) or 0.0) > last_progress:
+                return  # a foreground call returned since the poll: not wedged
+        except (Fail, OSError):
+            return  # an unreadable session is judged on the next poll, never from a stale snapshot
         idle_m = int(idle_s // 60)
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         line = (
