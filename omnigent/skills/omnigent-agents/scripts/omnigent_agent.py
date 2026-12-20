@@ -7274,7 +7274,7 @@ EFFORT_NAMES = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def model_effort(model: str | None) -> str | None:
-    """The effort a model's own name carries: agy's ids end in it (`gemini-4-hydrogen-medium`) and its
+    """The effort a model's own name carries: agy's ids end in it (`gemini-helium-medium`) and its
     settings name it in brackets (`Gemini 3.8 Flash (Low)`)."""
     names = "|".join(EFFORT_NAMES)
     found = re.search(rf"(?:-|\()({names})\)?\s*$", (model or "").strip(), re.IGNORECASE)
@@ -7900,7 +7900,7 @@ def start(
                     "no harness config (it runs in the cloud or on another host, not readable from here)"
                 )
             how = (
-                "Pass --model with an id that carries its effort (gemini-4-hydrogen-medium)"
+                "Pass --model with an id that carries its effort (gemini-helium-medium)"
                 if harness in (AGY_HARNESS, AGY_CLOUD_HARNESS)
                 else "Pass --effort"
             )
