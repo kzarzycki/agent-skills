@@ -578,3 +578,31 @@ def test_run_and_check_refuse_what_a_cloud_session_cannot_see_and_never_push(
     err = capfd.readouterr().err
     assert "tracked changes" in err and "run it on this host instead: true" in err
     assert cc.check(str(root)) == 1
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_run_passes_when_the_remote_branch_is_ahead_and_never_pushes(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    git("push", "-q", "origin", "feature", cwd=root)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    other = tmp_path / "other"
+    git(
+        "clone",
+        "-q",
+        "-b",
+        "feature",
+        str(tmp_path / "origin/widget.git"),
+        str(other),
+        cwd=tmp_path,
+    )
+    (other / "more.txt").write_text("x")
+    git("add", "-A", cwd=other)
+    git("commit", "-q", "-m", "ahead", cwd=other)
+    git("push", "-q", "origin", "feature", cwd=other)  # the remote is ahead of the checkout's HEAD
+    monkeypatch.setenv("FAKE_PROOF", "exit 0\n\nok")
+    assert cc.run_command("true", path=str(root), **no_wait()) == 0

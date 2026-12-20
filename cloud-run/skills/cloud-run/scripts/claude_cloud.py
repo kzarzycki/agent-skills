@@ -233,8 +233,9 @@ def start_session(
     run: Callable[..., subprocess.CompletedProcess],
     say: Out,
     platform: str = sys.platform,
+    push: bool = True,
 ) -> int:
-    """Push ``branch``, run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL, and
+    """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL, and
     return claude's exit code."""
     if not pinned(root):
         try:
@@ -243,7 +244,8 @@ def start_session(
             say(MISSING, err=True)
             return 2
         write_pin(root, str(hit["environment_id"]))
-    run("git", "-C", str(root), "push", "-u", "origin", branch)
+    if push:
+        run("git", "-C", str(root), "push", "-u", "origin", branch)
     cmd = ["claude", "--cloud", task]
     if platform == "darwin":
         wrapped = ["script", "-q", "/dev/null", *cmd]
@@ -300,6 +302,7 @@ def handoff(
     wait: float,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    push: bool = True,
 ) -> str:
     """Start a session on ``task``, which ends by pushing one commit to ``ref``; poll ``ref`` with
     ``git ls-remote`` for up to ``wait`` seconds, return that commit's message and delete ``ref``."""
@@ -311,7 +314,7 @@ def handoff(
 
     if remote_head():  # an earlier run's
         run(*origin, "push", "origin", "--delete", ref)
-    code = start_session(task, root, branch, run, say)
+    code = start_session(task, root, branch, run, say, push=push)
     if code:
         raise Refused(f"the cloud run did not start: claude exited {code}")
     end = clock() + wait
@@ -395,7 +398,16 @@ def run_command(
         user = run("gh", "api", "user", "--jq", ".login").stdout.strip()
         ref = f"claude-cloud-run/{user}/{head[:8]}-{int(time.time())}"
         message = handoff(
-            run_task(command, branch, head, ref), ref, root, branch, run, say, wait, sleep, clock
+            run_task(command, branch, head, ref),
+            ref,
+            root,
+            branch,
+            run,
+            say,
+            wait,
+            sleep,
+            clock,
+            push=False,
         )
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         say(f"claude-cloud run: the cloud route failed: {e}", err=True)
