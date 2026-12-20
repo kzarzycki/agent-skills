@@ -13,14 +13,14 @@ See [Planes, packages and contracts](layers.md) for the full architectural DAG a
 
 | Rung | What you adopt | Packages | What it gives you |
 |---|---|---|---|
-| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git `pre-push` / harness hooks | `gatekeeper`, `gatekeeper-hooks` *(optional, Claude Code)* | Harness-independent git `pre-push` guards (`hold_guard.py`, `push_merge_guard.py --git-pre-push`), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Add `gatekeeper-hooks` (`target: claude`) for Claude Code `PreToolUse` guards (`secret_env_guard`, push/hold wrappers). |
+| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git `pre-push` / harness hooks | `gatekeeper`, `guards`, `guards-hooks` *(optional, Claude Code)* | Harness-independent git `pre-push` guards (`guards`' `hold_guard.py`, `push_merge_guard.py --git-pre-push`), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Add `guards-hooks` (`target: claude`) for Claude Code `PreToolUse` guards (`secret_env_guard`, push/hold wrappers). |
 | **2. Solo agent** | Standalone craft skills (optional loop) | + `engineering` *(note below)* | Composable `SKILL.md` methods (`tdd`, `grilling`, `to-spec`, `code-review`, `diagnosing-bugs`, `property-testing`, `browsing`, `pr`) usable with any coding agent. |
 | **3. Team (Lead / Worker / Verifier)** | Full engineering loop on a tracker & forge | + `loop`, `github` | Spec approval, branch/worktree isolation, worker builds, independent cross-family verifier reviews (`verifier.cross_family`), forge-backed proofs, autonomous landing through a merge queue. |
 | **4. Multi-team fleet & Chief of Staff** | Multi-host/cloud sessions + portfolio supervision | + `omnigent`, `chief-of-staff` | Parallel leads across repos, cloud/host capability placement (`land.needs`), cross-repo supervision, and unattended overnight runs. |
 
 ### Rung 1: Start with gatekeeping only (no workflow lock-in)
 
-Install `gatekeeper` (and `gatekeeper-hooks` if using Claude Code) and commit a minimal `.gatekeeper.yml` at your repo root:
+Install `gatekeeper` (plus `guards`, and `guards-hooks` if using Claude Code) and commit a minimal `.gatekeeper.yml` at your repo root:
 
 ```yaml
 risk:
@@ -34,7 +34,7 @@ checks:
 
 `reviewed_by: person` makes `check merge` and `land` wait for a GitHub review approving the PR's head commit by someone with write access who is not its author; a push after the approval puts the PR back to waiting. Agents use the developer's own GitHub login (separate agent accounts are not supported yet), so a PR an agent opens is the developer's, and a colleague approves it. A PR still needs an issue with an approved spec; set `loop.spec_required` to `false` where PRs merge without one. Once a verifier runs (Rung 3), `reviewed_by: either`, the default, takes its pass or a person's approval.
 
-Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `gatekeeper-hooks` (`target: claude`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
+Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and, with the `guards` skill, stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `guards-hooks` (`target: claude`, depends on `guards`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
 
 ### Rung 2: Add composable craft skills
 

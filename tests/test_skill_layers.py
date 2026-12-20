@@ -111,6 +111,7 @@ def problems(root: Path, data: dict) -> list[str]:
 # listed with it, since the map alone cannot say why.
 PLUGIN_PLANE = {
     "gatekeeper": "enforcement",
+    "guards": "adapters",
     "loop": "flow",
     "chief-of-staff": "supervision",
     "github": "adapters",
@@ -211,7 +212,7 @@ def test_every_package_without_skills_is_in_the_package_map() -> None:
     note = NOTE.read_text()
     assert undocumented(REPOSITORY, note) == []
     row = next(
-        line for line in section(note, "Package map").splitlines() if "`gatekeeper-hooks`" in line
+        line for line in section(note, "Package map").splitlines() if "`guards-hooks`" in line
     )
     assert "`adapters`" in row
 

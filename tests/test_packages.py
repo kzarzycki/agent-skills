@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from engineering.tests.test_consumer_e2e import (
 )
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "resources")
+PACKAGES = ("gatekeeper", "guards", "loop", "github", "chief-of-staff", "omnigent", "resources")
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
@@ -138,6 +139,99 @@ def test_skill_packages_include_every_package_that_ships_skills() -> None:
     assert {*PACKAGES, "engineering"} <= set(SKILL_PACKAGES)
 
 
+# CI runs a package's tests only if pyproject.toml lists them by hand: a package left out of `testpaths` passed CI
+# without its tests running (#4788). A package is a folder with an `apm.yml`, as SKILL_PACKAGES reads it.
+def packages_with_tests(repository: Path = REPOSITORY) -> list[str]:
+    return sorted(
+        path.parent.name
+        for path in repository.glob("*/apm.yml")
+        if (path.parent / "tests").is_dir()
+    )
+
+
+TESTED_PACKAGES = packages_with_tests()
+
+
+def unlisted_tests(pyproject: Path, repository: Path = REPOSITORY) -> dict[str, list[str]]:
+    """Each package under `repository` that has a `tests/` folder but is missing from `pyproject`'s `testpaths` or
+    `[tool.coverage.run] source`, as the line to add, keyed by the list it is missing from."""
+    config = tomllib.loads(pyproject.read_text())
+    testpaths = set(config["tool"]["pytest"]["ini_options"]["testpaths"])
+    source = set(config["tool"]["coverage"]["run"]["source"])
+    packages = packages_with_tests(repository)
+    return {
+        "testpaths": [
+            f'{name}: add "{name}/tests" to [tool.pytest.ini_options] testpaths'
+            for name in packages
+            if f"{name}/tests" not in testpaths
+        ],
+        "coverage": [
+            f'{name}: add "{name}" to [tool.coverage.run] source'
+            for name in packages
+            if name not in source
+        ],
+    }
+
+
+def without_entry(pyproject: Path, key: str, entry: str, tmp_path: Path) -> Path:
+    """A temporary copy of `pyproject` with `entry` removed from the list `key = [...]`."""
+    text = pyproject.read_text()
+    line = next(line for line in text.splitlines() if line.startswith(f"{key} = ["))
+    assert f'"{entry}"' in line
+    dropped = re.sub(rf'"{re.escape(entry)}",\s*|,\s*"{re.escape(entry)}"', "", line, count=1)
+    copy = tmp_path / "pyproject.toml"
+    copy.write_text(text.replace(line, dropped))
+    return copy
+
+
+def test_tested_packages_find_every_package_with_tests() -> None:
+    assert {"engineering", "gatekeeper", "loop", "resources"} <= set(TESTED_PACKAGES)
+
+
+def test_every_package_with_tests_is_in_testpaths() -> None:
+    missing = unlisted_tests(REPOSITORY / "pyproject.toml")["testpaths"]
+    assert not missing, "CI never runs these packages' tests:\n" + "\n".join(missing)
+
+
+def test_every_package_with_tests_is_in_coverage_source() -> None:
+    missing = unlisted_tests(REPOSITORY / "pyproject.toml")["coverage"]
+    assert not missing, "the nightly measures none of these packages:\n" + "\n".join(missing)
+
+
+@pytest.mark.parametrize("name", TESTED_PACKAGES)
+def test_a_package_dropped_from_testpaths_is_named(name: str, tmp_path: Path) -> None:
+    copy = without_entry(REPOSITORY / "pyproject.toml", "testpaths", f"{name}/tests", tmp_path)
+    assert unlisted_tests(copy) == {
+        "testpaths": [f'{name}: add "{name}/tests" to [tool.pytest.ini_options] testpaths'],
+        "coverage": [],
+    }
+
+
+@pytest.mark.parametrize("name", TESTED_PACKAGES)
+def test_a_package_dropped_from_coverage_source_is_named(name: str, tmp_path: Path) -> None:
+    copy = without_entry(REPOSITORY / "pyproject.toml", "source", name, tmp_path)
+    assert unlisted_tests(copy) == {
+        "testpaths": [],
+        "coverage": [f'{name}: add "{name}" to [tool.coverage.run] source'],
+    }
+
+
+def test_a_package_without_tests_needs_no_entry(tmp_path: Path) -> None:
+    (tmp_path / "docs-only").mkdir()
+    (tmp_path / "docs-only" / "apm.yml").write_text("name: docs-only\n")
+    (tmp_path / "tested").mkdir()
+    (tmp_path / "tested" / "apm.yml").write_text("name: tested\n")
+    (tmp_path / "tested" / "tests").mkdir()
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n[tool.coverage.run]\nsource = ["tests"]\n'
+    )
+    assert unlisted_tests(pyproject, tmp_path) == {
+        "testpaths": ['tested: add "tested/tests" to [tool.pytest.ini_options] testpaths'],
+        "coverage": ['tested: add "tested" to [tool.coverage.run] source'],
+    }
+
+
 @pytest.mark.parametrize("name", (*PACKAGES, "engineering"))
 def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
     """APM names a sibling by its subdirectory of this repo and the same release's `<name>-vX.Y.Z-dev` tag (#2767);
@@ -151,8 +245,7 @@ def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
     assert [
         item["git"].removeprefix(f"{SLUG}/")
         for item in apm["dependencies"]["apm"]
-        if item["git"]
-        != f"{SLUG}/gatekeeper-hooks"  # APM only: Claude Code never loaded these hooks
+        if item["git"] != f"{SLUG}/guards-hooks"  # APM only: Claude Code never loaded these hooks
     ] == plugin.get("dependencies", [])
     assert set(plugin.get("dependencies", [])) <= set(PACKAGES)
 

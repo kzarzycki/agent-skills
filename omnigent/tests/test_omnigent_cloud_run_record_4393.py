@@ -21,6 +21,8 @@ from test_omnigent_claude_cloud_run import (  # noqa: F401  (the checkout fixtur
     git,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 RECORDING = "uv run gatekeeper.py affected-tests --record"
 
 
