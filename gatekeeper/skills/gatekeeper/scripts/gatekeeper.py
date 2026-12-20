@@ -14366,6 +14366,8 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
 # the machine layer's file (Layer 0): ~/.agents/loop.local.yml, whose `host:` map only this machine's copy may set
 # (loop_config.py refuses it in every other layer); its keys and what each holds (machine_host)
 MACHINE_FILE = "~/.agents/loop.local.yml"
+# where a host whose capabilities lived only in the runner's host rows learns to move them (#4683)
+HOST_FIX_SECTION = 'MIGRATING.md, "The gatekeeper reads no host list (#4683)"'
 # the capability marking a host that coordinates: no automatic match picks it
 ORCHESTRATION = "orchestration"
 PLACEMENTS = ("auto", "manual")
@@ -14538,8 +14540,14 @@ def require_offers(step: str, needs: list[str]) -> None:
         source = f"runtime defaults; a cloud route offers {', '.join(here.offers)}"
     else:
         source = f"runtime defaults; no host.capabilities in {MACHINE_FILE}"
+    # a host that relied on the runner's host rows finds its fix from this line alone (MIGRATING.md)
+    fix = (
+        f": list it in host.capabilities of {MACHINE_FILE} ({HOST_FIX_SECTION})"
+        if here.kind == "host"
+        else ""
+    )
     raise Refused(
-        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source})"
+        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source}){fix}"
     )
 
 

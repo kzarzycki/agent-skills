@@ -56,7 +56,11 @@ def test_a_host_with_no_config_file_fails_closed_for_env_loop_work(config: Any) 
         "land needs env:loop-work: host mac-1 lacks env:loop-work (runtime defaults"
     )
     assert "~/.agents/loop.local.yml" in message
-    assert message.endswith("loop.local.yml)")  # no list of other environments (#4683)
+    # no list of other environments; the fix and where MIGRATING.md explains it (#4683)
+    assert message.endswith(
+        "(runtime defaults; no host.capabilities in ~/.agents/loop.local.yml): list it in host.capabilities of"
+        ' ~/.agents/loop.local.yml (MIGRATING.md, "The gatekeeper reads no host list (#4683)")'
+    )
 
 
 def test_an_empty_capabilities_list_offers_only_the_platform_and_the_host_default(

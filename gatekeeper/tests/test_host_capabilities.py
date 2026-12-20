@@ -70,6 +70,7 @@ def test_standalone_host_lacking_a_capability_fails_closed_naming_it_the_host_an
     machine(home, "host:\n  capabilities: [tool:xcode]\n")
     assert refusal("env:loop-work") == (
         f"land needs env:loop-work: host mac-1 lacks env:loop-work ({MACHINE} host.capabilities)"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
     # picking another host is the runner's
     assert "matching environments" not in refusal("device:phone")
@@ -79,6 +80,7 @@ def test_a_host_with_no_file_fails_closed_naming_the_file(home: Path) -> None:
     assert refusal("env:loop-work") == (
         "land needs env:loop-work: host mac-1 lacks env:loop-work"
         f" (runtime defaults; no host.capabilities in {MACHINE})"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
     lands("net:forge-direct")  # a host offers it by default
 
@@ -203,6 +205,7 @@ def test_a_runners_host_list_supplies_no_capability(
     monkeypatch.setattr(approvals.subprocess, "run", no_command)
     assert refusal("env:loop-work") == (
         f"land needs env:loop-work: host mac-1 lacks env:loop-work ({MACHINE} host.capabilities)"
+        f": list it in host.capabilities of {MACHINE} ({approvals.HOST_FIX_SECTION})"
     )
     lands("tool:xcode")
     assert not hasattr(approvals, "host_rows")
