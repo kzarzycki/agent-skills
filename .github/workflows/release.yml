@@ -3,6 +3,8 @@
 # - `dev`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
 #   moved push`) while no release PR is open; `cut` bumps every package to the unified version, and `tag` pushes
 #   `<pkg>-vX.Y.Z-dev` for every package in one push (`-next` until #3334; those tags stay).
+# - While `.release-hold` is on main, `gate` cuts nothing, on a hand-run `workflow_dispatch` too: part 1 of a two-part
+#   key rename adds it, naming its issue, and part 2 deletes it, so no release ships part 1's old-key reading (#4808).
 # - `stable`: `promote` accepts a green scheduled run of the CI workflow that ran the full suite, and tags
 #   `<pkg>-vX.Y.Z` for every package on the newest covered `-dev` commit, the same sha. `workflow_dispatch` stays for
 #   a minor bump or a rerun.
@@ -77,6 +79,11 @@ jobs:
           TESTED: ${{ steps.tested.outputs.skip || 'false' }}
         run: |
           set -euo pipefail
+          # a two-part key rename holds every release, a hand-run one too, until its part 2 deletes the file (#4808)
+          held=$(uv run python -m tools.capability_pack.release_lines hold)
+          if [ -n "$held" ]; then
+            printf '%s\n' "$held"; exit 0
+          fi
           if [ "$EVENT" = workflow_run ]; then
             uv run python -m tools.capability_pack.release_lines gate dev --tested "$TESTED"
           else
