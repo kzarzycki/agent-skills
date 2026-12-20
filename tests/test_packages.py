@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -294,6 +295,12 @@ def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path
     env = _isolated_env(tmp_path)
     source = tmp_path / "source"
     _copy_package(source)
+    if not (
+        source / name
+    ).exists():  # a package engineering does not depend on, opt-in beside it (`resources`)
+        shutil.copytree(
+            REPOSITORY / name, source / name, ignore=shutil.ignore_patterns("__pycache__")
+        )
     _publish(tmp_path, env, source)
     package = source / name
 
