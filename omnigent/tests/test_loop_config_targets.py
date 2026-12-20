@@ -32,17 +32,21 @@ TOPOLOGY = """\
 loop:
   cap: 3
 risk:
-  paths: [.github/**]
+  levels:
+    - {name: low}
+    - {name: high, label: "risk:high", when: {paths: [".github/**"]}}
 targets:
   "project/*":
     loop: {required: false, spec_required: false}
-    risk: {verifier: false}
+    risk: {levels: [{name: low}]}
   dev:
     loop: {spec_required: false}
     checks: {gate: mise run check-full}
   main:
-    levels:
-      low: {merge: go}
+    risk:
+      levels:
+        - {name: low, merge: go}
+        - {name: high, label: "risk:high", when: {paths: [".github/**"]}}
 """
 
 
@@ -83,8 +87,8 @@ def test_a_valid_targets_map_and_spec_required_pass() -> None:
             "targets.dev.loop.spec_required: 'no' is not",
         ),
         (
-            "targets:\n  dev:\n    levels: {high: {merge: owners}}\n",
-            "targets.dev.levels.high.merge: 'owners'",
+            "targets:\n  dev:\n    risk: {levels: [{name: low}, {name: high, merge: owners}]}\n",
+            "targets.dev.risk.levels[1].merge: 'owners'",
         ),
         ("targets:\n  dev:\n    checks: {cost: {cores: 2}}\n", "targets.dev.checks.cost: lacks gb"),
         (
@@ -134,11 +138,15 @@ def test_target_policy_deep_merges_maps_and_replaces_lists_without_touching_the_
     assert dev["loop"] == {"cap": 3, "spec_required": False}  # a map merges key by key
     assert dev["checks"] == {"gate": "mise run check-full"}
     project, key = LC.target_policy(data, "project/acme")
-    assert key == "project/*" and project["risk"] == {"paths": [".github/**"], "verifier": False}
+    assert key == "project/*" and project["risk"] == {"levels": [{"name": "low"}]}
     replaced, _ = LC.target_policy(
-        {"risk": {"paths": ["a", "b"]}, "targets": {"x": {"risk": {"paths": ["c"]}}}}, "x"
+        {
+            "risk": {"levels": [{"name": "a"}, {"name": "b"}]},
+            "targets": {"x": {"risk": {"levels": [{"name": "c"}]}}},
+        },
+        "x",
     )
-    assert replaced["risk"]["paths"] == ["c"]  # a list replaces
+    assert replaced["risk"]["levels"] == [{"name": "c"}]  # a list replaces
     assert repr(data) == before  # nothing mutated
     plain, key = LC.target_policy(data, "feature/x")
     assert key is None and plain == {k: v for k, v in data.items() if k != "targets"}
@@ -268,8 +276,11 @@ def test_target_policy_shares_nothing_with_its_input() -> None:
     plain, _ = LC.target_policy(data, "feature/x")
     plain["loop"]["cap"] = 0
     dev, _ = LC.target_policy(data, "dev")
-    dev["risk"]["paths"].append("x")
-    assert data["loop"]["cap"] == 3 and data["risk"]["paths"] == [".github/**"]
+    dev["risk"]["levels"].append({"name": "x"})
+    assert data["loop"]["cap"] == 3 and [row["name"] for row in data["risk"]["levels"]] == [
+        "low",
+        "high",
+    ]
 
 
 def test_land_needs_placement_reads_the_default_branchs_target_entry(tmp_path: Path) -> None:

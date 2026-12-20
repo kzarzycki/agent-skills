@@ -353,7 +353,6 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
 # reads, each with its type), and by the gatekeeper's own loader for what each value means. tests/ hold the two
 # schemas to the same keys.
 GATEKEEPER_FILE = Path(".gatekeeper.yml")
-LEVEL_NAMES = ("low", "high", "critical")
 
 
 def _bool(where: str, value: Any) -> str | None:
@@ -428,6 +427,15 @@ def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
 
+RISK_LEVEL = Required(
+    "name",
+    name=_text,
+    label=_text,
+    when={"always": _bool, "labels": _strings, "paths": _strings, "verifier": _bool},
+    spec=("policy", "approval"),
+    merge=("gates", "go", "approval"),
+    rerun=_bool,
+)
 GATE_STEP = Required(
     "name",
     "command",
@@ -480,24 +488,13 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "test": _practice_test,
     },
     "risk": {
-        "always": _bool,
-        "labels": _strings,
-        "paths": _strings,
-        "verifier": _bool,
-        "critical_paths": _strings,
-        "merge_paths": _strings,
+        # the levels, lowest first (gatekeeper.py's risk_table); its own checks: the lowest level takes no `when` or
+        # `label`, no label is on two levels
+        "levels": ("list", RISK_LEVEL),
     },
     "verifier": {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
-    },
-    "levels": {
-        level: {
-            "spec": ("policy", "approval"),
-            "merge": ("gates", "go", "approval"),
-            "rerun": _bool,
-        }
-        for level in LEVEL_NAMES
     },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
@@ -554,7 +551,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
 TARGET_SECTIONS = (
     "spec",
     "loop",
-    "levels",
     "checks",
     "risk",
     "verifier",

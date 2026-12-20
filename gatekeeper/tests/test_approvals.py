@@ -161,6 +161,34 @@ def add(loop: str, section: str, settings: str) -> str:
     )
 
 
+# a `risk.levels` table whose `high` row holds the `when` terms `{}`
+RISK_WHEN = "risk:\n  levels:\n    - name: low\n    - name: high\n      when: {{{}}}\n"
+
+
+def risk_rows(
+    *,
+    low: str = "",
+    high: str = "merge: go",
+    critical: str = "merge: approval",
+    high_when: str = "",
+    critical_when: str = "",
+) -> str:
+    """A `risk.levels` table of the default three levels: each row's keys in YAML flow, its `when` terms apart. The
+    defaults are the table the gate reads where `risk` is absent, plus the `when` rules a test gives."""
+
+    def row(name: str, keys: str, when: str) -> str:
+        label = f", label: risk:{name}" if name != "low" else ""
+        terms = f", when: {{{when}}}" if when else ""
+        return f"    - {{name: {name}{label}{terms}{', ' + keys if keys else ''}}}\n"
+
+    return (
+        "risk:\n  levels:\n"
+        + row("low", low, "")
+        + row("high", high, high_when)
+        + row("critical", critical, critical_when)
+    )
+
+
 HEAD, BASE = "a" * 40, "b" * 40
 TREE = "e" * 40  # the head's tree in a faked checkout
 WRITTEN = "2026-10-01T09:00:00Z"
@@ -641,16 +669,31 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         "spec": {"auto": ["bug", "follow-up", "sub-issue"]},
         "practice": {"spec": "to-spec"},
         "risk": {
-            "labels": ["size:L", "size:XL", "area:api"],
-            "paths": ["billing/**", ".github/**"],
+            "levels": [
+                {"name": "low"},
+                {
+                    "name": "high",
+                    "label": "risk:high",
+                    "when": {
+                        "labels": ["size:L", "size:XL", "area:api"],
+                        "paths": ["billing/**", ".github/**"],
+                    },
+                    "merge": "go",
+                },
+                {"name": "critical", "label": "risk:critical", "merge": "approval"},
+            ]
         },
         "tracker": approvals.tracker_settings(LOOP),
     }
     assert approvals.settings(None) == approvals.settings(BARE) == {}
     commented = loop_md(
-        "# a comment\nloop:\n  cap: 3  # passes\nrisk:\n  paths:\n    # a note\n    - a/**\n"
+        "# a comment\nloop:\n  cap: 3  # passes\nrisk:\n  levels:\n    - name: low\n    - name: high\n"
+        "      when:\n        paths:\n          # a note\n          - a/**\n"
     )
-    assert approvals.settings(commented) == {"cap": 3, "risk": {"paths": ["a/**"]}}
+    assert approvals.settings(commented) == {
+        "cap": 3,
+        "risk": {"levels": [{"name": "low"}, {"name": "high", "when": {"paths": ["a/**"]}}]},
+    }
     bots = loop_md(
         "bot:\n  dependabot[bot]:\n    paths:\n      - uv.lock\n  renovate[bot]:\n    paths:\n      - a\n      - b\n"
     )
@@ -668,8 +711,8 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             ".gatekeeper.yml has an unknown setting `loop.caps`: did you mean `cap`?",
         ),
         (
-            "risk:\n  path:\n    - a/**\n",
-            ".gatekeeper.yml has an unknown setting `risk.path`: did you mean `paths`?",
+            "risk:\n  levels:\n    - nam: low\n",
+            ".gatekeeper.yml has an unknown setting `risk.levels.nam`: did you mean `name`?",
         ),
         (
             "practice:\n  reviews: code-review\n",
@@ -694,12 +737,12 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             ".gatekeeper.yml's `spec.auto` must be true, false or a list of bug, follow-up, sub-issue, not ['bugs']",
         ),
         (
-            "risk:\n  labels: size:L, size:XL\n",
-            ".gatekeeper.yml's `risk.labels` must be a list of strings, not 'size:L, size:XL'",
+            RISK_WHEN.format('labels: "size:L, size:XL"'),
+            ".gatekeeper.yml's `risk.levels.when.labels` must be a list of strings, not 'size:L, size:XL'",
         ),
         (
-            "risk:\n  labels:\n    - 1\n",
-            ".gatekeeper.yml's `risk.labels` must be a list of strings, not [1]",
+            RISK_WHEN.format("labels: [1]"),
+            ".gatekeeper.yml's `risk.levels.when.labels` must be a list of strings, not [1]",
         ),
         ("bot:\n  dependabot[bot]:\n", ".gatekeeper.yml's `bot.dependabot[bot]` lacks `paths`"),
         ("land:\n  signed_squash_to: main\n", ".gatekeeper.yml's `land` lacks `allowed_signers`"),
@@ -745,7 +788,7 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     """A project still on the line form would otherwise lose its risk rules unnoticed."""
     with pytest.raises(approvals.Refused, match=r"\.gatekeeper\.yml is not YAML sections"):
         approvals.settings("## Approvals\n\n- risk: path `.github/**`\n")
-    for broken in ("loop:\n  cap: 3\n ci: true\n", "risk:\n  paths: [a/**\n", "loop:\n\tcap: 3\n"):
+    for broken in ("loop:\n  cap: 3\n ci: true\n", "risk:\n  levels: [a/**\n", "loop:\n\tcap: 3\n"):
         with pytest.raises(approvals.Refused, match=r"\.gatekeeper\.yml is not YAML:"):
             approvals.settings(broken)
     with pytest.raises(approvals.Refused, match=r"\.gatekeeper\.yml is not YAML sections"):
@@ -771,8 +814,8 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
         ),
         ("bot:\n  1.10:\n    paths: []\n", ".gatekeeper.yml's `bot.1.1` is no name: quote it"),
         (
-            "risk:\n  always: yes\n",
-            ".gatekeeper.yml's `risk.always` must be true or false, not 'yes'",
+            RISK_WHEN.format("always: yes"),
+            ".gatekeeper.yml's `risk.levels.when.always` must be true or false, not 'yes'",
         ),
     ],
 )
@@ -792,7 +835,9 @@ def test_what_yaml_reads_as_another_type_is_refused_naming_the_key(
 def test_what_yaml_1_1_reads_as_a_boolean_is_the_name_written() -> None:
     """YAML 1.2: `no`, `on` and `yes` are strings, as written."""
     assert approvals.settings("practice:\n  plan: no\n")["practice"] == {"plan": "no"}
-    assert approvals.settings("risk:\n  labels:\n    - on\n")["risk"] == {"labels": ["on"]}
+    assert approvals.settings(RISK_WHEN.format("labels: [on]"))["risk"] == {
+        "levels": [{"name": "low"}, {"name": "high", "when": {"labels": ["on"]}}]
+    }
     assert approvals.settings("bot:\n  yes:\n    paths: []\n")["bot"] == [
         {"login": "yes", "paths": []}
     ]
@@ -912,7 +957,7 @@ def test_a_rule_holds_on_its_first_matching_term_or_is_left_to_the_loop(
 def test_a_path_naming_the_verifier_is_no_verifier_term() -> None:
     """The line form searched the rule's text for `verifier`, so a path holding the word held every PR the verifier
     judged high; the gate now reads the `verifier` field alone."""
-    loop = loop_md("risk:\n  paths:\n    - docs/verifier.md\n")
+    loop = loop_md(risk_rows(high_when="paths: [docs/verifier.md]"))
     assert (
         approvals.ruled(set(), ["app.py"], loop, "the verifier's pass 1 says `Risk: high`") is None
     )
@@ -1232,7 +1277,9 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[str] = []
-    monkeypatch.setattr(approvals, "merged_high", lambda branch: asked.append(branch) or [12, 15])
+    monkeypatch.setattr(
+        approvals, "merged_high", lambda branch, _tags: asked.append(branch) or [12, 15]
+    )
     assert merge(pull(reviews=(VERDICT,)), [approved(1, "area:web")]) == [
         HELD + "`risk:high` is on #12, merged into feature, #15, merged into feature"
     ]
@@ -1243,7 +1290,7 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
     monkeypatch.undo()
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(approvals.github, "gh", lambda *args: calls.append(args) or "12\n15\n")
-    assert approvals.merged_high("feature") == [12, 15]
+    assert approvals.merged_high("feature", approvals.level_labels(None)) == [12, 15]
     assert calls == [
         (
             "pr",
@@ -1432,7 +1479,7 @@ def test_a_pr_without_its_proof_names_each_missing_one() -> None:
 def test_a_risk_path_rule_holds_only_a_pr_touching_its_path(
     hub: dict[str, list[dict[str, Any]]],
 ) -> None:
-    rule = loop_md("risk:\n  paths:\n    - billing/**\n")
+    rule = loop_md(risk_rows(high_when="paths: [billing/**]"))
     billing = pull(files=("billing/invoice.py",), reviews=(VERDICT,))
     assert merge(billing, [approved(1, "area:web")], rule) == [BILLING]
     assert (
@@ -1736,7 +1783,7 @@ def test_an_exact_revert_of_a_high_risk_change_waits_for_the_owners_go(
     # a risk rule reads the labels of the issues a revert names, as for any PR
     ruled = revert_pr(body=REVERT_BODY + "\nCloses #71\n")
     ruled["closingIssuesReferences"] = {"nodes": [specced(71, "kind:bug")]}
-    web = add(BARE, "risk", "labels: [area:web]\n")
+    web = loop_md(risk_rows(high_when="labels: [area:web]"))
     assert held_revert(monkeypatch, capsys, ruled, low, web) == (
         approvals.WAITING,
         [held + "it matches a risk rule (label `area:web`)"],
@@ -3301,7 +3348,7 @@ def test_more_reviews_or_threads_than_one_page_is_refused() -> None:
 
 # --- risk rules at the merge ---
 
-GITHUB_RULE = loop_md("risk:\n  paths:\n    - .github/**\n")
+GITHUB_RULE = loop_md(risk_rows(high_when="paths: [.github/**]"))
 
 
 def test_a_risk_path_rule_asks_for_the_label_only_on_a_pr_touching_its_path() -> None:
@@ -3319,10 +3366,10 @@ def test_a_risk_path_rule_asks_for_the_label_only_on_a_pr_touching_its_path() ->
         + "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a"
         " person judges them"
     ]
-    assert waits(loop_md("risk:\n  labels:\n    - area:web\n"), "README.md") == [
+    assert waits(loop_md(risk_rows(high_when="labels: [area:web]")), "README.md") == [
         HELD + "it matches a risk rule (label `area:web`)"
     ]
-    assert waits(loop_md("risk:\n  labels:\n    - kind:ops\n"), "README.md") == []
+    assert waits(loop_md(risk_rows(high_when="labels: [kind:ops]")), "README.md") == []
 
 
 # --- a checkout against a stubbed GitHub ---
@@ -5850,7 +5897,7 @@ OUTSIDE_HELD = (
 def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_push(
     landing: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#3218 point 3: `risk.paths` and `risk:high` hold a person's PR until a person labels `approved:merge` after the
+    """#3218 point 3: a high level's paths and `risk:high` hold a person's PR until a person labels `approved:merge` after the
     head's last push (owner_waits' label rule); a later push voids it, and a bot's label never counts."""
     put_policy(Path(), add(GITHUB_RULE, "loop", "required: false\n"))
     mine = landing["pull"]
@@ -7299,7 +7346,8 @@ def test_a_stale_run_on_the_head_is_replaced_by_a_new_one(
 # --- the owner's policy: specs approved and merges landed without an agent's approval ---
 
 POLICY = loop_md(
-    "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\nrisk:\n  paths:\n    - billing/**\n"
+    "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\n"
+    + risk_rows(high_when="paths: [billing/**]")
 )
 EDITED = "2026-10-02T14:35:27Z"
 
@@ -7407,7 +7455,7 @@ def test_a_spec_policy_covers_needs_no_record_or_label_and_one_it_does_not_needs
     ]
     # without the policy, a bug is the owner's to approve like any spec
     assert approvals.proofs(
-        "build", pull(), [bug], loop_md("risk:\n  paths:\n    - billing/**\n")
+        "build", pull(), [bug], loop_md(risk_rows(high_when="paths: [billing/**]"))
     ) == [
         "#1 has no `Approved: spec` record by an approver",
         "#1 lacks the `approved:spec` label",
@@ -7418,7 +7466,10 @@ def test_a_spec_policy_covers_needs_no_record_or_label_and_one_it_does_not_needs
 
 
 AUTO = loop_md(
-    "spec:\n  auto: true\nrisk:\n  labels:\n    - area:api\n  paths:\n    - billing/**\n"
+    "spec:\n  auto: true\n"
+    + risk_rows(
+        high_when="labels: [area:api], paths: [billing/**]", high="spec: approval, merge: gates"
+    )
 )
 
 
@@ -7543,7 +7594,10 @@ def test_a_held_spec_line_says_whether_the_owner_approved_it_and_an_approved_one
     """A spec the owner approved is still held under `spec.auto` (it needed them), but its holds() line says the owner
     approved it, and the gate's list of missing items leaves it out; one still awaiting them says so."""
     loop = loop_md(
-        f"spec:\n  auto: {auto}\nrisk:\n  critical_paths:\n    - src/orders/**\nlevels:\n  critical:\n    spec: approval\n"
+        f"spec:\n  auto: {auto}\n"
+        + risk_rows(
+            critical_when="paths: [src/orders/**]", critical="spec: approval, merge: approval"
+        )
     )
     pr = pull(reviews=(judging("low — fine"),), files=("src/orders/place.py",))
     waiting = by("worker", specced(1, "kind:bug"))
@@ -7734,7 +7788,8 @@ def test_a_high_risk_merge_waits_for_the_owner_and_says_why(
     hub: dict[str, list[dict[str, Any]]],
 ) -> None:
     loop = loop_md(
-        "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\nrisk:\n  labels:\n    - size:L\n    - size:XL\n    - area:api\n  paths:\n    - billing/**\n"
+        "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\n"
+        + risk_rows(high_when="labels: [size:L, size:XL, area:api], paths: [billing/**]")
     )
     found = approved(1, "area:web", *issue_labels)
     assert merge(pull(reviews=(VERDICT,), labels=labels, files=files), [found], loop) == [
@@ -8140,7 +8195,8 @@ def test_one_repo_refuses_several_github_remotes_without_a_default(
 
 
 VERIFIED = loop_md(
-    "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\nrisk:\n  verifier: true\n"
+    "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\n"
+    + risk_rows(high_when="verifier: true")
 )
 
 
@@ -8242,7 +8298,8 @@ def test_a_risk_low_on_an_older_head_or_by_a_stranger_does_not_count(
 
 def test_a_path_term_holds_whatever_the_verifier_says() -> None:
     loop = loop_md(
-        "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\nrisk:\n  verifier: true\n  paths:\n    - .github/**\n"
+        "spec:\n  auto:\n    - bug\n    - follow-up\n    - sub-issue\n"
+        + risk_rows(high_when="verifier: true, paths: [.github/**]")
     )
     pr = pull(reviews=(judging("low — a workflow comment"),), files=(".github/ci.yml",))
     issues = [approved(1, "area:web", "kind:enhancement")]
@@ -8254,9 +8311,9 @@ def test_a_path_term_holds_whatever_the_verifier_says() -> None:
 @pytest.mark.parametrize(
     "condition",
     [
-        "  paths:\n    - docs/verifier.md",
-        "  paths:\n    - verifier/**",
-        "  labels:\n    - area:verifier",
+        "paths: [docs/verifier.md]",
+        "paths: [verifier/**]",
+        "labels: [area:verifier]",
     ],
 )
 def test_the_word_verifier_in_a_path_or_label_is_no_verifier_term(
@@ -8264,7 +8321,7 @@ def test_the_word_verifier_in_a_path_or_label_is_no_verifier_term(
 ) -> None:
     """A rule without the `verifier` term holds as it did before it: the verifier's `Risk:` line, high or missing,
     holds nothing."""
-    loop = loop_md(f"spec:\n{spec}risk:\n{condition}\n")
+    loop = loop_md(f"spec:\n{spec}" + risk_rows(high_when=condition))
     issues = [approved(1, "area:web", "kind:enhancement")]
     for review in (judging("high — a gate changed"), judging(None)):
         assert approvals.risk(pull(reviews=(review,), files=("app.py",)), issues, loop) is None
@@ -8274,7 +8331,12 @@ def test_under_spec_auto_the_verifier_term_holds_the_merge_not_the_spec(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(approvals, "writer", lambda login: True)
-    loop = loop_md("spec:\n  auto: true\nrisk:\n  verifier: true\n  paths:\n    - billing/**\n")
+    loop = loop_md(
+        "spec:\n  auto: true\n"
+        + risk_rows(
+            high_when="verifier: true, paths: [billing/**]", high="spec: approval, merge: gates"
+        )
+    )
     owned = by("worker", specced(5, "kind:enhancement"))
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
     assert approvals.proofs("build", pr, [owned], loop) == []
@@ -8282,7 +8344,7 @@ def test_under_spec_auto_the_verifier_term_holds_the_merge_not_the_spec(
     high = pull(reviews=(judging("high — surprises users"),), files=("app.py",))
     assert approvals.proofs("build", high, [owned], loop) == []
     assert approvals.risk(high, [owned], loop) == (
-        "it matches a risk rule's `verifier` term: the verifier's pass 1 on"
+        "it matches a risk rule (verifier): the verifier's pass 1 on"
         f" {HEAD[:7]} says `Risk: high — surprises users`"
     )
 
@@ -8831,7 +8893,7 @@ def test_a_carried_verdicts_risk_line_still_holds_the_merge(
 ) -> None:
     case = carrying({"other.txt": "main moved\n"})
     pr = carried_pull(case, risk="Risk: high — a test fixture\n")
-    assert approvals.risk(pr, [], add(LOOP, "risk", "verifier: true\n")) == (
+    assert approvals.risk(pr, [], loop_md(risk_rows(high_when="verifier: true"))) == (
         f"it matches a risk rule (verifier): the verifier's pass 1 on {case['head'][:7]} says"
         " `Risk: high — a test fixture`"
     )
@@ -9615,14 +9677,17 @@ def test_land_deletes_the_record_branches_of_the_prs_it_merged(
     assert dropped == [[HEAD]]
 
 
-# --- risk.merge_paths: paths whose merge only the owner's go on the head allows (#791) ---
+# --- a top-level rule's paths: paths whose merge only the owner's go on the head allows (#791) ---
 
-ORDERS = loop_md("risk:\n  merge_paths:\n    - src/orders/**\n")
-ORDERS_AUTO = loop_md("spec:\n  auto: true\nrisk:\n  merge_paths:\n    - src/orders/**\n")
+ORDERS = loop_md(risk_rows(critical_when="paths: [src/orders/**]"))
+ORDERS_AUTO = loop_md("spec:\n  auto: true\n" + risk_rows(critical_when="paths: [src/orders/**]"))
+CRITICAL_ORDERS = loop_md(
+    risk_rows(high_when="paths: [.github/**]", critical_when="paths: [src/orders/**]")
+)
 ORDERS_HELD = (
     f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`;"
-    " `approved:merge` is no go), since it touches `src/orders/place.py`, which `risk.merge_paths` names"
-    " (`src/orders/**`), so only an approver approves its merge"
+    " `approved:merge` is no go), since it matches a risk rule (path `src/orders/**`),"
+    " and `levels.critical.merge` is `approval`"
 )
 # a satisfied pass that judges the change low, so neither label nor verifier holds it
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
@@ -9633,7 +9698,7 @@ def orders_pull(*files: str, labels: tuple[str, ...] = ()) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("loop", [ORDERS, ORDERS_AUTO], ids=["spec-auto-off", "spec-auto-on"])
-def test_merge_paths_hold_a_matching_pr_for_the_owners_go_naming_the_path(
+def test_critical_paths_hold_a_matching_pr_for_the_owners_go_naming_the_path(
     loop: str, hub: dict[str, list[dict[str, Any]]], no_origin: list[list[str]]
 ) -> None:
     """No `risk:high`, a verifier that says low, and still the owner's go on the head; it covers that head only."""
@@ -9646,17 +9711,17 @@ def test_merge_paths_hold_a_matching_pr_for_the_owners_go_naming_the_path(
     assert merge(pushed, issues, loop)[-1] == ORDERS_HELD.replace(HEAD, "c" * 40)
 
 
-def test_merge_paths_hold_a_pr_whose_files_the_gate_cannot_read_all_of() -> None:
+def test_critical_paths_hold_a_pr_whose_files_the_gate_cannot_read_all_of() -> None:
     unread = orders_pull("README.md")
     unread["files"]["totalCount"] = 101
     assert approvals.owner_waits(unread, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
-        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver"
-        " judges them"
+        + ", since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person"
+        " judges them, and `levels.critical.merge` is `approval`"
     ]
 
 
-def test_a_pr_touching_no_merge_path_behaves_as_without_the_setting(
+def test_a_pr_touching_no_critical_path_behaves_as_without_the_setting(
     hub: dict[str, list[dict[str, Any]]],
 ) -> None:
     issues = [approved(1, "area:web")]
@@ -9671,7 +9736,7 @@ def test_a_pr_touching_no_merge_path_behaves_as_without_the_setting(
     assert approvals.settings(BARE).get("risk") is None
 
 
-def test_merge_paths_take_no_label_into_any_branch_but_an_approvers_go_on_the_head(
+def test_critical_paths_take_no_label_into_any_branch_but_an_approvers_go_on_the_head(
     hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # the default branch's policy is the one passed here, not the repo's real origin/main (#842)
@@ -9685,9 +9750,9 @@ def test_merge_paths_take_no_label_into_any_branch_but_an_approvers_go_on_the_he
 
 @pytest.fixture
 def ordering(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The landing checkout with `risk.merge_paths`, a low-risk PR touching a listed path; each
+    """The landing checkout with a critical rule's paths, a low-risk PR touching a listed path; each
     comment and label lands on the PR, as GitHub reads it back."""
-    put_policy(Path(), add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n"))
+    put_policy(Path(), CRITICAL_ORDERS)
     landing["pull"]["files"]["nodes"] = [{"path": "src/orders/place.py"}]
     landing["pull"]["reviews"]["nodes"] = [LOW]
     landing["posted"] = []
@@ -9706,7 +9771,7 @@ def ordering(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[s
     return landing
 
 
-def test_check_merge_waits_on_a_merge_path_and_passes_an_approvers_go_until_a_push(
+def test_check_merge_waits_on_a_critical_path_and_passes_an_approvers_go_until_a_push(
     ordering: dict[str, Any],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
@@ -9725,12 +9790,12 @@ def test_check_merge_waits_on_a_merge_path_and_passes_an_approvers_go_until_a_pu
     )
 
 
-def test_land_never_merges_a_merge_path_pr_without_the_owners_go_on_its_head(
+def test_land_never_merges_a_critical_path_pr_without_the_owners_go_on_its_head(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(approvals, "label", lambda *args, **kwargs: None)
     loop = lands["work"] / ".gatekeeper.yml"
-    loop.write_text(add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n"))
+    loop.write_text(CRITICAL_ORDERS)
     head = lands["open"](7, {"src/orders/place.py": "orders\n"})
     pr = lands["pulls"][7]
     pr["files"] = {"nodes": [{"path": "src/orders/place.py"}]}
@@ -9755,7 +9820,7 @@ def test_land_never_merges_a_merge_path_pr_without_the_owners_go_on_its_head(
     ],
     ids=["renamed-out", "copied-out", "renamed-in"],
 )
-def test_merge_paths_and_risk_paths_match_a_moved_files_old_name_as_well_as_its_new_one(
+def test_critical_and_high_paths_match_a_moved_files_old_name_as_well_as_its_new_one(
     change: str, old: str, new: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """GitHub's GraphQL names only a moved file's new path: the old one is read from the REST file list."""
@@ -9774,7 +9839,7 @@ def test_merge_paths_and_risk_paths_match_a_moved_files_old_name_as_well_as_its_
     assert approvals.owner_waits(moved, [], ORDERS) == [held]
     assert sorted(approvals.touched(moved)) == sorted({old, new})
     assert asked == [7]  # read once per PR
-    rule = loop_md("risk:\n  paths:\n    - src/orders/**\n")
+    rule = loop_md(risk_rows(high_when="paths: [src/orders/**]"))
     assert approvals.risk(moved, [], rule) == "it matches a risk rule (path `src/orders/**`)"
 
 
@@ -9790,8 +9855,8 @@ def test_a_moved_file_whose_old_name_github_wont_give_holds(
     assert approvals.touched(moved) is None
     assert approvals.owner_waits(moved, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
-        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver"
-        " judges them"
+        + ", since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person"
+        " judges them, and `levels.critical.merge` is `approval`"
     ]
     assert approvals.risk(moved, [], GITHUB_RULE) == (
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
@@ -9819,14 +9884,17 @@ def test_a_file_list_that_gives_no_old_name_for_each_moved_file_holds(
         node["changeType"] = "RENAMED"
     assert approvals.touched(moved) is None
     assert approvals.owner_waits(moved, [], ORDERS)[0].endswith(
-        "since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver judges them"
+        "since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them,"
+        " and `levels.critical.merge` is `approval`"
     )
     assert approvals.risk(moved, [], GITHUB_RULE) == (
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
     )
 
 
-def test_a_deleted_file_under_a_merge_path_holds_the_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_deleted_file_under_a_critical_path_holds_the_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(approvals, "pr_changes", lambda _n: pytest.fail("no old name to read"))
     gone = orders_pull()
     gone["files"]["nodes"][0]["changeType"] = "DELETED"

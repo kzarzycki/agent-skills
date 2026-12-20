@@ -8,7 +8,7 @@
 # two-step merge gating (`origin/<base>`'s `.gatekeeper.yml` deterministic checks/paths +
 # cross-family verifier `Risk:` rating + head gate pass record) via `gatekeeper.py auto-land <pr>`
 # and squash-merges pinned to the verified head SHA only when `check merge` exits 0 with
-# `merge: gates`. High-risk / `critical_paths` PRs (`merge: go` or `merge: approval`) are never
+# `merge: gates`. High-risk / top-level-rule PRs (`merge: go` or `merge: approval`) are never
 # auto-merged and remain human/steward-gated.
 name: Auto-land
 

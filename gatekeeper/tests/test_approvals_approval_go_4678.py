@@ -9,32 +9,29 @@ from typing import Any
 
 import pytest
 from approvals_harness import (
-    GITHUB_RULE,
     HEAD,
-    add,
     approvals,
     lands,  # noqa: F401
     note,
     put_policy,
     status,
 )
-from test_approvals import LOW, OWNER_RECORD, gate, landing  # noqa: F401
+from test_approvals import LOW, OWNER_RECORD, gate, landing, risk_rows  # noqa: F401
 
-CRITICAL = add(GITHUB_RULE, "risk", "critical_paths:\n  - src/orders/**\n")
+CRITICAL = risk_rows(high_when="paths: [.github/**]", critical_when="paths: [src/orders/**]")
 NEWER = "c" * 40
 
 
 def held(head: str = HEAD) -> str:
     return (
         f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {head}`; `approved:merge` is no go),"
-        " since it touches `src/orders/place.py`, which `risk.critical_paths` names (`src/orders/**`), so only an"
-        " approver approves its merge"
+        " since it matches a risk rule (path `src/orders/**`), and `levels.critical.merge` is `approval`"
     )
 
 
 @pytest.fixture
 def critical(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The landing checkout with `risk.critical_paths`, a PR touching a listed path whose verifier says low; each comment
+    """The landing checkout with a `critical` rule on `src/orders/**`, a PR touching a listed path whose verifier says low; each comment
     and label lands on the PR, as GitHub reads it back."""
     put_policy(Path(), CRITICAL)
     landing["pull"]["files"]["nodes"] = [{"path": "src/orders/place.py"}]

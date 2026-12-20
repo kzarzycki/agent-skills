@@ -14,6 +14,7 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 
 def _merge_proofs(
@@ -24,7 +25,10 @@ def _merge_proofs(
 ) -> list[str]:
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
     judged = add(
-        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        loop_md(
+            "spec:\n  auto: true\n"
+            + risk_rows(high_when="verifier: true", high="spec: approval, merge: gates")
+        ),
         "verifier",
         "same_family: never\n",
     )

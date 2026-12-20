@@ -119,12 +119,12 @@ stands as the go alone on a head with no `owner` status: the newest such record,
 that head and written by such a person decides, still pinned to its head; over a status on
 the head only such a record written after it decides (so a withdrawal recorded from the cloud takes back a host's
 go), and a record without the line still needs its status. `check merge` and `land` print that a head whose level asks a go has
-an approver's. A level whose merge asks `approval` (by default a `risk.critical_paths` change) takes that go on the
+an approver's. A level whose merge asks `approval` (by default a change the top `risk.levels` rule names) takes that go on the
 head alone, into any branch, and no `approved:merge` label. Into the default branch it is the only go at any level: a
 label is anyone's with triage rights, so `approved:merge` there is no go, nor is
 an `owner` status an older gate wrote from the label (marked as from it). On a change whose level asks no go the
-label means nothing. Risk is a rating, and the policy's `levels` say what each level asks (rating, levels): `high` is
-`risk:high` on the PR or an issue it names, or a risk rule matching (below); `critical` a path `risk.critical_paths` names
+label means nothing. Risk is a rating, and the policy's `risk.levels` say what each level asks (rating, levels): `high` is
+`risk:high` on the PR or an issue it names, or a risk rule matching (below); `critical` a path its rule names
 (below); `low` anything else. Each level asks `policy` or `approval` of the spec and `gates`, `go` (a person's go on the
 head, as above) or `approval` (an explicit go on the head, into any branch, no label counting) of
 the merge; the merge takes the strictest any of its terms asks. The defaults are `low` {policy, gates}, `high`
@@ -151,8 +151,8 @@ the loop too. A bare `approved:spec` label is no trail, since a team may label e
 (#3218). `check merge` on a PR with no trail prints that it is outside the loop, naming the proofs it lacks, and exits
 4, which the project's `loop:approvals` status maps to success; `land` refuses it on the same rule (one rule,
 `outside`): it never takes it into a batch, and named, prints the same line and exits 1, so the loop never merges it and
-its author merges it their usual way. A risk rule still holds such a PR: one that matches `risk.paths` (or another
-risk term: `labels`, `always`, `critical_paths`) or carries `risk:high` exits 1, naming the rule, until a person adds
+its author merges it their usual way. A risk rule still holds such a PR: one that matches a `risk.levels` rule's `paths` (or another
+risk term: `labels`, `always`) or carries `risk:high` exits 1, naming the rule, until a person adds
 `approved:merge` after the head's last push, the same label rule as a feature branch's merge: a later push voids it,
 and a bot's label never counts. `check build` is unchanged. A spec a policy covers is no trail, since under
 `spec.auto: true` every issue is covered.
@@ -620,8 +620,7 @@ running this counts as a writer, by its own permissions on the repo.
 The policy file, `.gatekeeper.yml` (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key. `checks` holds the repo's check
 commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `cap`, `required`, `local_ci_env`,
-`short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `levels` holds `low`,
-`high` and `critical`, each with `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
+`short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
 record of `local-ci --record --rerun` on origin that an app pushed (a CI run on the head) or that a verifier pass on
 the head names on a `Rerun: <record commit>` line (a fresh session the verifier started), never the worker's own
@@ -652,14 +651,13 @@ Whatever `spec.auto` says, a migration row's issue that nothing above covers is 
 native sub-issue whose body opens with `Part of #<parent> (row <name>)`, naming that parent, whose spec carries
 `approved:spec` and a current record as a direct link's would (an approver's), opened
 by an account that can write to the repo, where neither the issue nor the PR carries `risk:high` and neither the risk
-rule nor `risk.critical_paths` holds on the PR's files. `check` names the parent and the row it credits, or the piece
+rule nor the top level's rule holds on the PR's files. `check` names the parent and the row it credits, or the piece
 missing from a row it doesn't; the verifier checks the row against the parent's table.
 
-A rule (`risk`, `plan`, `signoff`) is a section of terms, any one of which matches: `always: true`; `labels`,
-label names matched exactly on the PR and its issues; `paths`, globs matched on the PR's files; and in `risk` alone
-`verifier: true`. `risk.critical_paths` (deprecated name `merge_paths`, read with a `deprecated:` line; both set is
-refused), globs matched on the PR's files as `paths` are, is no term of the rule: a PR touching one rates `critical`
-whatever its labels, `spec.auto` and the verifier's `Risk:` line say, and by default only an approver's go
+A rule (a `risk.levels` row's `when`, `plan`, `signoff`) is a section of terms, any one of which matches: `always: true`; `labels`,
+label names matched exactly on the PR and its issues; `paths`, globs matched on the PR's files; and in a `risk.levels` row alone
+`verifier: true`. A PR touching a path of the top level's rule rates that level (`critical` by default)
+whatever its labels and the verifier's `Risk:` line say, and by default only an approver's go
 on its head (`approve merge <pr> --head <sha>`) lets it merge, into any branch, so `check merge` and `land` wait for it, and the label is no go; files it can't read hold. A list holds strings. The gate reads the keys, never the words of a rule, so a path or
 label can never read as a term. A glob matches every path the PR touches on either side of the change: a
 deleted file's, and a renamed or copied file's old name as well as its new one. Paths it can't judge, past the one

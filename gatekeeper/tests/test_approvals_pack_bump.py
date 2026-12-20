@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, loop_md, pull
-from test_approvals import BOTS, LOOP, UNREVIEWED, add, authored, issue
+from test_approvals import BOTS, LOOP, UNREVIEWED, add, authored, issue, risk_rows
 
 PACK_BUMP = add(
     LOOP,
@@ -227,7 +227,10 @@ def test_a_mechanical_pack_bump_on_a_risk_path_is_no_spec_hold_under_spec_auto_t
     not, and a bump with any other `apm.yml` change still is."""
     monkeypatch.setattr(approvals, "writer", lambda login: True)
     loop = add(
-        loop_md("spec:\n  auto: true\nrisk:\n  paths:\n    - apm.yml\n"),
+        loop_md(
+            "spec:\n  auto: true\n"
+            + risk_rows(high_when="paths: [apm.yml]", high="spec: approval, merge: gates")
+        ),
         "bot",
         "pack-bump:\n  branch: claude/ready-pack-bump-\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n",
     )

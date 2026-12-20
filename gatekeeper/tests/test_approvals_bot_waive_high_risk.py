@@ -14,6 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scrip
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from test_approvals import risk_rows
 from test_approvals_bot_waive import _bot_pr
 
 import gatekeeper as approvals
@@ -26,15 +27,17 @@ def _policy(waive: str | None, extra: str = "") -> approvals.Policy:
     return approvals.Policy("spec:\n  auto: true\n" + lane + extra)
 
 
-RISK_LABELS = "risk:\n  labels:\n    - size:L\n"
-RISK_PATHS = "risk:\n  paths:\n    - pyproject.toml\n"
+ASKS_SPEC = "spec: approval, merge: gates"  # what `spec.auto: true` made of `high` before the table
+RISK_LABELS = risk_rows(high_when="labels: [size:L]", high=ASKS_SPEC)
+RISK_PATHS = risk_rows(high_when="paths: [pyproject.toml]", high=ASKS_SPEC)
+PLAIN_LABELS = risk_rows(high_when="labels: [size:L]")
 
 
 @pytest.fixture(autouse=True)
 def _no_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     monkeypatch.setattr(approvals, "go_on", lambda _pull, _head, _loop: None)
 
 
@@ -108,6 +111,6 @@ def test_without_the_issue_waiver_the_rating_is_unchanged() -> None:
         _policy(None, RISK_LABELS),
     ):
         assert approvals.rating(pr, [], loop).merge == "gates"
-    plain = approvals.Policy(LANE + "    waive: [issue, evidence]\n" + RISK_LABELS)
+    plain = approvals.Policy(LANE + "    waive: [issue, evidence]\n" + PLAIN_LABELS)
     rated = approvals.rating(pr, [], plain)
     assert rated.merge == "go" and "bot lane" not in rated.because
