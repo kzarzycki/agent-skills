@@ -234,7 +234,7 @@ def test_validation_refuses_an_unknown_key_naming_the_nearest_one(
 NEWER = (
     "agents:\n  model: m-repo\n  colour: red\n  verifier: {model: m-v, flavour: x, fallback: [{harness: agy, route: r}]}\n"
     "  lead: {by_size: {S: {model: m-s, tier: 2}}}\n"
-    "future_key: {a: 1}\nloop:\n  ignore_branches: [spike/*]\n  ignore_tags: [x]\n"
+    "future_key: {a: 1}\nloop:\n  ignore_tags: [x]\n"
 )
 SKIPPED = (
     "future_key",
@@ -255,7 +255,6 @@ def test_unknown_key_an_ordinary_read_returns_the_rest_and_names_each_key_once(
     assert LC.resolve(config, "verifier")["model"] == ("m-v", "repo")
     assert LC.resolve(config, "lead")["effort"] == ("high", "machine")
     assert LC.resolve(config, "verifier")["fallback"][0] == [{"harness": "agy"}]
-    assert LC.ignored_branches(config) == (["spike/*"], str(repo / ".agents/loop.yml"))
     assert LC.resolve(config, "lead", lambda: {"size": "S"})["model"] == ("m-s", "repo")
     names = {key for key, _, _ in config.leaves()}
     assert not names & {"future_key", "agents.colour", "loop.ignore_tags", "agents.later_key"}, (
@@ -297,7 +296,7 @@ def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
     for key in SKIPPED:
         assert f"{key}: unknown key" in done.stderr, (key, done.stderr)
     assert "agents_: unknown key (did you mean agents?)" in done.stderr
-    assert "loop.ignore_tags: unknown key (did you mean ignore_branches?)" in done.stderr
+    assert "loop.ignore_tags: unknown key" in done.stderr
     assert "skipped" not in done.stderr
     with pytest.raises(LC.ConfigError, match=r"future_key: unknown key"):
         LC.load_config(repo, home=home, strict=True)
