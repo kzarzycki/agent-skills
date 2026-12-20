@@ -314,7 +314,7 @@ def test_json_or_check_run_a_policy_lookup_or_exit_that_fails_is_one_document(
 
 
 BAD_BASE_POLICIES = {
-    "a malformed whole number": "verifier:\n  max_passes: nope\n",
+    "a malformed whole number": "land:\n  batch_size: nope\n",
     "a quoted boolean": "spec:\n  required: 'true'\n",
     "a duplicate key": "spec:\n  required: true\n  required: false\n",
 }

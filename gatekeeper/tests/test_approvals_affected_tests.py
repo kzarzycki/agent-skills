@@ -115,7 +115,7 @@ def test_without_the_line_the_full_check_runs(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """#2217: no selector, and no `select` cut to narrow by: the project's full check runs, never nothing."""
-    worker["set_loop"]("verifier:\n  max_passes: 3\n")
+    worker["set_loop"]("verifier:\n  cross_family: required\n")
     worker["commit"]("app.py", "x = 1\n")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["mise run check base=unset"]
