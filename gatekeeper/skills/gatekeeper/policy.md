@@ -321,8 +321,8 @@ What holds a change sits in three scopes, each configured where its owner can ch
 1. Commit and push hygiene, universal: `hold_guard` (an owner's `loop:hold`) and the secret guard run on every
    branch of every checkout, whatever a developer's opt-out or ignore list says.
 2. The loop's workflow, per developer and per branch: `Engineering loop: off` in `AGENTS.local.md` or
-   `CLAUDE.local.md` turns the loop's own guards off for a checkout, and `loop.ignore_branches` in the loop config
-   (`.agents/loop.yml`, `.agents/loop.local.yml` or the home layers, the highest layer that sets it winning, `[]`
+   `CLAUDE.local.md` turns the loop's own guards off for a checkout, and `ignore_branches` in the pack's separate guards package's
+   settings (`.agents/guards.yml`, `.agents/guards.local.yml` or the home layers, the highest layer that sets it winning, `[]`
    clearing it) names branch globs (`spike/*`, `project/*`) where they stand down: `push_merge_guard` lets a push of
    such a branch through without asking the forge, and the heavy-run hook lets local runs through. A file the guards
    can't read for sure keeps them on. A detached HEAD is never ignored.
@@ -391,8 +391,8 @@ naming the file it belongs in): omnigent-agents' `.agents/loop.yml` holds it, th
 one checkout's own values, and its `loop_config.py` resolves them (omnigent-agents' SKILL.md, Model and effort, has the
 schema): `backend` (the orchestration backend), `agents.<role>` (harness, model, effort, `autocompact`, `tools`, a
 verifier's `session`), `placement` (`same machine`, `CI`, or `auto`), `cloud.worker`,
-`cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script`, `ledger.path` and `loop.ignore_branches` (Three
-scopes, above; its other `loop.` keys are this file's). `loop_config.py check`, which
+`cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script`, and `ledger.path` (the guards package's `ignore_branches` is `.agents/guards.yml`'s, Three
+scopes, above; every `loop.` key is this file's). `loop_config.py check`, which
 pre-commit runs, validates both files strictly. `.agents/loop.md` is the loop's prose runbook, which an agent reads
 (`Standing decisions:`, how to judge a finding); no script reads it but for its `## Verifier brief`, which `loop.py brief`
 puts into each verifier brief.

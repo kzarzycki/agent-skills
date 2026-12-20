@@ -23,8 +23,8 @@ dependencies:
   - git: kzarzycki/agent-skills/omnigent
     ref: omnigent-v0.37.111-dev
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
-  - git: kzarzycki/agent-skills/gatekeeper-hooks
-    ref: gatekeeper-hooks-v0.37.111-dev
+  - git: kzarzycki/agent-skills/guards-hooks
+    ref: guards-hooks-v0.37.111-dev
   mcp: []
 includes: auto
 scripts: {}
