@@ -94,7 +94,10 @@ def test_a_valid_targets_map_and_spec_required_pass() -> None:
         ("targets:\n  dev: [loop]\n", "targets.dev: must be a map of policy sections"),
         ("targets: [dev]\n", "targets: must be a map of branch names or globs"),
         ("loop:\n  spec_required: maybe\n", "loop.spec_required: 'maybe' is not true or false"),
-        ("loop:\n  ignore_branches: [spike/*]\n", "loop.ignore_branches: is an operational key"),
+        (
+            "loop:\n  ignore_branches: [spike/*]\n",
+            "loop.ignore_branches: moved to .agents/guards.yml",
+        ),
         (
             "targets:\n  dev:\n    loop: {gate_exclude_hosts: [x]}\n",
             "targets.dev.loop.gate_exclude_hosts: is gone",
@@ -144,7 +147,7 @@ def test_target_policy_deep_merges_maps_and_replaces_lists_without_touching_the_
     assert key is None and plain == {k: v for k, v in data.items() if k != "targets"}
 
 
-# ── loop.ignore_branches in the operational files ───────────────────────────────────────────────────────────────────
+# ── loop.ignore_branches moved to .agents/guards.yml (#4756) ────────────────────────────────────────────────────────
 
 
 def layered(home: Path, root: Path, **texts: str) -> Any:
@@ -169,38 +172,22 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def test_ignore_branches_the_deepest_layer_that_sets_it_wins(tmp_path: Path, repo: Path) -> None:
-    home = tmp_path / "home"
-    config = layered(home, repo, setup="loop:\n  ignore_branches: [spike/*]\n")
-    assert LC.ignored_branches(config) == (["spike/*"], str(home / ".agents" / "loop.yml"))
-    config = layered(home, repo, repo="loop:\n  ignore_branches:\n    - project/*\n    - spike/*\n")
-    assert LC.ignored_branches(config)[0] == ["project/*", "spike/*"]
-    config = layered(
-        home, repo, checkout="loop:\n  ignore_branches: []\n"
-    )  # clears the lower layers' list
-    assert LC.ignored_branches(config) == ([], str(repo / ".agents" / "loop.local.yml"))
-    assert LC.ignored_branches(LC.load_config(None, home=tmp_path / "empty")) == ([], "")
-
-
 @pytest.mark.parametrize(
     ("text", "named"),
     [
         (
-            "loop:\n  ignore_branches: spike/*\n",
-            "loop.ignore_branches: must be a list of branch globs",
+            "loop:\n  ignore_branches: [spike/*]\n",
+            "loop.ignore_branches moved to .agents/guards.yml",
         ),
-        ("loop:\n  ignore_branches: ['']\n", "loop.ignore_branches[0]: '' is no branch glob"),
-        (
-            "loop:\n  ignore_branche: [x]\n",
-            "loop.ignore_branche: unknown key (did you mean ignore_branches?)",
-        ),
+        ("loop:\n  ignore_branches: spike/*\n", "loop.ignore_branches moved to .agents/guards.yml"),
         ("loop:\n  cap: 3\n", "loop.cap is a repo policy key: it belongs in .gatekeeper.yml"),
         ("loop: [x]\n", "loop: must be a map"),
     ],
 )
-def test_ignore_branches_is_validated_in_every_layer(
+def test_loop_ignore_branches_moved_to_guards_yml_in_every_layer(
     tmp_path: Path, repo: Path, text: str, named: str
 ) -> None:
+    """#4756: the key left `loop:` for `.agents/guards.yml`; each layer's file refuses it, naming where it went."""
     for layer in ("setup", "machine", "repo", "checkout"):
         home = tmp_path / f"home-{layer}"
         (repo / ".agents").mkdir(exist_ok=True)
@@ -211,27 +198,9 @@ def test_ignore_branches_is_validated_in_every_layer(
         assert named in str(caught.value), (layer, str(caught.value))
 
 
-@pytest.mark.parametrize(
-    ("branch", "ignored"),
-    [
-        ("spike/try", True),
-        ("spike/a/b", True),  # fnmatch's `*` matches `/`
-        ("project/acme", True),
-        ("main", False),
-        ("dev", False),
-        ("Spike/try", False),  # case-sensitive
-        ("", False),
-        (None, False),  # a detached HEAD
-    ],
-)
-def test_branch_ignored_matches_globs(branch: str | None, ignored: bool) -> None:
-    assert LC.branch_ignored(branch, ["spike/*", "project/*"]) is ignored
-    assert LC.branch_ignored(branch, ["*"]) is bool(branch)  # no glob names a detached HEAD
-
-
 def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
-    """`loop_config.py check`, as pre-commit runs it (through uv), refuses a bad target entry and a bad ignore list,
-    naming the file and the key, and passes the topology above with a valid ignore list."""
+    """`loop_config.py check`, as pre-commit runs it (through uv), refuses a bad target entry and the moved
+    `loop.ignore_branches`, naming the file and the key, and passes the topology above."""
     home = tmp_path / "home"
     home.mkdir()
     env = {**os.environ, "HOME": str(home)}
@@ -248,7 +217,9 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
 
     (repo / ".agents").mkdir()
     (repo / ".gatekeeper.yml").write_text(TOPOLOGY)
-    (repo / ".agents" / "loop.yml").write_text("loop:\n  ignore_branches: [spike/*, project/*]\n")
+    (repo / ".agents" / "guards.yml").write_text(
+        "ignore_branches: [spike/*, project/*]\n"
+    )  # no concern of loop.yml
     done = run()
     assert done.returncode == 0 and done.stdout.startswith("ok: "), done.stderr
     (repo / ".gatekeeper.yml").write_text(TOPOLOGY + "  release/*:\n    select: {shards: 2}\n")
@@ -258,9 +229,12 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
         and "targets.release/*.select: not a section a target may set" in done.stderr
     )
     (repo / ".gatekeeper.yml").write_text(TOPOLOGY)
-    (repo / ".agents" / "loop.yml").write_text("loop:\n  ignore_branches: spike/*\n")
+    (repo / ".agents" / "loop.yml").write_text("loop:\n  ignore_branches: [spike/*]\n")
     done = run()
-    assert done.returncode == 1 and "loop.yml: loop.ignore_branches: must be a list" in done.stderr
+    assert (
+        done.returncode == 1
+        and "loop.yml: loop.ignore_branches moved to .agents/guards.yml" in done.stderr
+    )
 
 
 def test_target_policy_shares_nothing_with_its_input() -> None:
