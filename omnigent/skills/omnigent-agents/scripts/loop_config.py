@@ -18,7 +18,7 @@ deterministic `pr` profile (exit 1; pre-commit runs it), while every other read 
 one stderr line (#4790); `export` prints the setup file without its `host:` block or secret-looking values, for a cloud
 VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the schema; the Python API is `load_config`, `resolve`,
 `for_harness`, `cloud_env`, `stage_skills`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
-GATEKEEPER_SCHEMA, with `target_policy` resolving its `targets:` for a base branch).
+GATEKEEPER_SCHEMA, with `target_policy` resolving its `branches:` for a base branch).
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ LOCAL_FILE = Path(".agents") / "loop.local.yml"
 POLICY_KEYS = (
     "spec", "levels", "loop", "land", "risk", "select", "timeouts", "breakglass", "bot", "incubating",
     "signoff", "issue_lint", "tracker", "forge", "adapters", "plan", "policy", "checks", "mutate",
-    "verifier",
+    "verifier", "bot_lanes", "branches",
 )  # fmt: skip
 SECRET_PREFIXES = (
     "ghp_",
@@ -241,7 +241,7 @@ SCHEMA: dict[str, Any] = {
     "cloud": {
         # the cloud agent workers run as (`claude-cloud`), or `none` for host workers
         "worker": _text,
-        # the gate task a cloud worker runs (empty: `checks.gate` in .gatekeeper.yml)
+        # the gate task a cloud worker runs (empty: `checks.full` in .gatekeeper.yml)
         "gate": _text,
         # where a cloud worker's PR is verified: `worker session`, `codex thread`, or both in order
         "verifier": _text,
@@ -361,7 +361,10 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
             # `loop:` here holds no key: a policy one is named as such, a moved one says where it went
             given = value if isinstance(value, dict) else {}
             policy = [
-                k for k in given if k not in LOOP_OPERATIONAL and k in GATEKEEPER_SCHEMA["loop"]
+                k
+                for k in given
+                if k not in LOOP_OPERATIONAL
+                and (k in GATEKEEPER_SCHEMA["loop"] or ("loop", k) in LEGACY_SPELLINGS)
             ]
             errors += [
                 f"{where}: loop.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
@@ -420,6 +423,15 @@ def _int(where: str, value: Any) -> str | None:
     return None if ok else f"{where}: {value!r} is not a whole number"
 
 
+# the loop's workflow (#4755), out of the repo policy: `check stalled`'s idle limit (the supervisor passes it as
+# `--stalled-after-hours`), and whether a claim needs a session URL and the issue field it writes one to (loop.py)
+SCHEMA["workflow"].update(
+    stalled_after_hours=_int,
+    session_required=_bool,
+    session_field_id=_int,
+)
+
+
 def _number(where: str, value: Any) -> str | None:
     ok = isinstance(value, (int, float)) and not isinstance(value, bool)
     return None if ok else f"{where}: {value!r} is not a number"
@@ -461,7 +473,7 @@ def _bot_waive(where: str, value: Any) -> str | None:
     return None
 
 
-# what `bot.<login>.verifier` may say (gatekeeper.py's BOT_VERIFIER, #4459)
+# what `bot_lanes.<login>.verifier` may say (gatekeeper.py's BOT_VERIFIER, #4459)
 BOT_VERIFIER = ("exempt", "required", "tag-pin")
 
 
@@ -500,11 +512,13 @@ GATE_STEP = Required(
 NAMES = ("map", None, _text)
 GATEKEEPER_SCHEMA: dict[str, Any] = {
     "checks": {
-        "gate": _command,
+        "full": _command,
         "steps": ("list", GATE_STEP),
-        "machine_exit": _int,
+        "not_ready_exit": _int,
         "required": _strings,
-        "affected": _command,
+        "changed": _command,
+        "env": _strings,
+        "pack_staleness": ("warn", "refuse"),
         "report": _text,
         "acceptance": {
             "tests": _command,
@@ -513,32 +527,27 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "gate_base": _text,
         "wall_clock_variable": _text,
     },
+    # the loop's workflow keys, whose home is .agents/loop.yml's `workflow:` (#4755), still read here until the next
+    # release refuses them; LEGACY_SPELLINGS has where the rest of `loop:` went
     "loop": {
-        "cap": _int,
-        "required": _bool,
-        "local_ci_env": _strings,
-        "forge_remote": _text,
-        "pre_land": _command,
-        "head_proof": Required("status", "env", status=_text, env=_strings),
-        "pack_staleness": ("warn", "refuse"),
         "stalled_after_hours": _int,
-        "rerun_pusher": _text,
         "session_field_id": _int,
         "session_required": _bool,
-        # whether a PR into the base needs an approved spec (#4240): false keeps every other merge gate
-        "spec_required": _bool,
     },
     "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
     "mutate": {"inconclusive_exit": _int},
-    "spec": {"auto": _auto},
+    # `required`: whether a PR into the base needs an approved spec (#4240): false keeps every other merge gate
+    "spec": {"auto": _auto, "required": _bool},
     "risk": {
         # the levels, lowest first (gatekeeper.py's risk_table); its own checks: the lowest level takes no `when` or
         # `label`, no label is on two levels
         "levels": ("list", RISK_LEVEL),
+        "rerun_pusher": _text,
     },
     "verifier": {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
+        "max_passes": _int,
     },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
@@ -552,7 +561,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "public_repo_hygiene": _bool,
         "since": _text,
     },
-    "bot": (
+    "bot_lanes": (
         "map",
         None,
         Required("paths", paths=_strings, branch=_text, waive=_bot_waive, verifier=_bot_verifier),
@@ -570,6 +579,10 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "queue": ("mergify", "github"),
         "auto_land": _bool,
         "ci_affected": {"workflow": _text, "job": _text},
+        "require_trail": _bool,
+        "remote": _text,
+        "pre_land": _command,
+        "head_proof": Required("status", "env", status=_text, env=_strings),
     },
     "select": {
         "build_inputs": _strings,
@@ -590,7 +603,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     },
     "adapters": {"tracker": _text, "forge": _text, "evidence": _text},
 }
-# the sections a `targets.<branch or glob>` entry may set over the top-level ones (#4240), each checked as the top-level
+# the sections a `branches.<branch or glob>` entry may set over the top-level ones (#4240), each checked as the top-level
 # section is; gatekeeper.py's TARGET_SECTIONS is the same list, and tests hold the two to it
 TARGET_SECTIONS = (
     "spec",
@@ -603,7 +616,74 @@ TARGET_SECTIONS = (
     "land",
 )
 TARGET_ENTRY: dict[str, Any] = {name: GATEKEEPER_SCHEMA[name] for name in TARGET_SECTIONS}
-GATEKEEPER_SCHEMA["targets"] = ("map", None, TARGET_ENTRY)
+GATEKEEPER_SCHEMA["branches"] = ("map", None, TARGET_ENTRY)
+# the policy's old spellings (#4755), each with the section and key it is now, as gatekeeper.py's LEGACY_SPELLINGS
+# holds them: read as the new one for one release (respelled); a section of its own (`bot`, `targets`) maps whole
+LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
+    ("bot", ""): ("bot_lanes", ""),
+    ("targets", ""): ("branches", ""),
+    ("checks", "gate"): ("checks", "full"),
+    ("checks", "affected"): ("checks", "changed"),
+    ("checks", "machine_exit"): ("checks", "not_ready_exit"),
+    ("loop", "local_ci_env"): ("checks", "env"),
+    ("loop", "pack_staleness"): ("checks", "pack_staleness"),
+    ("loop", "required"): ("land", "require_trail"),
+    ("loop", "forge_remote"): ("land", "remote"),
+    ("loop", "pre_land"): ("land", "pre_land"),
+    ("loop", "head_proof"): ("land", "head_proof"),
+    ("loop", "spec_required"): ("spec", "required"),
+    ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
+    ("loop", "cap"): ("verifier", "max_passes"),
+}
+
+
+def respelled(data: Any, where: str) -> tuple[Any, list[str]]:
+    """A parsed .gatekeeper.yml with every old spelling (LEGACY_SPELLINGS) moved to its new section and key, inside a
+    `branches:` entry too, and the problems found: an old and a new spelling of one setting both set (gatekeeper.py's
+    respelled refuses the same)."""
+    if not isinstance(data, dict):
+        return data, []
+    data, errors = dict(data), []
+    for (old, old_key), (new, new_key) in LEGACY_SPELLINGS.items():
+        if old not in data:
+            continue
+        if not old_key:
+            if new in data:
+                errors.append(f"{where}: sets both `{old}` and its new name `{new}`: keep `{new}`")
+                continue
+            data = {new if name == old else name: value for name, value in data.items()}
+            continue
+        section = data[old]
+        target = data.get(new)
+        if (
+            target is None
+        ):  # unset or a section with nothing under it; a falsy non-map stays for the schema to refuse
+            target = {}
+        if not (isinstance(section, dict) and old_key in section and isinstance(target, dict)):
+            continue
+        if new_key in target:
+            errors.append(
+                f"{where}: sets both `{old}.{old_key}` and its new name `{new}.{new_key}`: keep `{new}.{new_key}`"
+            )
+            continue
+        if old == new:
+            data[old] = {new_key if k == old_key else k: v for k, v in section.items()}
+            continue
+        data[new] = {**target, new_key: section[old_key]}
+        rest = {k: v for k, v in section.items() if k != old_key}
+        if rest:
+            data[old] = rest
+        else:
+            del data[old]
+    if isinstance(data.get("branches"), dict):
+        entries = {}
+        for pattern, entry in data["branches"].items():
+            entries[pattern], found = respelled(entry, f"{where}: branches.{pattern}")
+            errors += found
+        data["branches"] = entries
+    return data, errors
+
+
 # operational keys: they belong in .agents/loop.yml, never in the policy file (`loop:` is both: its policy keys here,
 # its operational ones, LOOP_OPERATIONAL, there)
 OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup", "loop"))
@@ -646,7 +726,7 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
         return {}
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: must hold a map of sections, not {type(data).__name__}")
-    errors: list[str] = []
+    data, errors = respelled(data, where)
     for key, value in data.items():
         if key in OPERATIONAL_KEYS:
             errors.append(
@@ -654,7 +734,7 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
             )
         elif key in GATEKEEPER_MOVED:
             errors += [f"{where}: {key}: {GATEKEEPER_MOVED[key]}"] if strict else []
-        elif key == "targets":
+        elif key == "branches":
             errors += _target_errors(value, where, strict)
         elif key not in GATEKEEPER_SCHEMA:
             near = difflib.get_close_matches(str(key), list(GATEKEEPER_SCHEMA), n=1)
@@ -703,7 +783,7 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
     if gone and isinstance(value, dict):
         errors += [f"{where}.{k}: {gone[k]}" for k in value if k in gone and strict]
         value = {k: v for k, v in value.items() if k not in gone}
-    if key == "bot" and isinstance(value, dict):
+    if key == "bot_lanes" and isinstance(value, dict):
         # a tag pin is proven only on a `branch` lane, as gatekeeper.py's read_sections refuses (#4459)
         errors += [
             f"{where}.{login}.verifier: is `tag-pin`, which needs `branch`: only a branch lane's PR is proven a pin"
@@ -726,20 +806,20 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
 
 
 def _target_errors(value: Any, where: str, strict: bool) -> list[str]:
-    """The problems of `targets:` (#4240): a map of branch names or globs, each a map of the sections TARGET_SECTIONS
-    names, each checked as its top-level section is. A section a target may not set, a nested `targets:` among them,
+    """The problems of `branches:` (#4240): a map of branch names or globs, each a map of the sections TARGET_SECTIONS
+    names, each checked as its top-level section is. A section a target may not set, a nested `branches:` among them,
     is refused whether or not the read is `strict`, since a target entry that silently drops it loosens no rule."""
     if value is None:
         return []
     if not isinstance(value, dict):
         return [
-            f"{where}: targets: must be a map of branch names or globs, each holding policy sections"
+            f"{where}: branches: must be a map of branch names or globs, each holding policy sections"
         ]
     errors: list[str] = []
     for pattern, entry in value.items():
-        at = f"{where}: targets.{pattern}"
+        at = f"{where}: branches.{pattern}"
         if not (isinstance(pattern, str) and pattern.strip()):
-            errors.append(f"{where}: targets: {pattern!r} is no branch name or glob: quote it")
+            errors.append(f"{where}: branches: {pattern!r} is no branch name or glob: quote it")
             continue
         if entry is None:
             continue
@@ -747,8 +827,8 @@ def _target_errors(value: Any, where: str, strict: bool) -> list[str]:
             errors.append(f"{at}: must be a map of policy sections ({', '.join(TARGET_SECTIONS)})")
             continue
         for key, section in entry.items():
-            if key == "targets":
-                errors.append(f"{at}.targets: a target entry holds no `targets:` of its own")
+            if key == "branches":
+                errors.append(f"{at}.branches: a branch entry holds no `branches:` of its own")
             elif key not in TARGET_ENTRY:
                 errors.append(
                     f"{at}.{key}: not a section a target may set ({', '.join(TARGET_SECTIONS)}) (refused)"
@@ -759,8 +839,8 @@ def _target_errors(value: Any, where: str, strict: bool) -> list[str]:
 
 
 def target_for(branch: str | None, targets: dict[str, Any] | None) -> str | None:
-    """The `targets:` key that applies to the base `branch` (#4240): the entry named exactly `branch`, else the first
-    declared glob (`fnmatch`, case-sensitive) that matches it; None for no entry, no branch or no `targets:`."""
+    """The `branches:` key that applies to the base `branch` (#4240): the entry named exactly `branch`, else the first
+    declared glob (`fnmatch`, case-sensitive) that matches it; None for no entry, no branch or no `branches:`."""
     if not branch or not isinstance(targets, dict):
         return None
     if branch in targets:
@@ -783,10 +863,10 @@ def deep_merged(base: Any, over: Any) -> Any:
 
 def target_policy(data: dict[str, Any], branch: str | None) -> tuple[dict[str, Any], str | None]:
     """A parsed .gatekeeper.yml as it applies to a PR into `branch`: its top-level sections with the matching
-    `targets:` entry (target_for) deep-merged over them (deep_merged), without `targets:`; and that entry's key, None
+    `branches:` entry (target_for) deep-merged over them (deep_merged), without `branches:`; and that entry's key, None
     where no entry applies (the top-level sections as they are). `data` is not changed."""
-    targets = data.get("targets")
-    base = {k: copy.deepcopy(v) for k, v in data.items() if k != "targets"}
+    targets = data.get("branches")
+    base = {k: copy.deepcopy(v) for k, v in data.items() if k != "branches"}
     key = target_for(branch, targets)
     if key is None:
         return base, None

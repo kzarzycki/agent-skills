@@ -113,7 +113,7 @@ RERUN_LINE = "Rerun"
 # the verdict's `Harnesses:` line is the launcher's record only: nothing in the gate reads it (#4632)
 HARNESSES_LINE = "Harnesses"
 VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy")
-# the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `loop.rerun_pusher` names another:
+# the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `risk.rerun_pusher` names another:
 # GitHub Actions' workflow token
 RERUN_PUSHER = "github-actions[bot]"
 # how an OWNER_GO status the gate once turned from the `approved:merge` label ends: no go, since the label can be a
@@ -364,7 +364,7 @@ class Table(dict):
 
 
 class Choice(tuple):
-    """A setting that is one of these names, such as `loop.pack_staleness`, or one of its `aliases` (an old or a longer
+    """A setting that is one of these names, such as `checks.pack_staleness`, or one of its `aliases` (an old or a longer
     name, mapped to the name it stands for)."""
 
     aliases: dict[str, str]  # set where a setting has some; read through getattr
@@ -410,7 +410,7 @@ class Rows(Table):
 # where a gate step may run (.gatekeeper.yml's `checks.steps`): any machine, or only a host, never a cloud session (CLOUD)
 STEP_PLACES = ("any", "host", "linux")
 # .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
-# A list holds strings; `bot.<login>` is a section per bot.
+# A list holds strings; `bot_lanes.<login>` is a section per bot.
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # the default risk table (.gatekeeper.yml's `risk.levels`), lowest first: each level's name, the label that raises a
@@ -457,9 +457,9 @@ SAME_FAMILY_LIMITS = (
 # required, when_unavailable and allow -> omitted (`low` and `high` stay risk limits with no cross_family name)
 CROSS_FAMILY = ("preferred", "required")
 CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": None, "allow": None}
-# the body/spec requirements `bot.<login>.waive` may explicitly opt out of (bot_waives): empty by default
+# the body/spec requirements `bot_lanes.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
-# what `bot.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
+# what `bot_lanes.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
 # default, needs none; `required` still needs a satisfied verdict on the head, so a lane may waive its body checks and
 # keep the review; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on the
 # commit check alone, and so needs `branch`
@@ -468,7 +468,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
     "checks": {
-        "gate": str,
+        # the merge check `local-ci` runs and `land`'s batch gate (#4755: was `checks.gate`)
+        "full": str,
         "steps": Rows(
             name=str,
             command=str,
@@ -479,34 +480,32 @@ SCHEMA: dict[str, dict[str, Any]] = {
             unique=("name", "command"),
             optional=("paths", "on_demand", "select"),
         ),
-        "machine_exit": int,
+        # the exit code a check's run takes when the host, not the change, stopped it (was `checks.machine_exit`)
+        "not_ready_exit": int,
         "required": list,
-        "affected": str,
+        # the full check plus the PR's selected tests (was `checks.affected`)
+        "changed": str,
         "report": str,
+        # the environment variables the check reads, cleared for its run unless `checks.full` sets them
+        "env": list,
+        "pack_staleness": Choice(("warn", "refuse")),
         "acceptance": Table(
             tests=str, budget=Table(spec=Number, nightly=Number), optional=("tests", "budget")
         ),
         "gate_base": str,
         "wall_clock_variable": str,
     },
+    # the loop's workflow keys, whose home is .agents/loop.yml's `workflow:` (#4755): still read here until the next
+    # release refuses them, each naming its new key (LEGACY_SPELLINGS has where the rest of `loop:` went)
     "loop": {
-        "cap": int,
-        "required": bool,
-        "local_ci_env": list,
-        "forge_remote": str,
-        "pre_land": str,
-        "head_proof": Table(status=str, env=list),
-        "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
-        "rerun_pusher": str,
         # the loop's claims read these two (#4679); the gatekeeper reads neither
         "session_field_id": int,
         "session_required": bool,
-        # whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other merge gate
-        "spec_required": bool,
     },
     "mutate": {"inconclusive_exit": int},
-    "spec": {"auto": SPEC_KINDS},
+    # `required`: whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other gate
+    "spec": {"auto": SPEC_KINDS, "required": bool},
     "risk": {
         # the risk table, lowest first (risk_table)
         "levels": Rows(
@@ -520,9 +519,16 @@ SCHEMA: dict[str, dict[str, Any]] = {
             unique=("name",),
             optional=("label", "when", "spec", "merge", "rerun", "reviewed_by"),
         ),
+        # the account whose push of a rerun record counts as the CI's rerun
+        "rerun_pusher": str,
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
-    "verifier": {"cross_family": Choice(CROSS_FAMILY), "same_family": Choice(SAME_FAMILY_LIMITS)},
+    "verifier": {
+        "cross_family": Choice(CROSS_FAMILY),
+        "same_family": Choice(SAME_FAMILY_LIMITS),
+        # the pass cap (cap): past it plus one scoped pass, a PR needs a `Cap:` line
+        "max_passes": int,
+    },
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
@@ -536,7 +542,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
-    "bot": {"paths": list, "branch": str, "waive": list, "verifier": Choice(BOT_VERIFIER)},
+    "bot_lanes": {"paths": list, "branch": str, "waive": list, "verifier": Choice(BOT_VERIFIER)},
     "land": Table(
         signed_squash_to=str,
         allowed_signers=str,
@@ -551,6 +557,14 @@ SCHEMA: dict[str, dict[str, Any]] = {
         auto_land=bool,
         # the CI job whose pass on a PR's exact head stands in for its `affected-tests --record` (ci_affected_pass)
         ci_affected=Table(workflow=str, job=str, optional=("workflow", "job")),
+        # `false` lets a PR with no loop trail pass (opted_out); the default holds it
+        require_trail=bool,
+        # the remote the forge's repo is on where the branch has no upstream (events.forge_remote)
+        remote=str,
+        # the check land runs for each PR before batching it (pre_land_refusal)
+        pre_land=str,
+        # the commit status land requires on each head, and the variables `local-ci --head-proof` takes
+        head_proof=Table(status=str, env=list),
         together=("signed_squash_to", "allowed_signers"),
         optional=(
             "signed_squash_to",
@@ -565,6 +579,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
             "queue",
             "auto_land",
             "ci_affected",
+            "require_trail",
+            "remote",
+            "pre_land",
+            "head_proof",
         ),
     ),
     # the narrowed gate's first cut (classify): the project's build inputs, and the checks a non-product path still gets
@@ -617,8 +635,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
         tracker=str, forge=str, evidence=str, optional=("tracker", "forge", "evidence")
     ),
 }
-# the sections a `targets.<branch or glob>` entry may set over the top-level ones (#4240, targeted): each checked as the
-# top-level section is; the pre-commit schema check holds the same list, and a test holds the two to it
+# the sections a `branches.<branch or glob>` entry may set over the top-level ones (#4240, targeted): each checked as
+# the top-level section is; the pre-commit schema check holds the same list, and a test holds the two to it. `loop`
+# holds only the workflow keys still read until the next release (#4755)
 TARGET_SECTIONS = (
     "spec",
     "loop",
@@ -676,6 +695,82 @@ def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise Refused(f"{file} is not YAML sections of `key: value`, but {data!r}")
     return data
+
+
+# the policy's old spellings (#4755), each with the section and key it is now: read as the new one for one release, so
+# CI's gate, which runs a PR's gatekeeper on its base's policy, reads a base still on the old names. A section of
+# its own (`bot`, `targets`) maps whole. `loop.stalled_after_hours` and `loop.session_*` stay `loop:` keys for that
+# release, since their home is .agents/loop.yml's `workflow:`, which the gatekeeper never reads (SCHEMA's `loop`)
+LEGACY_SPELLINGS: dict[tuple[str, str], tuple[str, str]] = {
+    ("bot", ""): ("bot_lanes", ""),
+    ("targets", ""): ("branches", ""),
+    ("checks", "gate"): ("checks", "full"),
+    ("checks", "affected"): ("checks", "changed"),
+    ("checks", "machine_exit"): ("checks", "not_ready_exit"),
+    ("loop", "local_ci_env"): ("checks", "env"),
+    ("loop", "pack_staleness"): ("checks", "pack_staleness"),
+    ("loop", "required"): ("land", "require_trail"),
+    ("loop", "forge_remote"): ("land", "remote"),
+    ("loop", "pre_land"): ("land", "pre_land"),
+    ("loop", "head_proof"): ("land", "head_proof"),
+    ("loop", "spec_required"): ("spec", "required"),
+    ("loop", "rerun_pusher"): ("risk", "rerun_pusher"),
+    ("loop", "cap"): ("verifier", "max_passes"),
+}
+
+
+def said_key(section: str, key: str) -> str:
+    return f"{section}.{key}" if key else section
+
+
+def respelled(parsed: dict[str, Any], file: str) -> dict[str, Any]:
+    """The policy's parsed block with every old spelling (LEGACY_SPELLINGS) moved to its new section and key, inside a
+    `branches:` entry too; an old and a new spelling of one setting both set are refused, since one would be silently
+    dropped. A section the move leaves empty is dropped."""
+    data = dict(parsed)
+    for (old, old_key), (new, new_key) in LEGACY_SPELLINGS.items():
+        if old not in data:
+            continue
+        if not old_key:
+            if new in data:
+                raise Refused(f"{file} sets both `{old}` and its new name `{new}`: keep `{new}`")
+            data = {new if name == old else name: value for name, value in data.items()}
+            continue
+        section = data[old]
+        if not (isinstance(section, dict) and old_key in section):
+            continue
+        target = data.get(new)
+        if target is None:
+            target = {}
+        if not isinstance(target, dict):
+            continue  # off its schema: read_sections refuses it, naming it
+        if new_key in target:
+            raise Refused(
+                f"{file} sets both `{said_key(old, old_key)}` and its new name `{said_key(new, new_key)}`:"
+                f" keep `{said_key(new, new_key)}`"
+            )
+        rest = {k: v for k, v in section.items() if k != old_key}
+        if old == new:  # a key renamed in its own section keeps its place there
+            data[old] = {new_key if k == old_key else k: v for k, v in section.items()}
+            continue
+        data[new] = {**target, new_key: section[old_key]}
+        if rest:
+            data[old] = rest
+        else:
+            del data[old]
+    if isinstance(data.get("branches"), dict):
+        data["branches"] = {
+            pattern: respelled(entry, f"{file}'s `branches.{pattern}`")
+            if isinstance(entry, dict)
+            else entry
+            for pattern, entry in data["branches"].items()
+        }
+    return data
+
+
+def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    """The policy file's block (block) in its current spelling (respelled)."""
+    return respelled(block(text, file), file)
 
 
 def once(node: Any, file: str, path: str = "") -> None:
@@ -774,7 +869,7 @@ def typed(
                 seen = [row[unique] for row in value]
                 if twice := sorted({v for v in seen if seen.count(v) > 1}):
                     raise Refused(f"{file}'s {where} names the {unique} {twice[0]!r} twice")
-        elif isinstance(kind, dict):  # a section within the section, such as `loop.head_proof`
+        elif isinstance(kind, dict):  # a section within the section, such as `land.head_proof`
             if not isinstance(value, dict):
                 raise Refused(f"{file}'s {where} must be a section holding `{'`, `'.join(kind)}`")
             typed(value, kind, path, file)
@@ -864,7 +959,7 @@ def removals(loop: str | None) -> list[str]:
     if loop is None:
         return []
     file = source(loop)
-    parsed = block(loop, file)
+    parsed = policy_block(loop, file)
     found: list[str] = []
 
     def values(section: Any, schema: Any, name: str) -> None:
@@ -882,10 +977,10 @@ def removals(loop: str | None) -> list[str]:
 
     def walk(parsed: dict[str, Any], prefix: str) -> None:
         for name, section in parsed.items():
-            if name == "targets" and not prefix and isinstance(section, dict):
+            if name == "branches" and not prefix and isinstance(section, dict):
                 for pattern, entry in section.items():
                     if isinstance(entry, dict):
-                        walk(entry, f"targets.{pattern}.")
+                        walk(entry, f"branches.{pattern}.")
                 continue
             for key, why in GONE.get(name, {}).items():
                 if key == "" or (isinstance(section, dict) and key in section):
@@ -913,19 +1008,20 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
     if strict and (found := removals(loop)):
         raise Gone(found[0])
     file = source(loop)
-    return read_sections(block(loop, file), file)
+    return read_sections(policy_block(loop, file), file)
 
 
 def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     """settings()' reading of a parsed block's sections, each checked against SCHEMA, `file` naming where in its
-    messages: the whole file, or one `targets:` entry (targets_checked)."""
+    messages: the whole file, or one `branches:` entry (targets_checked). Each flat setting is read under the key the
+    rest of the gatekeeper reads (FLAT_KEYS), and `bot_lanes` as the list `bot`."""
     data: dict[str, Any] = {}
     for name, section in sections(parsed, file).items():
         if (section := gone(section, name, file)) is None:
             continue  # a whole section that is gone, such as `carry_over_main`
-        if name == "bot":
+        if name == "bot_lanes":
             for login, bot in section.items():
-                where = f"bot.{login}"
+                where = f"bot_lanes.{login}"
                 if not isinstance(login, str):
                     raise Refused(f"{file}'s `{where}` is no name: quote it")
                 if bot is None:  # a login with nothing under it
@@ -934,7 +1030,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                     raise Refused(f"{file}'s `{where}` must be a section holding `paths`")
                 if "paths" not in bot:
                     raise Refused(f"{file}'s `{where}` lacks `paths`")
-                entry = {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
+                entry = {"login": login, **typed(bot, SCHEMA["bot_lanes"], where, file)}
                 # not `unknown`: that name is the function this reader calls for an unknown section (#4374)
                 if unwaivable := [
                     name for name in entry.get("waive", ()) if name not in BOT_WAIVABLE
@@ -962,7 +1058,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
         elif name == "tracker":
             data["tracker"] = tracker_sections(section, file)
-        elif name == "targets":
+        elif name == "branches":
             targets_checked(section, file)
         elif name in SCHEMA or name == "levels":
             if name == "levels":
@@ -971,6 +1067,14 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 if key in OLD_RISK_KEYS:
                     raise Refused(f"{file}'s `risk.{key}` is gone: {OLD_RISK_KEYS[key]}")
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            if moved := {
+                key: flat for key, flat in FLAT_KEYS.get(name, {}).items() if key in data[name]
+            }:
+                for key, flat in moved.items():
+                    data[flat] = data[name].pop(key)
+                if not data[name]:
+                    del data[name]
+                    continue
             if name == "verifier":
                 verifier_family(data[name], file)
             if name == "land" and "needs" in data[name]:
@@ -1048,25 +1152,25 @@ def cross_family_limit(verifier: dict[str, Any]) -> str | None:
 
 
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
-    """`targets:` (#4240) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
+    """`branches:` (#4240; was `targets:`) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
     TARGET_SECTIONS names, each read as the top-level section is (read_sections, its messages naming the entry). A
-    section a target may not set, a nested `targets:` among them, is refused, never dropped as an unknown key is,
+    section a target may not set, a nested `branches:` among them, is refused, never dropped as an unknown key is,
     since an entry that silently lost one would judge a PR by a rule nobody wrote. The entries, each {} for none."""
     found: dict[str, dict[str, Any]] = {}
     for pattern, entry in section.items():
         if not (isinstance(pattern, str) and pattern.strip()):
             raise Refused(
-                f"{file}'s `targets` names {pattern!r}, which is no branch name or glob: quote it"
+                f"{file}'s `branches` names {pattern!r}, which is no branch name or glob: quote it"
             )
-        where = f"{file}'s `targets.{pattern}`"
+        where = f"{file}'s `branches.{pattern}`"
         entry = {} if entry is None else entry
         if not isinstance(entry, dict):
             raise Refused(
                 f"{where} must be a section of policy sections ({', '.join(TARGET_SECTIONS)})"
             )
-        if "targets" in entry:
+        if "branches" in entry:
             raise Refused(
-                f"{where} holds a `targets:` of its own: a target entry sets policy sections alone"
+                f"{where} holds a `branches:` of its own: a branch entry sets policy sections alone"
             )
         if "levels" in entry:
             raise Refused(f"{where} sets `levels`, which is gone: {OLD_LEVELS}")
@@ -1080,7 +1184,7 @@ def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, A
 
 
 def target_for(branch: str | None, targets: dict[str, Any]) -> str | None:
-    """The `targets:` key that applies to the base `branch` (#4240): the entry named exactly `branch`, else the first
+    """The `branches:` key that applies to the base `branch` (#4240): the entry named exactly `branch`, else the first
     declared one whose glob matches it (`fnmatch.fnmatchcase`, where `*` also matches `/`); None for no entry or no
     branch. No branch name is special: the base is the PR's own (`baseRefName`, `--base`), else the default branch."""
     if not branch:
@@ -1105,20 +1209,20 @@ def deep_merged(base: Any, over: Any) -> Any:
 
 def targeted(text: str | None, branch: str | Callable[[], str | None] | None) -> str | None:
     """.gatekeeper.yml's `text` as it applies to a PR into the base `branch` (a name, or a callable asked only where
-    the file has `targets:`): the text itself where it has none, so a file without `targets:` reads byte for byte as
+    the file has `branches:`): the text itself where it has none, so a file without `branches:` reads byte for byte as
     before; else, once the whole file is checked (settings, targets_checked), its top-level sections with the entry
-    target_for picks deep-merged over them (deep_merged), without `targets:`, as YAML, saying once on stderr which
+    target_for picks deep-merged over them (deep_merged), without `branches:`, as YAML, saying once on stderr which
     entry applied. No entry matching leaves the top-level sections as they are."""
     if text is None:
         return None
-    parsed = block(text, source(text))
-    if "targets" not in parsed:
+    parsed = policy_block(text, source(text))
+    if "branches" not in parsed:
         return text
     settings(Policy(text))  # the whole file, every entry included, refused before any of it is used
-    targets = parsed.get("targets") or {}
+    targets = parsed.get("branches") or {}
     name = branch() if callable(branch) else branch
     key = target_for(name, targets)
-    base = {k: v for k, v in parsed.items() if k != "targets"}
+    base = {k: v for k, v in parsed.items() if k != "branches"}
     if key is None:
         merged = base
     else:
@@ -1131,7 +1235,9 @@ def targeted(text: str | None, branch: str | Callable[[], str | None] | None) ->
 @functools.cache
 def applied(key: str, branch: str) -> None:
     """One line per run and entry, however often the policy is read."""
-    print(f"approvals.py: {POLICY}'s `targets.{key}` applies to the base {branch}", file=sys.stderr)
+    print(
+        f"approvals.py: {POLICY}'s `branches.{key}` applies to the base {branch}", file=sys.stderr
+    )
 
 
 DEPRECATED: set[str] = set()
@@ -1174,7 +1280,7 @@ GONE = {
         "delegate_spec": APPROVERS_WHY,
         "short_seconds": "mutate.py's short lane went with the host slots, and every check runs behind"
         " GATEKEEPER_RUN_PREFIX (see MIGRATING.md): remove it",
-        "opt_out": "it is `loop.required`, inverted: write `required: false` where a person may work outside the loop"
+        "opt_out": "it is `land.require_trail`, inverted: write `required: false` where a person may work outside the loop"
         " (`required: true`, the default, holds a PR with no loop trail)",
     },
     "carry_over_main": {
@@ -1242,11 +1348,13 @@ def deprecated(name: str, instead: str = "land batches every landable PR (#650)"
 # ---- .gatekeeper.yml's `checks:` section: the repo's check commands, read flat under the settings keys the rest of
 # the gatekeeper has always read (CHECK_KEYS), one reader for every script (check_setting)
 CHECK_KEYS = {
-    "gate": "gate",
+    "full": "gate",
     "steps": "gate_steps",
-    "machine_exit": "machine_exit",
+    "not_ready_exit": "machine_exit",
     "required": "required_checks",
-    "affected": "affected_tests",
+    "changed": "affected_tests",
+    "env": "local_ci_env",
+    "pack_staleness": "pack_staleness",
     "report": "test_report",
     "acceptance": "acceptance",
     "gate_base": "gate_base",
@@ -1254,12 +1362,24 @@ CHECK_KEYS = {
 }
 # a check a `loop:` section may no longer hold: refused, naming its `checks:` key, since read as unknown it would drop the gate
 # the keys a command refusal names, as the file spells them (command_line)
-SAID_AS = {"gate": "checks.gate", "pre_land": "loop.pre_land"}
+SAID_AS = {"gate": "checks.full", "pre_land": "land.pre_land"}
 MOVED_TO_CHECKS = {
-    "gate": "gate",
+    "gate": "full",
     "gate_steps": "steps",
-    "machine_exit": "machine_exit",
+    "machine_exit": "not_ready_exit",
     "required_checks": "required",
+}
+# the settings of a section other than `checks:` that the gatekeeper reads flat, by section, under the key it reads
+FLAT_KEYS = {
+    "land": {
+        "require_trail": "required",
+        "remote": "forge_remote",
+        "pre_land": "pre_land",
+        "head_proof": "head_proof",
+    },
+    "spec": {"required": "spec_required"},
+    "risk": {"rerun_pusher": "rerun_pusher"},
+    "verifier": {"max_passes": "cap"},
 }
 # `loop.` keys that said what a host is, which the host itself now says (#4040), with what to write instead
 MOVED_TO_HOSTS = {
@@ -1500,12 +1620,12 @@ def unowed(
 
 
 def exempt(pull: dict[str, Any], loop: str | None) -> bool:
-    """Whether the PR needs no verifier review: a `bot.<name>` section of .gatekeeper.yml names it (exempting)."""
+    """Whether the PR needs no verifier review: a `bot_lanes.<name>` section of .gatekeeper.yml names it (exempting)."""
     return exempting(pull, loop) is not None
 
 
 def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
-    """The body/spec requirements a matching `bot.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
+    """The body/spec requirements a matching `bot_lanes.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
     Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves),
     whatever its `verifier` asks: a `required` lane waives them and still needs its review (#4459)."""
     bot = laning(pull, loop)
@@ -1513,7 +1633,7 @@ def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
-    """The `bot.<name>` section that names the PR (laning) when it exempts the PR from verifier review, or None: a
+    """The `bot_lanes.<name>` section that names the PR (laning) when it exempts the PR from verifier review, or None: a
     lane whose `verifier` is `required` names the PR for its waivers, yet still needs a
     satisfied verdict on the head (#4459)."""
     bot = laning(pull, loop)
@@ -1521,7 +1641,7 @@ def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
 
 
 def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
-    """The `bot.<name>` section of .gatekeeper.yml that names the PR and covers every file it changes with one of its
+    """The `bot_lanes.<name>` section of .gatekeeper.yml that names the PR and covers every file it changes with one of its
     `paths` (lock and manifest files), or None. A section names a bot by its login, or, with `branch`, a head-branch
     prefix (`renovate/`), for an updater that opens its PRs under a person's token; then the head must be this
     repository's own branch, since a fork's PR may name any branch and only a writer pushes one here. GitHub's GraphQL
@@ -2191,7 +2311,7 @@ def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | No
     or None. Stated in inputs and results: the head's tree needs a record of its selection run where the worker has no
     control, a rerun record (reruns) that either
     - the forge says the CI's app pushed it (pusher: the newest push to its branch set it to that commit, by the app
-      account `loop.rerun_pusher` names, default RERUN_PUSHER), as a CI run on the head pushes it, since no worker's
+      account `risk.rerun_pusher` names, default RERUN_PUSHER), as a CI run on the head pushes it, since no worker's
       own account is that app; or
     - a verifier pass on the head names by its commit on a `Rerun:` line, as the verifier names the record a fresh
       session it started pushed, in a repo with no CI.
@@ -3621,7 +3741,7 @@ def proofs(
             continue
         # why a row line or `spec:paths` didn't cover the spec: said only beside a missing approval, since the
         # owner's approval covers the spec whatever the row or the paths say
-        # a base with `loop.spec_required: false` (spec_exempt) asks no spec approval, so every issue is covered
+        # a base with `spec.required: false` (spec_exempt) asks no spec approval, so every issue is covered
         covered = bump or spec_exempt(loop) or policy_covers(pull, issue, loop)
         unrowed, uncovered = None, []
         if not covered and (claimed := row(issue)):
@@ -4602,14 +4722,14 @@ def review_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | N
 
 
 def spec_exempt(loop: str | None) -> bool:
-    """Whether the policy (as it applies to the PR's base, targeted) sets `loop.spec_required: false` (#4240): a PR
+    """Whether the policy (as it applies to the PR's base, targeted) sets `spec.required: false` (#4240): a PR
     into that base needs no approved spec, nor an issue to hold one, while every other merge gate (CI and the gate
     record, risk and path rules, the verifier's pass, threads, sign-off) holds it as it holds any PR."""
     return settings(loop).get("spec_required", True) is False
 
 
 def opted_out(loop: str | None) -> bool:
-    """Whether the policy sets `loop.required: false`: a PR with no loop trail may pass (the default holds it)."""
+    """Whether the policy sets `land.require_trail: false`: a PR with no loop trail may pass (the default holds it)."""
     return settings(loop).get("required", True) is False
 
 
@@ -7638,7 +7758,7 @@ def check_json(
 
 
 def full_check_line() -> None:
-    """The one line `check build` says, on stderr and never fatal, when .gatekeeper.yml has no `checks.affected`, so a
+    """The one line `check build` says, on stderr and never fatal, when .gatekeeper.yml has no `checks.changed`, so a
     project running the full check at every gate sees why. With it, the warning when `checks.steps` keeps it from
     narrowing (unnarrowed_line, #4060)."""
     if line := unnarrowed_line():
@@ -7646,8 +7766,8 @@ def full_check_line() -> None:
     with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
         if narrowing() is None:
             print(
-                f"{POLICY} has no `checks.affected`, so every gate runs the full check: name the project's"
-                " selector there (policy.md, `checks.affected`)",
+                f"{POLICY} has no `checks.changed`, so every gate runs the full check: name the project's"
+                " selector there (policy.md, `checks.changed`)",
                 file=sys.stderr,
             )
 
@@ -8245,7 +8365,7 @@ def land_wait() -> int:
 
 def timeouts(loop: str | None) -> dict[str, int]:
     """The policy's `timeouts` in seconds, each key's default (TIMEOUTS, today's values) where it sets none: `test`,
-    one test's limit, which a project maps onto its runner's own per-test option in its `checks.affected` command, and
+    one test's limit, which a project maps onto its runner's own per-test option in its `checks.changed` command, and
     `run`, one selection run's, the queue's check included. `file_budget` and `test_budget`, the time one test file and
     one test may take in the nightly's durations (`durations --check`), are there only when the policy sets them."""
     given = {**TIMEOUTS, **settings(loop).get("timeouts", {})}
@@ -10146,9 +10266,9 @@ def local_queue(
 
 def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
     """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: .gatekeeper.yml's
-    `checks.affected` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
+    `checks.changed` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
     branch, the base `affected-tests --record` selects against and keys its record by), its last word `(narrowed)`;
-    None where no narrowed run exists (no `checks.affected`, or a `checks.steps` with two or more steps without
+    None where no narrowed run exists (no `checks.changed`, or a `checks.steps` with two or more steps without
     `on_demand`: unnarrowed_steps). The one builder of that
     key for `land` (head_recorded) and the merge queue's floor (the project's batch selector), so neither drifts from
     the writer. `head` is the PR's head, so the cut (selected) classifies the PR's change, not the checkout's."""
@@ -10208,7 +10328,7 @@ def ci_job_passed(head: str, workflow: str, job: str) -> bool:
 def ci_judged_by_pr(point: str, head: str) -> list[str]:
     """The files of the PR (`head` since its merge base `point`) that produced CI's `affected` run: the named workflow
     file, the gatekeeper scripts (judge_paths, base_drift's list) and the project's `select.build_inputs` and
-    any file its `checks.affected` command names, which name its selector (a change to the selector can't be judged by it). On `pull_request` GitHub runs the PR's own
+    any file its `checks.changed` command names, which name its selector (a change to the selector can't be judged by it). On `pull_request` GitHub runs the PR's own
     copy of each, so a PR that edits one gets its own green job: its run can't count. A change git can't list is
     named `<unlisted>`, since nothing shows the run is the base's."""
     files = changed_since(point, head)
@@ -10232,7 +10352,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
-    lands nothing. A project with no narrowed run (no `checks.affected`, unnarrowed_steps) has no such
+    lands nothing. A project with no narrowed run (no `checks.changed`, unnarrowed_steps) has no such
     record, and its gate is the run that tests the PR, so there the gate's record (`local-ci --record`) is read, as
     before. A break-glass PR never gets here: landable holds it for the owner's own merge."""
     head = pull["headRefOid"]
@@ -10241,7 +10361,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     if narrowing() is not None:
         if (point := merge_base_of(pull["baseRefName"], head)) is None:
             print(
-                f"{where}: no merge base with {forge()}/{pull['baseRefName']}, so no `checks.affected` record is found"
+                f"{where}: no merge base with {forge()}/{pull['baseRefName']}, so no `checks.changed` record is found"
             )
             return False
         if (narrowed := tests_record_words(point, head)) is not None:
@@ -10867,7 +10987,7 @@ def stalled() -> int:
     (QUEUED and a `land` success there newer than land's last eviction at it, queued_here); where the base's rules
     require GitHub's merge queue, not in it; on a base `land` merges itself, still open, so not landed. A `land` that was stopped, died or never ran left it.
     Also each one `land` refuses whose newest pass on its head is satisfied (or at the cap) but that lacks the go or
-    the gate record it needs and has waited past `loop.stalled_after_hours` with no go, record or new head
+    the gate record it needs and has waited past the idle limit (stalled_limit) with no go, record or new head
     (idle_stall), its line naming what is missing: a hand-back that lived only in a session's prose left it.
     One line each, and exit 1 when any is listed, so a sweep can land it (`land <n> --only`) or flag it; judged as
     `land` judges (by the base's policy, read from `origin/<base>`, and only where the gatekeeper code running here is
@@ -10933,16 +11053,20 @@ def stalled() -> int:
     return 1 if found else 0
 
 
-# `check stalled`'s default for `loop.stalled_after_hours`: how long a PR may hold a satisfied verdict on its head with
+# `check stalled`'s default idle limit: how long a PR may hold a satisfied verdict on its head with
 # no go, no gate record and no new head before it is listed as waiting on what it lacks
 STALLED_HOURS = 4
+# `check stalled --stalled-after-hours`: the loop's own idle limit (.agents/loop.yml's `workflow.stalled_after_hours`,
+# #4755), which its supervisor passes, since the gatekeeper reads no loop config; None leaves the policy's or the default
+STALLED_GIVEN: list[int] = []
 
 
 def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     """`check stalled`'s line for a PR `landable` refuses that waits only on a person or a record: its newest verifier
     pass on the head (passes) is satisfied with no blocker or major (held), or is at the cap or past it (cap), and it
-    still lacks the go its rating asks (owner_waits) or the gate record `loop.head_proof` asks on the head (proved), while its
-    head was pushed, and its newest verdict there posted, more than `loop.stalled_after_hours` (default STALLED_HOURS)
+    still lacks the go its rating asks (owner_waits) or the gate record `land.head_proof` asks on the head (proved), while its
+    head was pushed, and its newest verdict there posted, more than `--stalled-after-hours` (the loop's
+    `workflow.stalled_after_hours`), else the policy's legacy `loop.stalled_after_hours`, else STALLED_HOURS,
     ago (head_pushed, the review's `submittedAt`), so no go, record, push or verdict came in that time. None for any other PR: one refused for something else is not stalled on a hand-back."""
     head = pull["headRefOid"]
     found = passes(pull)
@@ -10974,7 +11098,12 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     since = max(datetime.fromisoformat(at.replace("Z", "+00:00")) for at in moves)
     waited = datetime.now(timezone.utc) - since
     hours = waited.total_seconds() / 3600
-    if hours <= settings(loop).get("stalled_after_hours", STALLED_HOURS):
+    limit = (
+        STALLED_GIVEN[-1]
+        if STALLED_GIVEN
+        else settings(loop).get("stalled_after_hours", STALLED_HOURS)
+    )
+    if hours <= limit:
         return None
     verdict = "a satisfied verdict" if satisfied else f"its pass {last} verdict, at the cap,"
     return (
@@ -11009,10 +11138,10 @@ SOLO = "loop:solo"
 
 def whole_suite(pull: dict[str, Any]) -> str | None:
     """Why the project's own selection makes this PR's test run the whole suite, None when it is an affected-tests
-    run: a .gatekeeper.yml with no `checks.affected` selector, or a changed build input under its
+    run: a .gatekeeper.yml with no `checks.changed` selector, or a changed build input under its
     `select.build_inputs_in_queue: full`. Only the project's settings decide, never a path or name the pack knows."""
     if narrowing() is None:
-        return f"{POLICY} names no `checks.affected` selector"
+        return f"{POLICY} names no `checks.changed` selector"
     select = None
     with contextlib.suppress(Refused):
         select = settings(project()[1]).get("select")
@@ -12674,7 +12803,7 @@ DESCRIBED = 140
 
 
 def gate(passed: list[str] | tuple[str, ...] = ()) -> tuple[str, list[str], dict[str, str]]:
-    """.gatekeeper.yml's `checks.gate` (default LOCAL_CI): the command as written, its words, and the variables it sets
+    """.gatekeeper.yml's `checks.full` (default LOCAL_CI): the command as written, its words, and the variables it sets
     in front of them (`GATE_UI_TESTS=0 mise run check:all`). The command alone is the gate: it runs with every name
     `local_ci_env` lists cleared but those it sets, so no host's ambient env changes what it ran. With `passed`, a
     head proof's names (head_proof), each one this process's environment sets is set to that value, over the
@@ -12739,8 +12868,8 @@ def gate_plan(
         ]
     if loop.get("gate"):
         raise Refused(
-            f"{source(project()[1])} sets both `checks.gate` and `checks.steps`: keep `checks.steps`, the gate's steps, and"
-            " drop `gate`"
+            f"{source(project()[1])} sets both `checks.full` and `checks.steps`: keep `checks.steps`, the gate's steps, and"
+            " drop `checks.full`"
         )
     plan = []
     for step in written:
@@ -12913,7 +13042,7 @@ def gate_base_variable(text: str | None = None) -> str:
     return variable
 
 
-# the narrowed mode (policy.md, `checks.affected`): `checks.affected` is the whole
+# the narrowed mode (policy.md, `checks.changed`): `checks.changed` is the whole
 # narrowed check; without it every gate runs the full check
 # the end of a narrowed gate's command (narrowed_gate): `(` is a shell operator command_line refuses, and the command it
 # returns is shlex-quoted, so no full gate's command, record or key can ever equal a narrowed one
@@ -12945,7 +13074,7 @@ def checks_policy() -> str:
 
 
 def narrowing(text: str | None = None) -> str | None:
-    """`checks.affected`, the narrowed command (of the policy `text`, else checks_policy), or None without one."""
+    """`checks.changed`, the narrowed command (of the policy `text`, else checks_policy), or None without one."""
     return check_setting(checks_policy() if text is None else text, "affected_tests")
 
 
@@ -12962,7 +13091,7 @@ def narrowed_to(base: str | None, head: str | None = None) -> Any:
 
 
 def unnarrowed_steps(loop: str | Policy | None) -> list[str]:
-    """The names of the `checks.steps` steps that keep the `checks.affected` run from standing in for the gate (#4060):
+    """The names of the `checks.steps` steps that keep the `checks.changed` run from standing in for the gate (#4060):
     every step without `on_demand`, when there are two or more, since the one narrowed run can replace only one step.
     Empty with no `checks.steps` or with exactly one step that is not `on_demand`: an on-demand step is outside the
     gate's pass (gate_plan), so it never blocks narrowing."""
@@ -12973,15 +13102,15 @@ def unnarrowed_steps(loop: str | Policy | None) -> list[str]:
 
 
 def unnarrowed_line() -> str | None:
-    """The one line `check setup` and `check build` say when .gatekeeper.yml's `checks.affected` is set but
+    """The one line `check setup` and `check build` say when .gatekeeper.yml's `checks.changed` is set but
     `checks.steps` cannot narrow (unnarrowed_steps), else None: the project otherwise learns it from the cost."""
     with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
         if narrowing() is not None and (steps := unnarrowed_steps(project()[1])):
             return (
-                f"warning: {POLICY} sets `checks.affected` but `checks.steps` has {len(steps)} steps without"
+                f"warning: {POLICY} sets `checks.changed` but `checks.steps` has {len(steps)} steps without"
                 f" `on_demand` ({', '.join(steps)}), so narrowing is off: `affected-tests --record` records nothing"
                 " and the merge queue's floor reruns every PR's tests; keep one step without `on_demand` (the one"
-                " the `checks.affected` run replaces) and mark the others `on_demand: true`, or drop `checks.steps`"
+                " the `checks.changed` run replaces) and mark the others `on_demand: true`, or drop `checks.steps`"
             )
     return None
 
@@ -12990,7 +13119,7 @@ def narrowed_gate(
     passed: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, list[str], dict[str, str]] | None:
     """Under narrowed_to a base, in narrowed mode (narrowing) and with a gate the narrowed run can stand in for (no
-    `checks.steps`, or one step without `on_demand`, which it replaces: unnarrowed_steps, #4060): the `checks.affected`
+    `checks.steps`, or one step without `on_demand`, which it replaces: unnarrowed_steps, #4060): the `checks.changed`
     command (with `passed`, as gate() reads them), with the `checks.gate_base` variable
     (gate_base_variable) set to the base, as gate() returns a gate; else None. Its command is that variable's
     assignment first, then the rest, then NARROWED, so a record of it is keyed by the command and the base and never
@@ -13024,7 +13153,7 @@ def narrowed_gate(
         ]
         # the env is the command's own assignment, as gate_record reads it back from the key (command_line)
         return f"{variable}={base} {said}{NARROWED}", words, {variable: base}
-    _, words, sets = command_line(written, "checks.affected", passed)
+    _, words, sets = command_line(written, "checks.changed", passed)
     sets = {variable: base, **{name: value for name, value in sets.items() if name != variable}}
     command = shlex.join([*(f"{name}={value}" for name, value in sets.items()), *words])
     return command + NARROWED, words, sets
@@ -13105,7 +13234,7 @@ def classify(files: list[str], select: dict[str, Any]) -> tuple[list[str], list[
 
 def whole_suite_inputs(inputs: list[str], select: dict[str, Any]) -> list[str]:
     """The build inputs among `inputs` the project declares as selecting the whole test root (`select.whole_suite`),
-    not the ones its `checks.affected` command narrows (a source dir) or the pack can't judge (classify)."""
+    not the ones its `checks.changed` command narrows (a source dir) or the pack can't judge (classify)."""
     declared = select.get("whole_suite", [])
     return [path for path in inputs if any(fnmatch.fnmatch(path, glob) for glob in declared)]
 
@@ -13141,7 +13270,7 @@ def changed_since(base: str, head: str | None = None) -> list[str] | None:
 def selected(base: str, head: str | None = None) -> tuple[list[str], list[str]] | None:
     """classify() of the change from `base` to `head` (else the checkout, changed_since) by .gatekeeper.yml's `select`:
     (its build inputs, the checks the rest touch); None without `select.build_inputs`, under a policy that can't be
-    read, or when git can't list the change, since the `checks.affected` command then tests everything it would have."""
+    read, or when git can't list the change, since the `checks.changed` command then tests everything it would have."""
     select = None
     with contextlib.suppress(Refused):
         select = settings(project()[1]).get("select")
@@ -13155,7 +13284,7 @@ def non_product_run(
     base: str, root: Path, env: dict[str, str], *, list_only: bool = False
 ) -> int | None:
     """affected-tests' cut by `select` (selected): None when the change since `base` holds a build input, or the cut
-    can't tell, so the caller's run goes ahead (the `checks.affected` command, else the full check); else the exit of the `checks` the change touches, each run in
+    can't tell, so the caller's run goes ahead (the `checks.changed` command, else the full check); else the exit of the `checks` the change touches, each run in
     turn behind GATEKEEPER_RUN_PREFIX (run_check), the first that fails ending the run, 0 when none applies. Under
     `list_only`, prints each selected command on stdout and returns 0 without running anything."""
     if (cut := selected(base)) is None:
@@ -13226,11 +13355,11 @@ def affected_tests(
     list_only: bool = False,
     exact: bool = False,
 ) -> int:
-    """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
+    """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.changed`
     command (it selects and runs the tests a change affects against the base it reads from the variable
     `checks.gate_base` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
     can't tell exactly, it runs the narrowest set it can still name (#2217): a `<rev>` git can't resolve (all zeros, a
-    new branch) selects against the merge base instead, and a .gatekeeper.yml without `checks.affected` runs its `select`
+    new branch) selects against the merge base instead, and a .gatekeeper.yml without `checks.changed` runs its `select`
     cut (non_product_run, whose checks stop at `timeouts.run` together, #2346), then, for a change that cut can't settle, the project's full check, `mise run check`. Zero
     runs only for a change `select` finds only non-product paths in, saying `0 selected: non-product`. Either
     runs behind GATEKEEPER_RUN_PREFIX (run_check), as a `local-ci` step does. Its exit passes through: a
@@ -13244,7 +13373,7 @@ def affected_tests(
     --record` runs one (run_local_ci: a clean checkout, a pass recorded by tree and command, pushed as its
     `loop-gate/<tree>-<key>` branch, publish), so its record is the one record kind, read by `gate-record <head> --
     <command>` and by the merge queue's floor (verbs.md, land), and a pass already recorded on the tree
-    is reused, not run again (R1). A run with no `checks.affected`, one that fails, the full check and a
+    is reused, not run again (R1). A run with no `checks.changed`, one that fails, the full check and a
     gate whose `checks.steps` hold two or more steps without `on_demand` (unnarrowed_steps: the narrowed gate never
     runs) record nothing: the last says so. A `checks.steps` with one such step records the narrowed run in its place.
     Off by default, as `local-ci` records only with `--record`: a record is a pushed branch, and only
@@ -13285,12 +13414,12 @@ def affected_tests(
         return code
     if written is None:
         print(
-            f"affected-tests: {POLICY} names no `checks.affected` selector, so it can't narrow the change: the"
+            f"affected-tests: {POLICY} names no `checks.changed` selector, so it can't narrow the change: the"
             " project's full check runs",
             file=sys.stderr,
         )
     else:
-        _, words, sets = command_line(written, "checks.affected")
+        _, words, sets = command_line(written, "checks.changed")
         sets = {
             name: value for name, value in sets.items() if name != variable
         }  # the base is the run's, not the line's
@@ -13311,7 +13440,7 @@ def affected_tests(
             )
         return 0
     budget = run_budget()
-    # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `checks.affected`
+    # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `checks.changed`
     # command picks its tests internally, so no list-only mode yet (#2445's open question) and no estimate for it
     estimate: float | None = None
     if written is None:
@@ -13320,9 +13449,9 @@ def affected_tests(
         except Refused:
             shards = 1
         estimate, why = read_estimate(root, shards)
-        cause = f"{POLICY} names no `checks.affected` selector, so the whole suite"
+        cause = f"{POLICY} names no `checks.changed` selector, so the whole suite"
     else:
-        why = "the project's `checks.affected` command picks its tests itself, so the pack has no list to estimate"
+        why = "the project's `checks.changed` command picks its tests itself, so the pack has no list to estimate"
     if estimate is None:
         print(
             f"affected-tests: no estimate available ({why}): `timeouts.run` ({said_span(budget)}) is the only limit",
@@ -13349,9 +13478,7 @@ def affected_tests(
         note_run(root, estimate, time.monotonic() - started, code)
     if spent is SPENT:
         print(
-            over_budget(
-                budget, root, base if written is not None else None, "no `checks.affected`"
-            ),
+            over_budget(budget, root, base if written is not None else None, "no `checks.changed`"),
             file=sys.stderr,
         )
     return code
@@ -13647,10 +13774,10 @@ def run_budget() -> int:
 
 
 def over_budget(
-    budget: int, root: Path, base: str | None, whole: str = "no `checks.affected`"
+    budget: int, root: Path, base: str | None, whole: str = "no `checks.changed`"
 ) -> str:
     """The one line of a selection run stopped at `timeouts.run`: the budget, the selection's size as far as the verb
-    knows it (the whole suite, its cause named by `whole`: a .gatekeeper.yml with no `checks.affected`
+    knows it (the whole suite, its cause named by `whole`: a .gatekeeper.yml with no `checks.changed`
     (#2361); else unknown, since the project's own command selects, with the
     count of files the change touches against `base`, the selector's input), and that it ran unsharded: this verb runs
     the project's one command, so with `select.shards` above 1 the line names the `shards` verb that splits a selection
@@ -13947,7 +14074,7 @@ UNREADABLE = "could not be read"
 
 
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
-    """Whether origin holds the pass record of .gatekeeper.yml's `checks.affected` command on `head`'s tree, narrowed against
+    """Whether origin holds the pass record of .gatekeeper.yml's `checks.changed` command on `head`'s tree, narrowed against
     `point` (the PR's branch point, the merge base `affected-tests --record` selects against), read as `gate-record
     <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. No record
     in origin is no record, so the PR's own tests run; a record that exists but could not be read (a failed fetch, an
@@ -13957,11 +14084,11 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
         if narrowing() is None:
             return (
                 False,
-                ".gatekeeper.yml has no `checks.affected`, so no record of a PR's tests exists",
+                ".gatekeeper.yml has no `checks.changed`, so no record of a PR's tests exists",
             )
         if (words := tests_record_words(point, head)) is None:
             return False, (
-                "the gate's `checks.steps` hold two or more steps without `on_demand`, so the `checks.affected`"
+                "the gate's `checks.steps` hold two or more steps without `on_demand`, so the `checks.changed`"
                 " command never runs as the gate"
             )
         with contextlib.redirect_stdout(said):
@@ -14023,10 +14150,10 @@ def queue_select(
 ) -> int:
     """`queue-select [<base>]`: what a merge queue's batch check runs on the batch checked out at HEAD (R6), one shell
     command per line on stdout, each to pass: the `select.unkeyed` checks, then the floor, `affected-tests --base
-    <point>` for each PR with no record of its `checks.affected` run (queue_recorded) at that PR's branch point. A PR
+    <point>` for each PR with no record of its `checks.changed` run (queue_recorded) at that PR's branch point. A PR
     with a record runs nothing: its own tests passed on its head. A PR is a queue's merge commit or a squash queue's
     commit (queue_pulls); where the commits don't split into PRs (a rebase queue, a squash its PR's head doesn't make),
-    the batch's `affected-tests --base <base>`. The floor prints with or without a `checks.affected`: without one,
+    the batch's `affected-tests --base <base>`. The floor prints with or without a `checks.changed`: without one,
     `affected-tests` runs .gatekeeper.yml's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
     to run with a record for every PR passes and says so. A record that exists but could not be read (UNREADABLE) is
@@ -14173,7 +14300,7 @@ def missing_task(text: str) -> str | None:
     # ponytail: only a `mise run` line is checked; another runner's missing task reads as red again, which R5's
     # "a task the head lacks" covers too. Upgrade: ask that runner for its tasks (#2305).
     written = narrowing(text)
-    words = command_line(written, "checks.affected")[1] if written else [*LOCAL_CI[:-1], "check"]
+    words = command_line(written, "checks.changed")[1] if written else [*LOCAL_CI[:-1], "check"]
     if words[:2] != ["mise", "run"] or len(words) < 3:
         return None
     try:
@@ -14225,7 +14352,7 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool, exact: bool = Fa
 def rerun_tests(path: str, red: str, given: str | None) -> int:
     """`rerun-tests <failed.json> --red <head> [--base <rev>]`: the one rerun of a red run, from the red run's own
     output (failed_tests_of), its head `red` and its base (`--base`, else the merge base now), recomputing the
-    selection from those inputs: nothing is stored. Under the project's `checks.affected` (affected_tests),
+    selection from those inputs: nothing is stored. Under the project's `checks.changed` (affected_tests),
     which gives the same selection in the same order on the same base:
     - the change since the red reselects every failed test (rerun_plan): the selection against `red`, the failed tests
       plus what the change reaches;
@@ -14250,7 +14377,7 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     )  # fix_since reads the red run's own base, not this branch's
     text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
     if narrowing(text) is None:
-        did_not_run(f"{red}'s {POLICY} names no `checks.affected` selector")
+        did_not_run(f"{red}'s {POLICY} names no `checks.changed` selector")
         return DID_NOT_RUN
     fixed, candidates = rerun_plan(failed, fix_since(red, base))
     # HEAD's own base now, past any rebase: the whole selection is the PR's files, not the ones the base moved
@@ -14983,7 +15110,7 @@ def run_local_ci(
         )
         if machine:
             raise Refused(
-                f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.machine_exit`): {nothing}; fix the machine,"
+                f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.not_ready_exit`): {nothing}; fix the machine,"
                 f" then run it again{told}"
             )
         if code:
@@ -15480,7 +15607,7 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
 
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
-    `checks.affected`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
+    `checks.changed`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
     same tests again. A step its `select` did not pick for the head counts by its skip record, or by asking its
     `select` directly against `skip_base` when neither a pass nor a skip record exists (origin_skip, #3745, #4099).
@@ -17163,7 +17290,7 @@ def main(argv: list[str]) -> int:
     checking = commands.add_parser(
         "check",
         help="Check that a point's proofs are on GitHub: one line per missing proof, exit 1 (waiting: exit 3; `rerun`: exit 0 once it has printed a state, 1 for a missing PR or an unloadable policy).",
-        description="Check the proofs a point needs. Points: build (the issue's spec approval and labels; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past loop.stalled_after_hours with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
+        description="Check the proofs a point needs. Points: build (the issue's spec approval and labels; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past --stalled-after-hours (the loop's workflow.stalled_after_hours, default 4) with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
     )
     checking.add_argument(
         "point",
@@ -17175,6 +17302,13 @@ def main(argv: list[str]) -> int:
         "--json",
         action="store_true",
         help="build and merge only: print one JSON document instead of the lines, with the same exit code",
+    )
+    checking.add_argument(
+        "--stalled-after-hours",
+        type=int,
+        metavar="HOURS",
+        help="stalled only: the hours a verified PR may idle before it is listed (the loop's"
+        " `workflow.stalled_after_hours`); default the policy's legacy `loop.stalled_after_hours`, else 4",
     )
     holding = commands.add_parser(
         "hold",
@@ -17324,7 +17458,7 @@ def main(argv: list[str]) -> int:
     selecting = commands.add_parser(
         "affected-tests",
         help="Select, run and optionally record the tests a PR head affects.",
-        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --list prints the selected command(s) and fallback reason without running tests or writing records; --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
+        description="Run the tests a head affects: .gatekeeper.yml's `checks.changed` command against --base (else the merge base), the narrowest set when it cannot tell. --list prints the selected command(s) and fallback reason without running tests or writing records; --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
     )
     selecting.add_argument("--base", metavar="REV")
     # --record: a pass is recorded and pushed as narrowed `local-ci --record` records one (the worker's final head)
@@ -17492,6 +17626,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "check":
         if args.point == "stalled" and (args.pr is not None or args.issue is not None):
             raise Refused("check stalled takes no PR: it lists every open PR")
+        STALLED_GIVEN.clear()  # one run's flag, never a previous run's in the same process
+        if args.stalled_after_hours is not None:
+            if args.point != "stalled":
+                raise Refused("--stalled-after-hours goes with check stalled")
+            if args.stalled_after_hours < 0:
+                raise Refused("--stalled-after-hours must be 0 or more")
+            STALLED_GIVEN.append(args.stalled_after_hours)
         if args.issue is not None and (args.point != "build" or args.pr is not None):
             raise Refused("--issue goes with check build and no PR number")
         if args.json:
@@ -17556,7 +17697,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         proof = None
         if args.head_proof and (proof := head_proof(project()[1])) is None:
             raise Refused(
-                f"{POLICY} sets no `loop.head_proof`: --head-proof has no status to publish"
+                f"{POLICY} sets no `land.head_proof`: --head-proof has no status to publish"
             )
         if args.head_proof and not args.record:
             raise Refused("--head-proof goes with --record: the head proof is the checkout's")

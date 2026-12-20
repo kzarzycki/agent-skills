@@ -325,7 +325,7 @@ def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
     push_record(heads[1], f"GATE_BASE={tip} mise run check-fast (narrowed)", {"GATE_BASE": tip})
     assert c.recorded(heads[1], tip) == (
         False,
-        ".gatekeeper.yml has no `checks.affected`, so no record of a PR's tests exists",
+        ".gatekeeper.yml has no `checks.changed`, so no record of a PR's tests exists",
     )
 
 
@@ -346,7 +346,7 @@ def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project)
     assert c.recorded(heads[1], tip) == (
         False,
         (
-            "the gate's `checks.steps` hold two or more steps without `on_demand`, so the `checks.affected`"
+            "the gate's `checks.steps` hold two or more steps without `on_demand`, so the `checks.changed`"
             " command never runs as the gate"
         ),
     )

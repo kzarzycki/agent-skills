@@ -28,7 +28,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
-`check merge` only, a PR outside the loop under `loop.required: false` that no risk rule holds:
+`check merge` only, a PR outside the loop under `land.require_trail: false` that no risk rule holds:
 the project's `loop:approvals` status maps it to success, since its author merges it their way,
 and `land` still refuses it (verbs.md, `required: false`). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
@@ -66,7 +66,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_check()`
   uses to return only once a check's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
-  states, the batching queue, carry-over of a merge of main, `loop.required: false`, and
+  states, the batching queue, carry-over of a merge of main, `land.require_trail: false`, and
   the `tracker:` section. Read it when writing or changing a project's policy, or
   when a refusal names a key.
 - [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module
@@ -197,7 +197,7 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## The cap
 
-The cap is 3 passes, unless the project's .gatekeeper.yml sets its own with `cap` under `loop`. It is the last verifier pass that runs on its own: a head at it with a blocker
+The cap is 3 passes, unless the project's .gatekeeper.yml sets its own as `verifier.max_passes`. It is the last verifier pass that runs on its own: a head at it with a blocker
 or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads, and `loop.py brief`
 starts no pass past the cap's one scoped pass without it. A pass the repo's `verifier.cross_family` policy cannot land (the author's own family under `required`, or under `preferred` without a valid `Harnesses:` proof) is not counted toward the cap; pass numbers stay as they are. `gatekeeper.py` reads the default from this line, the one place to change it.
 

@@ -1,4 +1,4 @@
-"""approvals.py narrowed mode (#1422): .gatekeeper.yml's `checks.affected` command gates every head and a `ci: false`
+"""approvals.py narrowed mode (#1422): .gatekeeper.yml's `checks.changed` command gates every head and a `ci: false`
 project's ready head, against an explicit base or the merge base; without it every gate is full, and a narrowed pass
 never stands for a full one. `land` runs none of it (#1872)."""
 
@@ -343,7 +343,7 @@ def test_check_build_says_when_every_gate_runs_the_full_check(
         approvals, "unbuilt", lambda *_a: 0
     )  # the spec check is GitHub's; the line is `check`'s
     assert approvals.main(["check", "build", "--issue", "1"]) == 0
-    line = ".gatekeeper.yml has no `checks.affected`, so every gate runs the full check"
+    line = ".gatekeeper.yml has no `checks.changed`, so every gate runs the full check"
     assert (line in capsys.readouterr().err) is said
 
 

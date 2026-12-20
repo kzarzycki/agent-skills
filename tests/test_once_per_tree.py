@@ -32,7 +32,7 @@ def test_pr_head_steps_skip_on_a_record_and_the_job_still_runs():
 
 def test_the_record_ci_reads_is_the_command_ci_would_run():
     policy = yaml.safe_load((REPOSITORY / ".gatekeeper.yml").read_text())
-    assert policy["checks"]["gate"].split()[-3:] == ["mise", "run", "check-fast"]
+    assert policy["checks"]["full"].split()[-3:] == ["mise", "run", "check-fast"]
 
 
 def test_lookup_reports_a_record_and_treats_any_failure_as_none(monkeypatch):
