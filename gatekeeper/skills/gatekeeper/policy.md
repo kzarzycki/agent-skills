@@ -97,7 +97,6 @@ risk:   # the levels, lowest first; a change takes the highest level whose `when
 
 verifier:
   cross_family: required   # hard team gate (#4550): no same-family verdict lands; omit it for none. `preferred` is a developer's ~/.agents/loop.yml choice (#4632), deprecated here
-  max_passes: 3   # the cap (The cap): a pass past it plus one scoped pass needs a `Cap:` line
 
 plan:
   labels:
@@ -166,7 +165,6 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | `select` | `build_inputs_in_queue` | `floor` or `full`: what the merge queue's selection does with a build input (#2445). `floor` (default): the other changed files' tests, plus, for a `uv.lock` the project's selector can read, the tests that import a package whose version moved; other build inputs add nothing in the queue, and a nightly workflow that also triggers on a push to main touching a `build_inputs` path covers them after the merge (`timeouts --check` fails when that workflow, marked `# timeouts: nightly`, lists other push paths). `full`: a build input selects the whole suite, as before, and `land` hands that PR over with `loop:solo`, which the rendered `.mergify.yml`'s `solo` queue rule (`batch_size: 1`) takes, so it is tested and merged in a batch of its own; a project with no `checks.changed` hands every PR over so | `floor` |
 | `plan`, `signoff` | `always` (`true` or `false`), `labels`, `paths`, and in `signoff` none besides | a rule (Approvals and proof); `plan` has no `paths`, since a plan comes before the change; a `risk.levels` row's `when` is the same rule with `verifier` | no rule |
 | `verifier` | `cross_family` (`required`; #4550), and the legacy `same_family` (`never` is `required`, `allow` and `when_unavailable` are omitted, said once per run as deprecated; `low` and `high` stay risk limits with no `cross_family` name; setting both is refused). `preferred` is deprecated here (#4632): it asks nothing, with a `deprecated:` line pointing to the developer's own loop.yml | when a verdict from the author's own family may land (#609): omitted, any may, and nothing asks for a `Harnesses:` record. Read as `never` below: a heading naming `same-family`, or whose family is that of the PR body's `Impl:` signature, or none: for `never`, `low` or `high`, the highest risk level at which it may land (`check merge` and `land` refuse above it, naming the setting) | omitted: a same-family verdict lands at any level |
-| | `max_passes` | a whole number (The cap) | the default |
 | `incubating` | `append_paths` (globs of existing files a feature may only append lines to), `waive` (any of `evidence`, `proof_run`, `verifier`, `full_gate`, `coverage`) | what an eligible `incubating` PR stops owing (Approvals and proof, Incubating) | the mode is off; with the section and no `waive`, all five |
 | `risk` | `levels`: a list of rows, lowest first, each `name` (unique) and optionally `label`, `when` (`always`, `labels`, `paths`, `verifier`, as a rule), `spec` (`policy` or `approval`), `merge` (`gates`, `go` or `approval`), `rerun` (`true` or `false`) and `reviewed_by` (`verifier`, `person`, `either` or `none`) | what a change rated at that level needs (Approvals and proof): a change takes the highest level whose `when` holds or whose `label` is on the PR or an issue it names, else the first; a level's name is data, so a team may add, rename or reorder them. The first level takes no `when` or `label`, no label is on two levels and an empty list is refused. `approval` asks an explicit approval by someone, never a bot: a record and `approved:spec` (spec), or a go on the head (merge), and no `approved:merge` label stands in for it into the default branch; a key left out keeps its default. `rerun: true` makes `check merge` and `land` wait for an independent rerun of the head's selection (Independent rerun, below). `reviewed_by` says what reviews the merge (#4754): `verifier` a verifier pass satisfied on the head; `person` a GitHub review APPROVED on the head commit by an account with write access that is not the PR's author, so a push after it voids it (`check merge` and `land` wait for it); `either` one of the two; `none` no review proof (allowed, not recommended). A person's approval on the head, where the level takes one, is also its merge go. The settings before the table (`levels`, `risk.paths`, `risk.labels`, `risk.always`, `risk.verifier`, `risk.critical_paths`, `risk.merge_paths`) are refused, each with a line naming its replacement (MIGRATING.md); `spec.auto` no longer changes a level | `low` {policy, gates}; `high` {policy, go} with label `risk:high`; `critical` {policy, approval} with label `risk:critical`; `rerun` false at every level; `reviewed_by` `either` at every level (on a solo project agents share the developer's login, whose own approval GitHub refuses) |
 | | `rerun_pusher` | the account whose push of a rerun record counts as the CI's rerun (Independent rerun, below), such as `my-ci-app[bot]` | `github-actions[bot]` |
@@ -250,7 +248,7 @@ The other keys of the file, by section (each is described in this file, under it
 - `branches.<branch or glob>.` `spec`, `loop`, `checks`, `risk`, `verifier`, `plan`, `signoff`, `land`
 - `mutate.` `inconclusive_exit`
 - `risk.` `levels`, `rerun_pusher`
-- `verifier.` `max_passes`
+- `verifier.` `cross_family`, `same_family`; `max_passes` is refused, naming `.agents/loop.yml`'s `workflow.max_passes` (#4832)
 - `incubating.` `append_paths`, `waive`
 - `plan.` `always`, `labels`
 - `signoff.` `always`, `labels`, `paths`
@@ -271,7 +269,7 @@ never brings a policy of its own nor conflicts on the file. `branches:` maps a b
 
 ```yaml
 verifier:
-  max_passes: 3
+  cross_family: required
 branches:
   "project/*":        # a team's long-lived branch: people merge their own PRs
     land: {require_trail: false}

@@ -267,11 +267,11 @@ def test_check_setup_lists_no_refusal_of_the_trees_but_a_removal(
 ) -> None:
     """The loop steps read the base's policy, so a working tree off its schema is no problem for `check setup`; only
     a removed key or value there is."""
-    assert setup_on(tmp_path, monkeypatch, LOOP, add(LOOP, "loop", "cap: many\n")) == 0
-    assert "verifier.max_passes" not in capsys.readouterr().out
+    assert setup_on(tmp_path, monkeypatch, LOOP, add(LOOP, "checks", "not_ready_exit: many\n")) == 0
+    assert "checks.not_ready_exit" not in capsys.readouterr().out
 
 
-OFF_SCHEMA = "loop:\n  cap: many\n"  # refused by typed(), which once stopped the strict read before a removal
+OFF_SCHEMA = "checks:\n  not_ready_exit: many\n"  # refused by typed(), which once stopped the strict read before a removal
 
 
 @pytest.mark.parametrize(
@@ -295,7 +295,7 @@ def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_an
     assert setup_on(tmp_path, monkeypatch, LOOP, loop_md(tree)) == 1
     out = capsys.readouterr().out
     assert out.count(named) == 1, out
-    assert "verifier.max_passes" not in out  # a tree only off its schema still adds nothing
+    assert "checks.not_ready_exit" not in out  # a tree only off its schema still adds nothing
 
 
 def test_check_setup_names_every_removal_in_the_tree(
@@ -315,7 +315,7 @@ def test_a_strict_read_refuses_a_removal_before_a_setting_off_its_schema() -> No
     with pytest.raises(approvals.Gone, match="`land.where` is gone"):
         approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"), strict=True)
     with pytest.raises(
-        approvals.Refused, match="`verifier.max_passes` must be"
+        approvals.Refused, match="`checks.not_ready_exit` must be"
     ):  # the default read: the schema's refusal
         approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"))
 
@@ -327,13 +327,13 @@ def test_check_setup_still_lists_the_bases_refusals_that_are_no_removal(
 
     def project(**_k: Any) -> Any:
         raise approvals.Refused(
-            ".gatekeeper.yml's `verifier.max_passes` must be a whole number, not 'x'"
+            ".gatekeeper.yml's `checks.not_ready_exit` must be a whole number, not 'x'"
         )
 
     setup_on(tmp_path, monkeypatch, LOOP, LOOP)
     monkeypatch.setattr(approvals, "project", project)
     assert approvals.setup() == 1
-    assert "`verifier.max_passes` must be a whole number" in capsys.readouterr().out
+    assert "`checks.not_ready_exit` must be a whole number" in capsys.readouterr().out
 
 
 def test_approve_takes_no_by_and_the_delegate_verb_is_gone(

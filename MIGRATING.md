@@ -73,7 +73,7 @@ example; no template in this repository sets these keys.
 | `loop.head_proof` | `land.head_proof` |
 | `loop.spec_required` | `spec.required` |
 | `loop.rerun_pusher` | `risk.rerun_pusher` |
-| `loop.cap` | `verifier.max_passes` |
+| `loop.cap` (and `verifier.max_passes`, which no release carried) | `.agents/loop.yml`'s `workflow.max_passes` (#4832): the loop's pass budget, which the gatekeeper no longer counts |
 | `bot.<login>` | `bot_lanes.<login>` |
 | `targets.<branch>` | `branches.<branch>` (each entry's keys renamed as above) |
 | `loop.stalled_after_hours` | `.agents/loop.yml`'s `workflow.stalled_after_hours`; the supervisor passes it to `check stalled --stalled-after-hours` |
@@ -103,8 +103,6 @@ After (`.gatekeeper.yml`):
 checks:
   full: mise run check
   changed: mise run check-affected
-verifier:
-  max_passes: 4
 land:
   require_trail: false
 bot_lanes:
@@ -118,6 +116,7 @@ and `.agents/loop.yml`:
 
 ```yaml
 workflow:
+  max_passes: 4
   session_required: true
 ```
 

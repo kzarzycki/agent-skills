@@ -27,7 +27,6 @@ VALUES: dict[str, Any] = {
     "head_proof": {"status": "gate-ui", "env": ["GATE_UI_TESTS"]},
     "spec_required": False,
     "rerun_pusher": "my-ci-app[bot]",
-    "cap": 5,
 }
 KEYED = [(old, new) for old, new in approvals.RENAMED.items() if old[1]]
 
@@ -59,7 +58,6 @@ def test_the_new_names_are_read_where_the_gatekeeper_reads_them() -> None:
                 "checks": {"full": "make check", "changed": "make changed", "not_ready_exit": 78},
                 "land": {"require_trail": False, "remote": "fork"},
                 "spec": {"required": False},
-                "verifier": {"max_passes": 4},
             }
         )
     )
@@ -70,9 +68,7 @@ def test_the_new_names_are_read_where_the_gatekeeper_reads_them() -> None:
         "required": False,
         "forge_remote": "fork",
         "spec_required": False,
-        "cap": 4,
     }
-    assert approvals.cap(policy({"verifier": {"max_passes": 4}})) == 4
     assert approvals.opted_out(policy({"land": {"require_trail": False}}))
     assert approvals.spec_exempt(policy({"spec": {"required": False}}))
 

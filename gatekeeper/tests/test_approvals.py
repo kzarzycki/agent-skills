@@ -179,7 +179,6 @@ def tracker_of(text: str) -> str:
     return found[0] if found else ""
 
 
-CAP = approvals.cap(None)  # SKILL.md § The cap: the default these tests pin
 BARE = loop_md()  # a .gatekeeper.yml with no settings, so no rules
 
 
@@ -721,11 +720,11 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
     }
     assert approvals.settings(None) == approvals.settings(BARE) == {}
     commented = loop_md(
-        "# a comment\nloop:\n  cap: 3  # passes\nrisk:\n  levels:\n    - name: low\n    - name: high\n"
+        "# a comment\nverifier:\n  cross_family: required  # hard gate\nrisk:\n  levels:\n    - name: low\n    - name: high\n"
         "      when:\n        paths:\n          # a note\n          - a/**\n"
     )
     assert approvals.settings(commented) == {
-        "cap": 3,
+        "verifier": {"cross_family": "required"},
         "risk": {"levels": [{"name": "low"}, {"name": "high", "when": {"paths": ["a/**"]}}]},
     }
     bots = loop_md(
@@ -741,8 +740,8 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
     ("settings", "refused"),
     [
         (
-            "verifier:\n  max_pases: 3\n",
-            ".gatekeeper.yml has an unknown setting `verifier.max_pases`: did you mean `max_passes`?",
+            "verifier:\n  cross_famly: required\n",
+            ".gatekeeper.yml has an unknown setting `verifier.cross_famly`: did you mean `cross_family`?",
         ),
         (
             "risk:\n  levels:\n    - nam: low\n",
@@ -758,12 +757,12 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             ".gatekeeper.yml's `bot_lanes.paths` must be a section holding `paths`",
         ),
         (
-            "loop:\n  cap: three\n",
-            ".gatekeeper.yml's `verifier.max_passes` must be a whole number, not 'three'",
+            "land:\n  batch_size: three\n",
+            ".gatekeeper.yml's `land.batch_size` must be a whole number, not 'three'",
         ),
         (
-            "loop:\n  cap: true\n",
-            ".gatekeeper.yml's `verifier.max_passes` must be a whole number, not True",
+            "land:\n  batch_size: true\n",
+            ".gatekeeper.yml's `land.batch_size` must be a whole number, not True",
         ),
         (
             "spec:\n  auto: auto unless risk\n",
@@ -834,7 +833,7 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     with pytest.raises(approvals.Refused, match=r"\.gatekeeper\.yml is not YAML sections"):
         approvals.settings("- loop\n")
     for twice, key in (
-        ("verifier:\n  max_passes: 3\n  max_passes: 4\n", "verifier.max_passes"),
+        ("land:\n  batch_size: 3\n  batch_size: 4\n", "land.batch_size"),
         ("risk: {}\nrisk: {}\n", "risk"),
     ):
         with pytest.raises(approvals.Refused, match=rf"\.gatekeeper\.yml's `{key}` is set twice"):
@@ -962,10 +961,10 @@ def test_the_policy_is_read_from_gatekeeper_yml_whose_messages_name_it(
     assert approvals.settings(policy)["gate"] == "mise run check"
     assert approvals.source(policy) == ".gatekeeper.yml"
     assert capsys.readouterr().err == ""
-    put_policy(agents, gatekeeper_md("loop:\n  cap: no-ish\n"))
+    put_policy(agents, gatekeeper_md("land:\n  batch_size: no-ish\n"))
     with pytest.raises(
         approvals.Refused,
-        match=r"\.gatekeeper\.yml's `verifier\.max_passes` must be a whole number",
+        match=r"\.gatekeeper\.yml's `land\.batch_size` must be a whole number",
     ):
         approvals.project()
     put_policy(agents, "## Policy\n\n```yaml\nloop:\n  cap: 5\n```\n")
@@ -3154,13 +3153,6 @@ def test_a_review_on_an_older_commit_never_covers_the_head(no_origin: list[list[
     assert verified(verdict_on(OLD), files=("README.md",)) == [line]
     # a comment after the verdict is no verdict
     assert verified(verdict_on(OLD), comments=("Triaged: fixed in the head, lands.",)) == [line]
-
-
-def test_the_cap_is_skills_default_unless_the_projects_loop_md_sets_its_own() -> None:
-    assert approvals.cap(None) == approvals.cap(BARE) == 3  # SKILL.md § The cap
-    assert approvals.cap(loop_md("loop:\n  cap: 4\n")) == 4
-    with pytest.raises(approvals.Refused, match="`verifier.max_passes` must be a whole number"):
-        approvals.cap(loop_md("loop:\n  cap: 3 passes\n"))
 
 
 def test_only_a_review_by_the_prs_author_or_the_viewer_counts(

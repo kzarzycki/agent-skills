@@ -104,7 +104,7 @@ def test_a_finding_reported_twice_prints_the_design_note_requirement_with_its_re
     out = briefed(monkeypatch, tmp_path, capsys, notes)
     assert "Repeat count: 2" in out and "Repeat count: 1" in out
     assert "- Repeated findings: F1 (reported 2 times). The fix needs one design note" in out
-    assert "or the lead's `Cap:` exit" in out
+    assert "review that note, not another patch" in out
     # linked by the origin line when the title was reworded
     notes[1] = finding(2, "F1", "the lock again", "Origin: prior F1 not fixed\n")
     assert "- Repeated findings: F1 (reported 2 times)" in briefed(
