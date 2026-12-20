@@ -48,7 +48,8 @@ def test_a_pass_with_no_model_resolved_fails_closed_before_codex_runs(checkout, 
 
 
 @pytest.mark.parametrize(
-    "text", ["agents:\n  verifer: {model: m}\n", "agents:\n  model: [unclosed\n", "spec: {a: b}\n"]
+    "text",
+    ["agents:\n  verifier: {harness: gemini}\n", "agents:\n  model: [unclosed\n", "spec: {a: b}\n"],
 )
 def test_a_malformed_config_fails_closed_naming_the_problem(
     checkout,  # noqa: F811
@@ -166,9 +167,9 @@ def test_seed_puts_the_setups_secret_free_export_in_the_environment(
 def test_seed_refuses_a_malformed_setup_before_storing_anything(
     home, monkeypatch, tmp_path
 ) -> None:
-    setup(home, "agents:\n  modle: m\n")
+    setup(home, "agents:\n  model: [m]\n")
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(cv.Refused, match="did you mean model"):
+    with pytest.raises(cv.Refused, match="agents.model: must be a non-empty string"):
         cv.snapshot_text()
 
 
