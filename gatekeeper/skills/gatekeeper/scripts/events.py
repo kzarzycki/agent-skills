@@ -12,7 +12,7 @@
 
 The contract (kinds, states, beat intervals, what `url` points to, the `event.json` fields) is
 [../events.md](../events.md); this file is its writer and reader. Only `git` and an `origin` are needed: no PyYAML, no
-gh, no Omnigent. `emit` writes the local ref `refs/loop/<kind>/<branch>` first and then pushes it; a push that fails
+gh, no agent runner. `emit` writes the local ref `refs/loop/<kind>/<branch>` first and then pushes it; a push that fails
 prints one warning and the exit stays 0, since an event reports a step and is not part of it.
 
 `wait` exit codes: 0 `ok`, 1 `failed`, 2 `needs-owner` (its question is printed), 3 timeout, 4 silent (`waiting` and
@@ -178,7 +178,7 @@ def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None =
     """The remote the forge's repo is on, for the checkout at `cwd`: the current branch's upstream's remote
     (`git rev-parse --abbrev-ref @{u}`), else `loop.forge_remote` in .gatekeeper.yml as origin's default branch holds it (never the working tree's), else `origin`.
     A worktree whose branch tracks a fork then fetches, pushes and reads policy from the fork's repo, whatever
-    `origin` is. Both the gatekeeper and omnigent-agents' `claude-cloud-run` call it, so they agree. A name that is
+    `origin` is. Both the gatekeeper and the agent runner's `claude-cloud-run` call it, so they agree. A name that is
     no remote of the checkout is passed over. `git` runs one git call and returns its output (default: `run` in
     `cwd`), so a caller with its own git runner keeps it."""
     ask = git or (lambda *args: run(cwd, *args))

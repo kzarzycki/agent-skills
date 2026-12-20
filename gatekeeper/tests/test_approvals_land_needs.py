@@ -1,6 +1,6 @@
-"""approvals.py: `land.needs` against what the environment offers (~/.agents/loop.local.yml's `host:` standalone,
-Omnigent's host rows with it, #4040), replacing `land.where` (#3133). `match-hosts` moved to omnigent-agents' tests
-with the verb (#4680)."""
+"""approvals.py: `land.needs` against what the environment offers (~/.agents/loop.local.yml's `host:`, #4040; no
+host list, #4683), replacing `land.where` (#3133). `match-hosts` moved to the agent runner's tests with the verb
+(#4680)."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def test_a_host_with_no_config_file_fails_closed_for_env_loop_work(config: Any) 
         "land needs env:loop-work: host mac-1 lacks env:loop-work (runtime defaults"
     )
     assert "~/.agents/loop.local.yml" in message
-    assert message.endswith("matching environments: claude-cloud")
+    assert message.endswith("loop.local.yml)")  # no list of other environments (#4683)
 
 
 def test_an_empty_capabilities_list_offers_only_the_platform_and_the_host_default(

@@ -231,8 +231,8 @@ replaced or never landed; the day spares a record pushed before its PR opened). 
 fails the landing. No gate runs on the base's new tip either: the nightly's full run is what catches a break the
 merged trees make. Each PR landed gets one comment, `Landed`, then `Base:` the new tip, `Tree:` the tree it landed
 (the base with it and the PRs before it merged), `Gate: none at land, on the verifier's record of the head`, and
-`Batch:` the PRs landed together. Each PR it merged gets its `ok` `land` event (events.md); land starts no Omnigent
-command: the omnigent-agents supervisor reads that event and finishes the PR's kept `--pr` worker sessions (#4682).
+`Batch:` the PRs landed together. Each PR it merged gets its `ok` `land` event (events.md); land starts no agent
+runner command: the agent runner's supervisor reads that event and finishes the PR's kept `--pr` workers (#4682).
 Exit 0 when the named PR merged (on a GitHub-queue base, also once it is enqueued or queued), or with no PR named when nothing landable failed; 1 for a refusal, a conflict, an
 eviction (a queue's) or a merge GitHub refused; 3 while it waits; 143 or 129 when stopped by SIGTERM or SIGHUP.
 `land --wait` runs it again while it waits on the lock or on CI, printing each new state once, for up to its ceiling,
@@ -346,8 +346,8 @@ matches with `gh pr merge --merge --match-head-commit`, a merge commit that keep
 PR needs it), instead of the squash above; every other PR lands as before. `land` prints each PR's method, and a
 match with `signed_squash_to` set is refused, since a signed squash has no merge-commit form.
 `needs: [<tag>, ...]` (default none) names what `land` asks of the place it runs, as capability tags (policy.md, Capability
-tags): it refuses, exit 1, before reading any PR, where the host or cloud route's capabilities (Omnigent's host rows, which omnigent-agents' `host-rows` reads and checks, else ~/.agents/loop.local.yml's `host:`) lack one,
-naming the tags, the place, where its offers came from and the configured environments that match. `where` is gone: a
+tags): it refuses, exit 1, before reading any PR, where the capabilities of the environment it runs in (the cloud route's defaults in a cloud session, else ~/.agents/loop.local.yml's `host:`) lack one,
+naming the tags, the place and where its offers came from; it reads no other host's (#4683). `where` is gone: a
 policy that sets it is refused, pointing to `needs`. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
 merges each PR over REST (`PUT pulls/N/merge`, squash, `sha` the judged head), since GitHub's GraphQL merge is refused by
 the session's proxy; GitHub signs that commit as it does a host's, and no signing key is needed. With `signed_squash_to`
@@ -483,7 +483,7 @@ steps keeps its steps everywhere, each narrowing by its `paths`; `affected-tests
 queue's floor reruns every PR's tests, and `check setup` and `check build` say so in one line. Without
 `checks.affected`, `check build` says in one line that every gate runs the full check.
 Every comment and review `approvals.py` posts is checked first against a local deny list, the file the environment
-variable `LOOP_DENY_LIST` names (denied): a line naming a listed term, outside an Omnigent session link, refuses the post before any call to GitHub.
+variable `LOOP_DENY_LIST` names (denied): a line naming a listed term, outside a chat link, refuses the post before any call to GitHub.
 `verdict` posts a report in the verifier role's format as one PR review (event COMMENT, since GitHub refuses the others on
 one's own PR) on the commit its `Head:` line names, carrying any text after the pass number on its `Verifier:` line
 (a qualifier, such as why the verifier shares the author's family) into the review's first line, refusing a report without that line or its
@@ -499,7 +499,7 @@ identical verdict (same head, review body and inline findings) again posts no ne
 
 `match-hosts` and `local-ci --place` are no longer the gatekeeper's (#4680): where a run goes is scheduling, not
 gating. A call of either exits 1 naming where it went, the agent runner's `match-hosts` and `place-gate`
-(omnigent-agents' SKILL.md).
+(the agent runner's SKILL.md).
 
 ## `lint-issue`
 

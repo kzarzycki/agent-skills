@@ -17,7 +17,7 @@ loosen its own gate and a checkout behind its
 base can't hold an old one: a working-tree copy that differs gets one line naming the file and
 both commits, and only a checkout without that ref (no `origin`) reads its own, with a line
 saying so. The working tree's copy is read otherwise only by `check setup`, `queue-config`, `timeouts` and
-omnigent-agents' `loop_config.py check` (pre-commit), and by `local-ci` and `affected-tests` where `origin/<base>` has no
+the agent runner's `loop_config.py check` (pre-commit), and by `local-ci` and `affected-tests` where `origin/<base>` has no
 `.gatekeeper.yml` yet (the PR that adds it), saying so once. A PR that changes the gate is therefore gated, recorded and landed under the base's
 gate, and its own applies from the next PR on. A key, section or value the pack has removed (such
 as `loop.delegate`, `land.where` or a level's `merge: owner`) is a problem in the policy a change
@@ -79,7 +79,7 @@ loop:
   required: false
   forge_remote: fork   # the remote the forge's repo is on where a branch has no upstream (default: the current branch's upstream's remote, else origin)
   pre_land: python3 scripts/check_fork.py   # land's check of each PR against the base, before it batches them
-  pack_staleness: refuse   # approvals.py exits 1 at start when its checkout is behind its upstream and the script changed there (default warn; omnigent_agent.py only warns)
+  pack_staleness: refuse   # approvals.py exits 1 at start when its checkout is behind its upstream and the script changed there (default warn; the agent runner only warns)
   stalled_after_hours: 12   # check stalled lists a verified PR still missing its go or record this long after its head's push (default 4)
   head_proof:      # the status land requires on each head, and the names its recording takes from the caller
     status: gate-ui
@@ -165,7 +165,7 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | | `wall_clock_variable` | the variable the project's wall-clock limit is set in, in seconds, which `timeouts --check` holds to `timeouts.run` | none |
 | `loop` | `cap` | a whole number (The cap) | the default |
 | | `local_ci_env` | the environment variables the check reads, cleared for its run unless `checks.gate` sets them (Adopting the loop) | none |
-| | `forge_remote` | the remote the forge's repo is on, read from origin's default branch, never a PR's own copy, and only where the current branch has no upstream (the branch's upstream's remote wins, `git rev-parse --abbrev-ref @{u}`): `local-ci`, `land`, the events and `omnigent_agent.py claude-cloud-run` fetch, push and read policy from it | `origin` |
+| | `forge_remote` | the remote the forge's repo is on, read from origin's default branch, never a PR's own copy, and only where the current branch has no upstream (the branch's upstream's remote wins, `git rev-parse --abbrev-ref @{u}`): `local-ci`, `land`, the events and the agent runner's `claude-cloud-run` fetch, push and read policy from it | `origin` |
 | | `required` | `true` holds a PR with no loop trail (no verifier review, `Impl:` line, `Approved: spec\|plan` record, `loop:*` label, revert line or bot exemption; a bare `approved:spec` label is none): `land` never takes it and `check merge` exits 1; `false` lets a person work outside the loop and merge such a PR their usual way: `land` still refuses it, and `check merge` exits 4, which the `loop:approvals` status maps to success, or 1 while a risk rule (`risk.paths`, `risk:high`) holds it until a person adds `approved:merge` after the head's last push (Approvals and proof). It replaces `opt_out`, inverted, which `check setup` refuses (#3183) | `true` |
 | | `spec_required` | `false` lets a PR into the base merge with no approved spec and no issue to hold one (#4240): `check build` and `check merge` ask for no `Approved: spec` record or `approved:spec` label and skip the spec's `issue_lint`, while every other gate holds the PR as it holds a loop PR (the verifier's pass, the gate record and CI, `## Evidence`, resolved threads, the risk rating and its go, sign-off); a linked issue's own state (`needs-owner`, labels) still holds it. Unlike `required: false` the PR stays in the loop: `land` merges it. Most useful in a `targets:` entry (Per-target-branch policy) | `true` |
 | | `pre_land` | a check `land` runs for each PR before batching it, parsed as `gate` is, from the base's tree with `LAND_HEAD` and `LAND_BASE` set, such as one refusing a branch forked before a restructuring; non-zero leaves that PR out of the batch with one comment per head holding its output, and it stays ready; `check merge` runs it too, as a wait, so it never calls clear a PR `land` would leave out (`approvals.py`'s docstring says how) | no check |
@@ -339,14 +339,9 @@ policy loads (and in a host's capabilities), naming it and both forms. The stand
 | `env:` | execution-environment clearance | `env:loop-work`: cleared for autonomous loop work and landing, left off a host that serves production |
 
 The environment's offers are generic host metadata, never a repo's: the repo says what it needs, the host says what it
-is.
-
-- **With Omnigent** (the omnigent-agents skill is installed and its `omnigent_agent.py host-rows` reads rows: the
-  file `LOOP_HOSTS_JSON` names, else `GET /v1/hosts` where `OMNIGENT_SERVER` is set or `~/.omnigent/config.yaml`
-  exists; which rows count and their form are the runner's, #4680): each row's `capabilities`, `placement` (`auto` or `manual`) and `status`. This host is
-  its row by name (plus its own `os:` tag); a host no row names reads its local file as below.
-- **Standalone**: this host only, its `os:<platform>` tag and `net:forge-direct`, plus the `capabilities` of the `host:`
-  map of `~/.agents/loop.local.yml` (the machine layer, which no other layer may set):
+is. The gatekeeper reads only the environment it runs in (#4683): this host, its `os:<platform>` tag and
+`net:forge-direct`, plus the `capabilities` of the `host:` map of `~/.agents/loop.local.yml` (the machine layer, which
+no other layer may set):
 
 ```yaml
 host:
@@ -356,10 +351,10 @@ host:
 
 Without capabilities a host never offers `env:loop-work`, so it fails closed for a repo that needs it. A cloud session
 (`CLAUDE_CODE_REMOTE=true`) is the `claude-cloud` route (`LOOP_CLOUD_KIND` names another), offering `os:linux` and
-`env:loop-work`, never `net:forge-direct`. A match picks only an online host that is neither `placement: manual` nor an
-orchestration host (capability `orchestration`); such a host still runs what it is explicitly asked to. A host file or
-host rows that can't be read, or are off their form, are refused naming the file (or `Omnigent /v1/hosts`); where a step
-needs nothing, neither is read.
+`env:loop-work`, never `net:forge-direct`. An agent runner that places work matches only a host that is neither
+`placement: manual` nor an orchestration host (capability `orchestration`); such a host still runs what it is
+explicitly asked to. A host file that can't be read, or is off its form, is refused naming the file; where a step needs
+nothing, it is not read.
 
 A land a merge queue merges (GitHub's, or Mergify's under `land.queue: mergify`) runs nothing on the host but forge
 calls, so where the policy sets no `pre_land` it drops `env:loop-work` from `land.needs` and holds every other need;
@@ -367,18 +362,18 @@ a land that merges locally, or runs a `pre_land`, keeps it (#4493).
 
 `land` refuses (exit 1, before any PR is read, and again under the landing lock on the fetched base's policy) where a
 need is not offered, naming the step, the missing capability, the host and its source: `land needs env:loop-work: host
-mac-1 lacks env:loop-work (~/.agents/loop.local.yml host.capabilities); matching environments: worker-1, claude-cloud`
-(or `(Omnigent /v1/hosts)`). Migrating the retired `land.where`: `cloud` (avoid a production host) becomes
+mac-1 lacks env:loop-work (~/.agents/loop.local.yml host.capabilities)`. Picking another environment that matches is
+the agent runner's job, not the gatekeeper's. Migrating the retired `land.where`: `cloud` (avoid a production host) becomes
 `needs: [env:loop-work]`, with `env:loop-work` offered by the allowed worker hosts and left off the production ones;
 `host` (a cloud proxy refuses the merge write) becomes `needs: [net:forge-direct]`; `both` is no `needs`. The retired
 `loop.gate_exclude_hosts` is refused: mark such a host `placement: manual` or give it the `orchestration` capability.
-omnigent-agents' `match-hosts` lists the environments that match, and `omnigent_agent.py` places a lead there.
+The agent runner's `match-hosts` lists the environments that match, and the runner places a lead there.
 
 ## Operational settings
 
 What runs the loop on a machine is not policy, so `.gatekeeper.yml` holds none of it (a key of it there is refused,
-naming the file it belongs in): omnigent-agents' `.agents/loop.yml` holds it, the gitignored `.agents/loop.local.yml`
-one checkout's own values, and its `loop_config.py` resolves them (omnigent-agents' SKILL.md, Model and effort, has the
+naming the file it belongs in): the agent runner's `.agents/loop.yml` holds it, the gitignored `.agents/loop.local.yml`
+one checkout's own values, and its `loop_config.py` resolves them (the agent runner's SKILL.md, Model and effort, has the
 schema): `backend` (the orchestration backend), `agents.<role>` (harness, model, effort, `autocompact`, `tools`, a
 verifier's `session`), `placement` (`same machine`, `CI`, or `auto`), `cloud.worker`,
 `cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script`, and `ledger.path` (the guards package's `ignore_branches` is `.agents/guards.yml`'s, Three

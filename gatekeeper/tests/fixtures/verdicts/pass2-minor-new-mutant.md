@@ -25,14 +25,14 @@ All five Before merge examples pass. The two previously missing paths now delive
 
 ### Default clarification
 
-Actual remote main was checked with git ls-remote origin refs/heads/main: 170234ede80fe81473b19035684086a105bc68f6, matching origin/main locally. Both that commit and the reviewed head have DIRECT_IDLE_MINUTES = 240.0 in omnigent_agent.py and schema default 240 in chief-of-staff/skills/chief-of-staff/scripts/cos_values.py. Both default tests pass. The 10-minute value is historical (#3195 changelog); #3580 changed it to 240. Explicit CLI/config overrides remain supported; no default change is needed in this PR.
+Actual remote main was checked with git ls-remote origin refs/heads/main: 170234ede80fe81473b19035684086a105bc68f6, matching origin/main locally. Both that commit and the reviewed head have DIRECT_IDLE_MINUTES = 240.0 in runner.py and schema default 240 in chief-of-staff/skills/chief-of-staff/scripts/cos_values.py. Both default tests pass. The 10-minute value is historical (#3195 changelog); #3580 changed it to 240. Explicit CLI/config overrides remain supported; no default change is needed in this PR.
 
 ## Correctness
 
 - F1 FIXED. The timeout now includes failed and blocked states. Pass 1 repro with the new state-specific event text passed for both driving modes, both failed and blocked, and the idle/running controls. The state and label mutants were killed.
 - F2 FIXED. Settling the answering turn still spends the owner message but retains its assistant turn identity for the idle timeout. A later assistant turn invalidates the eligibility. Pass 1 repro now passes. Marker and eligibility mutants were killed; the independent later-turn assertion also kills the expiry mutant.
 
-### F3 (minor) omnigent/tests/test_omnigent_owner_driven_timeout_3719.py:149-157: Later-turn test does not detect stale timeout eligibility
+### F3 (minor) runner/tests/test_runner_owner_driven_timeout_3719.py:149-157: Later-turn test does not detect stale timeout eligibility
 
 Origin: new
 
