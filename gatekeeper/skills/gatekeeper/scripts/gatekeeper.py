@@ -13684,7 +13684,6 @@ def affected_tests(
             f"affected-tests: estimate {said_span(int(estimate))} of `timeouts.run` ({said_span(budget)})",
             file=sys.stderr,
         )
-    started = time.monotonic()
     try:
         started = time.monotonic()
         code, spent = run_check(words, env=env | sets, budget=budget, cwd=root)

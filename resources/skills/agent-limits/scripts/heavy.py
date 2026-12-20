@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import math
 import os
 import re
 import subprocess
@@ -139,7 +140,14 @@ def config_path() -> Path:
 
 
 def number(value: Any, where: str, positive: bool) -> float:
-    if type(value) not in (int, float) or value < 0 or (positive and value == 0):
+    """`value` as a limit: finite, from 0 (above 0 where `positive`), since `nan` or `inf` would compare false
+    with every reading and so never hold a run."""
+    if (
+        type(value) not in (int, float)
+        or not math.isfinite(value)
+        or value < 0
+        or (positive and value == 0)
+    ):
         kind = "a positive number" if positive else "a number from 0"
         raise ConfigError(f"{where} must be {kind}, not {value!r}")
     return float(value)
@@ -190,7 +198,7 @@ def queue_config(path: Path | None = None) -> dict[str, Any]:
                     f"{where} has an unknown key `{name}`: it takes {' and '.join(MEMORY_KEYS)}"
                 )
             if limit is not None:
-                memory[name] = number(limit, f"{where}.{name}`", name == "min_available_mb")
+                memory[name] = number(limit, f"{path}'s `queue.memory.{name}`", name == "min_available_mb")
         if memory:
             found["memory"] = memory
     return found
@@ -360,16 +368,19 @@ def rank(path: Path) -> tuple[int, int]:
 
 def another_running(mine: Path) -> bool:
     """Whether another heavy run holds the queue: a slot or run marker locked by someone else whose file
-    says it runs, or one still waiting ahead of `mine`, so two waiters never admit each other at once."""
+    says it runs, or one still waiting ahead of `mine`, so two waiters never admit each other at once. Run markers
+    no run holds any more are removed on the way (remove_stale)."""
+    running = False
     for path in folder().glob("*.lock"):
         if path == mine or rank(path)[0] == 2:
             continue
         said = held_by_other(path)
         if said is None:
+            if rank(path)[0] == 1:
+                remove_stale(path)  # every poll sweeps, so markers never pile up
             continue
-        if said != WAITING or rank(path) < rank(mine):
-            return True
-    return False
+        running = running or said != WAITING or rank(path) < rank(mine)
+    return running
 
 
 def say(text: str) -> None:
@@ -428,12 +439,37 @@ def take_slot(slots: int, sayer: Sayer) -> tuple[int, Path]:
         time.sleep(POLL_SECONDS)
 
 
+def remove_stale(path: Path) -> None:
+    """Remove a run marker its run left behind (nobody holds its lock), holding the lock while it unlinks, so a
+    marker taken meanwhile is never removed under its run (take_marker checks it still has the file)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    except BlockingIOError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def take_marker() -> tuple[int, Path]:
-    """A run marker for a memory-only queue: it takes no slot, but shows the run to the next waiter."""
+    """A run marker for a memory-only queue: it takes no slot, but shows the run to the next waiter. The next
+    waiter removes it once the run has ended (remove_stale), so markers never pile up; a marker removed between
+    this run's open and its lock is opened again, since a lock on an unlinked file shows no one."""
     path = folder() / f"heavy.{os.getpid()}.lock"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    return fd, path
+    while True:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            if os.stat(path).st_ino == os.fstat(fd).st_ino:
+                return fd, path
+        except FileNotFoundError:
+            pass
+        os.close(fd)
 
 
 def wait_for_memory(memory: dict[str, float], mine: Path, sayer: Sayer) -> None:

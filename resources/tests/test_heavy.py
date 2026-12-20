@@ -418,3 +418,37 @@ def test_queue_memory_two_waiters_admit_the_first_and_hold_the_second(
         proc.kill()
         proc.wait()
     assert heavy.another_running(folder / mine) is False  # a lock nobody holds is no run
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", ".inf"])
+def test_queue_memory_limit_that_is_not_finite_is_refused(home: Path, value: str) -> None:
+    configure(home, f"queue:\n  memory:\n    max_swap_used_mb: {value}\n")
+    done = run("true")
+    assert done.returncode == 2
+    assert "`queue.memory.max_swap_used_mb`" in done.stderr and "a number from 0" in done.stderr
+
+
+def test_queue_memory_marker_a_run_left_is_removed_and_a_held_one_kept(home: Path) -> None:
+    folder = home / "cache" / "gatekeeper"
+    folder.mkdir(parents=True)
+    stale = folder / "heavy.111.lock"
+    stale.write_text("123\n")
+    proc = holder(folder / "heavy.222.lock", "123")
+    try:
+        mine = folder / "heavy.999.lock"
+        assert heavy.another_running(mine) is True  # the held marker is a run
+        assert not stale.exists(), "a marker no run holds was left behind"
+        assert (folder / "heavy.222.lock").exists()
+    finally:
+        proc.kill()
+        proc.wait()
+    assert heavy.another_running(folder / "heavy.999.lock") is False
+    assert not (folder / "heavy.222.lock").exists()
+
+
+def test_queue_memory_marker_runs_leave_none_behind(home: Path) -> None:
+    configure(home, "queue:\n  memory:\n    min_available_mb: 10\n")
+    for _ in range(3):
+        assert run("true").returncode == 0
+    run("true")  # each admission removes the markers of the runs that ended before it
+    assert len(list((home / "cache" / "gatekeeper").glob("heavy.*.lock"))) <= 1
