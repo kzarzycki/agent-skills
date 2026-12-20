@@ -229,8 +229,9 @@ def over_budget(pull: dict[str, Any], number: int, loop: str | None) -> str | No
     if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= budget + 1:
         return None
     return (
-        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect (SKILL.md, The"
-        " pass budget): narrow the change and file the rest as a follow-up issue, escalate for a go, or park or close the PR"
+        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect"
+        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate for a go,"
+        " or park or close the PR"
     )
 
 
