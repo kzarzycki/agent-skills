@@ -21,7 +21,6 @@ VALUES: dict[str, Any] = {
     "affected": "mise run check-affected",
     "machine_exit": 78,
     "local_ci_env": ["GATE_TIER"],
-    "short_seconds": 60,
     "pack_staleness": "refuse",
     "required": False,
     "forge_remote": "fork",

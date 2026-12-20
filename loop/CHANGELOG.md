@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.112 - 2026-12-20
+
+- `loop` depends on the `guards-hooks` package (renamed from `gatekeeper-hooks`); the ignored-branches setting is `.agents/guards.yml`'s `ignore_branches`, not `loop.ignore_branches` (#4756).
+
 ## 0.37.111 - 2026-12-20
 
 - `.gatekeeper.yml`'s risk settings are one `risk.levels` table: the pre-commit check and the docs follow the gatekeeper (#4753).

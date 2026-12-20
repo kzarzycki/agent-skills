@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -77,16 +76,16 @@ def checkout_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) ->
     monkeypatch.chdir(tmp_path)
 
 
-def test_cost_sets_what_the_host_slot_count_follows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    checkout_with(tmp_path, monkeypatch, checks("cost: {cores: 4, gb: 8, reserve_gb: 2}"))
-    assert approvals.gate_cost() == ((Fraction(4), Fraction(8)), Fraction(2))
-    checkout_with(tmp_path, monkeypatch, checks("cost: {cores: 2.5, gb: 6}"))
-    assert approvals.gate_cost() == ((Fraction(5, 2), Fraction(6)), None)
-    checkout_with(tmp_path, monkeypatch, checks("cost: {cores: 0, gb: 6}"))
-    with pytest.raises(approvals.Refused, match="checks.cost"):
-        approvals.gate_cost()
+def test_cost_is_gone_naming_the_host_queue(capsys: pytest.CaptureFixture[str]) -> None:
+    """`checks.cost` sized the host slots the gatekeeper no longer holds (#4757): a read drops it with one `ignored:`
+    line, and `check setup` refuses it, each naming its new home."""
+    text = checks("cost: {cores: 4, gb: 8}")
+    assert "gate_cost" not in approvals.settings(approvals.Policy(text))
+    said = capsys.readouterr().err
+    assert (
+        "`checks.cost` is gone (#4757)" in said and "queue.slots" in said and "MIGRATING.md" in said
+    )
+    assert any("`checks.cost` is gone (#4757)" in line for line in approvals.removals(text))
 
 
 def test_wall_clock_variable_names_the_variable_drift_is_checked_in(tmp_path: Path) -> None:
@@ -149,7 +148,6 @@ def test_a_budget_off_its_schema_stops_the_acceptance_runner_naming_the_key_and_
     [
         ("chnged: mise run check-affected", "chnged"),
         ("affected: mise run x\nreprot: x.xml", "reprot"),
-        ("cost: {cores: 1, gb: 1, reserve: 1}", "reserve"),
     ],
 )
 def test_a_misspelt_key_is_refused_naming_it(body: str, named: str) -> None:
@@ -162,7 +160,6 @@ def test_a_misspelt_key_is_refused_naming_it(body: str, named: str) -> None:
         ("affected: [mise, run]", "checks.changed"),
         ("machine_exit: seventy", "checks.not_ready_exit"),
         ("required: lint", "checks.required"),
-        ("cost: {cores: many, gb: 1}", "checks.cost.cores"),
         ("steps: [{name: a}]", "checks.steps"),
     ],
 )

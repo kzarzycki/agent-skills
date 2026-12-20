@@ -94,7 +94,7 @@ def test_a_valid_targets_map_and_spec_required_pass() -> None:
         ),
         (
             "branches:\n  dev:\n    checks: {cost: {cores: 2}}\n",
-            "branches.dev.checks.cost: lacks gb",
+            "branches.dev.checks.cost: is gone (#4757)",
         ),
         (
             "branches:\n  dev:\n    land: {auto_land: }\n",

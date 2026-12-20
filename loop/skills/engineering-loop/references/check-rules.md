@@ -38,7 +38,7 @@ step that never ran on what it reads. A project whose check reads environment va
 .gatekeeper.yml's `checks.env`, cleared for the run so a host's own setting never changes what a pass proves; the tier
 the merge needs goes in front of the command in `checks.full`. The step kinds (`any`, `host`, `linux`, `on_demand`)
 and `paths`: the gatekeeper skill's policy.md, `steps`. How a pass is keyed, published, reused and pruned, the
-slot each step holds, the detached run and `local-ci --status <head>`, and what is refused: the gatekeeper skill's
+prefix each step runs behind, the detached run and `local-ci --status <head>`, and what is refused: the gatekeeper skill's
 verbs.md, `check build`, `check merge`, `land` and the other verbs.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in

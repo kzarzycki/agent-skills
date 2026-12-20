@@ -25,7 +25,6 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `durations --record <log> --out <file> [--tests-out <file>]\|--check <file> [--tests <file>]` | the nightly's per-file (and per-test) durations; `--check` lists the slowest and exits 1 naming each file or test over `timeouts.file_budget` or `timeouts.test_budget`, judging by neither a test the log's `budget-exempt <node id>` lines name |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
-| `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
@@ -67,8 +66,8 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/acceptance.py`: runs one spec's acceptance checks from its `acceptance/<issue>/` folder, and
   the gatekeeper's `check` reads the evidence it leaves.
 - `scripts/job.py`: starts, inspects, and stops long-lived jobs in their own session and process
-  group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
-  uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
+  group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_check()`
+  uses to return only once a check's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
   states, the batching queue, carry-over of a merge of main, `land.require_trail: false`, and
   the `tracker:` section. Read it when writing or changing a project's policy, or
@@ -97,11 +96,9 @@ The push guards (`push_merge_guard`, `hold_guard`, `heavy_run_guard`, `secret_en
 
 A host's own settings live in the `host:` map of its machine layer, `~/.agents/loop.local.yml`
 (no other layer may set it). With Omnigent, a host's `capabilities` and `placement` come from
-Omnigent's generic host rows (`GET /v1/hosts`) instead; the tuning keys below stay local. A file
-that can't be read, is not YAML, or holds an unknown key or a value off its form is refused naming
-it where a step needs a capability (`land.needs`, the runner's `match-hosts`), and read as absent (one stderr
-line) by admission, which never fails the gate. A `heavy_wrapper` off its form is refused naming the
-file wherever a heavy step reads it, since it decides whether the step takes a host slot at all.
+Omnigent's generic host rows (`GET /v1/hosts`) instead. A file that can't be read, is not YAML, or
+holds an unknown key or a value off its form is refused naming it where a step needs a capability
+(`land.needs`, the runner's `match-hosts`).
 
 ```yaml
 host:
@@ -109,19 +106,17 @@ host:
   capabilities: [env:loop-work, tool:xcode, orchestration]
   placement: auto                  # or manual: never matched unasked
   max_load: 8
-  heavy_wrapper: systemd-run --user --scope -p MemoryMax=12G --
 ```
 
 | Key | Meaning |
 |---|---|
 | `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
-| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.not_ready_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host that no automatic match picks |
 | `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
-| `heavy_wrapper` | how heavy steps are throttled on this host, in the host gate slot's place (`verbs.md`, `local-ci`): unset, the slot as before (`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`; `GATE_SLOTS=off` turns it off); `none`, every heavy step runs directly, with no slot and no slot folder (a pod or a VM of its own); a command prefix, split as a shell splits it and never run through one, every heavy step runs as `<prefix> <command>` with no slot, each in a call of its own: every step of `checks.steps` (a lint step there too), `pre_land`, `mutate.py`'s runs and `approvals.py heavy`, while lint run outside the gate (a PR push's `lint-changed`, pre-commit) stays unwrapped. Either way a step carries `GATE_SLOTS=off`, so a slot taker inside it (`gate-slot`, a nested `heavy`) takes none either, and `LOOP_HEAVY_WRAPPED=1` prevents double-wrapping; a custom wrapper must forward `LOOP_HEAVY_WRAPPED`, `GATE_SLOTS`, and (when set) `LOOP_HEAVY_ADMITTED` to the step (so a wrapper that clears the environment uses a small script that forwards them, e.g. `exec env -i PATH=/bin:/usr/bin HOME="$HOME" ${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} ${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} ${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} "$@"`). A prefix that can't be split, blank, `''` or holding a NUL byte is refused naming the file; one whose command is missing (no executable on `PATH`) prints one line and the step runs unwrapped under the normal host slot settings (the slot, none under `GATE_SLOTS=off`). Otherwise the prefix decides and is never run to probe it: its exit is the step's, so a busy wrapper (`flock -n <lock>` held elsewhere) or one that refuses never lets the step run, and one that can't be started (an exec error) is refused, the step not run |
-| `max_load` | 1-minute load ceiling, a positive number; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
-| `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
-| `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
-| `max_swap_used_mb` | maximum live swap used in MiB allowed before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
+| `max_load` | a positive number: the 1-minute load ceiling the agent runner's start check reads (omnigent-agents); the gatekeeper reads none |
+
+How many checks a host runs at once is not the gatekeeper's: it runs each check behind the caller's
+`GATEKEEPER_RUN_PREFIX` (verbs.md, `local-ci`), which the resources package's optional queue sets.
 
 ## Policy
 

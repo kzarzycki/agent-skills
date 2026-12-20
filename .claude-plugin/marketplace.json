@@ -64,7 +64,7 @@
     },
     {
       "name": "resources",
-      "description": "Cap what coding agents can use on a host at the OS level: the agent-limits launcher and oom-rerun.",
+      "description": "Manage what coding agents can use on a host: the agent-limits launcher, oom-rerun and an optional host queue.",
       "source": "./resources",
       "category": "development",
       "tags": ["resources", "memory", "systemd", "oom", "agents"]

@@ -68,10 +68,8 @@ checks:
   changed: mise run check-affected   # the narrowed check; without it every batch check runs the full check
   env:   # the variables the check reads, cleared for its run unless `full` sets them
     - GATE_TIER
-  short_seconds: 120   # a job expected to finish within this takes the host's short lane; 0 turns the lane off
   pack_staleness: refuse   # approvals.py exits 1 at start when its checkout is behind its upstream and the script changed there (default warn; omnigent_agent.py only warns)
   report: .qualify/junit.xml
-  cost: {cores: 4, gb: 8, reserve_gb: 2}
   acceptance:
     tests: mise run acceptance --
     budget: {spec: 10, nightly: 90}
@@ -160,9 +158,7 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | | `changed` | the narrowed check: the command that selects and runs the tests a change affects, plus the project's cheap whole-repo lint and type checks, as one task (the narrowed mode); `affected-tests`, the queue's batch check and `rerun-tests` run it | none: every batch check runs the `full` check, and a worker runs `test:changed` |
 | | `report` | where `changed` writes its JUnit XML report, relative to the checkout's root, which `rerun-tests` reads | none |
 | | `env` | the environment variables the check reads, cleared for its run unless `checks.full` sets them (Adopting the loop) | none |
-| | `short_seconds` | a whole number of seconds: a job expected to finish within it takes the host's short lane instead of the heavy slot, and `0` turns the lane off (Rules, One heavy gate per host slot) | `120` |
 | | `pack_staleness` | `warn` or `refuse`: `refuse` has `approvals.py` exit 1 at start when its checkout is behind its upstream and the script changed there (`omnigent_agent.py` only warns) | `warn` |
-| | `cost` | `cores`, `gb` (both above 0) and optional `reserve_gb`, numbers: what one run of the heaviest gate costs, which sizes the host's `heavy` slots (lock files under `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/`, named after the loop before #4239: a host running a pack release from before it and one from after at once holds two separate slot sets until every checkout is on one; none at all where the host's `host.heavy_wrapper` takes the slot's place, SKILL.md, Host config) | a third of the cores |
 | | `acceptance` | `tests`, the command that runs one spec's checks (`acceptance.py`, `loop.py brief`), and `budget`, `spec` and `nightly` minutes (`acceptance.py`) | no command; `10` and `90` |
 | | `gate_base` | the variable the selection reads its base from, a name | `GATE_BASE` |
 | | `wall_clock_variable` | the variable the project's wall-clock limit is set in, in seconds, which `timeouts --check` holds to `timeouts.run` | none |
@@ -256,7 +252,7 @@ it does, and what happens when it is off.
 
 The other keys of the file, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
-- `checks.` `steps`, `not_ready_exit`, `env`, `short_seconds`, `pack_staleness`, `report`, `cost`, `acceptance`, `gate_base`, `wall_clock_variable`
+- `checks.` `steps`, `not_ready_exit`, `env`, `pack_staleness`, `report`, `acceptance`, `gate_base`, `wall_clock_variable`
 - `loop.` `stalled_after_hours`, `session_field_id`, `session_required`: the loop's workflow keys, whose home is `.agents/loop.yml`'s `workflow:` (#4755), still read here for one release
 - `branches.<branch or glob>.` `spec`, `loop`, `checks`, `risk`, `verifier`, `plan`, `signoff`, `land`
 - `mutate.` `inconclusive_exit`
@@ -461,7 +457,7 @@ To migrate a repository:
    - Move the YAML block from `docs/agents/gatekeeper.md` (`## Policy`) into `.gatekeeper.yml` at the repo root,
      moving check commands from `docs/agents/gatekeeper.md` and `docs/agents/loop.md` (`full` — renamed from `gate`,
      `steps` — renamed from `gate_steps`, `not_ready_exit` — renamed from `machine_exit`, `required` — renamed from
-     `required_checks`, `changed` — renamed from `affected`, `report`, `cost`,
+     `required_checks`, `changed` — renamed from `affected`, `report`,
      `acceptance`, `gate_base`) under `checks:` and tracker settings from `docs/agents/issue-tracker.md` under
      `tracker:`.
    - Move operational loop settings (`backend`, `agents.<role>.autocompact`, `cloud.worker`, `cloud.env`,

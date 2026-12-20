@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.112 - 2026-12-20
+
+- Renamed from `gatekeeper-hooks` (#4756), and now depends on the `guards` skill package for the push guards' scripts instead of the gatekeeper. The Claude Code hooks stay here (`target: claude`); `heavy_run_guard` rides along until #4758. The hooks and `guards` read `ignore_branches` from `.agents/guards.yml`, not `loop.yml`. See [MIGRATING.md](../../MIGRATING.md).
+
 ## 0.37.111 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.

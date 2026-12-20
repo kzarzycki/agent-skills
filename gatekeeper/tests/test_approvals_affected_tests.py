@@ -147,22 +147,22 @@ def test_the_full_check_runs_with_no_base_set(
     assert worker["ran"]() == ["mise run check base=unset"]
 
 
-def test_a_dirty_record_is_refused_before_the_fallback_takes_the_slot(
+def test_a_dirty_record_is_refused_before_the_fallback_runs_a_check(
     worker: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`affected-tests --record` refuses a checkout with changes whichever path it would take, the full-check fallback
-    too, before any slot or step (#3006)."""
+    too, before any check runs (#3006)."""
     worker["set_loop"]("")
     worker["commit"]("app.py", "value = 2\n")
     Path("app.py").write_text("value = 3\n")
     Path("gate.pid").write_text("1\n")
 
-    def slot(*_: Any, **__: Any) -> Any:
-        raise AssertionError("a dirty --record took the host gate slot")
+    def ran(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a dirty --record ran a check")
 
-    monkeypatch.setattr(approvals, "heavy_slot", slot)
+    monkeypatch.setattr(approvals, "run_check", ran)
     assert approvals.main(["affected-tests", "--record", "--base", "HEAD"]) == 1
     assert worker["ran"]() == []
     out = capsys.readouterr().out
@@ -246,25 +246,28 @@ def test_a_shallow_clone_is_deepened_before_the_merge_base(
     assert deepened == [None]
 
 
-def test_the_selection_and_the_fallback_run_under_the_host_gate_slot(
+def test_run_prefix_takes_the_selection_and_the_fallback(
     worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    probe = f"{sys.executable} -c 'import os, sys; sys.exit(0 if os.environ.get(\"LOOP_GATE_SLOT_HELD\") else 9)'"
+    """Both of `affected-tests`' runs go behind GATEKEEPER_RUN_PREFIX (#4757): the selector, and with no selector the
+    full-check fallback."""
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "env PROBE_PREFIXED=1")
+    probe = f"{sys.executable} -c 'import os, sys; sys.exit(0 if os.environ.get(\"PROBE_PREFIXED\") else 9)'"
     worker["set_loop"](f"checks:\n  affected: {probe}\n")
     assert approvals.main(["affected-tests"]) == 0
     worker["set_loop"]("")  # no selector: the full check is the fallback
-    held: list[str | None] = []
-    real = approvals.run_heavy
+    prefixes: list[list[str]] = []
+    real = approvals.run_check
     monkeypatch.setattr(
         approvals,
-        "run_heavy",
+        "run_check",
         lambda words, env=None, **kw: (
-            held.append((env or {}).get("LOOP_GATE_SLOT_HELD")),
+            prefixes.append(approvals.run_prefix(env)),
             real(words, env=env, **kw),
         )[1],
     )
     assert approvals.main(["affected-tests"]) == 0
-    assert held and held[0]
+    assert prefixes and prefixes[0] == ["env", "PROBE_PREFIXED=1"]
 
 
 def test_a_callers_base_never_narrows_a_plain_pass_recorded_under_the_full_gate(
@@ -299,26 +302,3 @@ def test_a_record_run_with_no_affected_tests_line_records_nothing(worker: dict[s
     assert git_in(repo, "ls-remote", "--heads", "origin", "refs/loop/gate/*").strip() == ""
     head = git_in(repo, "rev-parse", "HEAD").strip()
     assert approvals.main(["gate-record", head]) == 1
-
-
-def test_affected_tests_exports_gate_jobs_under_heavy_slot(
-    worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """#4175: `affected-tests` exports GATE_JOBS = max(1, cores // slots) in the child environment when holding a
-    heavy slot, and leaves GATE_JOBS unset when GATE_SLOTS=off."""
-    out = tmp_path / "seen_jobs.txt"
-    probe = (
-        f"{sys.executable} -c "
-        f"\"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ.get('GATE_JOBS', '<unset>'))\""
-    )
-    worker["set_loop"](f"checks:\n  affected: {probe}\n")
-    monkeypatch.delenv("GATE_JOBS", raising=False)
-    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
-    monkeypatch.setattr(approvals.os, "cpu_count", lambda: 10)
-    monkeypatch.setenv("GATE_SLOTS", "3")
-    assert approvals.main(["affected-tests"]) == 0
-    assert out.read_text() == "3"
-
-    monkeypatch.setenv("GATE_SLOTS", "off")
-    assert approvals.main(["affected-tests"]) == 0
-    assert out.read_text() == "<unset>"

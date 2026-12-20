@@ -177,7 +177,7 @@ def test_a_held_lock_is_asked_of_github_again_once_stale_and_said_each_minute(
     assert approvals.land(1, wait=True) == approvals.WAITING
     assert all(b - a == approvals.STALE for a, b in itertools.pairwise(ran))
     assert len(ran) > 2
-    # the log is never silent for wait-for's 300 s: the held state is said again every SLOT_SAY_SECONDS
+    # the log is never silent for wait-for's 300 s: the held state is said again every SAY_SECONDS
     assert capsys.readouterr().out.count("another land holds") >= approvals.CEILING // 120
 
 
@@ -285,7 +285,7 @@ def test_a_low_quota_poll_still_says_the_wait_each_minute_and_asks_github_each_p
     monkeypatch.setattr(approvals, "landing", landing)
     approvals.land(1, wait=True)
     assert all(b - a == approvals.LOW_POLL for a, b in itertools.pairwise(ran))
-    # said again each SLOT_SAY_SECONDS, so wait-for's 300 s stall check never fires
+    # said again each SAY_SECONDS, so wait-for's 300 s stall check never fires
     assert capsys.readouterr().out.count("checks pending") >= approvals.CEILING // 120
 
 
