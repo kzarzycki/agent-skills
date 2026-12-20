@@ -1,6 +1,6 @@
 """approvals.py: the local queue's `land` refuses a PR head with no record of a run of its tests (R6, #2178): it runs
 no test, so a merge with neither a queue run nor such a record of each PR is refused, naming the missing record and
-the command that makes it. The record is the one `affected-tests --record` writes, .gatekeeper.yml's `checks.affected`
+the command that makes it. The record is the one `affected-tests --record` writes, .gatekeeper.yml's `checks.changed`
 command narrowed against the PR's merge base; a project without it reads its gate's record (`local-ci --record`)."""
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 
 
 def affected_line(lands: dict[str, Any]) -> None:
-    """.gatekeeper.yml gains `checks.affected: "true"`, a narrowed run whose record `affected-tests --record` writes."""
+    """.gatekeeper.yml gains `checks.changed: "true"`, a narrowed run whose record `affected-tests --record` writes."""
     policy = lands["work"] / ".gatekeeper.yml"
     policy.write_text(add(policy.read_text(), "checks", "affected: 'true'\n"))
 
@@ -80,7 +80,7 @@ def test_without_an_affected_tests_line_a_gate_record_lands_beside_a_refused_hea
 def test_a_gate_record_alone_is_refused_where_the_affected_tests_run_is_the_record(
     lands: dict[str, Any], records: dict[str, set[str]]
 ) -> None:
-    """The gate may run no test (a lint-only check), so only the `checks.affected` run's record lets the head land."""
+    """The gate may run no test (a lint-only check), so only the `checks.changed` run's record lets the head land."""
     affected_line(lands)
     head = lands["open"](7, {"7.txt": "7\n"})
     records[head] = {GATE}
@@ -106,7 +106,7 @@ def test_a_record_of_the_affected_tests_run_lands(
 def test_a_head_with_no_merge_base_is_refused_since_its_record_cant_be_found(
     lands: dict[str, Any], records: dict[str, set[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The `checks.affected` record is keyed by the merge base: without one, no record is found, so nothing lands."""
+    """The `checks.changed` record is keyed by the merge base: without one, no record is found, so nothing lands."""
     affected_line(lands)
     head = lands["open"](7, {"7.txt": "7\n"})
     records[head] = {GATE, narrowed(lands, head)}
@@ -115,6 +115,6 @@ def test_a_head_with_no_merge_base_is_refused_since_its_record_cant_be_found(
     assert code == 1, lines
     assert lands["merged"]() == []
     assert any(
-        "no merge base with origin/main, so no `checks.affected` record is found" in line
+        "no merge base with origin/main, so no `checks.changed` record is found" in line
         for line in lines
     )

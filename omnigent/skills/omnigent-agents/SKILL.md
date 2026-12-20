@@ -114,7 +114,7 @@ agents:
 placement: same machine           # where a gate or verifier runs: same machine (default), CI, or auto (an eligible host)
 cloud:
   worker: <agent>                  # the cloud agent workers run as (default claude-cloud); none: host workers
-  gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.gate)
+  gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.full)
   verifier: worker session, else codex thread   # where a cloud worker's PR is verified, in order
   env: <name or env_ id>           # the environment of every repo's cloud sessions
   envs: {<owner/repo>: <name or env_ id>}
@@ -125,6 +125,9 @@ workflow:
   stage_skills:                    # the skill that fills a loop stage (engineering-loop's SKILL.md, Practice; #4681)
     plan: writing-plans            # intent, spec, plan, build, review, land: a skill name each
     test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
+  stalled_after_hours: 4           # the supervisor's `check stalled --stalled-after-hours`
+  session_required: true           # loop.py's claim refuses a run with no session URL
+  session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 ```
 
 `workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses
@@ -137,7 +140,7 @@ replay (#4225). Where `plan` names a skill, engineering-loop's `loop.py claim --
 
 `loop:` holds no key here: its keys are the repo policy's (`.gatekeeper.yml`), and `check` refuses one here, naming it.
 `loop.ignore_branches` moved to the `guards` package's `.agents/guards.yml` (#4756), and `check` refuses it in either
-file, naming that one. `target_policy(data, base)` resolves a parsed `.gatekeeper.yml`'s `targets:` for a base branch
+file, naming that one. `workflow:` is refused in `.gatekeeper.yml`. `target_policy(data, base)` resolves a parsed `.gatekeeper.yml`'s `branches:` for a base branch
 as the gatekeeper does.
 
 This machine's own facts go in a `host:` block of `~/.agents/loop.local.yml` and nowhere else (`check` refuses it in

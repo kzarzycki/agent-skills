@@ -706,8 +706,8 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
     ("settings", "refused"),
     [
         (
-            "loop:\n  caps: 3\n",
-            ".gatekeeper.yml has an unknown setting `loop.caps`: did you mean `cap`?",
+            "verifier:\n  max_pases: 3\n",
+            ".gatekeeper.yml has an unknown setting `verifier.max_pases`: did you mean `max_passes`?",
         ),
         (
             "risk:\n  levels:\n    - nam: low\n",
@@ -720,13 +720,16 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         ("spec: auto\n", ".gatekeeper.yml has a setting `spec` outside a section"),
         (
             "bot:\n  paths:\n    - uv.lock\n",
-            ".gatekeeper.yml's `bot.paths` must be a section holding `paths`",
+            ".gatekeeper.yml's `bot_lanes.paths` must be a section holding `paths`",
         ),
         (
             "loop:\n  cap: three\n",
-            ".gatekeeper.yml's `loop.cap` must be a whole number, not 'three'",
+            ".gatekeeper.yml's `verifier.max_passes` must be a whole number, not 'three'",
         ),
-        ("loop:\n  cap: true\n", ".gatekeeper.yml's `loop.cap` must be a whole number, not True"),
+        (
+            "loop:\n  cap: true\n",
+            ".gatekeeper.yml's `verifier.max_passes` must be a whole number, not True",
+        ),
         (
             "spec:\n  auto: auto unless risk\n",
             ".gatekeeper.yml's `spec.auto` must be true, false or a list of bug, follow-up, sub-issue, not 'auto unless risk'",
@@ -743,7 +746,10 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             RISK_WHEN.format("labels: [1]"),
             ".gatekeeper.yml's `risk.levels.when.labels` must be a list of strings, not [1]",
         ),
-        ("bot:\n  dependabot[bot]:\n", ".gatekeeper.yml's `bot.dependabot[bot]` lacks `paths`"),
+        (
+            "bot:\n  dependabot[bot]:\n",
+            ".gatekeeper.yml's `bot_lanes.dependabot[bot]` lacks `paths`",
+        ),
         ("land:\n  signed_squash_to: main\n", ".gatekeeper.yml's `land` lacks `allowed_signers`"),
         (
             "land:\n  needs: [Loop-work]\n",
@@ -763,15 +769,15 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         ),
         (
             "loop:\n  head_proof: gate-ui\n",
-            ".gatekeeper.yml's `loop.head_proof` must be a section holding `status`, `env`",
+            ".gatekeeper.yml's `land.head_proof` must be a section holding `status`, `env`",
         ),
         (
             "loop:\n  head_proof:\n    status: gate-ui\n",
-            ".gatekeeper.yml's `loop.head_proof` lacks `env`",
+            ".gatekeeper.yml's `land.head_proof` lacks `env`",
         ),
         (
             "loop:\n  head_proof:\n    status: gate-ui\n    env: GATE_UI_TESTS\n",
-            ".gatekeeper.yml's `loop.head_proof.env` must be a list of strings, not 'GATE_UI_TESTS'",
+            ".gatekeeper.yml's `land.head_proof.env` must be a list of strings, not 'GATE_UI_TESTS'",
         ),
     ],
 )
@@ -805,13 +811,16 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     [
         (
             "loop:\n  forge_remote: 1.10\n",
-            ".gatekeeper.yml's `loop.forge_remote` must be a string, not 1.1",
+            ".gatekeeper.yml's `land.remote` must be a string, not 1.1",
         ),
         (
             "loop:\n  local_ci_env:\n    - 1.10\n",
-            ".gatekeeper.yml's `loop.local_ci_env` must be a list of strings",
+            ".gatekeeper.yml's `checks.env` must be a list of strings",
         ),
-        ("bot:\n  1.10:\n    paths: []\n", ".gatekeeper.yml's `bot.1.1` is no name: quote it"),
+        (
+            "bot:\n  1.10:\n    paths: []\n",
+            ".gatekeeper.yml's `bot_lanes.1.1` is no name: quote it",
+        ),
         (
             RISK_WHEN.format("always: yes"),
             ".gatekeeper.yml's `risk.levels.when.always` must be true or false, not 'yes'",
@@ -920,7 +929,8 @@ def test_the_policy_is_read_from_gatekeeper_yml_whose_messages_name_it(
     assert capsys.readouterr().err == ""
     put_policy(agents, gatekeeper_md("loop:\n  cap: no-ish\n"))
     with pytest.raises(
-        approvals.Refused, match=r"\.gatekeeper\.yml's `loop\.cap` must be a whole number"
+        approvals.Refused,
+        match=r"\.gatekeeper\.yml's `verifier\.max_passes` must be a whole number",
     ):
         approvals.project()
     put_policy(agents, "## Policy\n\n```yaml\nloop:\n  cap: 5\n```\n")
@@ -3114,7 +3124,7 @@ def test_a_review_on_an_older_commit_never_covers_the_head(no_origin: list[list[
 def test_the_cap_is_skills_default_unless_the_projects_loop_md_sets_its_own() -> None:
     assert approvals.cap(None) == approvals.cap(BARE) == 3  # SKILL.md § The cap
     assert approvals.cap(loop_md("loop:\n  cap: 4\n")) == 4
-    with pytest.raises(approvals.Refused, match="`loop.cap` must be a whole number"):
+    with pytest.raises(approvals.Refused, match="`verifier.max_passes` must be a whole number"):
         approvals.cap(loop_md("loop:\n  cap: 3 passes\n"))
 
 
@@ -4190,7 +4200,7 @@ def test_a_head_missing_from_origin_is_not_judged_by_pre_land(lands: dict[str, A
 def test_a_pre_land_with_a_shell_operator_is_refused() -> None:
     with pytest.raises(
         approvals.Refused,
-        match=r"\.gatekeeper\.yml's `loop\.pre_land` is 'a && b': variables to set",
+        match=r"\.gatekeeper\.yml's `land\.pre_land` is 'a && b': variables to set",
     ):
         approvals.command_line("a && b", "pre_land")
 
@@ -4901,7 +4911,7 @@ def test_a_policy_naming_a_removed_setting_reads_without_it_saying_so_once(
 def test_a_policy_with_opt_out_is_refused_naming_required_in_a_strict_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period: `check setup` refuses
+    """#3183: `loop.opt_out` is renamed `land.require_trail`, inverted, with no deprecation period: `check setup` refuses
     it in the working tree, and the base's copy reads as without it, the default `required: true` (#3428)."""
     with pytest.raises(
         approvals.Gone, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
@@ -6160,7 +6170,7 @@ def test_a_passing_check_on_the_clean_head_is_recorded(
         ({"exit": 2}, "mise run check:all exited 2: nothing recorded"),
         (
             {"exit": 78, "loop": add(BARE, "loop", "machine_exit: 78\n")},
-            "mise run check:all hit a machine fault (exit 78, .gatekeeper.yml's `checks.machine_exit`): nothing recorded",
+            "mise run check:all hit a machine fault (exit 78, .gatekeeper.yml's `checks.not_ready_exit`): nothing recorded",
         ),
         ({"exit": 78}, "mise run check:all exited 78: nothing recorded"),
         ({"after": " M uv.lock\n"}, "mise run check:all changed the checkout"),
@@ -6570,7 +6580,7 @@ def test_a_gate_that_runs_nothing_or_sets_no_variable_is_refused(
     checkout["loop"] = add(LOOP, "loop", f"gate: {gate}\n")
     assert approvals.main(["local-ci", "7", "--run"]) == 1
     assert (checkout["runs"], github) == (0, [])
-    assert ".gatekeeper.yml's `checks.gate`" in capsys.readouterr().out
+    assert ".gatekeeper.yml's `checks.full`" in capsys.readouterr().out
 
 
 def test_a_gate_whose_command_is_not_there_is_refused_naming_it(

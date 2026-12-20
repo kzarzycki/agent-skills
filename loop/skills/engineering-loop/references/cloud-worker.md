@@ -5,8 +5,8 @@
 With `.agents/loop.yml`'s `cloud.worker: <agent>` (and optionally `cloud.gate: <task>`), the lead runs on
 the host and the workers run in the cloud, with the verifier in the worker's VM unless `placement` says otherwise (SKILL.md, Where work runs), as sessions of `<agent>`, a registered
 Omnigent agent whose tools run in a cloud VM, which the lead starts. Without `cloud.worker` the
-same holds with `claude-cloud` as the agent and the policy's `checks.gate` as the gate, so a project
-needs no setup before its heavy runs leave the host. The cloud worker's test run is one rule: `affected-tests` when `.gatekeeper.yml` has `checks.affected`, else `cloud.gate`, else the policy's `checks.gate`. `cloud.worker: none`,
+same holds with `claude-cloud` as the agent and the policy's `checks.full` as the gate, so a project
+needs no setup before its heavy runs leave the host. The cloud worker's test run is one rule: `affected-tests` when `.gatekeeper.yml` has `checks.changed`, else `cloud.gate`, else the policy's `checks.full`. `cloud.worker: none`,
 with the project's reason in a comment beside it, keeps workers on hosts: nothing in this section applies
 and every role file reads as written. `cloud.env: <name>` names the project's cloud environment, the one
 whose setup installs its tools: `start` and `launch-dir` resolve the name on the host's claude

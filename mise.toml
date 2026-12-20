@@ -174,7 +174,7 @@ uv run python -m tools.script_docstring_size
 uv run gatekeeper/skills/gatekeeper/scripts/approvals.py queue-config | cmp - .mergify.yml || { echo 'error: .mergify.yml drifted from `approvals.py queue-config`, the pack template rendered with .gatekeeper.yml'"'"'s land block: write its output to .mergify.yml' >&2; exit 1; }"""
 
 [tasks.check-affected]
-description = ".gatekeeper.yml's `checks.affected` run on a PR head: check-fast, then the tests tools/affected_tests.py selects against GATE_BASE (test-batch), so the worker's recorded run proves the PR's tests"
+description = ".gatekeeper.yml's `checks.changed` run on a PR head: check-fast, then the tests tools/affected_tests.py selects against GATE_BASE (test-batch), so the worker's recorded run proves the PR's tests"
 # CROSS_CHANGE_PR_HEAD marks a PR head's run, whose empty selection passes and records (#2719); the queue's batch never sets it.
 # The queue's selection under the queue's policy: GATE_IN_QUEUE makes the selector read it (tools/affected_tests.py), and the
 # root conftest.py hides it from the tests, which see the same environment here and in the queue (#2455).

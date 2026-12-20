@@ -26,7 +26,7 @@ def test_the_loop_runs_one_pre_queue_command_the_queue_selection_in_its_policy()
         == "GATE_IN_QUEUE=1 CROSS_CHANGE_PR_HEAD=1 mise run test-batch"
     )
     policy = yaml.safe_load((ROOT / ".gatekeeper.yml").read_text())
-    assert policy["checks"]["affected"] == "mise run check-affected"
+    assert policy["checks"]["changed"] == "mise run check-affected"
 
 
 def test_the_selector_reads_the_queues_policy_from_that_command(monkeypatch, tmp_path) -> None:

@@ -35,7 +35,7 @@ def test_a_policy_off_this_pack_s_schema_fails_naming_the_key(tmp_path: Path) ->
     work = init_repo(tmp_path, {".gatekeeper.yml": "loop:\n  cap: many\n"})
     done = policy(work)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "policy: .gatekeeper.yml's `loop.cap` must be a whole number" in done.stdout
+    assert "policy: .gatekeeper.yml's `verifier.max_passes` must be a whole number" in done.stdout
 
 
 def test_the_base_s_policy_is_read_not_the_checkout_s(tmp_path: Path) -> None:
