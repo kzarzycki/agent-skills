@@ -38,7 +38,7 @@ def test_a_local_merge_still_needs_env_loop_work(bare_host: Any) -> None:
 
 
 def test_a_queued_land_with_pre_land_still_needs_env_loop_work(bare_host: Any) -> None:
-    loop = policy("env:loop-work", "  queue: mergify\nloop:\n  pre_land: mise run check\n")
+    loop = policy("env:loop-work", "  queue: mergify\n  pre_land: mise run check\n")
     with pytest.raises(approvals.Refused, match="land needs env:loop-work: host orch-1 lacks"):
         lands(loop, queue=True)
 

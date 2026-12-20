@@ -40,8 +40,8 @@ loop_config = load("gatekeeper_yml_loop_config", LOOP_CONFIG)
 
 STRICT = """\
 checks:
-  gate: echo strict-gate
-  affected: echo strict-affected
+  full: echo strict-gate
+  changed: echo strict-affected
 risk:
   levels:
     - name: low
@@ -62,7 +62,7 @@ ROW = "risk:\n  levels:\n    - name: low\n    - name: high\n      {}\n"
 # what a PR would like its own gate to be: no risk rule, a gate that checks nothing
 WEAK = """\
 checks:
-  gate: "true"
+  full: "true"
 """
 
 
@@ -215,7 +215,7 @@ def test_gate_env_reads_the_bases_checks_not_the_prs(
     """A PR that drops `checks.gate_base` in its own copy changes nothing: the gate still clears the base's variable, so
     no narrowing base rides on a full pass."""
     on_main(clone, "checks:\n  gate_base: BASE_GATE_VAR\n")
-    on_branch(clone, "checks:\n  gate: true\n")
+    on_branch(clone, "checks:\n  full: true\n")
     monkeypatch.setenv("BASE_GATE_VAR", "abc123")
     monkeypatch.setattr(gk, "local_ci_env", list)
     assert "BASE_GATE_VAR" not in gk.gate_env({"sets": {}})
@@ -366,14 +366,14 @@ def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_conf
     [
         ("checks:\n  fulll: x\n", "", "checks.fulll: unknown key (did you mean full?)"),
         (
-            "checks:\n  machine_exit: seventy\n",
+            "checks:\n  not_ready_exit: seventy\n",
             "",
             "checks.not_ready_exit: 'seventy' is not a whole number",
         ),
         (ROW.format("when: {verifier: yes}"), "", "when.verifier: 'yes' is not true or false"),
         ("agents:\n  lead: {}\n", "", "agents is an operational key"),
         ("polcy: {}\n", "", "polcy: unknown key"),
-        ("", "checks:\n  gate: x\n", "checks is a repo policy key"),
+        ("", "checks:\n  full: x\n", "checks is a repo policy key"),
         ("", "cloud:\n  wroker: none\n", "cloud.wroker: unknown key"),
         ("checks: [\n", "", "not YAML"),
     ],
@@ -411,12 +411,12 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
             "spec: 'gates' is not one of policy, approval",
         ),
         ("checks:\n  steps:\n    - {name: a, command: x}\n", "checks.steps[0]: lacks where"),
-        ("bot:\n  dep:\n    branch: deps/\n", "bot_lanes.dep: lacks paths"),
+        ("bot_lanes:\n  dep:\n    branch: deps/\n", "bot_lanes.dep: lacks paths"),
         (
-            "bot:\n  dep:\n    paths: [uv.lock]\n    waive: [verifier]\n",
+            "bot_lanes:\n  dep:\n    paths: [uv.lock]\n    waive: [verifier]\n",
             "bot_lanes.dep.waive names verifier; it may name issue, evidence",
         ),
-        ("checks:\n  gate: a\n  gate: b\n", "'gate' is set twice"),
+        ("checks:\n  full: a\n  full: b\n", "'full' is set twice"),
     ],
     ids=[
         "spec-kind",

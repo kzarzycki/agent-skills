@@ -637,7 +637,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
 }
 # the sections a `branches.<branch or glob>` entry may set over the top-level ones (#4240, targeted): each checked as
 # the top-level section is; the pre-commit schema check holds the same list, and a test holds the two to it. `loop`
-# holds only the workflow keys still read until the next release (#4755)
+# holds no key (#4755), so an entry's `loop:` is refused naming where each of its keys went
 TARGET_SECTIONS = (
     "spec",
     "loop",

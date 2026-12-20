@@ -1,26 +1,28 @@
 """The gatekeeper reads no agent bookkeeping (#4679): `check merge` and `land`'s proof gaps pass a PR with no `Impl:`
 line, no claim (`Assigned:` or `Handover:` record), no `Owner:` record, no issue `Session` field and no assignee when
-its proofs hold, whatever the policy's `loop.session_required` says; `check session` is gone; and every proof still
+its proofs hold, whatever the loop's `workflow.session_required` says (.agents/loop.yml since #4755); `check session` is gone; and every proof still
 refuses as before. The check verbs print one JSON document under `--json` with the verb's exit code (#4287), kept here
 for `build` and `merge`. The claims and their records moved to engineering-loop's loop.py (loop/tests/test_loop_claim*.py)."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 from approvals_harness import VERDICT, approvals, approved, held, labelled, note, pull
-from test_approvals import TRACKER, in_project, loop_md
+from test_approvals import PROJECT, TRACKER, in_project, loop_md
 
 SERVER = "https://example.test"
 LEAD, OTHER = f"{SERVER}/c/{'1' * 32}", f"{SERVER}/c/{'2' * 32}"
 IMPL = "codex/gpt-5/high"  # not the verdict's family, so the verifier rule holds nothing
 EVIDENCE = "## Evidence\n\nlog line\n"
-OPTED_IN = "loop:\n  session_required: true\n"
-FIELD_ONLY = "loop:\n  session_field_id: 42\n"
+# the loop's session keys, .agents/loop.yml's `workflow:` since #4755: the gatekeeper never reads them
+OPTED_IN = "workflow:\n  session_required: true\n"
+FIELD_ONLY = "workflow:\n  session_field_id: 42\n"
 
 
 def claimed(session: str = LEAD, record: str = "Assigned") -> str:
@@ -54,14 +56,29 @@ def run(
     pr: dict[str, Any],
     *issues: dict[str, Any],
     flags: tuple[str, ...] = (),
+    root: Path | None = None,
 ) -> tuple[int, str]:
-    """`check <point> 7` over `pr` and its closing `issues`, in the fixture project."""
+    """`check <point> 7` over `pr` and its closing `issues`, in the fixture project (or its copy at `root`)."""
     in_project(monkeypatch)
+    if root is not None:
+        monkeypatch.chdir(root)
     pr["closingIssuesReferences"]["nodes"] = list(issues)
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     code = approvals.main(["check", point, "7", *flags])
     return code, capsys.readouterr().out
+
+
+def with_workflow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workflow: str) -> Path:
+    """A copy of the fixture project whose .agents/loop.yml holds `workflow` (none where it is empty), run in."""
+    in_project(monkeypatch)
+    root = tmp_path / "project"
+    shutil.copytree(PROJECT, root)
+    if workflow:
+        (root / ".agents").mkdir()
+        (root / ".agents" / "loop.yml").write_text(workflow)
+    monkeypatch.chdir(root)
+    return root
 
 
 def one_document(out: str) -> dict[str, Any]:
@@ -73,22 +90,25 @@ def one_document(out: str) -> dict[str, Any]:
 # --- no agent bookkeeping is a merge gap ---
 
 
-POLICIES = {"plain": "", "session_required": OPTED_IN, "session_field_id": FIELD_ONLY}
+WORKFLOWS = {"plain": "", "session_required": OPTED_IN, "session_field_id": FIELD_ONLY}
 
 
-@pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
+@pytest.mark.parametrize("workflow", WORKFLOWS.values(), ids=WORKFLOWS.keys())
 def test_check_merge_passes_a_pr_with_no_impl_claim_owner_or_session_field_when_its_proofs_hold(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    workflow: str,
 ) -> None:
     """The real policy text, through `check merge` and land's proof gaps: no `Impl:`, claim, `Owner:` record,
-    `Session` field or assignee is asked for, even where the policy asks for sessions."""
-    in_project(monkeypatch)
-    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(policy)))
-    code, out = run(monkeypatch, capsys, "merge", bare(), issue())
+    `Session` field or assignee is asked for, even where the loop's workflow asks for sessions."""
+    root = with_workflow(monkeypatch, tmp_path, workflow)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md()))
+    code, out = run(monkeypatch, capsys, "merge", bare(), issue(), root=root)
     assert code == 0, out
     pr = bare()
     pr["closingIssuesReferences"]["nodes"] = [issue()]
-    assert approvals.proof_gaps(pr, TRACKER, loop_md(policy))[0] == []
+    assert approvals.proof_gaps(pr, TRACKER, loop_md())[0] == []
 
 
 @pytest.mark.parametrize(
@@ -100,11 +120,15 @@ def test_check_merge_passes_a_pr_with_no_impl_claim_owner_or_session_field_when_
     ],
 )
 def test_check_merge_reads_no_claim_handover_or_owner_record(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], records: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    records: tuple[str, ...],
 ) -> None:
-    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(OPTED_IN)))
+    root = with_workflow(monkeypatch, tmp_path, OPTED_IN)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md()))
     stale = bare(f"{EVIDENCE}\nImpl: {IMPL} · Session: {LEAD}\n", comments=(f"Owner: {OTHER}\n",))
-    code, out = run(monkeypatch, capsys, "merge", stale, issue(comments=records))
+    code, out = run(monkeypatch, capsys, "merge", stale, issue(comments=records), root=root)
     assert code == 0, out
 
 
@@ -290,9 +314,9 @@ def test_json_or_check_run_a_policy_lookup_or_exit_that_fails_is_one_document(
 
 
 BAD_BASE_POLICIES = {
-    "a malformed field id": "loop:\n  session_required: true\n  session_field_id: nope\n",
-    "a quoted boolean": "loop:\n  session_required: 'true'\n",
-    "a duplicate key": "loop:\n  session_required: true\n  session_required: false\n",
+    "a malformed whole number": "verifier:\n  max_passes: nope\n",
+    "a quoted boolean": "spec:\n  required: 'true'\n",
+    "a duplicate key": "spec:\n  required: true\n  required: false\n",
 }
 
 
@@ -307,7 +331,7 @@ def test_json_or_check_run_a_refused_base_policy_refuses_every_check(
     text: str,
 ) -> None:
     """The PR is fine and the default branch's policy is valid; only the policy of the PR's own base, which `check`
-    reads under `policy_from`, is refused by the parser (the `loop` keys loop.py reads are still the policy's)."""
+    reads under `policy_from`, is refused by the parser."""
     in_project(monkeypatch)
     real = approvals.policy_file
     monkeypatch.setattr(
