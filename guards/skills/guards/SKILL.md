@@ -96,5 +96,3 @@ repos:
         pass_filenames: false
         always_run: true
 ```
-
-
