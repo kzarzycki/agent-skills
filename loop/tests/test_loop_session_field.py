@@ -245,7 +245,9 @@ def test_the_session_line_leaves_the_record_the_loop_s_own() -> None:
     assert loop.assigned_by_loop(issue, "ann")
 
 
-POLICY_TEXT = "spec:\n  auto: true\n\nverifier:\n  max_passes: 3\n\nchecks:\n  full: make check\n"
+POLICY_TEXT = (
+    "spec:\n  auto: true\n\nverifier:\n  cross_family: required\n\nchecks:\n  full: make check\n"
+)
 
 
 @pytest.mark.usefixtures("omnigent")

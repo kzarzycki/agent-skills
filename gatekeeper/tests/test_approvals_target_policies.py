@@ -25,7 +25,7 @@ NO_ISSUE = "the PR names no issue: it needs a `Closes #<issue>` line for an appr
 # the in-repo topology the issue names: `project/*` loose, `dev` strict but spec-free, `main` the release promotion
 TOPOLOGY = """\
 verifier:
-  max_passes: 3
+  cross_family: required
 risk:
   levels:
     - {name: low, merge: gates}
@@ -169,7 +169,11 @@ def test_a_target_deep_merges_maps_and_replaces_lists_and_scalars_without_mutati
 
 def test_targeted_reads_the_matching_entry_over_the_defaults() -> None:
     dev = approvals.settings(policy("dev"))
-    assert dev["cap"] == 3 and dev["spec_required"] is False and "required" not in dev
+    assert (
+        dev["verifier"] == {"cross_family": "required"}
+        and dev["spec_required"] is False
+        and "required" not in dev
+    )
     project = approvals.settings(policy("project/acme"))
     assert project["required"] is False and project["spec_required"] is False
     main = approvals.settings(policy("main"))
@@ -183,7 +187,7 @@ def test_targeted_reads_the_matching_entry_over_the_defaults() -> None:
 
 
 def test_without_targets_the_policy_text_is_unchanged() -> None:
-    plain = "verifier:\n  max_passes: 3\n# a comment kept\n"
+    plain = "verifier:\n  cross_family: required\n# a comment kept\n"
     assert approvals.targeted(plain, "dev") is plain
     assert approvals.targeted(None, "dev") is None
     asked: list[bool] = []
@@ -192,8 +196,8 @@ def test_without_targets_the_policy_text_is_unchanged() -> None:
 
 
 def test_no_matching_entry_applies_the_top_level_settings() -> None:
-    text = "verifier:\n  max_passes: 3\nbranches:\n  dev:\n    verifier: {max_passes: 9}\n"
-    assert approvals.settings(policy("main", text)) == {"cap": 3}
+    text = "verifier:\n  cross_family: required\nbranches:\n  dev:\n    verifier: {cross_family: preferred}\n"
+    assert approvals.settings(policy("main", text)) == {"verifier": {"cross_family": "required"}}
 
 
 def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
@@ -216,8 +220,8 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
         ),
         ("branches:\n  dev:\n    select: {shards: 2}\n", "`branches.dev` sets `select`"),
         (
-            "branches:\n  dev:\n    verifier: {max_passes: x}\n",
-            "`branches.dev`'s `verifier.max_passes` must be a whole number",
+            "branches:\n  dev:\n    land: {batch_size: x}\n",
+            "`branches.dev`'s `land.batch_size` must be a whole number",
         ),
         ("branches:\n  dev:\n    spec: {requird: false}\n", "did you mean `required`?"),
         (
@@ -234,7 +238,7 @@ def test_the_applied_entry_is_said_once_on_stderr(capsys: pytest.CaptureFixture[
         ),
         ("branches:\n  dev: [loop]\n", "`branches.dev` must be a section of policy sections"),
         (
-            "branches:\n  1.10:\n    verifier: {max_passes: 2}\n",
+            "branches:\n  1.10:\n    verifier: {cross_family: required}\n",
             "names 1.1, which is no branch name or glob",
         ),
         ("spec:\n  required: maybe\n", "`spec.required` must be true or false"),
@@ -316,7 +320,8 @@ def test_an_issue_linked_into_a_spec_free_base_needs_no_approval_but_keeps_its_o
     strict = approvals.gated("merge", linked, None, policy("main"))[0]
     assert spec_lines(strict), strict  # main asks the issue's approval
     auto = TOPOLOGY.replace(
-        "verifier:\n  max_passes: 3\n", "verifier:\n  max_passes: 3\nspec:\n  auto: true\n"
+        "verifier:\n  cross_family: required\n",
+        "verifier:\n  cross_family: required\nspec:\n  auto: true\n",
     )
     assert (
         approvals.holds(linked, [issue], policy("dev", auto)) == []
