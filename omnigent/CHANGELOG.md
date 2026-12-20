@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.115 - 2026-12-20
+
+- omnigent-agents: the `--console` supervisor runs `own-pr` for the PR's lead on a `waiting` `land` event and `reap --merged --pr <n>` on an `ok` one, once per event ref and state, in place of `land` starting them detached (#4682).
+
 ## 0.37.114 - 2026-12-20
 
 - `loop.yml` gains a `workflow:` section whose `stage_skills` names the skill for each loop stage (#4681), validated as `.gatekeeper.yml`'s `practice:` was (`test` a skill name or a list); `loop_config.py check` refuses `practice:` in the policy file naming the new key, and runs the PBT PR CI check (#4225) the gatekeeper's `check setup` ran, on `workflow.stage_skills.test`. `stage_skills(config)` resolves it per stage. `omnigent_agent.py` loads the Codex pass predicate from engineering-loop.
