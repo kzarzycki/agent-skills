@@ -1232,7 +1232,9 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[str] = []
-    monkeypatch.setattr(approvals, "merged_high", lambda branch: asked.append(branch) or [12, 15])
+    monkeypatch.setattr(
+        approvals, "merged_high", lambda branch, _tags: asked.append(branch) or [12, 15]
+    )
     assert merge(pull(reviews=(VERDICT,)), [approved(1, "area:web")]) == [
         HELD + "`risk:high` is on #12, merged into feature, #15, merged into feature"
     ]
@@ -1243,7 +1245,7 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
     monkeypatch.undo()
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(approvals.github, "gh", lambda *args: calls.append(args) or "12\n15\n")
-    assert approvals.merged_high("feature") == [12, 15]
+    assert approvals.merged_high("feature", approvals.level_labels(None)) == [12, 15]
     assert calls == [
         (
             "pr",

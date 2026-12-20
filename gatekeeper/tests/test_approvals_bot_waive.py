@@ -96,7 +96,7 @@ def _policy(
 def _no_moved_or_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
 
 
 @pytest.mark.parametrize(

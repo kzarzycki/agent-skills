@@ -81,7 +81,7 @@ def renovate(
 def _no_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     monkeypatch.setattr(approvals, "go_on", lambda _pull, _head, _loop: None)
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
 

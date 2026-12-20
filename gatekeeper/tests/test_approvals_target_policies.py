@@ -61,7 +61,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
             clear()
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
 
 
 def policy(base: str | None, text: str = TOPOLOGY) -> approvals.Policy:
