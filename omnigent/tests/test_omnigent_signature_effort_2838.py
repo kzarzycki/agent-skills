@@ -44,8 +44,8 @@ def test_agy_effort_comes_from_the_model_in_its_settings(tmp_path: Path) -> None
 
 
 def test_an_agy_model_id_that_carries_its_effort_gives_it() -> None:
-    sig = omnigent_agent.signature("antigravity-native", "gemini-4-hydrogen-medium", None)
-    assert sig == "agy/gemini-4-hydrogen-medium/med"
+    sig = omnigent_agent.signature("antigravity-native", "gemini-helium-medium", None)
+    assert sig == "agy/gemini-helium-medium/med"
 
 
 def test_a_verifier_start_whose_effort_cannot_be_resolved_is_refused(
@@ -113,12 +113,9 @@ def test_an_agy_verifier_started_with_no_model_is_refused_with_a_hint_that_works
         role_file("verifier.md"),
         0,
         permission_mode="bypassPermissions",
-        model="gemini-4-hydrogen-medium",
+        model="gemini-helium-medium",
     )
-    assert (
-        "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n"
-        in (tmp_path / "r.md.brief").read_text()
-    )
+    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in (tmp_path / "r.md.brief").read_text()
 
 
 def test_a_verifier_on_another_host_never_reads_this_machines_config(

@@ -132,7 +132,7 @@ def test_agy_run_passes_model_effort_and_a_print_timeout(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
     ran: list = []
-    argv = ["--model", "gemini-4-hydrogen-medium", "--effort", "high"]
+    argv = ["--model", "gemini-helium-medium", "--effort", "high"]
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     opt_in(checkout[0])
     monkeypatch.setattr(cv, "ensure_agy", lambda root=None: None)
@@ -159,7 +159,7 @@ def test_agy_run_passes_model_effort_and_a_print_timeout(
         == 0
     )
     cmd = ran[0]
-    assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-medium"
+    assert cmd[cmd.index("--model") + 1] == "gemini-helium-medium"
     assert cmd[cmd.index("--effort") + 1] == "high"
     assert cmd[cmd.index("--print-timeout") + 1] == cv.AGY_PRINT_TIMEOUT
 
