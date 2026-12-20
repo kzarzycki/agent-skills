@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.106 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.105 - 2026-12-20
 
 - intake_dispatcher.py's note names engineering-loop's `loop.claim_holder`, where the claim records' reader moved from the gatekeeper (#4679).
