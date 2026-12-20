@@ -204,19 +204,24 @@ def test_one_shot_verifier_flags_silent_test_mode_seam_bypasses() -> None:
 
 
 def test_practice_test_and_pbt_role_hooks() -> None:
-    """#4227: engineering-loop wires Test stage to practice.test and keeps PBT role hooks skill-agnostic."""
+    """#4227: engineering-loop wires Test stage to workflow.stage_skills.test (practice.test before #4681) and keeps PBT
+    role hooks skill-agnostic."""
     skill = " ".join((LOOP / "SKILL.md").read_text().split())
     lead = " ".join((LOOP / "lead.md").read_text().split())
     standards = " ".join((LOOP / "coding-standards.md").read_text().split())
     worker = " ".join((LOOP / "worker.md").read_text().split())
     verifier = " ".join((LOOP / "verifier.md").read_text().split())
 
-    assert "practice.test" in skill and "| Test," in skill
+    assert "workflow.stage_skills.test" in skill and "| Test," in skill
     assert "financial/math/aggregation" in lead and "sync/merge/idempotency" in lead
     assert "priorities-<pr>.md" in lead and "critical spec invariants" in lead
     assert "checks.affected" in standards and "timeouts.test_budget" in standards
     assert "shrunk counterexample" in standards
-    assert "practice.test" in worker and "`pr` profile" in worker and "mutate.py" in worker
+    assert (
+        "workflow.stage_skills.test" in worker
+        and "`pr` profile" in worker
+        and "mutate.py" in worker
+    )
     assert "spec-declared invariant" in verifier and "`verify` profile" in verifier
     for name in ("SKILL.md", "lead.md", "coding-standards.md", "worker.md", "verifier.md"):
         body = (LOOP / name).read_text().lower()
