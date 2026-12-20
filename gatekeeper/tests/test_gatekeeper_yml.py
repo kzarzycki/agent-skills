@@ -43,14 +43,22 @@ checks:
   gate: echo strict-gate
   affected: echo strict-affected
 risk:
-  paths:
-    - .gatekeeper.yml
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        paths:
+          - .gatekeeper.yml
+      merge: go
 tracker:
   components:
     api: the HTTP service.
   board:
     Done: Closed
 """
+# a `risk.levels` table whose `high` row holds `{}`
+ROW = "risk:\n  levels:\n    - name: low\n    - name: high\n      {}\n"
 # what a PR would like its own gate to be: no risk rule, a gate that checks nothing
 WEAK = """\
 checks:
@@ -128,7 +136,7 @@ def test_the_policy_is_origins_and_a_pr_editing_it_cannot_weaken_its_own_gate(
     assert gk.narrowing() == "echo strict-affected"
     assert "differs from origin/main's" in capsys.readouterr().err
     # the edit to the policy itself is a risk path of the base's policy: the PR rates high
-    assert gk.matches(gk.settings(policy)["risk"], set(), [".gatekeeper.yml"])
+    assert gk.matches(gk.risk_table(policy)["high"]["when"], set(), [".gatekeeper.yml"])
 
 
 def test_a_pr_editing_the_policy_in_its_working_tree_alone_is_judged_by_origins(
@@ -241,8 +249,8 @@ def test_checks_and_tracker_load_and_the_policy_is_pure_yaml_12() -> None:
     assert gk.label_names(STRICT)["component"] == {"area:api"}
     assert gk.issue_lint_settings(gk.Policy("issue_lint:\n  mode: enforce\n"))["mode"] == "enforce"
     # YAML 1.2: `yes` is a string, never a boolean read as one
-    with pytest.raises(gk.Refused, match="risk.verifier"):
-        gk.settings(gk.Policy("risk:\n  verifier: yes\n"))
+    with pytest.raises(gk.Refused, match="when.verifier"):
+        gk.settings(gk.Policy(ROW.format("when: {verifier: yes}")))
     with pytest.raises(gk.Refused, match="not YAML"):
         gk.settings(gk.Policy("checks: [\n"))
 
@@ -255,7 +263,8 @@ def test_a_markdown_policy_is_no_policy_file() -> None:
 
 def test_this_repos_policy_protects_itself_and_the_loop_config_with_its_risk_paths() -> None:
     policy = gk.Policy((ROOT / ".gatekeeper.yml").read_text())
-    paths = gk.settings(policy)["risk"]["paths"]
+    table = gk.risk_table(policy)
+    paths = table["high"]["when"]["paths"]
     for path in (
         ".gatekeeper.yml",
         ".agents/loop.yml",
@@ -264,7 +273,7 @@ def test_this_repos_policy_protects_itself_and_the_loop_config_with_its_risk_pat
         "CODEOWNERS",
     ):
         assert path in paths
-    assert gk.matches(gk.settings(policy)["risk"], set(), [".gatekeeper.yml"])
+    assert gk.matches(table["high"]["when"], set(), [".gatekeeper.yml"])
 
 
 # --- the tracker scripts read `tracker:` ---------------------------------------------------------------------------
@@ -361,7 +370,7 @@ def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_conf
             "",
             "checks.machine_exit: 'seventy' is not a whole number",
         ),
-        ("risk:\n  verifier: yes\n", "", "risk.verifier: 'yes' is not true or false"),
+        (ROW.format("when: {verifier: yes}"), "", "when.verifier: 'yes' is not true or false"),
         ("agents:\n  lead: {}\n", "", "agents is an operational key"),
         ("polcy: {}\n", "", "polcy: unknown key"),
         ("", "checks:\n  gate: x\n", "checks is a repo policy key"),
@@ -394,12 +403,12 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
             "spec.auto: ['bugs'] is not true, false or a list of spec kinds",
         ),
         (
-            "levels:\n  high:\n    merge: owners\n",
-            "levels.high.merge: 'owners' is not one of gates, go, approval",
+            ROW.format("merge: owners"),
+            "merge: 'owners' is not one of gates, go, approval",
         ),
         (
-            "levels:\n  high:\n    spec: gates\n",
-            "levels.high.spec: 'gates' is not one of policy, approval",
+            ROW.format("spec: gates"),
+            "spec: 'gates' is not one of policy, approval",
         ),
         ("checks:\n  steps:\n    - {name: a, command: x}\n", "checks.steps[0]: lacks where"),
         ("bot:\n  dep:\n    branch: deps/\n", "bot.dep: lacks paths"),

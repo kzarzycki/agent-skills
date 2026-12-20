@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_approvals_hooks_pin_bump as hooks
 from approvals_harness import approvals, writers  # noqa: F401
+from test_approvals import risk_rows
 from test_approvals_bot_waive import NO_ISSUE, _bot_pr, _no_evidence
 from test_approvals_hooks_pin_bump import TAMPERED, bump
 
@@ -22,6 +23,10 @@ NO_REVIEW = "PR #12: no verifier review posted (approvals.py verdict)"
 HEAD = "abc1234"  # _bot_pr's head
 PACK_BUMP = "claude/ready-pack-bump-engineering-v0.99.0"
 REAL_PIN_TARGET = approvals.pin_target  # before the autouse stub
+# `spec.auto: true`, and a `high` level that asks the spec's approval and merges on the gates
+AUTO_HIGH = "spec:\n  auto: true\n" + risk_rows(
+    high_when="paths: [pyproject.toml]", high="spec: approval, merge: gates"
+)
 
 
 def lane(
@@ -80,7 +85,7 @@ def renovate(
 def _no_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     monkeypatch.setattr(approvals, "go_on", lambda _pull, _head, _loop: None)
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
 
@@ -127,7 +132,7 @@ def test_a_high_risk_required_lane_waits_for_the_owners_go_after_its_verdict(
 ) -> None:
     """#4434 still holds: under `spec.auto: true` a high-risk PR in a lane that waives `issue` waits for the go on its
     head even with a satisfied verdict, and lands once the go is there."""
-    loop = lane("required", extra="spec:\n  auto: true\nrisk:\n  paths:\n    - pyproject.toml\n")
+    loop = lane("required", extra=AUTO_HIGH)
     pr = renovate("pyproject.toml", reviews=(verdict(),))
     assert approvals.gated("merge", pr, None, loop) == ([], [])
     rated = approvals.rating(pr, [], loop)
@@ -141,7 +146,7 @@ def test_a_high_risk_required_lane_waits_for_the_owners_go_after_its_verdict(
 
 
 def test_a_required_lane_with_no_verdict_and_high_risk_owes_both() -> None:
-    loop = lane("required", extra="spec:\n  auto: true\nrisk:\n  paths:\n    - pyproject.toml\n")
+    loop = lane("required", extra=AUTO_HIGH)
     pr = renovate("pyproject.toml")
     assert approvals.gated("merge", pr, None, loop)[0] == [NO_REVIEW]
     assert approvals.go_waits(pr, [], loop)

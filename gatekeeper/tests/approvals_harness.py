@@ -124,7 +124,7 @@ def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFac
         approvals, "toplevel", lambda: PROJECT if Path.cwd() == REPOSITORY else Path.cwd()
     )
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     # the checkout under test is not the one judged against origin/<base>: test_approvals_base_judges.py covers it
     monkeypatch.setattr(approvals, "judge_with_base", lambda _base, fetch=False, rules=True: None)
     monkeypatch.setattr(approvals, "base_policy", lambda _base, checkout: checkout)

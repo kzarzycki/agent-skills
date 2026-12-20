@@ -15,6 +15,7 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 SAME = "claude, same-family"
 
@@ -32,7 +33,7 @@ def with_setting(
     """proofs() of a satisfied verdict from each family named (two make a mixed pass), under gatekeeper.md's
     `verifier` section `setting` (none when empty)."""
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
-    judged = add(loop_md(f"spec:\n  auto: true\n{extra_policy}"), "risk", "verifier: true\n")
+    judged = loop_md(f"spec:\n  auto: true\n{extra_policy}" + risk_rows(high_when="verifier: true"))
     if setting:
         judged = add(judged, "verifier", setting)
     record_line = f"Harnesses: {harnesses}\n" if harnesses is not None else ""

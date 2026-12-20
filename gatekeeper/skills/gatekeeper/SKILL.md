@@ -229,7 +229,7 @@ An issue's spec needs the owner's `Approved: spec` record and the `approved:spec
 `spec.auto` covers it (policy.md). A migration row is covered by its parent story's approval, whatever `spec.auto`
 says: a GitHub sub-issue whose body opens with `Part of #<parent> (row <name>)`, naming that parent, whose spec
 carries the label and a current record as a direct link's would, opened by an account that can write to the repo,
-where neither the issue nor the PR carries `risk:high` and neither the risk rule nor `risk.critical_paths` holds on
+where neither the issue nor the PR carries `risk:high` and neither the risk rule nor the top level's `risk.levels` rule holds on
 the PR's files. The owner approved the row once, in the parent's table, so asking again for each row's restatement
 adds an approval and no review; a stale parent approval, a stranger's issue or a risky change still reaches the
 owner. The gate takes the row line as a claim and the verifier checks it against the parent's table, failing a row
