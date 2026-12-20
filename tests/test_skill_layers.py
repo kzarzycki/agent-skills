@@ -513,6 +513,71 @@ def test_no_exception_points_at_closed_4235():
     assert not stale, f"exceptions still removed_by #4235: {stale}"
 
 
+# The gatekeeper names no agent runner, its script lookup, its env vars, its chat-link allowance or an agent role
+# (#4683): a gate that knew the runner crept back one fix at a time while nothing refused it. Its CHANGELOG.md keeps the
+# releases that did, since rewriting them would lose history.
+# folders tools write and git ignores; a tracked dot folder such as .claude-plugin/ is guarded
+TOOL_CACHES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv"})
+RUNNER_TERMS = re.compile(r"omnigent|agent_script|OMNIGENT_|AGENT_ROLE|SESSION_LINK", re.IGNORECASE)
+
+
+def runner_terms(root: Path) -> list[str]:
+    """Each `file:line` under `root`/gatekeeper/ (its CHANGELOG.md and TOOL_CACHES aside) naming a RUNNER_TERMS
+    term, with the line."""
+    package = root / "gatekeeper"
+    out = []
+    for file in sorted(package.rglob("*")):
+        parts = file.relative_to(package).parts
+        if not file.is_file() or parts == ("CHANGELOG.md",):
+            continue
+        if any(part in TOOL_CACHES for part in parts[:-1]):
+            continue
+        for number, line in enumerate(file.read_text(errors="ignore").splitlines(), 1):
+            if RUNNER_TERMS.search(line):
+                out.append(f"{file.relative_to(root)}:{number}: {line.strip()}")
+    return out
+
+
+def test_the_gatekeeper_names_no_agent_runner() -> None:
+    assert runner_terms(REPOSITORY) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["see Omnigent", "agent_script()", "OMNIGENT_SERVER", "agent_role", "denylist.SESSION_LINK"],
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        "skills/gatekeeper/scripts/gatekeeper.py",
+        "skills/gatekeeper/policy.md",
+        "tests/x.py",
+        "changelog.d/1.md",
+        ".claude-plugin/plugin.json",
+    ],
+)
+def test_a_runner_term_anywhere_in_the_gatekeeper_is_named_by_file_and_line(
+    tmp_path: Path, where: str, line: str
+) -> None:
+    tree(
+        tmp_path,
+        {f"gatekeeper/{where}": f"fine\n{line}\n", "gatekeeper/CHANGELOG.md": "- omnigent: old\n"},
+    )
+    assert runner_terms(tmp_path) == [f"gatekeeper/{where}:2: {line}"]
+
+
+def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "gatekeeper/CHANGELOG.md": "- Omnigent's host rows (#4040)\n",
+            "gatekeeper/skills/gatekeeper/SKILL.md": "the agent runner\n",
+            "omnigent/skills/omnigent-agents/SKILL.md": "Omnigent\n",
+        },
+    )
+    assert runner_terms(tmp_path) == []
+
+
 # the repo's loop config, the loop's workflow (#4755): the gatekeeper (enforcement) and a guard never open it, so a
 # team that installs them without the loop keeps every merge rule in .gatekeeper.yml alone. heavy_run_guard reads
 # `cloud.worker` there to send a heavy run to the cloud, and leaves the guards with the cloud-run package (#4758).

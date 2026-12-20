@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
 TRACKER_SCRIPTS = ROOT / "github" / "skills" / "github-tracker" / "scripts"
 LOOP_CONFIG = ROOT / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"

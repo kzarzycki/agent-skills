@@ -4855,10 +4855,16 @@ def test_a_host_without_proc_starts_unchecked_saying_so(
     argv = [*far_start("claude", "mac"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 0 and og.sessions
     err = capsys.readouterr().err
-    assert "mac: load and memory not readable (no /proc/meminfo); starting unchecked" in err
+    assert (
+        "mac: load and memory not readable (no /proc/meminfo; macOS ssh probe unread); starting unchecked"
+        in err
+    )
     og.others, og.archived = [], ["s0"]  # no live session there now
     assert omnigent_agent.main([*argv[:2], "u", *argv[3:]]) == 0
-    assert "mac: load and memory not readable (no live session there)" in capsys.readouterr().err
+    assert (
+        "mac: load and memory not readable (no live session there; macOS ssh probe unread)"
+        in capsys.readouterr().err
+    )
 
 
 def test_another_host_is_read_through_its_newest_live_sessions_up_to_three(
@@ -4915,7 +4921,10 @@ def test_capacity_host_judges_another_host(
     assert omnigent_agent.main(["capacity", "--host", "oz"]) == 0
     og.procs = {}
     assert omnigent_agent.main(["capacity", "--host", "oz"]) == 0
-    assert "oz: load and memory not readable (no /proc/meminfo)" in capsys.readouterr().out
+    assert (
+        "oz: load and memory not readable (no /proc/meminfo; macOS ssh probe unread)"
+        in capsys.readouterr().out
+    )
 
 
 def test_an_epic_burst_box_is_refused_over_its_memory_load_or_session_line(

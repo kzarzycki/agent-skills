@@ -1356,7 +1356,7 @@ FLAT_KEYS = {
 # `loop.` keys that said what a host is, which the host itself now says (#4040), with what to write instead
 MOVED_TO_HOSTS = {
     "gate_exclude_hosts": "a host is no repo's to exclude: mark each such host `placement: manual`, or give it the"
-    " `orchestration` capability, in Omnigent or in its ~/.agents/loop.local.yml `host:`, and remove the key",
+    " `orchestration` capability, in the agent runner or in its ~/.agents/loop.local.yml `host:`, and remove the key",
 }
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
 
@@ -1712,7 +1712,7 @@ PACK_NAME_RE = r"[a-z0-9][a-z0-9_-]*"
 
 def release_pattern(pack: str) -> str:
     """The `ref:` values a bump may give the pack `pack`: a version or a range of one (`^0.36.0`, `0.36.0`), or the
-    pack's own tag, stable (`engineering-v0.36.0`) or its `-dev` line (`omnigent-v0.1.34-dev`, `-next` before #3334); never a
+    pack's own tag, stable (`engineering-v0.36.0`) or its `-dev` line (`loop-v0.1.34-dev`, `-next` before #3334); never a
     branch or a commit, which no release review saw, nor another pack's tag."""
     tag = re.escape(pack) + r"-v\d+\.\d+\.\d+(?:-dev|-next)?"
     return r"(?:(?:\^|~|>=|=)?v?\d+\.\d+\.\d+|" + tag + ")"
@@ -4167,7 +4167,7 @@ def tag_source(virtual: str, deployed: str) -> str | None:
 
 def harness_word(name: str | None) -> str:
     """The concrete harness (`claude`, `codex`, `agy`) a candidate record entry or verdict heading names by its first
-    word (`cc` and `claude-cloud` are Claude Code's, Omnigent's `antigravity-native` agy's), else ''."""
+    word (`cc` and `claude-cloud` are Claude Code's, the agent runner's `antigravity-native` agy's), else ''."""
     word = re.match(r"[^/,\s]*", (name or "").strip())[0].lower()  # type: ignore[index]
     if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
         return "claude"
@@ -4405,7 +4405,7 @@ def pinned_pack(
     """The pack's (resolved_ref, resolved_commit, packages, deployed) in an apm.lock.yaml's text, or None when it has no
     dependency on the pack from GitHub. The `engineering` dependency names the pin; `deployed` is the
     (virtual_path, deployed_files entry) pairs of it and of every other package of the pack's repository the lock
-    resolves at that same commit (`loop`, `gatekeeper`, `omnigent`... deploy their skills through their own
+    resolves at that same commit (`loop`, `gatekeeper`, `github`... deploy their skills through their own
     entries, never `engineering`'s), since the tag's tree holds each under its own folder. A package at another
     commit is another pin's, and is left out."""
     data = yaml.safe_load(lock) if lock else None
@@ -6407,7 +6407,7 @@ DENY_LIST = "LOOP_DENY_LIST"
 
 def denied(text: str) -> None:
     """Refuse to post `text` when it names a term of the local deny list (denylist.py, which has the format and the
-    one allowance: an Omnigent session link); a refusal exits 1 like any other."""
+    one allowance: a chat link); a refusal exits 1 like any other."""
     try:
         denylist.check(text)
     except denylist.Denied as exc:
@@ -11844,7 +11844,7 @@ def queue_landed(pull: dict[str, Any]) -> str:
     """A PR the GitHub merge queue merged gets its `Landed` comment, from the first land that reads it merged: `Base:`
     its merge commit, `Tree:` that commit's tree, `Gate: merge queue` with the links of the runs on it, the queue's
     `merge_group` CI. Nothing for a PR it did not merge, or one already commented. Its `land` event ends `ok`
-    (land_ended) either way, on which the omnigent-agents supervisor finishes its worker sessions (#4682).
+    (land_ended) either way, on which the agent runner's supervisor finishes its workers (#4682).
     The comment's link, or "" where none was posted."""
     merged = [removal for removal in queue_events(pull) if removal.get("reason") == QUEUE_MERGED]
     queued = QUEUED in {each["name"] for each in pull["labels"]["nodes"]}
@@ -12077,16 +12077,6 @@ def installed_scripts(skill: str) -> Path | None:
     """The scripts folder of `skill`, which another package ships, from the tree this script runs from, else from
     Claude Code's cache when that tree holds none (`_installed.py`); None when neither holds it."""
     return _resolver().found(skill)
-
-
-def agent_script() -> Path:
-    """The omnigent-agents skill's omnigent_agent.py, run as a command, since skills install separately and neither
-    may import the other. A host without the skill gets the sibling path, which does not exist: the caller's own
-    `is_file` check refuses."""
-    found = installed_scripts("omnigent-agents")
-    return (
-        found or Path(__file__).resolve().parents[2] / "omnigent-agents" / "scripts"
-    ) / "omnigent_agent.py"
 
 
 def approve(
@@ -14316,19 +14306,14 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
 
-# the machine layer's file (Layer 0 without Omnigent): ~/.agents/loop.local.yml, whose `host:` map only this machine's
-# copy may set (loop_config.py refuses it in every other layer); its keys and what each holds (machine_host)
+# the machine layer's file (Layer 0): ~/.agents/loop.local.yml, whose `host:` map only this machine's copy may set
+# (loop_config.py refuses it in every other layer); its keys and what each holds (machine_host)
 MACHINE_FILE = "~/.agents/loop.local.yml"
-OMNIGENT_HOSTS = "Omnigent /v1/hosts"
-# host rows supplied as a file ({"hosts": [...]}, as `omnigent_agent.py hosts --json` prints them), by a test or by a
-# caller that already holds them: running with Omnigent without asking it
-HOSTS_JSON_VAR = "LOOP_HOSTS_JSON"
-# the Omnigent server a run talks to; set, or ~/.omnigent/config.yaml present, the run is with Omnigent
-OMNIGENT_SERVER_VAR = "OMNIGENT_SERVER"
+# where a host whose capabilities lived only in the runner's host rows learns to move them (#4683)
+HOST_FIX_SECTION = 'MIGRATING.md, "The gatekeeper reads no host list (#4683)"'
 # the capability marking a host that coordinates: no automatic match picks it
 ORCHESTRATION = "orchestration"
 PLACEMENTS = ("auto", "manual")
-HOSTS_SECONDS = 60  # how long `omnigent_agent.py host-rows` may take
 HOST_KEYS = ("name", "capabilities", "placement", "max_load")
 
 
@@ -14443,51 +14428,8 @@ def cloud_kind() -> str:
     return os.environ.get(CLOUD_KIND_VAR, "").strip() or DEFAULT_CLOUD_KIND
 
 
-def host_rows() -> list[dict[str, Any]] | None:
-    """The agent runner's host rows (name, status, capabilities, placement, max_load) when this host runs with one,
-    None when standalone or where the omnigent-agents skill is not installed: its `omnigent_agent.py host-rows`, run
-    as a command, since skills install separately and neither may import the other. Which rows count, where they are
-    read from and their form are the runner's (#4680); its refusal (rows that can't be read or are off their form) is
-    refused here, naming where, since what a step needs of its host fails closed."""
-    script = agent_script()
-    if not script.is_file():
-        return None
-    try:
-        out = subprocess.run(
-            [sys.executable, str(script), "host-rows"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=HOSTS_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise Refused(f"{OMNIGENT_HOSTS} can't be read: {exc}") from None
-    if out.returncode != 0:
-        raise Refused(
-            (out.stderr.strip().splitlines() or [f"host-rows: exit {out.returncode}"])[-1]
-        )
-    try:
-        rows = json.loads(out.stdout).get("hosts")
-    except (ValueError, AttributeError) as exc:
-        raise Refused(f"{OMNIGENT_HOSTS} can't be read: no JSON ({exc})") from None
-    return rows if isinstance(rows, list) else None
-
-
-def row_environment(row: dict[str, Any], local: bool) -> Environment:
-    """A host row's environment: its capabilities, and the platform's `os:` tag for the host running here; picked
-    automatically only online, not `placement: manual` and not an orchestration host."""
-    own = [platform_tag()] if local else []
-    caps = row["capabilities"]
-    automatic = (
-        row["status"] == "online" and row["placement"] != "manual" and ORCHESTRATION not in caps
-    )
-    return Environment(
-        row["name"], "host", [*own, *(c for c in caps if c not in own)], OMNIGENT_HOSTS, automatic
-    )
-
-
 def standalone_environment(host: dict[str, Any]) -> Environment:
-    """This host without Omnigent: its platform's `os:` tag, HOST_DEFAULT_OFFERS and ~/.agents/loop.local.yml's
+    """This host: its platform's `os:` tag, HOST_DEFAULT_OFFERS and ~/.agents/loop.local.yml's
     `host.capabilities`."""
     own = [platform_tag(), *HOST_DEFAULT_OFFERS]
     caps = host.get("capabilities")
@@ -14508,33 +14450,10 @@ def cloud_environment(kind: str) -> Environment:
     return Environment(kind, "cloud", ["os:linux", *CLOUD_DEFAULT_OFFERS], "runtime defaults")
 
 
-def running_environment(host: dict[str, Any], rows: list[dict[str, Any]] | None) -> Environment:
-    """The environment this process runs in, with its offers: a cloud session (in_cloud) as its route; with Omnigent
-    (`rows`), this host's row by name; else, or where no row names it, this host as ~/.agents/loop.local.yml says."""
-    if in_cloud():
-        return cloud_environment(cloud_kind())
-    name = local_host_name(host)
-    for row in rows or []:
-        if row["name"] == name:
-            return row_environment(row, True)
-    return standalone_environment(host)
-
-
-def fleet(host: dict[str, Any], rows: list[dict[str, Any]] | None) -> list[Environment]:
-    """Every environment a step may go to: with Omnigent (`rows`) each host row in its order, without it this host
-    (outside a cloud session), then the cloud routes (`claude-cloud`, and `LOOP_CLOUD_KIND`'s)."""
-    if rows is not None:
-        here = None if in_cloud() else local_host_name(host)
-        hosts = [row_environment(row, row["name"] == here) for row in rows]
-    else:
-        hosts = [] if in_cloud() else [standalone_environment(host)]
-    kinds = list(dict.fromkeys((DEFAULT_CLOUD_KIND, cloud_kind())))
-    return [*hosts, *(cloud_environment(kind) for kind in kinds)]
-
-
-def matching(envs: list[Environment], needs: list[str]) -> list[Environment]:
-    """The environments a match may pick unasked (`automatic`) whose offers hold every need."""
-    return [env for env in envs if env.automatic and all(tag in env.offers for tag in needs)]
+def running_environment(host: dict[str, Any]) -> Environment:
+    """The environment this process runs in, with its offers: a cloud session (in_cloud) as its route, else this host
+    as ~/.agents/loop.local.yml says."""
+    return cloud_environment(cloud_kind()) if in_cloud() else standalone_environment(host)
 
 
 def repo_slug() -> str | None:
@@ -14548,20 +14467,15 @@ def repo_slug() -> str | None:
 
 def require_offers(step: str, needs: list[str]) -> None:
     """Refuse `step` where the environment running it lacks a capability of `needs` (an empty list matches every one,
-    and reads no config), naming the step, the missing capabilities, the environment, where its capabilities came from
-    (~/.agents/loop.local.yml or Omnigent /v1/hosts) and the environments that do match. A host file or host rows that
-    can't be read are refused too: what a step needs of its host fails closed."""
+    and reads no config), naming the step, the missing capabilities, the environment and where its capabilities came
+    from (~/.agents/loop.local.yml or the runtime defaults). Only the running environment counts: picking another one
+    that matches is the agent runner's job. A host file that can't be read is refused too: what a step needs of its
+    host fails closed."""
     if not needs:
         return
-    host, rows = machine_host(), host_rows()
-    here = running_environment(host, rows)
+    here = running_environment(machine_host())
     if not (missing := [tag for tag in needs if tag not in here.offers]):
         return
-    others = [
-        e.name
-        for e in matching(fleet(host, rows), needs)
-        if (e.name, e.kind) != (here.name, here.kind)
-    ]
     label = "cloud route" if here.kind == "cloud" else "host"
     if here.source != "runtime defaults":
         source = here.source
@@ -14569,9 +14483,14 @@ def require_offers(step: str, needs: list[str]) -> None:
         source = f"runtime defaults; a cloud route offers {', '.join(here.offers)}"
     else:
         source = f"runtime defaults; no host.capabilities in {MACHINE_FILE}"
+    # a host that relied on the runner's host rows finds its fix from this line alone (MIGRATING.md)
+    fix = (
+        f": list it in host.capabilities of {MACHINE_FILE} ({HOST_FIX_SECTION})"
+        if here.kind == "host"
+        else ""
+    )
     raise Refused(
-        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source});"
-        f" matching environments: {', '.join(others) or 'none configured'}"
+        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source}){fix}"
     )
 
 
@@ -16668,7 +16587,7 @@ def shown(head: str, record: dict[str, Any]) -> str | None:
 
 def failed(head: str, tree: str, command: str, code: int, machine: bool) -> str:
     """Write a failed run's `gate` status on `head`, `failure` (`error` for a machine fault, which says nothing of the
-    change), so a lead waiting on the head (the omnigent-agents skill's `wait-for --until gate`) learns the run ended without a
+    change), so a lead waiting on the head (the agent runner's `wait-for --until gate`) learns the run ended without a
     pass; returns the line saying so, or, refused or unreachable, why, which is no error, as a pass's is (shown)."""
     line = f"Failed: {command} exited {code} on tree {tree[:12]} at {head[:12]}"[:DESCRIBED]
     try:
@@ -17118,8 +17037,8 @@ def pack_behind(script: Path | str) -> str | None:
     changed ``script``, counted since the merge base, so a local commit to it, or upstream changes elsewhere, say
     nothing. Never fetches, so it stays fast and offline-safe; a checkout with no upstream,
     one not behind, or one whose script is unchanged upstream is None. A short copy of this lives in
-    the omnigent-agents skill's omnigent_agent.py (`pack_behind`), since skills install separately and neither may import
-    the other: change both together."""
+    the agent runner's script (`pack_behind`), since skills install separately and neither may import the other:
+    change both together."""
     here = Path(script).resolve()
 
     def ask(*args: str) -> str | None:

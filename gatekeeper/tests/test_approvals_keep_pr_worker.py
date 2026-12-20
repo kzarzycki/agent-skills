@@ -1,8 +1,9 @@
-"""approvals.py: land starts no Omnigent command; a merged PR's `ok` land event is what the omnigent-agents supervisor
-finishes its kept --pr worker sessions on (#943, #4682)."""
+"""approvals.py: land starts no agent runner command; a merged PR's `ok` land event is what the runner's supervisor
+finishes its kept --pr workers on (#943, #4682)."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from typing import Any
 
@@ -13,7 +14,7 @@ from approvals_harness import (
 )
 
 
-def test_a_land_that_merged_the_pr_ends_its_event_and_starts_no_omnigent_command(
+def test_a_land_that_merged_the_pr_ends_its_event_and_starts_no_runner_command(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lands["open"](7, {"7.txt": "7\n"})
@@ -34,7 +35,8 @@ def test_a_land_that_merged_the_pr_ends_its_event_and_starts_no_omnigent_command
     code, lines = lands["land"]("7")
     assert code == 0, lines
     assert lands["merged"]() == ["7"] and ended == [7]
-    assert started and not [cmd for cmd in started if "omnigent_agent" in cmd]
+    # the runner verbs land used to start (`own-pr`, `reap --merged`) are its supervisor's now
+    assert started and not [cmd for cmd in started if re.search(r"\s(own-pr|reap)(\s|$)", cmd)]
 
 
 def test_a_land_that_merged_nothing_ends_no_event(

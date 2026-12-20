@@ -1119,7 +1119,7 @@ def test_a_demo_linked_instead_of_embedded_fails_check_merge_naming_demo_sh(
     embedded = (
         "## Demo\n\nthe preview, on aaaaaaa.\nhttps://github.com/user-attachments/assets/0b1c-2d\n"
     )
-    asset = "https://github.com/kzarzycki/omnigent/releases/download/demo-190/check-1.mp4"
+    asset = "https://github.com/owner/repo/releases/download/demo-190/check-1.mp4"
     linked = f"## Demo\n\n- [check 1]({asset})\n"
     issues = [approved(1, "area:web")]
     done = {"reviews": (VERDICT,), "labels": OWNED}

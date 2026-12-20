@@ -51,7 +51,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   forge and the evidence store only through ports, each served by the adapter the policy's
   `adapters` section names; GitHub's is the only one, and `gatekeeper.py` loads it from
   beside itself.
-- `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, the loop's nightly run and `omnigent_agent.py` run on a text before posting it; an Omnigent session link is let through. Read it to change the rule.
+- `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, the loop's nightly run and the agent runner run on a text before posting it; a chat link is let through. Read it to change the rule.
 - `scripts/folding.py`: builds and reads the folded comments the gatekeeper and the loop post.
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
@@ -92,8 +92,7 @@ The push guards (`push_merge_guard`, `hold_guard`, `heavy_run_guard`, `secret_en
 ## Host config
 
 A host's own settings live in the `host:` map of its machine layer, `~/.agents/loop.local.yml`
-(no other layer may set it). With Omnigent, a host's `capabilities` and `placement` come from
-Omnigent's generic host rows (`GET /v1/hosts`) instead. A file that can't be read, is not YAML, or
+(no other layer may set it); the gatekeeper reads no other host's. A file that can't be read, is not YAML, or
 holds an unknown key or a value off its form is refused naming it where a step needs a capability
 (`land.needs`, the runner's `match-hosts`).
 
@@ -110,7 +109,7 @@ host:
 | `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
 | `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host that no automatic match picks |
 | `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
-| `max_load` | a positive number: the 1-minute load ceiling the agent runner's start check reads (omnigent-agents); the gatekeeper reads none |
+| `max_load` | a positive number: the 1-minute load ceiling the agent runner's start check reads; the gatekeeper reads none |
 
 How many checks a host runs at once is not the gatekeeper's: it runs each check behind the caller's
 `GATEKEEPER_RUN_PREFIX` (verbs.md, `local-ci`), which the resources package's optional queue sets.
@@ -118,7 +117,7 @@ How many checks a host runs at once is not the gatekeeper's: it runs each check 
 ## Policy
 
 The policy is the project's `.gatekeeper.yml`, pure YAML at the repo root, and only the gatekeeper reads it
-(omnigent-agents' `loop_config.py check` validates it in pre-commit). It refuses, naming
+(the agent runner's `loop_config.py check` validates it in pre-commit). It refuses, naming
 the key, a section or key it doesn't know and a value of the wrong type, so a mistyped
 setting is never read as a rule nobody wrote. [policy.md](policy.md) has every key, with an
 example file, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come

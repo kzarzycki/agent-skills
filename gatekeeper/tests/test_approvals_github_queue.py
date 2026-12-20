@@ -560,7 +560,7 @@ LINK = "https://claude.ai/code/session_01AbCdEf"
 BODY = "## Summary\n\nFix it.\n\n## Evidence\n\nlog line"
 
 
-def test_a_pr_body_keeps_its_session_link_when_it_is_enqueued(queue: dict[str, Any]) -> None:
+def test_a_pr_body_keeps_its_chat_link_when_it_is_enqueued(queue: dict[str, Any]) -> None:
     head = queue["opened"](7, body=f"{BODY}\n\n{LINK}\n")
     code, lines = queue["land"]("7")
     assert code == 0, lines
@@ -571,7 +571,7 @@ def test_a_pr_body_keeps_its_session_link_when_it_is_enqueued(queue: dict[str, A
 def test_a_pr_the_queue_merged_ends_its_land_event(
     queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # the `ok` land event is what the omnigent-agents supervisor finishes the PR's worker sessions on (#4682)
+    # the `ok` land event is what the agent runner's supervisor finishes the PR's workers on (#4682)
     archived: list[int] = []
     monkeypatch.setattr(approvals, "land_ended", lambda pull: archived.append(pull["number"]))
     queue["opened"](7)
