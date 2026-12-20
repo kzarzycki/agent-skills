@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.112 - 2026-12-20
 
 - The gatekeeper ships no guard script: `push_merge_guard.py`, `hold_guard.py` and `_guard_common.py` moved to the `guards` skill (#4756). `hook_sync.py` moves a pre-push hook naming a moved script to the guards skill's copy instead of dropping it, and rewrites `gatekeeper-hooks` entries to `guards-hooks`. The Push guards section moved to the guards skill. See [MIGRATING.md](../../MIGRATING.md).

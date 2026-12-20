@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- `omnigent_agent.py` places only a session that may land (a lead, or one given `--needs`) by the repo's `land.needs`, so a verifier or worker child in such a repo starts where it would without the policy; a verifier session that never received its brief no longer blocks the next Codex pass on its head, and the refusal names the harness the earlier session ran; a host that had to wait for capacity takes a start only on two readings with room in a row, and `start`'s retry after a missed brief waits for capacity first (#4778).
+
 ## 0.37.112 - 2026-12-20
 
 - `loop_config.py check` refuses `loop.ignore_branches` in an operational file or `.gatekeeper.yml`, naming `.agents/guards.yml`, where the guards now read it; `ignored_branches` and `branch_ignored` are gone with it (#4756).
