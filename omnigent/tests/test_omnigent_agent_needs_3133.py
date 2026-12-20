@@ -101,13 +101,13 @@ def test_a_policy_with_no_land_needs_is_no_restriction_for_a_lead(
     assert a.host is None and a.host_needs == []
 
 
-def test_a_policy_that_sets_land_needs_is_read_from_the_repo_for_a_start_with_no_host(
+def test_a_policy_that_sets_land_needs_is_read_from_the_repo_for_a_lead(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The needs come from the repo's .gatekeeper.yml through loop_config (origin's copy where there is one)."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / ".gatekeeper.yml").write_text("land:\n  needs: [env:loop-work, tool:xcode]\n")
-    a = args(workspace=tmp_path)
+    a = args(workspace=tmp_path, role="loop/skills/engineering-loop/lead.md", top_level=True)
     with pytest.raises(
         omnigent_agent.Fail,
         match=r"offers env:loop-work, tool:xcode \(land.needs in .*\.gatekeeper\.yml\): here: lacks",
