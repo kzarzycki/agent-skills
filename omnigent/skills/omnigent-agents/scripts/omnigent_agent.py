@@ -1273,6 +1273,7 @@ def select_verifier_harness(
     can_run: Callable[[str], str] | None = None,
     model: str | None = None,
     cross_family: bool = False,
+    off: Callable[[str], str | None] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
     """Pick the verifier candidate for this start, and each candidate's state at it.
 
@@ -1283,6 +1284,8 @@ def select_verifier_harness(
       record), on `model` (a `--model` flag) where given, so its availability is the model's that runs (agy's quota
       bucket); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
       still sees an other-family candidate that was available.
+    - A harness `off(harness)` names (the account's `harnesses: {<name>: off}`, #4630) is unavailable with that
+      reason, so a fallback walks past it and a request for it is a `Fail` naming the setting.
     - Otherwise walks `candidates` in order (with `cross_family`, the developer's loop.yml `preferred` (#4632), other-family
       ones before the `author`'s own family, so a lone same-family candidate is still chosen, silently), skipping one
       recorded unavailable at `now` (a usage limit, a login refusal, agy's quota bucket for its model), or that
@@ -1305,7 +1308,9 @@ def select_verifier_harness(
             candidates[asked] = {**candidates[asked], "model": model}
     states: list[tuple[dict[str, Any], str, str]] = []
     for c in candidates:
-        if (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
+        if off is not None and (why := off(c["harness"])):
+            states.append((c, "unavailable", why))
+        elif (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
             states.append((c, "unavailable", format_unavailable(unavail)))
         else:
             states.append((c, "available", ""))
@@ -19419,6 +19424,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 author=args.author,
                 model=args.model,
                 cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),
+                off=lambda h: LOOP_CONFIG.harness_off(loop_cfg, h),
                 can_run=lambda h: (
                     "no agy on this host: needs --host"
                     if h == "agy" and not args.host and not local_offers_agy(og)
@@ -19455,6 +19461,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 f"\n{harnesses_line}",
                 file=sys.stderr,
             )
+        if args.cmd in ("run", "start") and (started := harness_for(args.agent)):
+            # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's included
+            off_cfg = agent_config(
+                str(args.workspace or os.getcwd()), og, og.host(args.host) if args.host else None
+            )
+            if why := LOOP_CONFIG.harness_off(off_cfg, started):
+                raise Fail(f"{args.agent}: {why}")
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)

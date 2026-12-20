@@ -4035,6 +4035,24 @@ def harness_word(name: str | None) -> str:
     return ""
 
 
+def harnesses_off() -> set[str]:
+    """The harnesses the account switched off (`harnesses: {<name>: off}` in ~/.agents/loop.yml or loop.local.yml,
+    #4630) among `claude`, `codex` and `agy`: a verdict heading can't tell `claude-cloud` from `claude`, so that key
+    counts for neither. A file that can't be read or parsed names none here; `loop_config.py check` refuses it."""
+    off: set[str] = set()
+    for name in ("loop.yml", "loop.local.yml"):
+        try:
+            data = yaml.load(
+                (Path.home() / ".agents" / name).read_text(encoding="utf-8"), Loader=yaml12()
+            )
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        given = data.get("harnesses") if isinstance(data, dict) else None
+        if isinstance(given, dict):
+            off |= {k for k, v in given.items() if v == "off" and isinstance(k, str)}
+    return off
+
+
 def kindred(family: str, author: str | None) -> bool:
     """Whether a verdict's heading family is the author's own: it names `same-family`, its harness word (kin) is the
     author's (the PR body's last `Impl:` signature, `cc/sonnet-5.5/?` being `claude`), or it names no family
@@ -4044,6 +4062,9 @@ def kindred(family: str, author: str | None) -> bool:
     if SAME_FAMILY.search(family):
         return True
     word = kin(family)
+    # a verdict from a harness the account switched off is no second opinion: that harness must not have run (#4630)
+    if harness_word(family) in harnesses_off():
+        return True
     return word in ("", "?", "unknown") or author == "?" or word == author
 
 

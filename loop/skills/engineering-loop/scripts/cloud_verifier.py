@@ -2136,6 +2136,8 @@ def configured(args: argparse.Namespace) -> None:
         config = config_module.load_config(root)
     except config_module.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
+    if args.command == "verify" and (why := config_module.harness_off(config, harness)):
+        raise Refused(why)  # the account's `harnesses: {<name>: off}` (#4630)
     if args.model and (args.effort or harness != "codex"):
         return
     got = config_module.resolve(config, "verifier", lambda: {"risk": pr_risk(args.pr)})

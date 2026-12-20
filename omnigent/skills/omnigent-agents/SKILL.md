@@ -123,7 +123,15 @@ ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 loop:
   ignore_branches: [spike/*]       # branch globs the loop's guards stand down on (#4240); [] in a higher layer clears it
+harnesses: {agy: off}              # a harness this account rules out (#4630); `~/.agents/loop.yml` or loop.local.yml only
 ```
+
+`harnesses: {<name>: off}` (`claude`, `claude-cloud`, `codex`, `agy`) is for an account where a harness is signed in to a
+login the work must not reach (agy on a personal Google account), a reason that belongs to the machine's login, so
+`check` refuses it in a repo or checkout file. `start` and `run` refuse an off harness naming the setting and its file,
+a verifier's candidate walk (`agents.verifier.harness`, then `fallback`) skips it as unavailable, and
+`cloud_verifier.py verify` refuses it. The gatekeeper reads the same key and counts no verdict of an off `claude`, `codex`
+or `agy` as the other family's. `harness_off(config, harness)` returns the refusal text, else None.
 
 `loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
 refuses one here, naming it. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,

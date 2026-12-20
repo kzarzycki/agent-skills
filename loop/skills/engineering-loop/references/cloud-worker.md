@@ -117,7 +117,9 @@ or the owner's private network.
   session, picks the head and posts the report; the environment holds a ChatGPT login that every process in
   the VM can read, good for up to 10 days, so it suits PRs the owner's own agents wrote and not ones from
   forks; and the carrier spends its quota while it waits.
-- **agy verifier in the worker's VM.** When Codex has no quota, `scripts/cloud_verifier.py verify --harness agy`
+- **agy verifier in the worker's VM.** Which harness comes next when Codex has no quota is the account's loop.yml
+  (`agents.verifier.fallback`; `harnesses: {agy: off}` rules agy out, and `verify --harness agy` then refuses naming it);
+  where agy is on, `scripts/cloud_verifier.py verify --harness agy`
   runs Antigravity's `agy` (installed in the VM with its public install script when missing) on the same brief,
   checkout, report and PR comment as the Codex pass, on the owner's Google subscription login and no API key, headless
   as `agy -p` with `--model` (the loop config's model for agy: its `agents.verifier` entry or `fallback` entry on

@@ -243,6 +243,9 @@ SCHEMA: dict[str, Any] = {
     # the branches the loop leaves alone (#4240): globs of branch names (`spike/*`) where the loop's own guards
     # (heavy_run_guard, push_merge_guard) stand down; the highest layer that sets the list wins, `[]` clears it
     "loop": {"ignore_branches": _globs},
+    # a harness this account rules out (#4630): the account's setup or machine file only, since the reason is the
+    # machine's login; `harness_off` reads it
+    "harnesses": ("map", HARNESSES, ("off",)),
 }
 # the operational keys a loop.yml's `loop:` may hold; every other `loop.` key is the repo policy's (.gatekeeper.yml)
 LOOP_OPERATIONAL = ("ignore_branches",)
@@ -331,6 +334,11 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
         elif key == "setup" and layer != "checkout":
             errors.append(
                 f"{where}: setup: is read only from <repo>/{LOCAL_FILE} (one checkout's escape hatch), never chained"
+            )
+        elif key == "harnesses" and layer not in ("setup", "machine"):
+            errors.append(
+                f"{where}: harnesses: rules a harness out for the account: it belongs in ~/{SETUP_FILE} (or"
+                f" ~/{LOCAL_FILE}), never in a {layer} file"
             )
         elif key == "host" and layer != "machine":
             errors.append(
@@ -1022,6 +1030,27 @@ def resolve(
                 out[attr] = (hit, layer.name)
                 break
     return out
+
+
+def harnesses_off(config: Config) -> dict[str, str]:
+    """Each harness the account switched off (`harnesses: {<name>: off}`) with the file that says so."""
+    return {
+        name: layer.path
+        for layer in config.layers
+        if isinstance(layer.data.get("harnesses"), dict)
+        for name, value in layer.data["harnesses"].items()
+        if value == "off"
+    }
+
+
+def harness_off(config: Config, harness: str) -> str | None:
+    """Why `harness` may not run (the setting and its file), or None where it is on."""
+    path = harnesses_off(config).get(harness)
+    return (
+        None
+        if path is None
+        else f"harness {harness} is off: `harnesses: {{{harness}: off}}` in {path}; remove that line to switch it on"
+    )
 
 
 def prefers_cross_family(config: Config) -> bool:
