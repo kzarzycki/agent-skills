@@ -8,8 +8,13 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import test_cloud_verifier_env_sync as env_sync
 from test_cloud_verifier import cv
-from test_cloud_verifier_env_sync import PATH, synced  # noqa: F401  (fixture)
+
+PATH = env_sync.PATH
+synced = (
+    env_sync.synced
+)  # the fixture: a repo whose main holds the setup script, and a fake environment
 
 
 def commit(files: dict[str, str]) -> None:

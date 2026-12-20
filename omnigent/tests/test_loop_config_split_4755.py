@@ -88,8 +88,10 @@ def test_the_new_names_pass_the_strict_check() -> None:
         ),
         (
             {"loop": {"session_required": True}},
-            ".gatekeeper.yml: loop.session_required: is the loop's, not a merge rule (#4755): move it to"
-            " .agents/loop.yml as workflow.session_required",
+            (
+                ".gatekeeper.yml: loop.session_required: is the loop's, not a merge rule (#4755): move it to"
+                " .agents/loop.yml as workflow.session_required"
+            ),
         ),
     ],
 )

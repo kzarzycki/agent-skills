@@ -845,7 +845,7 @@ def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
     ("settings", "refused"),
     [
         (
-            "loop:\n  forge_remote: 1.10\n",
+            "land:\n  remote: 1.10\n",
             ".gatekeeper.yml's `land.remote` must be a string, not 1.1",
         ),
         (
@@ -877,7 +877,7 @@ def test_what_yaml_reads_as_another_type_is_refused_naming_the_key(
 
 def test_what_yaml_1_1_reads_as_a_boolean_is_the_name_written() -> None:
     """YAML 1.2: `no`, `on` and `yes` are strings, as written."""
-    assert approvals.settings("loop:\n  forge_remote: no\n")["forge_remote"] == "no"
+    assert approvals.settings("land:\n  remote: no\n")["forge_remote"] == "no"
     assert approvals.settings(RISK_WHEN.format("labels: [on]"))["risk"] == {
         "levels": [{"name": "low"}, {"name": "high", "when": {"labels": ["on"]}}]
     }
