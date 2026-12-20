@@ -87,13 +87,15 @@ def test_a_briefed_verifier_session_still_refuses_naming_the_harness_it_ran(
     assert not og.bodies
 
 
-def readings(monkeypatch: pytest.MonkeyPatch, *rooms: bool) -> list[bool]:
-    """`host_capacity` answering `rooms` in turn (then room); the answers it gave."""
-    given: list[bool] = []
+def readings(monkeypatch: pytest.MonkeyPatch, *rooms: bool | None) -> list[bool | None]:
+    """`host_capacity` answering `rooms` in turn (then room; None unreadable); the answers it gave."""
+    given: list[bool | None] = []
     left = iter(rooms)
 
-    def host_capacity(*_a, **_k) -> tuple[bool, str]:
+    def host_capacity(*_a, **_k) -> tuple[bool | None, str]:
         given.append(next(left, True))
+        if given[-1] is None:
+            return None, "no live session there"
         return given[-1], f"cpu {'40' if given[-1] else '0'}% idle (min 10)"
 
     monkeypatch.setattr(omnigent_agent, "host_capacity", host_capacity)
@@ -173,3 +175,108 @@ def test_start_through_main_starts_a_child_in_a_repo_whose_land_needs_no_host_of
     argv = ["start", "claude", "t", "brief.md", "r.md", "--role", role, "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0, capsys.readouterr().err
     assert list(og.sessions) == ["s0"]
+
+
+def test_start_through_main_starts_a_cloud_child_in_a_repo_whose_land_needs_no_host_offers(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A claude-cloud worker with no --needs, its cloud route offering no net:forge-direct, through the CLI a lead runs:
+    the session is made, past placement and the cloud start's own checks."""
+    og = og_with(row("h1", "here", 1, ["os:linux"]))
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(repo)  # its current branch is the cloud start's ref
+    (repo / "brief.md").write_text("do X\n- Budget: 50 tool calls\n")
+    (repo / WORKER).parent.mkdir(parents=True)
+    (repo / WORKER).write_text("# role")
+    argv = ["start", "claude-cloud", "t", "brief.md", "r.md", "--role", WORKER, "--cloud-env", "env_a"]
+    assert omnigent_agent.main([*argv, "--confirm-seconds", "0"]) == 0, capsys.readouterr().err
+    assert list(og.sessions) == ["s0"] and og.clouds[-1]
+
+
+def test_a_verifier_session_whose_history_cannot_be_read_still_refuses_before_any_session_is_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard fails closed: an unread history counts as a delivered brief."""
+    og = base.Posting()
+    listing(og, earlier(archived=True))
+
+    def first_items(sid: str, n: int = 20) -> list[dict]:
+        raise omnigent_agent.Fail(f"GET /v1/sessions/{sid}/items: timed out")
+
+    og.first_items = first_items
+    with pytest.raises(omnigent_agent.Fail, match=r"already has a verifier session"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+    assert not og.bodies
+
+
+def test_a_later_start_abandons_its_session_beside_an_earlier_one_still_being_briefed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two starts both passed the first check; the rival's session was made first and holds only its opening event,
+    its brief still on the way: that live start keeps the head and this one abandons its own session."""
+    og = base.Posting()
+    rival = {**earlier(status="running", created_at="2026-12-03T10:00:00Z"), "id": "rival"}
+    me = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "s0"}
+    og.sessions["rival"] = [{"type": "resource_event"}]
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == SESSIONS:  # a check before the create sees none, one after sees both
+            return {"data": [rival, me] if "s0" in og.sessions else []}
+        return real(method, path, *a)
+
+    og.call = call
+    monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
+    with pytest.raises(omnigent_agent.Fail, match=r"already has a verifier session, .*/c/rival"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+    assert og.archived == ["s0"]
+
+
+def test_a_retry_judges_capacity_by_the_hosts_own_limits_not_the_session_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host's 4000 MB floor holds for the retry too: 5000 MB takes the first session, 3000 MB refuses the second."""
+    left = iter([5000, 3000])
+    floors: list[float] = []
+
+    def capacity(min_mb: float | None = None, max_load: float | None = None, cpu: bool = True):
+        floors.append(min_mb)
+        free = next(left, 3000)
+        return free >= min_mb, f"{free} MB available (min {min_mb:g})"
+
+    monkeypatch.setattr(omnigent_agent, "capacity", capacity)
+    monkeypatch.setitem(omnigent_agent.HOST_LIMITS, "host", {"min_mb": 4000})
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    og = FakeOmnigent(deaf={0})
+    with pytest.raises(omnigent_agent.Fail, match=r"host over capacity for 0s: 3000 MB available \(min 4000\)"):
+        omnigent_agent.start(og, "claude", "verify", "do X", tmp_path / "r.md", None, 0)
+    assert floors == [4000, 4000] and list(og.sessions) == ["s0"]
+
+
+@pytest.mark.parametrize(
+    "rooms",
+    [
+        (False, None, True, True),  # over, then unreadable: no room yet
+        (False, True, None, True, True),  # one reading with room, then unreadable: the streak starts again
+    ],
+)
+def test_a_host_that_was_over_capacity_and_then_cannot_be_read_keeps_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rooms: tuple[bool | None, ...]
+) -> None:
+    given = readings(monkeypatch, *rooms)
+    og = FakeOmnigent()
+    omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert given == list(rooms) and list(og.sessions) == ["s0"]
+
+
+def test_a_host_unreadable_after_overload_past_the_deadline_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readings(monkeypatch, False, None, None)
+    clock = iter(range(100))
+    monkeypatch.setattr(omnigent_agent.time, "monotonic", lambda: next(clock))  # one second per look
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 1.5)
+    og = FakeOmnigent()
+    with pytest.raises(omnigent_agent.Fail, match=r"host over capacity for 2s"):
+        omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert og.sessions == {}
