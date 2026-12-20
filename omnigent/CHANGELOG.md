@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.114 - 2026-12-20
+
+- `loop.yml` gains a `workflow:` section whose `stage_skills` names the skill for each loop stage (#4681), validated as `.gatekeeper.yml`'s `practice:` was (`test` a skill name or a list); `loop_config.py check` refuses `practice:` in the policy file naming the new key, and runs the PBT PR CI check (#4225) the gatekeeper's `check setup` ran, on `workflow.stage_skills.test`. `stage_skills(config)` resolves it per stage. `omnigent_agent.py` loads the Codex pass predicate from engineering-loop.
+- The supervisor's wedged-turn watch re-reads the session before it posts and stands down when the session has moved since the poll, so a lead whose foreground call just returned is no longer told to be reaped (#4773).
+
 ## 0.37.113 - 2026-12-20
 
 - `.gatekeeper.yml`'s pre-commit check reads a risk level's `reviewed_by` (`verifier`, `person`, `either` or `none`), as the gatekeeper does (#4754).

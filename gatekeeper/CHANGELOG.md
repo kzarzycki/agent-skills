@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.114 - 2026-12-20
+
+- The gatekeeper no longer holds loop tooling or reads the loop's stage skills (#4681): `verifier_pass.py`, `verifier_metrics.py` and `loop_metrics.py` moved to engineering-loop's `scripts/`. `practice:` is gone from `.gatekeeper.yml`: it is `.agents/loop.yml`'s `workflow.stage_skills`, with the same stages and values. `check setup` refuses a `.gatekeeper.yml` that still sets it, in one line naming the new place, and every other read drops it with one `ignored:` line, so a base that still has it keeps working until the PR that moves it lands. `check build` and `check merge` no longer say a `## Plan` comment is due (`loop.py claim --pr` does); an existing `## Plan` still needs its approval where the `plan` rule matches. `check setup`'s PBT PR CI check moved to omnigent-agents' `loop_config.py check`.
+
 ## 0.37.113 - 2026-12-20
 
 - A risk level's `reviewed_by` (`verifier`, `person`, `either` or `none`; default `either`) says what reviews its merge: a person's GitHub approval of the head commit, by a writer who is not the PR's author, can stand in for the verifier's pass, and is also that level's merge go. The Rung 1 example in `docs/progressive-adoption.md` uses `reviewed_by: person` instead of `loop.required: false` (#4754).
