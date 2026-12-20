@@ -12,6 +12,8 @@ from test_omnigent_agent_stall import age, detach, fast, gone, wait_for_text  # 
 from test_omnigent_claude_cloud_run import checkout, cloud  # noqa: F401
 from test_omnigent_claude_cloud_run import cloud_run as cloud_run_main
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 
 def policy(monkeypatch: pytest.MonkeyPatch, run: int) -> None:
     monkeypatch.setattr(

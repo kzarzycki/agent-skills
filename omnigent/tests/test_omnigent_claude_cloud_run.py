@@ -15,6 +15,8 @@ from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by nam
     trusted_folders,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 FAILED = omnigent_agent.CLOUD_RUN_FAILED
 
 

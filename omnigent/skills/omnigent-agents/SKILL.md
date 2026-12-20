@@ -121,18 +121,16 @@ cloud:
   setup_script: <path>             # claude-cloud-env's script, else .agents/scripts/cloud-setup.sh
 ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
-loop:
-  ignore_branches: [spike/*]       # branch globs the loop's guards stand down on (#4240); [] in a higher layer clears it
 workflow:                          # the loop's workflow, never the gatekeeper's (#4755)
   stalled_after_hours: 4           # the supervisor's `check stalled --stalled-after-hours`
   session_required: true           # loop.py's claim refuses a run with no session URL
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 ```
 
-`loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
-refuses one here, naming it. `workflow:` is refused in `.gatekeeper.yml`. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,
-patterns)` matches a branch (case-sensitive `fnmatch`, `*` matching `/`); `target_policy(data, base)` resolves a
-parsed `.gatekeeper.yml`'s `branches:` for a base branch as the gatekeeper does.
+`loop:` holds no key here: its keys are the repo policy's (`.gatekeeper.yml`), and `check` refuses one here, naming it.
+`loop.ignore_branches` moved to the `guards` package's `.agents/guards.yml` (#4756), and `check` refuses it in either
+file, naming that one. `workflow:` is refused in `.gatekeeper.yml`. `target_policy(data, base)` resolves a parsed `.gatekeeper.yml`'s `branches:` for a base branch
+as the gatekeeper does.
 
 This machine's own facts go in a `host:` block of `~/.agents/loop.local.yml` and nowhere else (`check` refuses it in
 the setup, repo or checkout file; `export` never carries it): what a gatekeeper running without Omnigent reads for this

@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent, setup_agents
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 LC = omnigent_agent.LOOP_CONFIG
 
 

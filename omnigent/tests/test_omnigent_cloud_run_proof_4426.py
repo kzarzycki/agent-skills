@@ -21,6 +21,8 @@ from test_omnigent_claude_cloud_run import (  # noqa: F401  (the checkout fixtur
     git,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 REPLY = "REPORT\nEXIT: {code}\nLOG-TAIL-BEGIN\n3 passed in 0.1s\nLOG-TAIL-END\na note\n"
 
 

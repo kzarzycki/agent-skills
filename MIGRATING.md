@@ -1,10 +1,12 @@
-# Migrating `.gatekeeper.yml`
+# Migrating
+
+## `.gatekeeper.yml`
 
 A key the gatekeeper no longer reads is refused, with one line naming the key that replaces it, and no alias keeps it
 working: an agent converts a repo's `.gatekeeper.yml` when the repo takes the release. A template that ships a
 `.gatekeeper.yml` is converted the same way, in the repo that holds it.
 
-## Risk levels as one table (#4753, Part D of #611)
+### Risk levels as one table (#4753, Part D of #611)
 
 `risk.levels` is the one place risk is configured: the levels lowest first, each with the `when` that raises a change to
 it and what it asks (`spec`, `merge`, `rerun`). A change takes the highest level whose `when` holds, else the first.
@@ -52,3 +54,13 @@ risk:
 A `when` or `label` on the first level, one label on two levels and an empty list are refused. A `targets.<branch>`
 entry's `levels` goes in its `risk.levels` the same way. This repository's own `.gatekeeper.yml` is the converted
 example; no template in this repository sets these keys.
+
+## Guards: packages, hook paths and keys that moved (#4756, Part D of #611)
+
+One row per moved or renamed key, path or package. A refusal names the row's replacement.
+
+| Since | Was | Now | What refuses the old one |
+|---|---|---|---|
+| #4756 | package `gatekeeper-hooks` | package `guards-hooks` (Claude hooks only), which depends on the new skill package `guards` | `hook_sync.py` rewrites `.claude/hooks/gatekeeper-hooks/hooks/*` entries to `.claude/hooks/guards-hooks/hooks/*` |
+| #4756 | pre-push hook `.agents/skills/gatekeeper/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`) | `.agents/skills/guards/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`), every target | the gatekeeper ships no guard script, so a stale path fails loudly instead of the guard going off; `hook_sync.py` moves the entry. A template repo's `_precommit_hooks.yml.jinja` takes the same path update |
+| #4756 | `.agents/loop.yml` `loop.ignore_branches` (and `loop.local.yml`) | `.agents/guards.yml` `ignore_branches` (and `guards.local.yml`) | `loop_config.py check` refuses `loop.ignore_branches`, naming `.agents/guards.yml` |

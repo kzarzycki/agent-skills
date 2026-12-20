@@ -22,6 +22,8 @@ from test_omnigent_claude_cloud_run import (
     launched_argv,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 
 def make_repo(
     base: Path,

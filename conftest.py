@@ -51,6 +51,7 @@ from approvals_harness import (  # noqa: F401
     repo_template,
     required,
     reran,
+    unborn_dir,
 )
 
 # No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed
@@ -408,8 +409,8 @@ def _own_gate_slot(
     """approvals.py's gate steps take the host gate slot: its tests take one of their own, since the host's may be
     held by a gate running above this suite (#940)."""
     if request.module.__name__.startswith("test_approvals"):
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(unborn_dir(tmp_path_factory, "cache")))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(unborn_dir(tmp_path_factory, "config")))
         monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
         monkeypatch.setenv("GATE_SLOTS", "1")  # one slot, so a held slot 1 is a full host (#1138)
 
@@ -421,15 +422,34 @@ def _no_heavy_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOOP_HEAVY_WRAPPED", "1")
 
 
+@pytest.fixture(scope="session")
+def shared_git_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """One read-only folder per worker holding what every test's git reads and none writes: an empty global config and
+    a template directory with an empty `hooks/` and `info/exclude` (so `git init` copies none of the 14 sample hooks). Read-only, so a test that
+    writes through git's global config fails loudly instead of leaking into the next test (#4748)."""
+    root = tmp_path_factory.mktemp("shared-git")
+    (root / "gitconfig").touch()
+    templates = root / "templates"
+    (templates / "hooks").mkdir(parents=True)  # tests write their hooks here
+    (templates / "info").mkdir()
+    (templates / "info/exclude").touch()
+    shared = (root / "gitconfig", templates / "info/exclude")
+    for path in shared:
+        path.chmod(0o444)
+    # read-only, so a test can't edit the shared copy; git makes its own writable copy in each repo
+    for folder in (templates / "hooks", templates / "info", templates, root):
+        folder.chmod(0o555)
+    yield root
+    for folder in (root, templates, templates / "hooks", templates / "info"):
+        folder.chmod(0o755)
+
+
 @pytest.fixture(autouse=True)
-def _no_user_git_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch, shared_git_env: Path) -> None:
     """Git reads no global or system config, so a host's signing program or identity can't change a test's outcome."""
-    empty = tmp_path_factory.mktemp("git-config") / "gitconfig"
-    empty.touch()
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(shared_git_env / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(shared_git_env / "templates"))
 
 
 @pytest.fixture(autouse=True)
