@@ -297,7 +297,7 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
     except (OSError, json.JSONDecodeError, yaml.YAMLError) as error:
         raise ConfigurationError(f"invalid package release metadata: {error}") from error
     versions = {"apm.yml": apm.get("version")}
-    if plugin is not None:  # an APM-only package (gatekeeper-hooks) has no plugin manifest
+    if plugin is not None:  # an APM-only package (guards-hooks) has no plugin manifest
         versions["plugin.json"] = plugin.get("version")
     mismatched = [name for name, version in versions.items() if version != tag_version]
     if mismatched:
@@ -353,7 +353,7 @@ _RELEASE_FILE = re.compile(r"([^/]+)/(?:\.claude-plugin/plugin\.json|apm\.yml|CH
 def released_package_of(repository: Path, path: str) -> str | None:
     """The package a changed repository path is a release of, or None. A package's Claude Code plugin manifest is a
     release of it as it always was; its `apm.yml` or `CHANGELOG.md` is one only for a released package (a top-level
-    directory with both `apm.yml` and `changelog.d/`), which covers an APM-only package (`gatekeeper-hooks`) that has
+    directory with both `apm.yml` and `changelog.d/`), which covers an APM-only package (`guards-hooks`) that has
     no plugin manifest. The one place that says which paths a release changes."""
     found = _RELEASE_FILE.fullmatch(path)
     if not found:

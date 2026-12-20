@@ -1,5 +1,5 @@
 """approvals.py: `approve` reads no session role (#4679). Refusing a worker, verifier or land session's approval (#3104) is
-gatekeeper-hooks' approve_guard.py, tested in engineering/tests/test_approve_guard.py; a person or CI that runs `approve`
+guards' approve_guard.py, tested in guards/tests/test_approve_guard.py; a person or CI that runs `approve`
 records it whatever their environment holds."""
 
 from __future__ import annotations

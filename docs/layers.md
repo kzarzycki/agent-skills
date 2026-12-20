@@ -9,7 +9,7 @@ Two product principles drive this architecture (see [Progressive Adoption Guide]
 for the human-facing walkthrough):
 
 1. **Progressive adoption:** start with standalone engineering hygiene and deterministic
-   gatekeeping (`gatekeeper` + `gatekeeper-hooks`), then scale rung-by-rung to a single
+   gatekeeping (`gatekeeper` + `guards`), then scale rung-by-rung to a single
    agent, a lead/worker/verifier team, parallel teams, and Chief of Staff supervision —
    without adopting higher planes up front.
 2. **Modular, pluggable craft & swappable flow:** workflow stages can swap to external
@@ -111,6 +111,7 @@ skills:
   operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
+  guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
 
@@ -133,7 +134,8 @@ exceptions:
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
 | `engineering` | `craft` | every craft skill above under `engineering/`, `orchestrating-agents` with its native backend, `browsing` |
-| `gatekeeper-hooks` | `adapters` | no skill: the pack's Claude Code hooks (renamed from `engineering-hooks` in #4238), an APM-only package (`target: claude`) depending on `gatekeeper` |
+| `guards` | `adapters` | `guards`: the push guards (`push_merge_guard`, `hold_guard`) and their shell parser, git's pre-push hook for any agent or person, settings in `.agents/guards.yml`; ships to every target and depends on nothing (#4756) |
+| `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, heavy-run, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
 | `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |

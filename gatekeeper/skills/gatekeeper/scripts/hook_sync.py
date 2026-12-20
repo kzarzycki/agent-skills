@@ -4,7 +4,7 @@
     python3 hook_sync.py [--root <repo>] [--check]
 
 `apm install` deletes a hook script a package stopped shipping, or one a package rename moved
-(`.claude/hooks/engineering-hooks/hooks/x.py` to `.claude/hooks/gatekeeper-hooks/hooks/x.py`), but keeps the entries that
+(`.claude/hooks/engineering-hooks/hooks/x.py` to `.claude/hooks/guards-hooks/hooks/x.py`), but keeps the entries that
 run it in `.claude/settings.json` and `.claude/apm-hooks.json`, and a project's `.pre-commit-config.yaml` still names the
 old path. A PreToolUse command whose script is gone exits 2 and so refuses every Bash call. A project's agent sync runs
 this after `apm install`, so no one edits a hook entry by hand.
