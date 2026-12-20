@@ -5,7 +5,7 @@ description: The planes, the packages and who may depend on whom.
 
 ## Planes
 
-Skills are split into planes. 
+Skills are split into planes.
 
 ```mermaid
 flowchart TB
