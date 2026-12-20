@@ -32,7 +32,8 @@ nothing. Another session's unreleased claim refuses it, naming the holder; `--ta
 `Released: @<login>` record. A record with no `Session:` line names no holder, so it blocks no one.
 
 `claim --pr <pr>` runs once `check build <pr>` exits 0, as building starts. It refuses, writing nothing, while another
-session holds an unreleased claim on one of the PR's issues. Otherwise each part is made good on its own, so a retry
+session holds an unreleased claim on one of the PR's issues, or while one of them has no `## Plan` comment where
+`.agents/loop.yml`'s `workflow.stage_skills` names a `plan` skill (#4681). Otherwise each part is made good on its own, so a retry
 repairs what an earlier run left: an `Assigned:` record (`By: loop`, `PR: #<pr>`) on each issue with no active claim,
 an assignee (the approver, else the account running the loop) on each issue with none, the PR given its issues'
 assignees, and, with a session link, the issue's `Session` field and the PR's `Owner: <link>` record (nothing else on

@@ -139,7 +139,8 @@ def test_affected_tests_selects_pbt_file_for_covered_modules() -> None:
         )
         sel_at_full = at.targets(["tools/affected_tests.py"], base=None, build_inputs="full")
     assert pbt_gk in sel_pbt_plugin
-    assert pbt_gk in sel_loop_cfg
+    # loop_config.py's PBT invariants moved beside its stage_skills tests with `practice.test` (#4681)
+    assert "omnigent/tests/test_loop_config_stage_skills.py" in sel_loop_cfg
     assert sel_gk_full == list(at.ALL) and sel_at_full == list(at.ALL)
 
 

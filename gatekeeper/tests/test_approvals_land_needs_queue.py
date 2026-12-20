@@ -10,7 +10,7 @@ from approvals_harness import approvals
 
 
 def policy(needs: str, extra: str = "") -> str:
-    return f"land:\n  needs: [{needs}]\n{extra}practice:\n  spec: to-spec\n"
+    return f"land:\n  needs: [{needs}]\n{extra}plan:\n  always: false\n"
 
 
 @pytest.fixture

@@ -69,17 +69,18 @@ Add `omnigent` (host & cloud runner adapter) and `chief-of-staff` (`supervision`
 
 ## Swapping Practices (Pluggable `SKILL.md` Craft)
 
-The loop fixes the **output contract** and keeps all durable state and merging on the forge; `.gatekeeper.yml`'s `practice:` section lets any repo swap the skill that executes a stage:
+The loop fixes the **output contract** and keeps all durable state and merging on the forge; `.agents/loop.yml`'s `workflow.stage_skills` lets any repo swap the skill that executes a stage (`.gatekeeper.yml`'s `practice:` before #4681):
 
 ```yaml
-practice:
-  intent: grilling                  # or any interviewing skill
-  spec: to-spec                     # or your own spec-writing skill
-  plan: writing-plans               # e.g., Superpowers / Compound Engineering
-  build: tdd                        # or your preferred build methodology
-  test: [tdd, property-testing]     # single skill, list of skills, or `none`
-  review: code-review               # run by the independent verifier
-  land: pr                          # PR body authoring
+workflow:
+  stage_skills:
+    intent: grilling                  # or any interviewing skill
+    spec: to-spec                     # or your own spec-writing skill
+    plan: writing-plans               # e.g., Superpowers / Compound Engineering
+    build: tdd                        # or your preferred build methodology
+    test: [tdd, property-testing]     # single skill, list of skills, or `none`
+    review: code-review               # run by the independent verifier
+    land: pr                          # PR body authoring
 ```
 
 Because `engineering-loop` owns issue state, approvals, and `land`, any practice skill's private merge or state-keeping step is overridden — preventing two state writers from drifting while letting you mix skills from Matt Pocock's pack, Superpowers, Compound Engineering, or internal repos.

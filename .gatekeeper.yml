@@ -5,9 +5,6 @@
 spec:
   auto: true
 
-practice:
-  test: property-testing
-
 checks:
   # the merge check `local-ci` runs, and `land`'s batch gate where it lands without a queue (with `land.queue: mergify`
   # below no landing runs it): vendor check, lint and the Mergify template drift check, about a minute, no tests: the

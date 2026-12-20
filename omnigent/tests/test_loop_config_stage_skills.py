@@ -1,43 +1,57 @@
-"""practice.test schema validation (gatekeeper.py & loop_config.py) and check setup's light PBT PR CI check (#4225)."""
+"""`workflow.stage_skills` in `.agents/loop.yml` (#4681; `.gatekeeper.yml`'s `practice:` before): its schema, which
+loop_config.py's `check` validates, and that check's light PBT PR CI contract (#4225), which gatekeeper's
+`check setup` ran on `practice.test` before. The workflow cases are #4225's, unchanged."""
 
 from __future__ import annotations
 
-import sys
+import importlib.util
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-from approvals_harness import approvals, gatekeeper_md, git_in
+import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 
-OMNIGENT_SCRIPTS = Path(__file__).parents[2] / "omnigent" / "skills" / "omnigent-agents" / "scripts"
-if str(OMNIGENT_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(OMNIGENT_SCRIPTS))
-import loop_config
-
-UV_TASK = '[tasks."loop:approvals"]\nrun = "uv run .agents/skills/engineering-loop/scripts/approvals.py check merge"\n'
-
-
-@pytest.fixture(autouse=True)
-def fresh() -> None:
-    for cached in (approvals.default_base, approvals.unbased, approvals.differs):
-        if clear := getattr(cached, "cache_clear", None):
-            clear()
+SCRIPT = (
+    Path(__file__).parents[2]
+    / "omnigent"
+    / "skills"
+    / "omnigent-agents"
+    / "scripts"
+    / "loop_config.py"
+)
+_spec = importlib.util.spec_from_file_location("loop_config_stage_skills", SCRIPT)
+assert _spec and _spec.loader
+loop_config = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(loop_config)
 
 
 def repo_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> Path:
-    repo = tmp_path / "repo"
+    """A git checkout holding `files`, with a home of its own (no setup or machine loop.yml), as the working directory."""
+    repo, home = tmp_path / "repo", tmp_path / "home"
     repo.mkdir()
-    git_in(repo, "init", "-q", "-b", "main")
+    home.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(repo)
     return repo
 
 
-def run_setup(capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
-    code = approvals.main(["check", "setup"])
-    return code, capsys.readouterr().out
+def run_check(repo: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    """`loop_config.py check` on `repo`, its exit code and what it said on both streams."""
+    code = loop_config.main(["check", "--repo", str(repo)])
+    said = capsys.readouterr()
+    return code, said.out + said.err
+
+
+def stage_skills_yml(skills: str) -> str:
+    return f"workflow:\n  stage_skills:\n{skills}"
 
 
 @pytest.mark.parametrize(
@@ -50,49 +64,104 @@ def run_setup(capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
         ("[tdd, property-testing]", ["tdd", "property-testing"]),
     ],
 )
-def test_practice_test_accepts_string_none_and_non_empty_list(yaml_val: str, expected: Any) -> None:
-    policy = gatekeeper_md(f"practice:\n  test: {yaml_val}\n")
-    parsed = approvals.settings(policy)
-    assert parsed["practice"]["test"] == expected
-    loop_config.validate_gatekeeper({"practice": {"test": expected}}, ".gatekeeper.yml")
+def test_stage_skills_test_accepts_string_none_and_non_empty_list(
+    yaml_val: str, expected: Any
+) -> None:
+    data = yaml.safe_load(stage_skills_yml(f"    test: {yaml_val}\n"))
+    assert loop_config.validate(data, ".agents/loop.yml", "repo") == {
+        "workflow": {"stage_skills": {"test": expected}}
+    }
 
 
 @pytest.mark.parametrize(
-    "yaml_val, py_val",
-    [
-        ('""', ""),
-        ('"   "', "   "),
-        ("[]", []),
-        ('[""]', [""]),
-        ('["  "]', ["  "]),
-        ("[tdd, 123]", ["tdd", 123]),
-        ("123", 123),
-        ("true", True),
-        ("{skill: property-testing}", {"skill": "property-testing"}),
-    ],
+    "py_val",
+    ["", "   ", [], [""], ["  "], ["tdd", 123], 123, True, {"skill": "property-testing"}],
 )
-def test_practice_test_refuses_malformed_types_and_empty_values(yaml_val: str, py_val: Any) -> None:
-    policy = gatekeeper_md(f"practice:\n  test: {yaml_val}\n")
-    with pytest.raises(approvals.Refused, match=r"practice\.test"):
-        approvals.settings(policy)
-    with pytest.raises(loop_config.ConfigError, match=r"practice\.test"):
-        loop_config.validate_gatekeeper({"practice": {"test": py_val}}, ".gatekeeper.yml")
-
-
-def test_practice_test_refuses_null_in_gatekeeper() -> None:
-    policy = gatekeeper_md("practice:\n  test: null\n")
-    with pytest.raises(approvals.Refused, match=r"practice\.test"):
-        approvals.settings(policy)
-
-
-def test_practice_refuses_unknown_stage_naming_the_key() -> None:
-    policy = gatekeeper_md("practice:\n  tests: property-testing\n")
-    with pytest.raises(approvals.Refused, match=r"practice\.tests"):
-        approvals.settings(policy)
-    with pytest.raises(loop_config.ConfigError, match=r"practice\.bogus"):
-        loop_config.validate_gatekeeper(
-            {"practice": {"bogus": "property-testing"}}, ".gatekeeper.yml", strict=True
+def test_stage_skills_test_refuses_malformed_types_and_empty_values(py_val: Any) -> None:
+    with pytest.raises(loop_config.ConfigError, match=r"workflow\.stage_skills\.test"):
+        loop_config.validate(
+            {"workflow": {"stage_skills": {"test": py_val}}}, ".agents/loop.yml", "repo"
         )
+
+
+def test_stage_skills_refuses_an_unknown_stage_naming_the_key() -> None:
+    with pytest.raises(
+        loop_config.ConfigError,
+        match=r"workflow\.stage_skills\.tests: unknown key \(did you mean test\?\)",
+    ):
+        loop_config.validate(
+            {"workflow": {"stage_skills": {"tests": "property-testing"}}},
+            ".agents/loop.yml",
+            "repo",
+        )
+
+
+@pytest.mark.parametrize("stage", ["intent", "spec", "plan", "build", "review", "land"])
+def test_every_other_stage_takes_one_skill_name(stage: str) -> None:
+    assert loop_config.validate({"workflow": {"stage_skills": {stage: "a-skill"}}}, "f", "repo")
+    with pytest.raises(loop_config.ConfigError, match=rf"workflow\.stage_skills\.{stage}"):
+        loop_config.validate({"workflow": {"stage_skills": {stage: ["a", "b"]}}}, "f", "repo")
+
+
+# moved from the gatekeeper's PBT invariants (#4228) with `practice.test` (#4681)
+_SKILL_NAME = st.from_regex(r"[a-z][a-z0-9-]{0,20}", fullmatch=True)
+
+
+@given(value=st.one_of(_SKILL_NAME, st.lists(_SKILL_NAME, min_size=1, max_size=4)))
+def test_loop_config_accepts_valid_stage_skills_test_values(value: str | list[str]) -> None:
+    data = yaml.safe_load(yaml.safe_dump({"workflow": {"stage_skills": {"test": value}}}))
+    assert (
+        loop_config.validate(data, ".agents/loop.yml", "repo")["workflow"]["stage_skills"]["test"]
+        == value
+    )
+
+
+@given(
+    bad=st.one_of(
+        st.booleans(),
+        st.integers(),
+        st.dictionaries(st.text(min_size=1, max_size=5), st.text(max_size=5), max_size=2),
+        st.sampled_from(["", "   ", "\t"]),
+        st.just([]),
+        st.lists(st.sampled_from(["", "  ", 42, True, None]), min_size=1, max_size=3),
+    )
+)
+def test_loop_config_refuses_invalid_stage_skills_test_values(bad: object) -> None:
+    """A null is no value here (a bare key sets nothing in a loop.yml), unlike in the policy file, so it is not one."""
+    data = yaml.safe_load(yaml.safe_dump({"workflow": {"stage_skills": {"test": bad}}}))
+    with pytest.raises(loop_config.ConfigError, match=r"workflow\.stage_skills\.test"):
+        loop_config.validate(data, ".agents/loop.yml", "repo")
+
+
+@given(
+    unknown=st.from_regex(r"[a-z][a-z0-9_]{1,12}", fullmatch=True).filter(
+        lambda k: k not in loop_config.STAGES
+    )
+)
+def test_loop_config_refuses_unknown_stages(unknown: str) -> None:
+    data = {"workflow": {"stage_skills": {unknown: "custom-skill"}}}
+    with pytest.raises(loop_config.ConfigError, match=unknown):
+        loop_config.validate(data, ".agents/loop.yml", "repo")
+
+
+def test_check_refuses_practice_in_the_policy_naming_its_new_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(
+        tmp_path, monkeypatch, {".gatekeeper.yml": "practice:\n  test: property-testing\n"}
+    )
+    code, said = run_check(repo, capsys)
+    assert code == 1
+    assert "practice: moved to .agents/loop.yml's `workflow.stage_skills` (#4681)" in said
+    # a read of the base's copy (not strict) lets it through, as it does any section this pack does not know
+    assert loop_config.validate_gatekeeper(
+        {"practice": {"test": "x"}}, ".gatekeeper.yml", strict=False
+    )
+
+
+def test_workflow_is_an_operational_section_the_policy_file_refuses() -> None:
+    with pytest.raises(loop_config.ConfigError, match="workflow is an operational key"):
+        loop_config.validate_gatekeeper({"workflow": {"stage_skills": {}}}, ".gatekeeper.yml")
 
 
 @pytest.mark.parametrize(
@@ -286,24 +355,22 @@ jobs:
 """,
     ],
 )
-def test_check_setup_passes_with_deterministic_pr_ci(
+def test_check_passes_with_deterministic_pr_ci(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     workflow: str,
 ) -> None:
-    policy = gatekeeper_md("practice:\n  test: [tdd, property-testing]\n")
-    repo_with(
+    repo = repo_with(
         tmp_path,
         monkeypatch,
         {
-            ".gatekeeper.yml": policy,
-            "mise.toml": UV_TASK,
+            ".agents/loop.yml": stage_skills_yml("    test: [tdd, property-testing]\n"),
             ".github/workflows/ci.yml": workflow,
         },
     )
-    code, out = run_setup(capsys)
-    assert code == 0, out
+    code, said = run_check(repo, capsys)
+    assert code == 0, said
 
 
 @pytest.mark.parametrize(
@@ -674,39 +741,36 @@ jobs:
         ),
     ],
 )
-def test_check_setup_reports_non_deterministic_pr_ci_pbt_profile(
+def test_check_reports_non_deterministic_pr_ci_pbt_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     workflow: str,
     expected_token: str,
 ) -> None:
-    policy = gatekeeper_md("practice:\n  test: property-testing\n")
-    repo_with(
+    repo = repo_with(
         tmp_path,
         monkeypatch,
         {
-            ".gatekeeper.yml": policy,
-            "mise.toml": UV_TASK,
+            ".agents/loop.yml": stage_skills_yml("    test: property-testing\n"),
             ".github/workflows/ci.yml": workflow,
         },
     )
-    code, out = run_setup(capsys)
+    code, said = run_check(repo, capsys)
     assert code == 1
-    assert expected_token in out
-    assert ".github/workflows/ci.yml" in out
+    assert expected_token in said
+    assert ".github/workflows/ci.yml" in said
 
 
 @pytest.mark.parametrize(
-    "practice_yaml", ["", "practice:\n  test: none\n", "practice:\n  test: tdd\n"]
+    "skills_yaml", ["", stage_skills_yml("    test: none\n"), stage_skills_yml("    test: tdd\n")]
 )
-def test_check_setup_skips_pbt_ci_check_when_pbt_not_configured(
+def test_check_skips_pbt_ci_check_when_pbt_not_configured(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    practice_yaml: str,
+    skills_yaml: str,
 ) -> None:
-    policy = gatekeeper_md(practice_yaml or "spec:\n  auto: true\n")
     workflow = """name: ci
 on: pull_request
 jobs:
@@ -715,14 +779,80 @@ jobs:
     steps:
       - run: uv run pytest --hypothesis-profile=nightly
 """
-    repo_with(
+    files = {".github/workflows/ci.yml": workflow}
+    if skills_yaml:
+        files[".agents/loop.yml"] = skills_yaml
+    repo = repo_with(tmp_path, monkeypatch, files)
+    code, said = run_check(repo, capsys)
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("skill", ["pbt", "vendor/pbt", "My-Property-Checks"])
+def test_a_developer_s_own_test_skill_turns_the_contract_on_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], skill: str
+) -> None:
+    """The highest layer that names a test skill wins: a setup file's PBT skill holds the repo's PR CI to it. A PBT
+    skill is one named `pbt`, ending `/pbt`, or holding `property`, in any case."""
+    workflow = (
+        "on: pull_request\njobs:\n  t:\n    steps:\n      - run: pytest --hypothesis-seed=random\n"
+    )
+    repo = repo_with(tmp_path, monkeypatch, {".github/workflows/ci.yml": workflow})
+    (Path(os.environ["HOME"]) / ".agents").mkdir()
+    (Path(os.environ["HOME"]) / ".agents" / "loop.yml").write_text(
+        stage_skills_yml(f"    test: {skill}\n")
+    )
+    code, said = run_check(repo, capsys)
+    assert code == 1 and "--hypothesis-seed=random" in said
+
+
+def test_stage_skills_takes_each_stage_from_the_highest_layer_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout's file swaps one stage's skill and keeps the repo's others; a stage it lists bare sets nothing, so
+    it never hides the repo's skill."""
+    repo = repo_with(
         tmp_path,
         monkeypatch,
         {
-            ".gatekeeper.yml": policy,
-            "mise.toml": UV_TASK,
-            ".github/workflows/ci.yml": workflow,
+            ".agents/loop.yml": stage_skills_yml("    plan: writing-plans\n    test: tdd\n"),
+            ".agents/loop.local.yml": stage_skills_yml("    test: property-testing\n    plan:\n"),
         },
     )
-    code, out = run_setup(capsys)
-    assert code == 0, out
+    config = loop_config.load_config(repo)
+    assert loop_config.stage_skills(config) == {"plan": "writing-plans", "test": "property-testing"}
+    assert loop_config.stage_skills(loop_config.load_config(None)) == {}
+
+
+def test_the_check_runs_as_pre_commit_and_the_lint_task_run_it(tmp_path: Path) -> None:
+    """End to end through the command pre-commit's and `lint:loop-config`'s hook runs, uv and the script's header."""
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".agents").mkdir()
+    home.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / ".agents" / "loop.yml").write_text(stage_skills_yml("    test: property-testing\n"))
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.write_text(
+        "on: pull_request\njobs:\n  t:\n    steps:\n      - run: pytest --hypothesis-profile=pr\n"
+    )
+    env = {**os.environ, "HOME": str(home)}
+
+    def check() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["uv", "run", "-q", "--script", str(SCRIPT), "check"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    passed = check()
+    assert passed.returncode == 0, passed.stderr
+    workflow.write_text(workflow.read_text().replace("profile=pr", "profile=nightly"))
+    failed = check()
+    assert failed.returncode == 1
+    assert (
+        ".github/workflows/ci.yml" in failed.stderr
+        and "--hypothesis-profile=nightly" in failed.stderr
+    )
