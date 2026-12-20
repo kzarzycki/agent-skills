@@ -611,7 +611,7 @@ running this counts as a writer, by its own permissions on the repo.
 The policy file, `.gatekeeper.yml` (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key. `checks` holds the repo's check
 commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `cap`, `required`, `local_ci_env`,
-`short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
+`short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `risk` holds `levels`, the table of risk levels lowest first, each with `name`, `label`, `when`, `spec`, `merge` and `reviewed_by` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
 record of `local-ci --record --rerun` on origin that an app pushed (a CI run on the head) or that a verifier pass on
 the head names on a `Rerun: <record commit>` line (a fresh session the verifier started), never the worker's own

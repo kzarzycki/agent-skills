@@ -441,6 +441,9 @@ SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
+# what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
+# the head (person_approval), either one, or no review proof at all
+REVIEWERS = ("verifier", "person", "either", "none")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 SAME_FAMILY_LIMITS = (
     "never",
@@ -519,8 +522,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             spec=Choice(SPEC_ACTIONS),
             merge=Choice(MERGE_ACTIONS),
             rerun=bool,
+            reviewed_by=Choice(REVIEWERS),
             unique=("name",),
-            optional=("label", "when", "spec", "merge", "rerun"),
+            optional=("label", "when", "spec", "merge", "rerun", "reviewed_by"),
         ),
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
@@ -1870,9 +1874,18 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
 
 
 def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
-    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun}: .gatekeeper.yml's `risk.levels`
-    as written, each key it leaves out at {no label, no rule, policy, gates, no rerun}, else DEFAULT_LEVELS."""
-    blank = {"label": None, "when": {}, "spec": "policy", "merge": "gates", "rerun": False}
+    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun, reviewed_by}: .gatekeeper.yml's
+    `risk.levels` as written, each key it leaves out at {no label, no rule, policy, gates, no rerun, either}, else
+    DEFAULT_LEVELS. `either` is the default since on a solo project agents share the developer's login, and GitHub
+    refuses a developer's approval of their own PR, so only the verifier can review it there."""
+    blank = {
+        "label": None,
+        "when": {},
+        "spec": "policy",
+        "merge": "gates",
+        "rerun": False,
+        "reviewed_by": "either",
+    }
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
     return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
 
@@ -3681,10 +3694,20 @@ def proofs(
     if loop is not None:
         found += linked(pull, issues, loop)
     if not unowed(pull, loop, revert, waived):
-        verdicts = passes(pull)
-        found += (unreviewed := reviewed(where, pull, loop, verdicts, issues))
-        if not unreviewed and (why := same_family(pull, issues, loop, verdicts)):
-            found.append(f"{where}: {why}")
+        rule, approver = review_rule(pull, issues, loop), person_approval(pull)
+        unreviewed = []
+        # `person` waits for the approval in waits() (review_gap); `none` asks no review; `either` takes the approval
+        # in place of the verifier's pass
+        if rule == "verifier" or (rule == "either" and approver is None):
+            verdicts = passes(pull)
+            found += (unreviewed := reviewed(where, pull, loop, verdicts, issues))
+            if not unreviewed and (why := same_family(pull, issues, loop, verdicts)):
+                found.append(f"{where}: {why}")
+            if unreviewed and rule == "either":
+                found.append(
+                    f"{where}: or a writer other than its author approves its head {pull['headRefOid']}"
+                    " (`reviewed_by: either`)"
+                )
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
         if not unreviewed and (line := rerun_gap(pull, issues, loop)):
             found.append(line)
@@ -4548,9 +4571,50 @@ def waits(
     pushed: Callable[[dict[str, Any]], str | None] | None = None,
     checks: list[str] | None = None,
 ) -> list[str]:
-    """One line per thing the merge waits for: ran()'s checks (`checks`, when the caller read them), and the owner's go
-    (owner_waits)."""
+    """One line per thing the merge waits for: ran()'s checks (`checks`, when the caller read them), and what people
+    hold (owner_waits)."""
     return (ran(pull, loop) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
+
+
+def review_rule(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str:
+    """What the change's level (rating) asks as its merge's review, its `reviewed_by` (REVIEWERS)."""
+    return levels(loop)[rating(pull, issues, loop).level]["reviewed_by"]
+
+
+def person_approval(pull: dict[str, Any]) -> str | None:
+    """The login of a person whose GitHub review approves the PR's head, or None: a review in state APPROVED on the head
+    commit, by an account with write access (writer) that is neither the PR's author nor a bot (is_bot). On the head
+    only, so a push after the approval voids it; GitHub itself refuses an author's approval of their own PR."""
+    author, head = (pull.get("author") or {}).get("login"), pull["headRefOid"].lower()
+    for review in reversed((pull.get("reviews") or {}).get("nodes") or []):
+        login = (review.get("author") or {}).get("login")
+        if (
+            review.get("state") == "APPROVED"
+            and ((review.get("commit") or {}).get("oid") or "").lower() == head
+            and login
+            and login != author
+            and not is_bot(review.get("author"))
+            and writer(login)
+        ):
+            return login
+    return None
+
+
+def review_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> list[str]:
+    """A line while the change's level asks `reviewed_by: person` and no person approves its head (person_approval);
+    a PR that owes no review (unowed: a bot section, an incubating waiver; an exact revert, which gated marks
+    `reverted`) waits for none."""
+    if review_rule(pull, issues, loop) != "person" or person_approval(pull) is not None:
+        return []
+    waived = incubation(pull, issues, loop)[0] | bot_waives(pull, loop)
+    if "reverted" in pull or unowed(pull, loop, None, waived):
+        return []
+    return [
+        (
+            f"PR #{pull['number']} waits for a writer other than its author to approve its head"
+            f" {pull['headRefOid']} on GitHub (`reviewed_by: person`)"
+        )
+    ]
 
 
 def spec_exempt(loop: str | None) -> bool:
@@ -5228,8 +5292,13 @@ def owner_waits(
     loop: str | None,
     pushed: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> list[str]:
-    """The owner's go (go_waits) and the steps the owner holds (owner_steps)."""
-    return owner_steps(pull, loop) + go_waits(pull, issues, loop, pushed)
+    """The owner's go (go_waits), the steps the owner holds (owner_steps) and a person's approving review the level asks
+    (review_gap): what people hold, which `check merge` waits for and `land` asks for."""
+    return (
+        owner_steps(pull, loop)
+        + review_gap(pull, issues, loop)
+        + go_waits(pull, issues, loop, pushed)
+    )
 
 
 def go_waits(
@@ -5249,6 +5318,9 @@ def go_waits(
     if rated.merge == "gates":
         return found
     why = rated.because
+    # a person's approving review on the head, where the level takes one as its review, is its go too (#4754)
+    if levels(loop)[rated.source]["reviewed_by"] in ("person", "either") and person_approval(pull):
+        return found
     carry, sole = carried_go(pull, loop), why if rated.merge == "approval" else None
     by = carry[0] if isinstance(carry, tuple) else None
     if by:
