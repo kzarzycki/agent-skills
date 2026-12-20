@@ -63,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: oom-rerun <command> [args...]", file=sys.stderr)
         return 2
     try:
-        return run(args)
+        code = run(args)
+        return (
+            128 - code if code < 0 else code
+        )  # a signal death as the shell reports it (-9 -> 137)
     except OSError as error:
         print(f"oom-rerun: cannot run {args[0]}: {error.strerror}", file=sys.stderr)
         return 127

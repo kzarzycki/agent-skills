@@ -42,7 +42,7 @@ def fake_bin(tmp_path: Path) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     script(bin_dir / "systemd-run", f'printf "%s\\n" "$@" > {tmp_path}/args')
-    script(bin_dir / "systemctl", "exit 0")
+    script(bin_dir / "systemctl", f'printf "%s\\n" "$@" >> {tmp_path}/ctl\nexit 0')
     return bin_dir
 
 
@@ -54,6 +54,12 @@ def launch(env_path: str, *args: str, **env: str) -> subprocess.CompletedProcess
     )  # fmt: skip
 
 
+def slice_args(tmp_path: Path) -> list[str]:
+    """The arguments the fake systemctl got for set-property, which sets the slice's own limits."""
+    words = (tmp_path / "ctl").read_text().split()
+    return words[words.index("set-property") :]
+
+
 def test_slice(fake_bin: Path, tmp_path: Path) -> None:
     if os.uname().sysname != "Linux":
         pytest.skip("the Linux backend")
@@ -61,8 +67,12 @@ def test_slice(fake_bin: Path, tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     args = (tmp_path / "args").read_text().split()
     assert "--slice=agents.slice" in args and "--scope" in args and "--user" in args
-    assert "MemoryHigh=70%" in args and "MemoryMax=80%" in args and "CPUWeight=50" in args
     assert args[args.index("--") + 1 :] == ["echo", "hi"]
+    # the limits sit on agents.slice, never on the one scope, so agents share one cap
+    assert not [a for a in args if a.startswith(("Memory", "CPU"))]
+    assert slice_args(tmp_path) == [
+        "set-property", "--runtime", "agents.slice", "MemoryHigh=70%", "MemoryMax=80%", "CPUWeight=50",
+    ]  # fmt: skip
 
 
 def test_slice_with_overrides(fake_bin: Path, tmp_path: Path) -> None:
@@ -72,8 +82,31 @@ def test_slice_with_overrides(fake_bin: Path, tmp_path: Path) -> None:
         f"{fake_bin}:/usr/bin:/bin", "true",
         AGENT_LIMITS_MEMORY_HIGH="4G", AGENT_LIMITS_MEMORY_MAX="6G",
     )  # fmt: skip
-    args = (tmp_path / "args").read_text().split()
+    args = slice_args(tmp_path)
     assert "MemoryHigh=4G" in args and "MemoryMax=6G" in args
+
+
+def test_slice_that_cannot_be_set_runs_nothing(fake_bin: Path, tmp_path: Path) -> None:
+    if os.uname().sysname != "Linux":
+        pytest.skip("the Linux backend")
+    script(
+        fake_bin / "systemctl",
+        'case "$2" in show-environment) exit 0;; esac\necho "denied" >&2\nexit 1',
+    )
+    done = launch(f"{fake_bin}:/usr/bin:/bin", "true")
+    assert done.returncode == 3 and not (tmp_path / "args").exists()
+    assert done.stderr.strip() == "agent-limits: cannot set limits on agents.slice: denied"
+
+
+def test_unreadable_meminfo_is_one_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(al, "MEMINFO", str(tmp_path / "absent"))
+    with pytest.raises(al.Missing, match="cannot read MemTotal"):
+        al.show("Linux", {})
+    bad = tmp_path / "bad"
+    bad.write_text("MemTotal: lots kB\n")
+    monkeypatch.setattr(al, "MEMINFO", str(bad))
+    with pytest.raises(al.Missing, match="cannot read MemTotal"):
+        al.show("Linux", {})
 
 
 def test_slice_command_line_on_macos(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -228,3 +261,14 @@ def test_a_repo_without_the_opt_in_is_unchanged() -> None:
         for p in repository.glob("*/apm.yml")
         if "kzarzycki/agent-skills/resources" in p.read_text()
     ]
+
+
+def test_a_signal_death_exits_as_the_shell_reports_it(tmp_path: Path) -> None:
+    work = tmp_path / "die.sh"
+    script(work, "kill -9 $$")
+    done = subprocess.run(
+        [sys.executable, str(SCRIPTS / "oom_rerun.py"), str(work)],
+        env={**os.environ, "OOM_RERUN_MEMORY_EVENTS": str(tmp_path / "absent")},
+        check=False,
+    )
+    assert done.returncode == 137

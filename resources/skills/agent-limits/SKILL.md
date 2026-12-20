@@ -16,8 +16,9 @@ host that does not use it behaves as before.
 
 - [scripts/agent_limits.py](scripts/agent_limits.py): `agent-limits [--show] [--] <command...>`.
   - Linux: `systemd-run --user --scope --slice=agents.slice`, `MemoryHigh` 70% and `MemoryMax`
-    80% of total RAM (pressure slows agents before anything is killed), `CPUWeight=50`. All agents
-    on the host share the slice.
+    80% of total RAM (pressure slows agents before anything is killed), `CPUWeight=50`, set on the
+    slice with `systemctl --user set-property --runtime`, so all agents on the host share one cap
+    (the last launcher to start sets it, so keep the overrides the same across shells).
   - macOS: `taskpolicy -b` (background CPU and disk priority, inherited by children). No memory
     cap: macOS compresses and swaps instead of killing.
   - `AGENT_LIMITS_MEMORY_HIGH` and `AGENT_LIMITS_MEMORY_MAX` override the two sizes (any systemd
@@ -46,6 +47,7 @@ other agent CLIs; every new shell, tmux pane included, then starts agents with l
 | Plain shell, tmux | the alias above |
 | Omnigent | set `host.session_slice.name: agents.slice` and do not wrap the agent: Omnigent already moves its sessions into the slice |
 | bwrap | wrap `agent-limits` from outside |
+| herdr, t3code | put `python3 <this skill's folder>/scripts/agent_limits.py <agent>` where the tool takes the agent launch command (its own setting; check its docs, since this pack does not ship them) |
 | Docker, K8s | do not use it: set `--memory` and `--cpus` or pod limits, since the container runs in the runtime's cgroup, not the caller's |
 
 A machine that takes the cap also turns the loop's host slots off in its own

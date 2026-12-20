@@ -4,7 +4,8 @@
     agent-limits [--show] [--] <command> [args...]
 
 Linux: `systemd-run --user --scope --slice=agents.slice` with MemoryHigh 70% and MemoryMax 80% of
-total RAM and CPUWeight=50, so every agent on the host shares one slice. macOS: `taskpolicy -b`
+total RAM and CPUWeight=50 set on the slice itself (`systemctl --user set-property --runtime`), so every agent
+on the host shares one cap. macOS: `taskpolicy -b`
 (background CPU and disk priority, inherited by children; no memory cap).
 
 AGENT_LIMITS_MEMORY_HIGH and AGENT_LIMITS_MEMORY_MAX override the two sizes (any systemd size,
@@ -36,10 +37,13 @@ class Missing(Exception):
 
 def meminfo_kb(key: str, path: str | None = None) -> int:
     path = path or MEMINFO
-    with open(path) as handle:
-        for line in handle:
-            if line.startswith(f"{key}:"):
-                return int(line.split()[1])
+    try:
+        with open(path) as handle:
+            for line in handle:
+                if line.startswith(f"{key}:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError) as error:
+        raise Missing(f"cannot read {key} from {path}: {error}") from error
     raise Missing(f"{path} has no {key}")
 
 
@@ -73,15 +77,20 @@ def user_systemd_ok() -> None:
         raise Missing("no user systemd (`systemctl --user` failed; is a user session running?)")
 
 
+def slice_properties(env: dict[str, str]) -> list[str]:
+    """`systemctl --user set-property --runtime agents.slice ...`: limits on the slice itself, since `-p` on a
+    scope caps only that scope and the agents would not share one cap. The last launcher to start sets them."""
+    high, top = limits(env)
+    return [
+        "systemctl", "--user", "set-property", "--runtime", SLICE,
+        f"MemoryHigh={high}", f"MemoryMax={top}", f"CPUWeight={CPU_WEIGHT}",
+    ]  # fmt: skip
+
+
 def command_line(system: str, env: dict[str, str], command: list[str]) -> list[str]:
     if system == "Linux":
         user_systemd_ok()
-        high, top = limits(env)
-        return [
-            "systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}",
-            "-p", f"MemoryHigh={high}", "-p", f"MemoryMax={top}", "-p", f"CPUWeight={CPU_WEIGHT}",
-            "--", *command,
-        ]  # fmt: skip
+        return ["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", "--", *command]
     if system == "Darwin":
         if not shutil.which("taskpolicy"):
             raise Missing("taskpolicy not found on PATH")
@@ -128,6 +137,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"agent-limits: {error}", file=sys.stderr)
         return 3
     sys.stdout.flush()
+    if system == "Linux":
+        set_slice = subprocess.run(
+            slice_properties(env), capture_output=True, text=True, check=False
+        )
+        if set_slice.returncode != 0:
+            detail = (set_slice.stderr.strip().splitlines() or ["failed"])[-1]
+            print(f"agent-limits: cannot set limits on {SLICE}: {detail}", file=sys.stderr)
+            return 3
     try:
         os.execvp(line[0], line)
     except OSError as error:
