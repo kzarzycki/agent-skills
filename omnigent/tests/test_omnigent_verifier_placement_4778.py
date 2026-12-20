@@ -216,20 +216,20 @@ def test_a_later_start_abandons_its_session_beside_an_earlier_one_still_being_br
     its brief still on the way: that live start keeps the head and this one abandons its own session."""
     og = base.Posting()
     rival = {**earlier(status="running", created_at="2026-12-03T10:00:00Z"), "id": "rival"}
-    me = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "s0"}
-    og.sessions["rival"] = [{"type": "resource_event"}]
+    me = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "s1"}
+    og.sessions["rival"] = [{"type": "resource_event"}]  # so this start makes s1
     real = og.call
 
     def call(method: str, path: str, *a):
         if method == "GET" and path == SESSIONS:  # a check before the create sees none, one after sees both
-            return {"data": [rival, me] if "s0" in og.sessions else []}
+            return {"data": [rival, me] if "s1" in og.sessions else []}
         return real(method, path, *a)
 
     og.call = call
     monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
     with pytest.raises(omnigent_agent.Fail, match=r"already has a verifier session, .*/c/rival"):
         begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
-    assert og.archived == ["s0"]
+    assert og.archived == ["s1"]
 
 
 def test_a_retry_judges_capacity_by_the_hosts_own_limits_not_the_session_title(
