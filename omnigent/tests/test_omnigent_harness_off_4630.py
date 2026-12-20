@@ -134,24 +134,47 @@ def test_harness_off_follows_the_registered_harness_not_the_name(
 
 
 @pytest.mark.parametrize("cmd", ["start", "run"])
-def test_harness_off_a_failed_registry_lookup_stops_a_custom_agent_but_not_a_harness_word(
+@pytest.mark.parametrize(
+    "name, registered",
+    [
+        ("reviewer", "antigravity-native"),
+        ("claude-cloud", "antigravity-native"),
+        ("agy", "codex-native"),
+    ],
+)
+def test_harness_off_a_transient_registry_failure_never_skips_the_switch(
+    og, role_file, capsys, monkeypatch, cmd, name, registered
+) -> None:
+    """The first lookup of a custom agent fails and the next resolves it: whichever name the agent has, the start
+    stops, either at the failed lookup or where its session is created on the harness it resolved."""
+    loop_yml(CONFIG + OFF)
+    og.harnesses[name] = registered
+    real, calls = og.harness, []
+
+    def flaky(agent: str) -> str:
+        calls.append(agent)
+        if len(calls) == 1:
+            raise omnigent_agent.Fail("registry timeout")
+        return real(agent)
+
+    monkeypatch.setattr(og, "harness", flaky)
+    assert omnigent_agent.main([cmd, name, "t", "b.md", "r.md"]) != 0
+    assert made(og) == []
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_harness_off_names_the_setting_for_a_requested_harness_even_when_the_registry_is_down(
     og, role_file, capsys, monkeypatch, cmd
 ) -> None:
     loop_yml(CONFIG + OFF)
 
-    def down(name: str) -> str:
-        raise omnigent_agent.Fail("registry unreachable")
+    def down(agent: str) -> str:
+        raise omnigent_agent.Fail("registry timeout")
 
     monkeypatch.setattr(og, "harness", down)
-    assert omnigent_agent.main([cmd, "reviewer", "t", "b.md", "r.md"]) != 0
-    assert "registry unreachable" in capsys.readouterr().err
+    assert omnigent_agent.main([cmd, "agy", "t", "b.md", "r.md", "--harness", "agy"]) != 0
+    assert "harnesses: {agy: off}" in capsys.readouterr().err
     assert made(og) == []
-    if (
-        cmd == "start"
-    ):  # `run --harness agy` swaps in the registered `antigravity-native-ui`, which the outage stops too
-        assert omnigent_agent.main([cmd, "agy", "t", "b.md", "r.md"]) != 0
-        assert "harnesses: {agy: off}" in capsys.readouterr().err
-        assert made(og) == []
 
 
 def test_harness_off_run_refuses_too(og, role_file, capsys) -> None:

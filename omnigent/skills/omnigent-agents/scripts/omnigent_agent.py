@@ -1201,14 +1201,10 @@ def harness_for(name: str | None) -> str:
 def registered_harness(og: Any, agent: str) -> str:
     """The loop config's harness agent `agent` starts on: its registered Omnigent harness first (a name such as
     `codex-reviewer` may sit on another harness, and a cloud agent's is `acp:<name>`), else what its name says."""
-    try:
-        registered = "" if agent in AGENTS else og.harness(agent)
-    except Fail:
-        # a bare harness word (`agy`, `auto`) is no registered agent: its name says. A custom agent whose lookup
-        # failed (an outage included) may sit on any harness, so the failure stops the start, never skips the switch
-        if agent not in ("auto", *LOOP_CONFIG.HARNESSES):
-            raise
-        registered = ""
+    # a built-in agent's name says its harness; any other name may be registered on any, so its lookup failure (an
+    # outage included) stops the start rather than skipping the switch
+    builtin = agent in (*AGENTS, *AGENTS.values(), AGY_AGENT)
+    registered = "" if builtin else og.harness(agent)
     return harness_for(registered.removeprefix("acp:")) or harness_for(agent)
 
 
@@ -7354,6 +7350,12 @@ def start(
     ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
     agent = alias(agent)
     harness = agent if agent in AGENTS else og.harness(agent)
+    if (started := harness_for(harness.removeprefix("acp:")) or harness_for(agent)) and (
+        why := harness_off(started)
+    ):
+        raise Fail(
+            f"{agent}: {why}"
+        )  # the harness the session is created on, whichever name or lookup led here
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
     # a session has its parent's runner, so a cloud one placed on another host (run --host) has none
@@ -19486,12 +19488,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         # an account's `harnesses: {<name>: off}` (#4630) refuses every start on that harness, a verifier's included,
         # whether the agent is named by its harness or registered on one
-        if (
-            args.cmd in ("run", "start")
-            and (started := registered_harness(og, args.agent))
-            and (why := harness_off(started))
-        ):
-            raise Fail(f"{args.agent}: {why}")
+        if args.cmd in ("run", "start"):
+            # the harness the caller named is judged before any registry lookup, which may fail; the harness the
+            # agent actually starts on is judged again where its session is created (start_session)
+            for named in (getattr(args, "harness", None), args.agent):
+                if named in LOOP_CONFIG.HARNESSES and (why := harness_off(named)):
+                    raise Fail(f"{args.agent}: {why}")
+            if (started := registered_harness(og, args.agent)) and (why := harness_off(started)):
+                raise Fail(f"{args.agent}: {why}")
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)
