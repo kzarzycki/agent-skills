@@ -452,3 +452,28 @@ def test_queue_memory_marker_runs_leave_none_behind(home: Path) -> None:
         assert run("true").returncode == 0
     run("true")  # each admission removes the markers of the runs that ended before it
     assert len(list((home / "cache" / "gatekeeper").glob("heavy.*.lock"))) <= 1
+
+
+def test_queue_memory_marker_removed_before_its_lock_is_taken_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sweep can remove a marker between this run's open and its lock: the run opens it again, since a lock on
+    an unlinked file shows no one."""
+    folder = home / "cache" / "gatekeeper"
+    folder.mkdir(parents=True)
+    real = heavy.fcntl.flock
+    swept: list[int] = []
+
+    def flock(fd: int, op: int) -> None:
+        if not swept:
+            swept.append(fd)
+            os.unlink(folder / f"heavy.{os.getpid()}.lock")  # the sweep wins the race once
+        real(fd, op)
+
+    monkeypatch.setattr(heavy.fcntl, "flock", flock)
+    fd, path = heavy.take_marker()
+    try:
+        assert path.exists() and os.stat(path).st_ino == os.fstat(fd).st_ino
+    finally:
+        os.close(fd)
+        path.unlink()
