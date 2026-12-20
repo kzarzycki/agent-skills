@@ -250,7 +250,7 @@ def watchdog_settings(env: dict[str, str]) -> Watchdog:
         swap = heavy.queue_config().get("memory", {}).get("max_swap_used_mb")
     return Watchdog(
         interval=max(0.01, value("AGENT_LIMITS_WATCHDOG_INTERVAL") or DEFAULT_INTERVAL),
-        grace=value("AGENT_LIMITS_KILL_GRACE") or DEFAULT_GRACE,
+        grace=DEFAULT_GRACE if (grace := value("AGENT_LIMITS_KILL_GRACE")) is None else grace,
         max_swap_used_mb=swap,
         memory_max_mb=value("AGENT_LIMITS_MEMORY_MAX_MB"),
     )

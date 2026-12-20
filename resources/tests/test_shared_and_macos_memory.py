@@ -323,6 +323,7 @@ def test_watchdog_settings_from_env_and_queue(
     assert (
         agent_limits.watchdog_settings({"AGENT_LIMITS_MAX_SWAP_USED_MB": "7"}).max_swap_used_mb == 7
     )
+    assert agent_limits.watchdog_settings({"AGENT_LIMITS_KILL_GRACE": "0"}).grace == 0
     with pytest.raises(heavy.ConfigError, match="must be a number"):
         agent_limits.watchdog_settings({"AGENT_LIMITS_KILL_GRACE": "soon"})
 
