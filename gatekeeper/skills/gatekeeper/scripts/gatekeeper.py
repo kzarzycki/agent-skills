@@ -18915,6 +18915,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "check":
         if args.point == "stalled" and (args.pr is not None or args.issue is not None):
             raise Refused("check stalled takes no PR: it lists every open PR")
+        STALLED_GIVEN.clear()  # one run's flag, never a previous run's in the same process
         if args.stalled_after_hours is not None:
             if args.point != "stalled":
                 raise Refused("--stalled-after-hours goes with check stalled")

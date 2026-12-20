@@ -283,11 +283,15 @@ def test_the_policy_s_session_field_id_is_read_from_the_loop_section(
     assert loop.recorded_session_field() is None
 
 
-def test_session_field_finds_the_field_and_writes_its_id_to_the_policy(
+def test_session_field_finds_the_field_and_writes_its_id_to_the_loop_config(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
 ) -> None:
+    """#4755: the id is the loop's workflow setting, written to .agents/loop.yml's `workflow:`, never the policy."""
     policy = tmp_path / approvals.POLICY
     policy.write_text(POLICY_TEXT, encoding="utf-8")
+    config = tmp_path / ".agents" / "loop.yml"
+    config.parent.mkdir()
+    config.write_text("backend: omnigent\n", encoding="utf-8")
     monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(policy.read_text())))
     monkeypatch.setattr(loop, "rest_has_issue_field", lambda name: True)
@@ -295,10 +299,12 @@ def test_session_field_finds_the_field_and_writes_its_id_to_the_policy(
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: None)  # no issue holds a value
     assert loop.main(["session-field"]) == 0
     assert "recorded the `Session` field's id 42" in capsys.readouterr().out
-    assert "loop:\n  session_field_id: 42" in policy.read_text()
-    assert approvals.settings(approvals.Policy(policy.read_text()))["session_field_id"] == 42
+    assert "workflow:\n  session_field_id: 42" in config.read_text()
+    assert config.read_text().startswith("backend: omnigent\n")
+    assert policy.read_text() == POLICY_TEXT
+    assert loop.recorded_session_field() == 42
     assert loop.main(["session-field"]) == 0  # recorded: nothing more to write
-    assert policy.read_text().count("session_field_id: 42") == 1
+    assert config.read_text().count("session_field_id: 42") == 1
 
 
 def test_session_field_falls_back_to_rest_when_graphql_gives_no_id(
@@ -306,6 +312,8 @@ def test_session_field_falls_back_to_rest_when_graphql_gives_no_id(
 ) -> None:
     policy = tmp_path / approvals.POLICY
     policy.write_text(POLICY_TEXT, encoding="utf-8")
+    config = tmp_path / ".agents" / "loop.yml"
+    monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(policy.read_text())))
 
     def refuse(name: str) -> int | None:
@@ -314,8 +322,8 @@ def test_session_field_falls_back_to_rest_when_graphql_gives_no_id(
     monkeypatch.setattr(loop, "issue_field_database_id", refuse)
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: 5)
     assert loop.record_session_field(tmp_path)
-    assert "session_field_id: 5" in policy.read_text()
-    policy.write_text(POLICY_TEXT, encoding="utf-8")
+    assert config.read_text() == "workflow:\n  session_field_id: 5   # the `Session` issue field's REST id\n"
+    config.unlink()
     monkeypatch.setattr(loop, "rest_issue_field_id", lambda name: None)
     [line] = loop.record_session_field(tmp_path)
     assert "no issue carries a `Session` value yet" in line
