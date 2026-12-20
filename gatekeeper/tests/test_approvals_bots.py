@@ -277,21 +277,13 @@ OFF_SCHEMA = "loop:\n  cap: many\n"  # refused by typed(), which once stopped th
 @pytest.mark.parametrize(
     ("tree", "named"),
     [
-        (
-            OFF_SCHEMA + "levels:\n  low:\n    spec: owner\n",
-            "`levels.low.spec` is `owner`, which is gone (#3181)",
-        ),
         (OFF_SCHEMA + "land:\n  where: host\n", "`land.where` is gone (#3133)"),
         (
             OFF_SCHEMA + "carry_over_main:\n  except: [mise.toml]\n",
             "`carry_over_main` is gone (#654)",
         ),
-        (
-            "levels:\n  low:\n    merge: owner\n" + OFF_SCHEMA,
-            "`levels.low.merge` is `owner`, which is gone (#3181)",
-        ),
     ],
-    ids=["value-after", "key-after", "section-after", "removal-first"],
+    ids=["key-after", "section-after"],
 )
 def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_any_order(
     tree: str,
@@ -309,13 +301,12 @@ def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_an
 def test_check_setup_names_every_removal_in_the_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    tree = loop_md("loop:\n  delegate: all\n  owner: octocat\nlevels:\n  high:\n    spec: owner\n")
+    tree = loop_md("loop:\n  delegate: all\n  owner: octocat\n")
     assert setup_on(tmp_path, monkeypatch, LOOP, tree) == 1
     out = capsys.readouterr().out
     for named in (
         "`loop.delegate` is gone",
         "`loop.owner` is gone",
-        "`levels.high.spec` is `owner`",
     ):
         assert out.count(named) == 1, out
 
@@ -344,8 +335,9 @@ def test_check_setup_still_lists_the_bases_refusals_that_are_no_removal(
 
 
 def test_approve_takes_no_by_and_the_delegate_verb_is_gone(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(approvals, "project", lambda *_args, **_kwargs: (None, LOOP))
     for argv in (
         ["approve", "merge", "7", "--head", HEAD, "--by", "owner"],
         ["approve", "merge", "7", "--head", HEAD, "--by", "delegate"],
@@ -360,40 +352,6 @@ def test_approve_takes_no_by_and_the_delegate_verb_is_gone(
     assert not hasattr(approvals, "DELEGATE") and not hasattr(approvals, "delegation")
     assert not hasattr(approvals, "team_members") and not hasattr(approvals, "approver_entries")
     assert TRACKER
-
-
-@pytest.mark.parametrize("level", ["spec", "merge"])
-def test_a_removed_level_value_reads_as_its_replacement(
-    level: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(approvals, "DEPRECATED", set())
-    owned = approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))
-    assert (
-        owned["levels"]
-        == approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"))["levels"]
-    )
-    assert owned["levels"]["low"][level] == "approval"
-    approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))  # said once per run
-    err = capsys.readouterr().err.splitlines()
-    assert err == [
-        (
-            f"ignored: .gatekeeper.yml's `levels.low.{level}` is `owner`, which is gone (#3181): "
-            f"{approvals.OWNER_RENAMED}; read as `approval`"
-        )
-    ]
-
-
-@pytest.mark.parametrize("level", ["spec", "merge"])
-def test_the_owner_value_of_a_level_is_refused_in_a_strict_read_saying_rename_it_to_approval(
-    level: str,
-) -> None:
-    with pytest.raises(approvals.Gone) as refused:
-        approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"), strict=True)
-    assert "`levels.low." + level + "` is `owner`, which is gone (#3181)" in str(refused.value)
-    assert "rename `owner` to `approval`" in str(refused.value)
-    assert approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"), strict=True)[
-        "levels"
-    ]
 
 
 # --- a record a bot wrote as a comment (`records`, the one lookup every reader shares) ---

@@ -19,10 +19,13 @@ from approvals_harness import (
     record,
     status,
 )
-from test_approvals import put_policy
+from test_approvals import put_policy, risk_rows
 
-FLOW = "levels: {low: {merge: approval}, high: {merge: approval}}\n"
-BLOCK = "levels:\n  low:\n    merge: approval\n  high:\n    merge: approval\n"
+FLOW = risk_rows(low="merge: approval", high="merge: approval")
+BLOCK = (
+    "risk:\n  levels:\n    - name: low\n      merge: approval\n    - name: high\n      label: risk:high\n"
+    "      merge: approval\n    - name: critical\n      label: risk:critical\n      merge: approval\n"
+)
 STYLES = pytest.mark.parametrize("settings", [FLOW, BLOCK], ids=["flow", "block"])
 WAITS = "waits for an approver's go on its head"
 
@@ -36,7 +39,7 @@ def test_check_merge_refuses_a_satisfied_pr_with_no_go_under_a_low_level_asking_
     state["pull"] = judged_pr(judging("low — fine"))
     assert approvals.main(["check", "merge", "7"]) == approvals.WAITING
     out = capsys.readouterr().out
-    assert WAITS in out and "`levels.low.merge` is `approval`" in out
+    assert WAITS in out and "`risk.levels.low.merge` is `approval`" in out
 
 
 @STYLES
