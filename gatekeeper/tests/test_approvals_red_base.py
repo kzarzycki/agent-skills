@@ -24,6 +24,7 @@ def checks(conclusion: str) -> dict[str, dict[str, str]]:
 def forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "red_base", REAL)
     monkeypatch.setattr(approvals, "required_checks", lambda base: {"test", "loop:approvals"})
+    monkeypatch.setattr(approvals, "run_info", lambda run: {"event": "push"})
     # the run's job ran its steps unless a test says otherwise
     monkeypatch.setattr(
         approvals,
@@ -90,6 +91,22 @@ def test_non_skipped_broken_or_stepless_jobs_are_still_pipeline_down(
     """#4135: failure with no steps (alone or alongside skipped) and broken conclusions with steps still read as down."""
     monkeypatch.setattr(approvals, "run_jobs", lambda run: jobs)
     assert approvals.pipeline_down(9) is True
+
+
+@pytest.mark.parametrize("event", ["issues", "issue_comment", "pull_request", "schedule"])
+def test_a_red_run_of_a_non_push_event_says_nothing(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """#4861: an `issues`-event run on the base's tip (issue-lint) is not the base's push run."""
+    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("FAILURE"))
+    monkeypatch.setattr(approvals, "run_info", lambda run: {"event": event})
+    assert approvals.red_base("main") == ([], [])
+
+
+def test_a_cancelled_push_run_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4861: a superseded (cancelled) run is unknown, not failed."""
+    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("CANCELLED"))
+    assert approvals.red_base("main") == ([], [])
 
 
 def test_an_unreadable_forge_is_said_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
