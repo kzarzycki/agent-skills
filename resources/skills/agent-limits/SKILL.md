@@ -23,7 +23,7 @@ host that does not use it behaves as before.
     cap: macOS compresses and swaps instead of killing.
   - `AGENT_LIMITS_MEMORY_HIGH` and `AGENT_LIMITS_MEMORY_MAX` override the two sizes (any systemd
     size, `6G` or `75%`); there is no config file.
-  - `--show` prints the backend and the limits it would apply, and warns when the host has no
+  - `--show` prints the backend, the limits it would apply and what `agents.slice` holds now, and warns when the host has no
     swap (`MemoryHigh` then frees only file cache, so pressure turns into kills sooner).
   - It does what it is told and nothing else: no detection of sandboxes, containers or other
     limits. With the OS mechanism missing it exits 3 with one line naming the piece, since running

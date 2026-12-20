@@ -9,7 +9,7 @@ on the host shares one cap. macOS: `taskpolicy -b`
 (background CPU and disk priority, inherited by children; no memory cap).
 
 AGENT_LIMITS_MEMORY_HIGH and AGENT_LIMITS_MEMORY_MAX override the two sizes (any systemd size,
-`6G` or `75%`). `--show` prints what would be applied and runs nothing.
+`6G` or `75%`). `--show` prints what would be applied and what the slice holds now, and runs nothing.
 
 Exit codes: the command's own (the process is replaced by it); 2 usage; 3 the OS mechanism is
 missing (one line on stderr naming the piece), since running without limits by surprise is what
@@ -98,6 +98,19 @@ def command_line(system: str, env: dict[str, str], command: list[str]) -> list[s
     raise Missing(f"no backend for {system}")
 
 
+def slice_now() -> str:
+    """What the slice holds right now (`systemctl --user show`), or why that is unknown."""
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "show", SLICE, "-p", "MemoryHigh", "-p", "MemoryMax", "-p", "CPUWeight"],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+    except OSError:
+        return "unknown (no systemctl)"
+    values = " ".join(done.stdout.split())
+    return values if done.returncode == 0 and values else "unknown (no user systemd)"
+
+
 def show(system: str, env: dict[str, str]) -> str:
     if system == "Darwin":
         return "backend: taskpolicy -b (background CPU and disk priority; no memory cap)"
@@ -111,6 +124,7 @@ def show(system: str, env: dict[str, str]) -> str:
         f"MemoryMax={resolve(top, total)}",
         f"CPUWeight={CPU_WEIGHT}",
     ]
+    lines.append(f"{SLICE} now: {slice_now()}")
     if meminfo_kb("SwapTotal") == 0:
         lines.append(
             "warning: no swap, so MemoryHigh can only slow processes by freeing file cache; "

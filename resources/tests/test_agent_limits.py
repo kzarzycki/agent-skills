@@ -272,3 +272,14 @@ def test_a_signal_death_exits_as_the_shell_reports_it(tmp_path: Path) -> None:
         check=False,
     )
     assert done.returncode == 137
+
+
+def test_show_prints_what_the_slice_holds(fake_bin: Path) -> None:
+    if os.uname().sysname != "Linux":
+        pytest.skip("the Linux backend")
+    script(
+        fake_bin / "systemctl",
+        'case "$2" in show) printf "MemoryHigh=100\\nMemoryMax=200\\nCPUWeight=50\\n";; esac',
+    )
+    done = launch(f"{fake_bin}:/usr/bin:/bin", "--show")
+    assert "agents.slice now: MemoryHigh=100 MemoryMax=200 CPUWeight=50" in done.stdout
