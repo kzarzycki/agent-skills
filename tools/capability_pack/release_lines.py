@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LINES = {"dev": "push", "stable": "schedule"}
+# part 1 of a two-part key rename adds it and part 2 deletes it, so no release ships part 1's old-key reading (#4808)
+HOLD_FILE = ".release-hold"
 # `-next` is the old name of `-dev` (#3334): its tags stay on the line until no consumer pins one
 _TAG = re.compile(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev|-next)?")
 
@@ -54,6 +56,17 @@ def gate(
             False, "this nightly skipped the suite (main had not moved): nothing new to promote"
         )
     return Decision(True, "go")
+
+
+def release_hold(root: Path) -> Decision | None:
+    """While `.release-hold` is at the root of main's checkout, no release is cut, by the gate or by hand: the
+    "no release" decision naming the file and the issue its first line names. None without the file."""
+    path = root / HOLD_FILE
+    if not path.is_file():
+        return None
+    lines = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    reason = lines[0].strip() if lines else "names no issue"
+    return Decision(False, f"{HOLD_FILE} is on main: {reason}")
 
 
 def full_suite_ran(run_id: int, head_sha: str, green_nightlies: Iterable[Mapping]) -> bool:
@@ -155,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     gate_verb.add_argument(
         "--nightlies", type=Path, help="JSON of the green scheduled runs (stable only)"
     )
+    hold = verbs.add_parser(
+        "hold", help="print the hold line and go=false to GITHUB_OUTPUT while .release-hold exists"
+    )
+    hold.add_argument("--root", type=Path, default=Path("."))
     verbs.add_parser("open-pr", help="open release PR among the JSON list on stdin")
     promote = verbs.add_parser(
         "promote", help="print `<stable tag> <commit>` lines for HEAD's covered dev tags"
@@ -179,6 +196,12 @@ def main(argv: list[str] | None = None) -> int:
         _summary(
             f"release {args.line}: {'go' if decision.ok else 'nothing released'}: {decision.reason}"
         )
+        return 0
+    if args.verb == "hold":
+        held = release_hold(args.root)
+        if held:
+            _output(go="false", sha="")
+            _summary(f"release held: {held.reason}")
         return 0
     if args.verb == "open-pr":
         # `gh api --paginate` prints one JSON array per page
