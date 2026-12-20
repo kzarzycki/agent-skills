@@ -30,6 +30,13 @@ class Labelled(Lead):
         self.snap = {"status": "running"}
         self.sessions = {"a": {"labels": {"omni.role": "lead"}, "parent": ""}, **rows}
         self.listings = 0  # the reads of the live listing ``pr_workers`` makes: one per reap
+        self.refused = 0  # the next archives that fail, as a server answering 503 does
+
+    def archive(self, sid: str) -> None:
+        if self.refused:
+            self.refused -= 1
+            raise omnigent_agent.Fail(f"POST /v1/sessions/{sid}/archive: HTTP 503")
+        super().archive(sid)
 
     def owned(self) -> list[tuple[str, dict]]:
         """The ``omni.pr`` label writes, apart from the supervisor's status labels."""
@@ -237,6 +244,47 @@ def test_a_reap_that_raises_is_logged_and_tried_again_next_poll(
     supervised(og, following(tmp_path), monkeypatch, 3, notify="cos", console=True, fyi="post")
     assert len(tries) == 2 and og.archived == ["w"]
     assert "o/r#12: land event not acted on: GET /v1/sessions: HTTP 503" in capsys.readouterr().err
+
+
+def test_a_finish_that_fails_is_logged_once_and_tried_again_until_the_worker_is_archived(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github: list,
+) -> None:
+    og = Labelled({"w": {"labels": {PR_LABEL: "o/r#12"}, "parent": "a"}})
+    og.refused = 2  # the first two polls' archives answer 503
+    events_on(monkeypatch, [event("feat", "ok", 12)])
+    supervised(og, following(tmp_path), monkeypatch, 4, notify="cos", console=True, fyi="post")
+    assert og.archived == ["w"] and og.listings == 3  # a reap per poll until one finished it
+    out, err = capsys.readouterr()
+    assert err.count("o/r#12: land event not acted on: w t-w: finish failed: ") == 1
+    lines = landed_lines(out, 12)
+    assert len(lines) == 1 and "w t-w: archived (idle)" in lines[0]
+
+
+def test_a_worker_kept_because_its_pr_was_not_read_is_tried_again_once_it_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github: list,
+) -> None:
+    og = Labelled({"w": {"labels": {PR_LABEL: "o/r#12"}, "parent": "a"}})
+    events_on(monkeypatch, [event("feat", "ok", 12)])
+    answered, unread = omnigent_agent.gh, [2]  # the first two reads of the PR's state fail
+
+    def gh(*args: str, **kw: object) -> str:
+        if unread[0] and "/issues/" in args[-1]:
+            unread[0] -= 1
+            raise omnigent_agent.Fail("HTTP 502")
+        return answered(*args, **kw)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    supervised(og, following(tmp_path), monkeypatch, 4, notify="cos", console=True, fyi="post")
+    assert og.archived == ["w"] and og.listings == 3
+    out, err = capsys.readouterr()
+    assert err.count("o/r#12: land event not acted on: w t-w: kept (o/r#12 not read (") == 1
+    assert len(landed_lines(out, 12)) == 1
 
 
 def git(cwd: Path, *args: str) -> None:
