@@ -653,7 +653,8 @@ def env_sync(
             )
             return 0
         print(f"{path} changed:")
-    path, wanted = setup_script(script, base)
+    else:
+        path, wanted = setup_script(script, base)
     if path is None or wanted is None:
         if apply:
             raise Refused(
