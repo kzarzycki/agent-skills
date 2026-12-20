@@ -76,7 +76,7 @@ def test_a_lock_the_heartbeat_lost_during_the_merges_stops_the_next_merge(
     monkeypatch.setattr(approvals, "pull_status", lambda number: {"state": "MERGED"})
     monkeypatch.setattr(approvals, "merge_method", lambda *a: "squash")
     stubbed = ("post_status", "drop_records", "comment")
-    for name in (*stubbed, "archive_workers", "land_ended"):
+    for name in (*stubbed, "land_ended"):
         monkeypatch.setattr(approvals, name, step(name))
     failed: set[int] = set()
     approvals.merges(landed, "main", "t", None, failed, "", held)

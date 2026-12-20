@@ -568,11 +568,12 @@ def test_a_pr_body_keeps_its_session_link_when_it_is_enqueued(queue: dict[str, A
     assert queue["enqueued"] == [(7, head)]
 
 
-def test_a_pr_the_queue_merged_has_its_worker_sessions_finished(
+def test_a_pr_the_queue_merged_ends_its_land_event(
     queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # the `ok` land event is what the omnigent-agents supervisor finishes the PR's worker sessions on (#4682)
     archived: list[int] = []
-    monkeypatch.setattr(approvals, "archive_workers", archived.append)
+    monkeypatch.setattr(approvals, "land_ended", lambda pull: archived.append(pull["number"]))
     queue["opened"](7)
     queue["queue_merge"](7)
     assert queue["land"]("7") == (0, ["PR #7 is merged"])
@@ -583,7 +584,7 @@ def test_a_bare_land_comments_landed_on_each_pr_the_queue_merged_without_one(
     queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     archived: list[int] = []
-    monkeypatch.setattr(approvals, "archive_workers", archived.append)
+    monkeypatch.setattr(approvals, "land_ended", lambda pull: archived.append(pull["number"]))
     for number in (6, 7, 9):
         queue["opened"](number)
     queue["queue_merge"](6)
@@ -593,7 +594,8 @@ def test_a_bare_land_comments_landed_on_each_pr_the_queue_merged_without_one(
     queue["pulls"][9]["state"] = "MERGED"  # merged outside the queue: not its trail
     code, lines = queue["land"]()
     assert code == 0, lines
-    assert [n for n, _ in queue["comments"]] == [6] and archived == [6]
+    # #7's trail was written already, but its land event still ends `ok` (land_ended writes it once per process)
+    assert [n for n, _ in queue["comments"]] == [6] and archived == [6, 7]
     assert queue["land"]()[0] == 0 and [n for n, _ in queue["comments"]] == [6]
 
 

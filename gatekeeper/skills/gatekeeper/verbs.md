@@ -231,8 +231,8 @@ replaced or never landed; the day spares a record pushed before its PR opened). 
 fails the landing. No gate runs on the base's new tip either: the nightly's full run is what catches a break the
 merged trees make. Each PR landed gets one comment, `Landed`, then `Base:` the new tip, `Tree:` the tree it landed
 (the base with it and the PRs before it merged), `Gate: none at land, on the verifier's record of the head`, and
-`Batch:` the PRs landed together. Each PR it merged then has its kept `--pr` worker sessions finished by a detached
-(the omnigent-agents skill's `omnigent_agent.py reap --merged --pr <n>`), whose outcome goes to its own log, never the land's.
+`Batch:` the PRs landed together. Each PR it merged gets its `ok` `land` event (events.md); land starts no Omnigent
+command: the omnigent-agents supervisor reads that event and finishes the PR's kept `--pr` worker sessions (#4682).
 Exit 0 when the named PR merged (on a GitHub-queue base, also once it is enqueued or queued), or with no PR named when nothing landable failed; 1 for a refusal, a conflict, an
 eviction (a queue's) or a merge GitHub refused; 3 while it waits; 143 or 129 when stopped by SIGTERM or SIGHUP.
 `land --wait` runs it again while it waits on the lock or on CI, printing each new state once, for up to its ceiling,
