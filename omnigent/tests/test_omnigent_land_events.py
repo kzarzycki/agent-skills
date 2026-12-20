@@ -125,11 +125,13 @@ def test_a_merged_land_event_reaps_the_prs_kept_workers_once(
         {
             "w": {"labels": {PR_LABEL: "o/r#12", "omni.role": "worker"}, "parent": "a"},
             "other": {"labels": {PR_LABEL: "o/r#13", "omni.role": "worker"}, "parent": "a"},
+            # PR 12 of another repository: its number matches, its repository does not
+            "elsewhere": {"labels": {PR_LABEL: "x/y#12", "omni.role": "worker"}, "parent": "a"},
         }
     )
     events_on(monkeypatch, [event("feat", "ok", 12)])
     supervised(og, following(tmp_path), monkeypatch, 3, notify="cos", console=True, fyi="post")
-    assert og.archived == ["w"]  # PR 13's worker is not this event's
+    assert og.archived == ["w"]  # neither PR 13's worker nor x/y#12's is this event's
     assert og.listings == 1  # one reap, though three polls read the event
     lines = landed_lines(capsys.readouterr().out, 12)
     assert len(lines) == 1 and "w t-w: archived (idle)" in lines[0]
