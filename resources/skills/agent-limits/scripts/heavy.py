@@ -198,7 +198,9 @@ def queue_config(path: Path | None = None) -> dict[str, Any]:
                     f"{where} has an unknown key `{name}`: it takes {' and '.join(MEMORY_KEYS)}"
                 )
             if limit is not None:
-                memory[name] = number(limit, f"{path}'s `queue.memory.{name}`", name == "min_available_mb")
+                memory[name] = number(
+                    limit, f"{path}'s `queue.memory.{name}`", name == "min_available_mb"
+                )
         if memory:
             found["memory"] = memory
     return found
