@@ -224,10 +224,10 @@ def record_session_field(root: Path) -> list[str]:
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(new, encoding="utf-8")
-    return [
-        f"setup: recorded the `{SESSION_FIELD}` field's id {found} as workflow.session_field_id in {WORKFLOW_FILES[0]}:"
-        " commit it"
-    ]
+    said = (
+        f"setup: recorded the `{SESSION_FIELD}` field's id {found} as workflow.session_field_id in"
+    )
+    return [f"{said} {WORKFLOW_FILES[0]}: commit it"]
 
 
 def session_field(number: int, link: str) -> str | None:
