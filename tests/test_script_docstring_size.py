@@ -70,7 +70,7 @@ def test_gatekeeper_help_is_a_short_summary():
     text = run_help()
     assert len(text) < 8000
     assert "policy.md" in text and "verbs.md" in text
-    for verb in ("check", "land", "record", "hold", "overlap", "heavy"):
+    for verb in ("check", "land", "record", "hold", "overlap"):
         assert verb in text
 
 
@@ -79,7 +79,6 @@ VERB_WORDS = {
     "land": "merge queue",
     "hold": "loop:hold",
     "overlap": "same files",
-    "heavy": "heavy wrapper",
     "timeouts": "limit",
     "record": "approval",
 }

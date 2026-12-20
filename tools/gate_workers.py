@@ -1,6 +1,6 @@
 """A pytest plugin (`-p tools.gate_workers`) setting the worker count `-n auto` takes: the gate's GATE_JOBS when set
 (the resources package's queue exports it, the cores over the host's slots), else the cores free when the run starts
-(engineering-loop's references/long-runs.md, Heavy runs go behind the host's queue), never every core, since other
+(engineering-loop's references/long-runs.md, Heavy runs queue), never every core, since other
 leads' runs on the host hold the rest. `mise run test` and `mise run test-slow` load it with `-n auto` unless
 GATE_TEST_PARALLEL=0.
 A plugin rather than a root conftest.py, since tests import their own folder's conftest by that name."""

@@ -1,6 +1,6 @@
 # Host queue
 
-- **Heavy runs go behind the host's queue.** Leads on one host share its cores and memory, and gates
+- **Heavy runs queue.** Leads on one host share its cores and memory, and gates
   run at once slow every one of them several times over, or get the host OOM-killed. How much a host
   runs at once is each developer's own choice for their machine, not the loop's or the repo's: every
   check the gatekeeper runs (each `local-ci` and `land` step, `pre_land`, `affected-tests`, `shards

@@ -351,3 +351,43 @@ def test_prefix_is_shown(home: Path) -> None:
     (home / "meminfo").write_text("MemTotal: 16777216 kB\nSwapTotal: 1 kB\n")
     shown = launch(home, "--show", RESOURCES_MEMINFO=str(home / "meminfo"))
     assert f"GATEKEEPER_RUN_PREFIX={sys.executable} {HEAVY}" in shown.stdout
+
+
+def holder(path: Path, said: str) -> subprocess.Popen:
+    """Another process holding `path`'s exclusive lock, its file saying `said`, until it is killed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    code = (
+        "import fcntl, os, sys, time\n"
+        f"fd = os.open({str(path)!r}, os.O_WRONLY | os.O_CREAT)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        f"os.ftruncate(fd, 0); os.write(fd, {said!r}.encode())\n"
+        "print('held', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout is not None and proc.stdout.readline().strip() == "held"
+    return proc
+
+
+@pytest.mark.parametrize(
+    ("held", "said", "mine", "running"),
+    [
+        ("gate.1.lock", "123", "gate.2.lock", True),  # a run that runs
+        ("gate.1.lock", "waiting", "gate.2.lock", True),  # a waiter ahead of this one
+        ("gate.2.lock", "waiting", "gate.1.lock", False),  # a waiter behind this one: never both held back
+        ("heavy.1.lock", "waiting", "heavy.2.lock", True),  # a memory-only waiter ahead, by pid
+        ("heavy.2.lock", "123", "heavy.9.lock", True),
+        ("other.lock", "123", "gate.1.lock", False),  # not a queue lock
+    ],
+)
+def test_queue_memory_two_waiters_admit_the_first_and_hold_the_second(
+    home: Path, held: str, said: str, mine: str, running: bool
+) -> None:
+    folder = home / "cache" / "gatekeeper"
+    proc = holder(folder / held, said)
+    try:
+        assert heavy.another_running(folder / mine) is running
+    finally:
+        proc.kill()
+        proc.wait()
+    assert heavy.another_running(folder / mine) is False  # a lock nobody holds is no run

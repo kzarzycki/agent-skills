@@ -28,8 +28,8 @@ On SIGINT or SIGTERM it stops the test command, undoes the applied patch and the
 leaves no mutation in the tree. The test command runs with PYTHONDONTWRITEBYTECODE=1, since a .pyc written in the
 same second as its source would hide the next same-sized patch of that file.
 
-Each test run, the head's and each patch's, goes behind the caller's `GATEKEEPER_RUN_PREFIX` when it is set (the
-gatekeeper skill's run_check, its verbs.md, local-ci), as a gate step does, so a host queue such as the resources package's
+Each test run, the head's and each patch's, goes behind the caller's `GATEKEEPER_RUN_PREFIX` when it is set
+(run_check: the gatekeeper skill's verbs.md, local-ci), as a gate step does, so a host queue such as the resources package's
 `heavy` takes it per run and a gate can run between two. Before any patch the test command runs once on the
 unmutated head, timed: its output is what `--built` compares against, and a head run that did not run a test is
 refused. A prefix that exits before the test command's shell starts (a busy queue that refuses) leaves the head run

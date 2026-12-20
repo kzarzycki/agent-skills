@@ -52,6 +52,10 @@ RUNNER = (
     "GIT_CONFIG_PARAMETERS",
     # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
     "GH_REPO",
+    # the resources queue's test seams (heavy.py): another /proc/meminfo, /proc/self/cgroup and cgroup root (#4757)
+    "RESOURCES_MEMINFO",
+    "RESOURCES_SELF_CGROUP",
+    "RESOURCES_CGROUP_ROOT",
 )
 RUNNER += GIT_REPO
 
