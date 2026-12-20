@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.105 - 2026-12-20
+
+- `approve_guard.py` refuses a command that runs the gatekeeper's `approve` or `record approval` while the session's `AGENT_ROLE`, or one the command assigns, is `land`, `worker` or `verifier`; an unset role passes (#4679). The refusal moved here from the gatekeeper, which reads no session role. Of several `AGENT_ROLE=` assignments before one command, it reads the last, as the shell runs it.
+
 ## 0.37.104 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
