@@ -10763,8 +10763,8 @@ def earlier_verifier_session(
     {} (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment the other guard
     reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness is no earlier
     pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose harness can't be
-    read still counts. A session that never got its brief (``briefed``) ran no pass (#4778). Sessions that can't be
-    listed are none known."""
+    read still counts. An archived session that never got its brief (``briefed``) ran no pass (#4778); a live one
+    still counts, since its start may be briefing it now. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10785,7 +10785,9 @@ def earlier_verifier_session(
         # with ``own`` (a session this start just made, not briefed yet): one named is another only when it came first
         if s.get("id") == own:
             return {}
-        if briefed(og, str(s.get("id"))):
+        # ponytail: an unbriefed live session is a start in flight, so creation order arbitrates two starts as before;
+        # one whose archive failed blocks the head until reaped. Upgrade: a server-side claim on the head.
+        if not s.get("archived") or briefed(og, str(s.get("id"))):
             return s
     return {}
 
