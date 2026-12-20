@@ -17464,6 +17464,12 @@ def supervise_registry(
         )
         if idle_s < WEDGED_TURN_SECONDS or not confirmed_wait:
             return
+        with contextlib.suppress(Exception):  # an unreadable session is told next poll, not now
+            fresh_info, fresh_items = og.info(sid), og.items(sid)
+            if (agent_progress_at(fresh_items) or 0.0) > last_progress or not fresh_info.get(
+                "pending_inputs"
+            ):
+                return  # it moved since the poll read it (a foreground call returned): not wedged (#4773)
         idle_m = int(idle_s // 60)
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         line = (
