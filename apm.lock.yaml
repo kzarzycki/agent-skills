@@ -976,7 +976,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:505bf96fec99be1dab89627981085e0cbd76d23e72b98926036be2434401297a
+  content_hash: sha256:413667949dd6b7a3b4ce8b1746f994fdbc976e143a832660b76776a6d1d88870
 - kind: project-relative
   target: antigravity
   value: .agents/skills/agent-hygiene
@@ -5156,4 +5156,4 @@ deployments:
 local_deployed_files:
 - .agents/rules/project.md
 local_deployed_file_hashes:
-  .agents/rules/project.md: sha256:505bf96fec99be1dab89627981085e0cbd76d23e72b98926036be2434401297a
+  .agents/rules/project.md: sha256:413667949dd6b7a3b4ce8b1746f994fdbc976e143a832660b76776a6d1d88870
