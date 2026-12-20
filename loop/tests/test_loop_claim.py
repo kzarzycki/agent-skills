@@ -1,5 +1,6 @@
-"""`claim <issue>` leaves an early claim as a record on the issue, `--takeover` a `Handover:` record, and `check build`
-refuses an issue another session holds an unreleased claim on (#2498). Both apply whenever the run has a session to
+"""`loop.py claim <issue>` leaves an early claim as a record on the issue, `--takeover` a `Handover:` record, and
+`loop.py claim --pr` refuses an issue another session holds an unreleased claim on (#2498), where `check build` did
+before the verbs moved out of the gatekeeper with their record formats unchanged (#4679): `check build` passes either way. Both apply whenever the run has a session to
 name, with no policy section; a run with no session writes and reads no claim."""
 
 from __future__ import annotations
@@ -8,7 +9,14 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, approved, pull
+from loop_claims import build as claim_build
+from loop_claims import (  # noqa: F401  (fixtures; claim_harness is autouse)
+    claim_harness,
+    claims,
+    session_fields,
+)
 from test_approvals import TRACKER, in_project, loop_md
+from test_loop import loop
 
 SERVER, LEAD, OTHER = "https://example.test", "lead-session", "other-session"
 LINK, THEIRS = f"{SERVER}/c/{LEAD}", f"{SERVER}/c/{OTHER}"
@@ -31,7 +39,7 @@ def omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
 def posted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
     calls: list[tuple[int, str]] = []
     monkeypatch.setattr(approvals, "assign", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "session_field", lambda *_a: None)
+    monkeypatch.setattr(loop, "session_field", lambda *_a: None)
     monkeypatch.setattr(approvals, "comment", lambda number, body: calls.append((number, body)))
     return calls
 
@@ -59,7 +67,7 @@ def build(monkeypatch: pytest.MonkeyPatch, loop: str, *comments: str) -> int:
     pr = pull()
     pr["closingIssuesReferences"]["nodes"] = [approvals.issue_node(1)]
     monkeypatch.setattr(approvals, "pull_request", lambda _pr: pr)
-    return int(approvals.main(["check", "build", "7"]))
+    return claim_build()
 
 
 def records(posted: list[tuple[int, str]], first: str) -> list[str]:
@@ -71,7 +79,7 @@ def test_claim_writes_an_assigned_record_naming_the_session(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     claim_args(monkeypatch, LOOP)
-    assert approvals.main(["claim", "1"]) == 0
+    assert loop.main(["claim", "1"]) == 0
     assert records(posted, "Assigned: @owner") == [
         f"Assigned: @owner\nBy: claim\nSession: {LINK}\n"
     ]
@@ -84,14 +92,14 @@ def test_a_second_session_is_refused_naming_the_holder(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     claim_args(monkeypatch, LOOP, held(THEIRS))
-    assert approvals.main(["claim", "1"]) == 1
+    assert loop.main(["claim", "1"]) == 1
     said = capsys.readouterr().out
     assert f"claimed by @owner (session {THEIRS})" in said
     assert posted == []
 
 
 @pytest.mark.usefixtures("omnigent")
-def test_check_build_exits_1_naming_the_holder_and_claims_nothing(
+def test_claim_pr_exits_1_naming_the_holder_and_claims_nothing(
     monkeypatch: pytest.MonkeyPatch,
     posted: list[tuple[int, str]],
     capsys: pytest.CaptureFixture[str],
@@ -102,7 +110,7 @@ def test_check_build_exits_1_naming_the_holder_and_claims_nothing(
 
 
 @pytest.mark.usefixtures("omnigent")
-def test_check_build_passes_for_the_session_that_holds_the_claim(
+def test_claim_pr_passes_for_the_session_that_holds_the_claim(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     assert build(monkeypatch, LOOP, held(LINK)) == 0
@@ -121,7 +129,7 @@ def test_takeover_writes_a_handover_record(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     claim_args(monkeypatch, LOOP, held(THEIRS))
-    assert approvals.main(["claim", "1", "--takeover"]) == 0
+    assert loop.main(["claim", "1", "--takeover"]) == 0
     assert records(posted, "Handover: @owner") == [
         f"Handover: @owner\nBy: claim\nFrom: {THEIRS}\nSession: {LINK}\n"
     ]
@@ -137,9 +145,9 @@ def test_release_ends_only_this_sessions_claim(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     claim_args(monkeypatch, LOOP, held(THEIRS))
-    assert approvals.main(["claim", "1", "--release"]) == 1
+    assert loop.main(["claim", "1", "--release"]) == 1
     claim_args(monkeypatch, LOOP, held(LINK))
-    assert approvals.main(["claim", "1", "--release"]) == 0
+    assert loop.main(["claim", "1", "--release"]) == 0
     assert [b.split("\n")[0] for _n, b in posted] == ["Released: @owner"]
 
 
@@ -152,7 +160,7 @@ def test_claim_on_a_closed_issue_writes_nothing_and_says_so(
     claim_args(monkeypatch, LOOP)
     closed = {**approvals.issue_node(1), "state": "CLOSED"}
     monkeypatch.setattr(approvals, "issue_node", lambda _n: closed)
-    assert approvals.main(["claim", "1"]) == 0
+    assert loop.main(["claim", "1"]) == 0
     assert "#1: is closed, so there is nothing to claim: nothing written" in capsys.readouterr().out
     assert posted == []
 
@@ -165,11 +173,11 @@ def test_a_run_with_no_session_writes_reads_and_refuses_nothing(
     monkeypatch.delenv("OMNIGENT_SESSION_LINK", raising=False)
     assert build(monkeypatch, LOOP, held(THEIRS)) == 0
     claim_args(monkeypatch, LOOP, held(THEIRS))
-    assert approvals.main(["claim", "1"]) == 0
-    assert approvals.main(["claim", "1", "--takeover"]) == 0
+    assert loop.main(["claim", "1"]) == 0
+    assert loop.main(["claim", "1", "--takeover"]) == 0
     assert "names no session" in capsys.readouterr().out
     assert [b for _n, b in posted if b.startswith(("Handover", "Released"))] == []
-    # only check build's own claim, the record it wrote before this story
+    # only claim --pr's own claim, the record check build wrote before #2498
     assert [b for _n, b in posted if "By: claim" in b] == []
 
 
@@ -178,8 +186,8 @@ def test_the_records_name_no_session_id_but_the_server_relative_link(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     claim_args(monkeypatch, LOOP)
-    assert approvals.main(["claim", "1"]) == 0
+    assert loop.main(["claim", "1"]) == 0
     claim_args(monkeypatch, LOOP, held(THEIRS))
-    assert approvals.main(["claim", "1", "--takeover"]) == 0
+    assert loop.main(["claim", "1", "--takeover"]) == 0
     assert "worker-session" not in repr(posted)
     assert LINK in repr(posted)

@@ -134,7 +134,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "owner-question-card": ({"lead"}, ("`sys_ask_user_question`", "question card")),
     "read-answer-before-acting": ({"lead"}, ("`sys_read_answer`", "`answered`")),
     # The claim runs at take-up, before any PR, so the dashboard links the session (#2825).
-    "claim-issue": ({"lead"}, ("approvals.py claim <issue>",)),
+    "claim-issue": ({"lead"}, ("loop.py claim <issue>",)),
     "token-and-impl-lines": ({"lead"}, ("Token estimate:", "Impl:")),
     # The verifier's priority checks are written once, pasted into worker briefs as text, never a verdict.
     "priorities-file": (

@@ -1,4 +1,6 @@
-"""approvals.py: `approve` refuses when `AGENT_ROLE` is `land`, `worker` or `verifier` (#3104)."""
+"""approvals.py: `approve` reads no session role (#4679). Refusing a worker, verifier or land session's approval (#3104) is
+gatekeeper-hooks' approve_guard.py, tested in engineering/tests/test_approve_guard.py; a person or CI that runs `approve`
+records it whatever their environment holds."""
 
 from __future__ import annotations
 
@@ -20,33 +22,8 @@ def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return posted
 
 
-@pytest.mark.parametrize("role", ["land", "worker", "verifier"])
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["approve", "merge", "7", "--head", HEAD],
-        ["approve", "spec", "1"],
-        ["approve", "breakglass", "7", "--head", HEAD, "--reason", "flake"],
-    ],
-)
-def test_approve_refuses_disallowed_agent_roles_and_records_nothing(
-    role: str,
-    argv: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    hub: dict[str, list[dict[str, Any]]],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    posted = _stub_pr(monkeypatch)
-    monkeypatch.setenv("AGENT_ROLE", role)
-    code = approvals.main(argv)
-    out = capsys.readouterr().out
-    assert code == 1
-    assert role in out
-    assert (posted, hub) == ([], {})
-
-
-@pytest.mark.parametrize("role", [None, "lead"])
-def test_approve_unchanged_when_agent_role_is_unset_or_allowed(
+@pytest.mark.parametrize("role", [None, "lead", "worker", "verifier", "land"])
+def test_approve_records_the_same_whatever_the_agent_role(
     role: str | None,
     monkeypatch: pytest.MonkeyPatch,
     hub: dict[str, list[dict[str, Any]]],

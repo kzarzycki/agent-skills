@@ -115,7 +115,7 @@ def test_bot_lane_waive_issue_and_evidence_passes_merge_and_ready(
     commit_author: str | None,
 ) -> None:
     """A matching `bot.<login>` PR (by login or `branch:`) with `waive: [issue, evidence]` passes
-    `gated("merge", ...)`, `proof_gaps(...)`, `tracking_gaps(...)`, and `check ready` with no linked
+    `gated("merge", ...)`, `proof_gaps(...)` and `check ready` with no linked
     issue and no `## Evidence` section."""
     loop = _policy("[issue, evidence]", branch=branch_opt)
     pr = _bot_pr(
@@ -127,7 +127,6 @@ def test_bot_lane_waive_issue_and_evidence_passes_merge_and_ready(
     assert approvals.bot_waives(pr, loop) == {"issue", "evidence"}
     found, issues = approvals.gated("merge", pr, None, loop)
     assert found == [] and issues == []
-    assert approvals.tracking_gaps(pr, issues, loop) == []
     assert approvals.proof_gaps(pr, None, loop) == ([], [])
 
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)

@@ -275,9 +275,9 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     hooks = json.loads((HOOKS / "hooks-claude.json").read_text())
     (group,) = hooks["hooks"]["PreToolUse"]
     assert group["matcher"] == "Bash"
-    hook, secrets, pushes, holds = group[
+    hook, secrets, pushes, holds, approvals = group[
         "hooks"
-    ]  # the secret-env (#2359) and push-merge (#2602) guards ride beside it
+    ]  # the secret-env (#2359), push-merge (#2602), hold (#2998) and approve (#4679) guards ride beside it
     # each command warns about and skips a missing script and runs the script otherwise (#2773, #3885;
     # test_hook_fail_open.py runs them), in the shape apm 0.39.3 still deploys: a brace group or an assignment is
     # refused as unverifiable (#3395), so the existence test is written twice
@@ -286,6 +286,7 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
         (secrets, "secret_env_guard.py"),
         (pushes, "push_merge_guard.py"),
         (holds, "hold_guard.py"),
+        (approvals, "approve_guard.py"),
     ):
         script = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"'
         warn = f'echo "gatekeeper-hooks: hooks/{name} is missing, so its guard is off" >&2'

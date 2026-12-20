@@ -9,7 +9,7 @@ import re
 import sys
 from typing import Any
 
-from approvals_harness import HEAD, SCRIPTS, approvals, node, note, pull, verdict_on
+from approvals_harness import HEAD, SCRIPTS, approvals, note, pull, verdict_on
 
 BASE = SCRIPTS
 LOOP_SCRIPTS = SCRIPTS.parents[3] / "loop" / "skills" / "engineering-loop" / "scripts"
@@ -89,22 +89,6 @@ def test_the_verifiers_review_reads_folded() -> None:
     assert (commit, number) == (HEAD, 1)
     assert lines["Family"] == "claude" and lines["SATISFIED"] == "yes"
     assert lines["VERDICT"] == "0 blocker, 0 major, 1 minor" and lines["Risk"].startswith("low")
-
-
-def test_the_assignment_record_reads_folded() -> None:
-    issue = node(
-        comments=(fold(f"{approvals.ASSIGNED}ann", details="By: loop\nPR: #7"),),
-        timelineItems={
-            "nodes": [
-                {
-                    "__typename": "AssignedEvent",
-                    "createdAt": "2026-01-02T00:00:00Z",
-                    "assignee": {"login": "ann"},
-                }
-            ]
-        },
-    )
-    assert approvals.assigned_by_loop(issue, "ann")
 
 
 def test_a_conflict_note_is_found_again_by_head_and_by_its_head_line(

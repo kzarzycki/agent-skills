@@ -1,5 +1,6 @@
-"""`record waiting` leaves a `Waiting on:` record, with a deadline, on a PR that waits on another agent tree's go, and clears
-it; the supervisor of the owning agent tree reads it (#2501)."""
+"""`loop.py record waiting` leaves a `Waiting on:` record, with a deadline, on a PR that waits on another agent tree's go, and clears
+it; the supervisor of the owning agent tree reads it (#2501). It moved from the gatekeeper with its record format
+unchanged (#4679)."""
 
 from __future__ import annotations
 
@@ -7,7 +8,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from approvals_harness import approvals, pull
+from loop_claims import (  # noqa: F401  (fixtures; claim_harness is autouse)
+    claim_harness,
+    claims,
+    session_fields,
+)
 from test_approvals import in_project
+from test_loop import loop
 
 
 @pytest.fixture
@@ -20,7 +27,7 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
 def record(monkeypatch: pytest.MonkeyPatch, *comments: str, argv: tuple[str, ...]) -> int:
     in_project(monkeypatch)
     monkeypatch.setattr(approvals, "pull_request", lambda _pr: pull(comments=comments))
-    return int(approvals.main(["record", "waiting", "7", *argv]))
+    return int(loop.main(["record", "waiting", "7", *argv]))
 
 
 def deadline_of(body: str) -> datetime:

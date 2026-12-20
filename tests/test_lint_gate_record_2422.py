@@ -131,9 +131,11 @@ def test_the_lint_job_skips_lint_changed_only_on_a_record() -> None:
     assert "continue-on-error" not in record
 
 
-def test_the_session_check_is_never_skipped() -> None:
-    session = [s for s in steps("lint") if 'check session "$PR"' in s.get("run", "")]
-    assert len(session) == 1 and "if" not in session[0]
+def test_no_ci_step_runs_the_removed_session_check() -> None:
+    """`check session` left the gatekeeper with the rest of its agent bookkeeping (#4679): no workflow runs it."""
+    workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    for workflow in workflows.glob("*.yml"):
+        assert "check session" not in workflow.read_text(), workflow.name
 
 
 def test_qualify_skips_the_whitespace_check_on_a_record() -> None:

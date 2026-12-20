@@ -1,7 +1,7 @@
 """The supervisor sets an issue's `Session` field from the `Session:` line of its claim record (#2677).
 
-The seam: ``gh`` faked to serve issue 5's REST read, and gatekeeper's ``issue_field`` and ``set_issue_field`` faked as a
-module that records its writes, so the round runs as it would on a host where GraphQL works."""
+The seam: ``gh`` faked to serve issue 5's REST read, and the gatekeeper's GitHub adapter's ``issue_field`` and
+``set_issue_field`` faked as a module that records its writes, so the round runs as it would on a host where GraphQL works."""
 
 import json
 import os
@@ -33,7 +33,8 @@ class Host:
         self.writes: list[tuple[str, str, str]] = []
         self.field = field
         self.refuse = 0  # the next writes that fail
-        gatekeeper = SimpleNamespace(issue_field=self.issue_field, set_issue_field=self.set)
+        adapter = SimpleNamespace(issue_field=self.issue_field, set_issue_field=self.set)
+        gatekeeper = SimpleNamespace(github=adapter)
         monkeypatch.setattr(omnigent_agent, "gh", self.gh)
         monkeypatch.setattr(omnigent_agent, "_load_gatekeeper", lambda: gatekeeper)
 
@@ -148,7 +149,9 @@ def test_the_round_names_the_repo_to_gatekeeper_and_restores_the_environment(
         "issue_field",
         lambda n, name: (seen.append(os.environ.get("GH_REPO")), ("FIELD", "I"))[1],
     )
-    gk = SimpleNamespace(issue_field=host.issue_field, set_issue_field=host.set)
+    gk = SimpleNamespace(
+        github=SimpleNamespace(issue_field=host.issue_field, set_issue_field=host.set)
+    )
     monkeypatch.setattr(omnigent_agent, "_load_gatekeeper", lambda: gk)
     omnigent_agent.session_field_round("o/r", noted(claim(5)))
     assert seen == ["o/r"] and "GH_REPO" not in os.environ

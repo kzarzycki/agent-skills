@@ -6,9 +6,22 @@ from __future__ import annotations
 import subprocess
 
 import github_adapter
-from approvals_harness import approvals, by, pull, specced
-from test_approvals import AUTO
-from test_approvals_early_claim import build
+from approvals_harness import approvals, approved, by, pull, specced
+from test_approvals import AUTO, TRACKER, in_project
+
+
+def build(monkeypatch, loop: str) -> int:
+    """`check build 7` in the fixture project, the PR closing approved issue 1, as the account `owner`."""
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop))
+    monkeypatch.setattr(approvals, "viewer", lambda: "owner")
+    issue = approved(1, "area:web", "kind:bug")
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: issue)
+    pr = pull()
+    pr["closingIssuesReferences"]["nodes"] = [issue]
+    monkeypatch.setattr(approvals, "pull_request", lambda _pr: pr)
+    return int(approvals.main(["check", "build", "7"]))
+
 
 LIMITED = (
     "gh: API rate limit exceeded for user ID 1. (HTTP 403)\nGitHub rate limit, resets at 23:00 UTC"

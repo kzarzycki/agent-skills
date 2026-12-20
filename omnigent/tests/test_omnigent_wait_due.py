@@ -15,7 +15,7 @@ HOUR = 3600.0
 def waiting_comment(
     cid: int, pr: int, due_in: float, what: str = "the other agent tree's go"
 ) -> dict:
-    """The record gatekeeper's ``record waiting`` writes: ``Waiting on: <what>``, its deadline folded under it."""
+    """The record engineering-loop's ``loop.py record waiting`` writes: ``Waiting on: <what>``, its deadline folded under it."""
     deadline = iso(-due_in).replace("+00:00", "Z")[:19] + "Z"
     body = f"Waiting on: {what}\n\n<details><summary>Details</summary>\n\nDeadline: {deadline}\n\n</details>\n"
     return {

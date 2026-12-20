@@ -127,6 +127,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     assert "gatekeeper-hooks" not in native  # a native plugin would skip the settings.json hooks
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
+        "approve_guard.py",
         "heavy_run_guard.py",
         "hold_guard.py",
         "push_merge_guard.py",

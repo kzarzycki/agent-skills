@@ -317,7 +317,6 @@ def test_check_build_skips_the_spec_lint_on_a_spec_free_base(
     monkeypatch.setattr(approvals, "adopted", lambda issues, _loop: issues)
     monkeypatch.setattr(approvals, "issue_node", lambda n: {"number": n, "labels": {"nodes": []}})
     monkeypatch.setattr(approvals, "unopened", lambda: pr("dev"))
-    monkeypatch.setattr(approvals, "held_claims", lambda _issues, _loop: [])
     monkeypatch.setattr(approvals, "proofs", lambda *_a, **_k: [])
     monkeypatch.setattr(approvals, "problems", lambda _issues, _kinds: [])
     assert approvals.unbuilt(7, None, policy("dev")) == 0 and linted == []
@@ -330,9 +329,6 @@ def test_check_build_on_a_pr_skips_the_spec_lint_on_a_spec_free_base(
     linted: list[int] = []
     monkeypatch.setattr(approvals, "spec_gate", lambda issues, _t, _l: linted.append(1) or ["lint"])
     monkeypatch.setattr(approvals, "gated", lambda _point, _pull, _t, _l: ([], []))
-    monkeypatch.setattr(approvals, "held_claims", lambda _issues, _loop: [])
-    monkeypatch.setattr(approvals, "claim", lambda _pull, _issues, _loop: [])
-    monkeypatch.setattr(approvals, "owner_record", lambda _pull: [])
     for base, code, calls in (("dev", 0, []), ("main", 1, [1])):
         loop = policy(base)
         monkeypatch.setattr(approvals, "project", lambda loop=loop: (None, loop))

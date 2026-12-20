@@ -51,8 +51,6 @@ from approvals_harness import (  # noqa: F401
     repo_template,
     required,
     reran,
-    session_fields,
-    untracked,
 )
 
 # No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed

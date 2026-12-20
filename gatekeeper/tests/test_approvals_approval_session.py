@@ -1,9 +1,8 @@
-"""gatekeeper.py: a spec approval recorded inside Omnigent names the session that recorded it, the mark the
-supervisor's build watch reads to leave a lead's own approved issue to it (#3970)."""
+"""gatekeeper.py: a spec approval names no agent session, in Omnigent or out (#4679): the record is the approver's go,
+the same whoever's shell runs `approve`. The supervisor's build watch leaves a lead's own issue to it by the lead's
+claim, which engineering-loop's `loop.py claim` writes with the session (#3970)."""
 
 from __future__ import annotations
-
-import re
 
 import pytest
 from approvals_harness import approvals, writers  # noqa: F401
@@ -23,12 +22,9 @@ def approve(monkeypatch: pytest.MonkeyPatch, link: str | None) -> str:
     return record
 
 
-def test_an_approval_in_omnigent_names_its_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    record = approve(monkeypatch, LINK)
+@pytest.mark.parametrize("link", [LINK, None], ids=["in-omnigent", "outside"])
+def test_an_approval_names_no_session(monkeypatch: pytest.MonkeyPatch, link: str | None) -> None:
+    record = approve(monkeypatch, link)
     assert record.startswith("Approved: spec")
-    assert re.search(rf"^Session: {re.escape(LINK)}$", record, re.MULTILINE)
+    assert "Session:" not in record and "/c/" not in record
     assert approvals.parsed(record, "spec")["by"] == "owner"
-
-
-def test_an_approval_outside_omnigent_names_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert "Session:" not in approve(monkeypatch, None)
