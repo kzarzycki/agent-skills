@@ -115,6 +115,7 @@ PLUGIN_PLANE = {
     "chief-of-staff": "supervision",
     "github": "adapters",
     "omnigent": "adapters",
+    "resources": "adapters",
     "vendoring": "tooling",
     "engineering": "craft",
     "research": "craft",
