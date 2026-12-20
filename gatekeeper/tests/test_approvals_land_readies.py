@@ -294,7 +294,9 @@ def test_a_risk_label_the_gate_would_take_off_no_longer_holds_the_merge(
     lands["open"](7, {"7.txt": "7\n"})
     pull = lands["pulls"][7]
     pull["labels"]["nodes"] = [{"name": approvals.RISK_LABEL}]
-    pull["comments"]["nodes"].append(note(f"{approvals.FLAGGED}, since the verifier said high."))
+    pull["comments"]["nodes"].append(
+        note(f"{approvals.flagged_note(None)}, since the verifier said high.")
+    )
     pull["timelineItems"]["nodes"] = [
         {"createdAt": "2026-01-01T00:00:00Z", "label": {"name": approvals.RISK_LABEL}}
     ]

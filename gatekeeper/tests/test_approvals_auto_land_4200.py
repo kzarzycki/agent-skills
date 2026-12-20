@@ -97,7 +97,11 @@ def test_auto_land_skips_non_gates_draft_and_unready_prs(
     """High-risk/critical (`merge: approval`/`go`), drafts, closed, unverified, unrecorded, non-squash, signed, and queue repos never auto-merge."""
     _set_policy(
         lands,
-        "land:\n  auto_land: true\nrisk:\n  critical_paths:\n    - critical/**\n  paths:\n    - risky/**\n",
+        (
+            "land:\n  auto_land: true\nrisk:\n  levels:\n    - name: low\n    - name: high\n      label: risk:high\n"
+            "      when: {paths: [risky/**]}\n      merge: go\n    - name: critical\n      label: risk:critical\n"
+            "      when: {paths: [critical/**]}\n      merge: approval\n"
+        ),
     )
     merged = _record_merges(monkeypatch)
 

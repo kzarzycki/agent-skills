@@ -28,11 +28,11 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
-from test_approvals import put_policy
+from test_approvals import put_policy, risk_rows
 
 SCOPED = loop_md(
     "spec:\n  auto:\n    - bug\n    - paths:\n        - mise.toml\n        - docs/agents/**\n"
-    "risk:\n  verifier: true\n  paths:\n    - billing/**\n"
+    + risk_rows(high_when="verifier: true, paths: [billing/**]")
 )
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
 OWNER_SPEC = [
@@ -180,7 +180,8 @@ def test_a_spec_paths_pr_the_risk_rule_holds_still_needs_the_owners_approval(
         "`risk:high` is on #1"
     )
     ruled = loop_md(
-        "spec:\n  auto:\n    - paths:\n        - docs/agents/**\nrisk:\n  paths:\n    - docs/agents/gatekeeper.md\n"
+        "spec:\n  auto:\n    - paths:\n        - docs/agents/**\n"
+        + risk_rows(high_when="paths: [docs/agents/gatekeeper.md]")
     )
     held = pull(reviews=(LOW,), files=("docs/agents/gatekeeper.md",))
     assert approvals.proofs("merge", held, [tooling()], ruled) == owners(

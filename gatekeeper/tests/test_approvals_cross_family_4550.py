@@ -15,6 +15,7 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 SAME = "claude, same-family"
 AUTHOR = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
@@ -23,7 +24,7 @@ AVAILABLE = "codex=available; agy=unavailable (quota); claude=selected"
 
 
 def policy(setting: str) -> str:
-    judged = add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n")
+    judged = loop_md("spec:\n  auto: true\n" + risk_rows(high_when="verifier: true"))
     return add(judged, "verifier", setting) if setting else judged
 
 

@@ -21,6 +21,12 @@ OWNER = "worker"
 pytestmark = pytest.mark.usefixtures("writers")
 
 
+@pytest.fixture(autouse=True)
+def _project_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixture project's policy, not the checkout's `origin/<base>`, which this branch's table may not yet be on."""
+    monkeypatch.setattr(approvals, "project", lambda *_args, **_kwargs: (None, LOOP))
+
+
 def _issue_state(
     number: int = 1,
     body: str = "the spec",

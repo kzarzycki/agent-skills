@@ -8,13 +8,17 @@ practice:
   spec: to-spec
 
 risk:
-  labels:
-    - size:L
-    - size:XL
-    - area:api
-  paths:
-    - billing/**
-    - .github/**
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        labels: [size:L, size:XL, area:api]
+        paths: [billing/**, .github/**]
+      merge: go
+    - name: critical
+      label: risk:critical
+      merge: approval
 
 tracker:
   # every issue carries at least one component: where the change lands
