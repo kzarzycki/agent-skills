@@ -111,6 +111,7 @@ skills:
   operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
+  agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
 
 exceptions:
@@ -135,6 +136,7 @@ exceptions:
 | `gatekeeper-hooks` | `adapters` | no skill: the pack's Claude Code hooks (renamed from `engineering-hooks` in #4238), an APM-only package (`target: claude`) depending on `gatekeeper` |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
+| `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher and `oom-rerun`; opt-in per machine) |
 | `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |
 | `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`, `github-project-board-setup` `adapters`, `update-delta-audit` `tooling`) | unchanged |
 
