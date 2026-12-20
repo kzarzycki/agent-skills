@@ -3,7 +3,7 @@ reach Claude only (#2683).
 
 apm 0.36 removed hook filename routing: every hook file in a package reaches every target the package serves, and an
 install is refused when Codex would newly activate `hooks/hooks-claude.json`. The hooks therefore live in
-`gatekeeper-hooks`, whose `apm.yml` says `target: claude` and which depends on `gatekeeper`, whose push guards its
+`guards-hooks`, whose `apm.yml` says `target: claude` and which depends on `gatekeeper`, whose push guards its
 wrappers run (#4238); `engineering` and `loop` depend on it."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,8 +33,9 @@ pytestmark = pytest.mark.slow
 
 # the apm releases consumers pin (their mise.toml) and the newest one, which `uv tool install` resolves
 APM_RELEASES = ["0.30.0", "0.33.0", "latest"]
-HOOKS_PACKAGE = PACKAGE.parent / "gatekeeper-hooks"
-GATEKEEPER_SKILL = PACKAGE.parent / "gatekeeper" / "skills" / "gatekeeper"
+HOOKS_PACKAGE = PACKAGE.parent / "guards-hooks"
+GUARDS_PACKAGE = PACKAGE.parent / "guards"
+GUARDS_SKILL = GUARDS_PACKAGE / "skills" / "guards"
 
 
 def _apm(tmp_path: Path, release: str) -> Path:
@@ -58,25 +60,25 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     ).exists()  # apm 0.39 would deploy a native plugin, no settings hooks
     engineering = yaml.safe_load((PACKAGE / "apm.yml").read_text())
     assert engineering["targets"] == ["claude", "codex", "antigravity"]
-    # the hooks depend on the agent-independent gatekeeper, never the reverse (#4238)
+    # the hooks depend on the guards skill, which ships the push guards to every target and depends on nothing, never
+    # the reverse (#4756)
     assert hooks["dependencies"]["apm"] == [
         {
-            "git": "kzarzycki/agent-skills/gatekeeper",
-            "ref": f"gatekeeper-v{engineering['version']}-dev",
-            "skills": ["gatekeeper"],
+            "git": "kzarzycki/agent-skills/guards",
+            "ref": f"guards-v{engineering['version']}-dev",
+            "skills": ["guards"],
         }
     ]
-    gatekeeper = yaml.safe_load((PACKAGE.parent / "gatekeeper" / "apm.yml").read_text())
-    assert gatekeeper["dependencies"]["apm"] == []
+    guards = yaml.safe_load((GUARDS_PACKAGE / "apm.yml").read_text())
+    assert guards["dependencies"]["apm"] == []
+    assert guards["targets"] == ["claude", "codex", "antigravity"]
+    assert not (GUARDS_PACKAGE / "hooks").exists(), "a hook file would reach every target"
     for package in ("engineering", "loop"):
         manifest = yaml.safe_load((PACKAGE.parent / package / "apm.yml").read_text())
-        assert (
-            {
-                "git": "kzarzycki/agent-skills/gatekeeper-hooks",
-                "ref": f"gatekeeper-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
-            }
-            in manifest["dependencies"]["apm"]
-        ), package
+        assert {
+            "git": "kzarzycki/agent-skills/guards-hooks",
+            "ref": f"guards-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
+        } in manifest["dependencies"]["apm"], package
     assert not (PACKAGE / "hooks").exists(), (
         "a hook file in engineering would reach Codex on apm 0.36+"
     )
@@ -90,8 +92,13 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     source = tmp_path / "source"
     source.mkdir()
     _copy_package(source)
-    if HOOKS_PACKAGE.exists():  # main has none, and the test is red there: its point
-        shutil.copytree(HOOKS_PACKAGE, source / "gatekeeper-hooks", dirs_exist_ok=True)
+    for package in (HOOKS_PACKAGE, GUARDS_PACKAGE):
+        shutil.copytree(
+            package,
+            source / package.name,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "tests"),
+        )
     _publish(tmp_path, env, source)
     version = yaml.safe_load((PACKAGE / "apm.yml").read_text())["version"]
 
@@ -124,7 +131,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         path.parent.name for name in native for path in (source / name).glob("skills/*/SKILL.md")
     }
     assert loose | through_plugins == expected
-    assert "gatekeeper-hooks" not in native  # a native plugin would skip the settings.json hooks
+    assert "guards-hooks" not in native  # a native plugin would skip the settings.json hooks
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "approve_guard.py",
@@ -133,9 +140,9 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         "push_merge_guard.py",
         "secret_env_guard.py",
     ]
-    assert all("/.claude/hooks/gatekeeper-hooks/" in c for c in commands)
-    # each installed hook finds the gatekeeper skill APM deployed beside it, so none is off (#4238): a call it allows
-    # says nothing, where a hook without the gatekeeper's _guard_common.py names that on stderr
+    assert all("/.claude/hooks/guards-hooks/" in c for c in commands)
+    # each installed hook finds the guards skill APM deployed beside it, so none is off (#4756): a call it allows
+    # says nothing, where a hook without the skill's _guard_common.py names that on stderr
     call = json.dumps(
         {"tool_name": "Bash", "cwd": str(consumer), "tool_input": {"command": "git push"}}
     )
@@ -149,37 +156,28 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
             check=False,
         )
         assert (ran.returncode, ran.stderr) == (0, ""), command
-    # hooks reach .claude/ only: no hook file, script or manifest anywhere Codex reads. The gatekeeper skill's own
-    # push guards are no hooks: they are git's pre-push hook for any agent, so Codex gets them as part of the skill
-    # (#4238)
-    guards = consumer / ".agents" / "skills" / "gatekeeper" / "scripts"
+    # hooks reach .claude/ only: no hook file, script or manifest anywhere Codex reads. The guards skill's push
+    # guards are no hooks: they are git's pre-push hook for any agent, so Codex gets them as part of the skill
+    # (#4756)
+    guards = consumer / ".agents" / "skills" / "guards" / "scripts"
     assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
         p.name for p in guards.iterdir()
     }
-    codex_side = [
-        path
-        for root in (consumer / ".codex", consumer / ".agents")
-        if root.exists()
-        for path in root.rglob("*")
-        if path.is_file()
-        and ("hook" in path.name or path.suffix == ".py" and "guard" in path.name)
-        and path.parent != guards
-    ]
-    assert codex_side == []
+    assert leaked_hooks(consumer) == []
 
 
 @pytest.mark.needs_tool("apm")
 def test_engineering_installs_into_a_three_target_project(tmp_path: Path) -> None:
-    """Claude, Codex and Antigravity at once (#4238, Before merge 2): every agent gets the gatekeeper's push guards as
-    part of its skill, git's pre-push hook for any agent, and only Claude gets gatekeeper-hooks' wrappers."""
+    """Claude, Codex and Antigravity at once (#4238, #4756): every agent gets the guards skill's push guards, git's
+    pre-push hook for any agent, and only Claude gets guards-hooks' wrappers."""
     from engineering.tests.e2e.conformance import install_fixture
 
     consumer = install_fixture(tmp_path, ("claude", "codex", "antigravity")).consumer
-    guards = consumer / ".agents" / "skills" / "gatekeeper" / "scripts"
+    guards = consumer / ".agents" / "skills" / "guards" / "scripts"
     assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
         p.name for p in guards.iterdir()
     }
-    wrappers = consumer / ".claude" / "hooks" / "gatekeeper-hooks" / "hooks"
+    wrappers = consumer / ".claude" / "hooks" / "guards-hooks" / "hooks"
     assert {
         "push_merge_guard.py",
         "hold_guard.py",
@@ -190,10 +188,10 @@ def test_engineering_installs_into_a_three_target_project(tmp_path: Path) -> Non
 
 
 def leaked_hooks(consumer: Path) -> list[Path]:
-    """gatekeeper-hooks' files under a non-Claude target (#4495): a file under a `hooks/` directory, or one named as
-    a gatekeeper-hooks file the gatekeeper skill doesn't ship itself (its push guards are the skill's, for any
+    """guards-hooks' files under a non-Claude target (#4495): a file under a `hooks/` directory, or one named as
+    a guards-hooks file the guards skill doesn't ship itself (its push guards are the skill's, for any
     agent). A skill script merely named for hooks, such as the gatekeeper's `hook_sync.py`, is no leaked hook."""
-    skill_scripts = {p.name for p in (GATEKEEPER_SKILL / "scripts").iterdir()}
+    skill_scripts = {p.name for p in (GUARDS_SKILL / "scripts").iterdir()}
     hook_only = {p.name for p in (HOOKS_PACKAGE / "hooks").iterdir()} - skill_scripts
     return [
         path
@@ -206,9 +204,9 @@ def leaked_hooks(consumer: Path) -> list[Path]:
 
 
 def test_leaked_hooks_flags_a_hook_wrapper_and_ignores_a_skill_script(tmp_path: Path) -> None:
-    """#4495: a gatekeeper-hooks wrapper or any file under a `hooks/` directory in `.agents/` is a leak; the
-    gatekeeper skill's `scripts/hook_sync.py` and its push guards are not."""
-    scripts = tmp_path / ".agents" / "skills" / "gatekeeper" / "scripts"
+    """#4495: a guards-hooks wrapper or any file under a `hooks/` directory in `.agents/` is a leak; the
+    guards skill's push guards (and any skill script such as `hook_sync.py`) are not."""
+    scripts = tmp_path / ".agents" / "skills" / "guards" / "scripts"
     scripts.mkdir(parents=True)
     for name in ("hook_sync.py", "push_merge_guard.py", "hold_guard.py"):
         (scripts / name).write_text("")
@@ -220,3 +218,31 @@ def test_leaked_hooks_flags_a_hook_wrapper_and_ignores_a_skill_script(tmp_path: 
     manifest.parent.mkdir(parents=True)
     manifest.write_text("{}")
     assert sorted(leaked_hooks(tmp_path)) == sorted([wrapper, manifest])
+
+
+@pytest.mark.needs_tool("apm")
+def test_a_codex_only_project_gets_a_working_pre_push_guard(tmp_path: Path) -> None:
+    """#4756: a project that installs for Codex alone still gets the push guards git's pre-push hook runs, as the
+    `guards` skill's scripts, and no hook file at all."""
+    from engineering.tests.e2e.conformance import install_fixture
+
+    consumer = install_fixture(tmp_path, ("codex",)).consumer
+    scripts = consumer / ".agents" / "skills" / "guards" / "scripts"
+    assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
+        p.name for p in scripts.iterdir()
+    }
+    assert not (consumer / ".claude").exists()
+    assert leaked_hooks(consumer) == []
+    for guard in (
+        "push_merge_guard.py",
+        "hold_guard.py",
+    ):  # a push outside a gated repo is allowed, from git's hook
+        ran = subprocess.run(
+            [sys.executable, str(scripts / guard), "--git-pre-push"],
+            cwd=consumer,
+            input="",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (ran.returncode, ran.stderr) == (0, ""), guard

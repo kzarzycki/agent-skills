@@ -1,0 +1,45 @@
+# guards-hooks
+
+The Claude Code PreToolUse hooks on Bash (`hooks/hooks-claude.json`) of the pack's guards. It is an APM package of its
+own (`target: claude`) that depends on the `guards` skill package, which ships the push guards' scripts to every target:
+APM 0.36 and later send every hook file in a package to every target the package serves and refuse hooks that would
+newly reach Codex, so the hooks cannot share a package with scripts a Codex-only project needs for git's pre-push hook.
+`loop` and, for one release line, `engineering` pull it in; a project never names it. It has no Claude Code plugin
+manifest and no marketplace entry: a manifest makes apm 0.39 deploy the package as a native plugin, which would skip
+`.claude/settings.json`, where these hooks belong. The scripts run on the consumer's own `python3` (macOS ships 3.9).
+
+| Hook | Refuses |
+|---|---|
+| `hooks/push_merge_guard.py`, `hooks/hold_guard.py` | thin wrappers that run the `guards` skill's scripts of the same name |
+| `hooks/heavy_run_guard.py` | a heavy test run in a host session with a cloud route (moves to its own package with #4758) |
+| `hooks/secret_env_guard.py` | a command that prints the environment or a secret |
+| `hooks/approve_guard.py` | an approval recorded by a worker, verifier or land session |
+
+The hooks find the skill where APM deployed it beside them (`.claude/skills/guards/`, `.agents/skills/guards/` or
+`apm_modules/`), or the sibling `guards/` package in this repo; without it each hook prints one stderr line and allows.
+
+## Scope
+
+- `secret_env_guard.py` runs on every Bash call, in every repo.
+- `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
+- `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
+  `AGENT_ROLE`, or the last one the command assigns (as the shell runs it), is `land`, `worker` or `verifier`; an unset
+  role, the owner's shell, passes (#4679). The gatekeeper reads no role, so a person or CI running `approve` is never refused.
+- `heavy_run_guard.py` acts in a gated repo whose workers run in the cloud, and skips one whose developer turned the
+  loop off. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
+  `.gatekeeper.yml`) still fails closed in every guard but the secret one.
+
+
+## A missing script does not block Bash
+
+Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, prints one stderr line
+naming it and exits 0; when it does, it runs the script and passes its exit code through, so a real block (exit 2)
+still blocks. apm 0.39.3 checks every hook command for the script it runs, and drops one it cannot verify.
+
+## Moving from `gatekeeper-hooks` and the gatekeeper's scripts
+
+`apm install` does not remove the entries a package wrote before it stopped shipping hooks, and a
+`.pre-commit-config.yaml` keeps naming the old path. The gatekeeper skill's `scripts/hook_sync.py`, which a project's
+agent sync runs after `apm install`, rewrites each such entry in the same run: `.claude/hooks/gatekeeper-hooks/hooks/*`
+becomes `.claude/hooks/guards-hooks/hooks/*`, and a pre-push hook naming the gatekeeper's `scripts/hold_guard.py` or
+`scripts/push_merge_guard.py` moves to the `guards` skill's copy, never dropped. [MIGRATING.md](../MIGRATING.md) has the rows.

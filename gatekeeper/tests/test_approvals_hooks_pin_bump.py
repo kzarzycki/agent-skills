@@ -15,8 +15,8 @@ from approvals_harness import (
 TAG, TAGGED = "engineering-v0.99.0", "c" * 40
 SKILL = ".claude/skills/engineering-loop/SKILL.md"
 SKILL_SOURCE = "engineering/skills/engineering-loop/SKILL.md"
-HOOK = ".claude/hooks/gatekeeper-hooks/hooks/hold_guard.py"
-HOOK_SOURCE = "gatekeeper-hooks/hooks/hold_guard.py"
+HOOK = ".claude/hooks/guards/hooks/hold_guard.py"
+HOOK_SOURCE = "guards/hooks/hold_guard.py"
 SKILL_BLOB, HOOK_BLOB, TAMPERED = "a" * 40, "b" * 40, "e" * 40
 
 
@@ -36,11 +36,11 @@ dependencies:
   - .claude/skills/engineering-loop
   - {SKILL}
 - repo_url: kzarzycki/agent-skills
-  name: gatekeeper-hooks
+  name: guards
   host: github.com
   resolved_commit: {hooks_commit or commit}
-  resolved_ref: gatekeeper-hooks-v0.99.0
-  virtual_path: gatekeeper-hooks
+  resolved_ref: guards-v0.99.0
+  virtual_path: guards
   deployed_files:
   - {hook}
 """
@@ -117,8 +117,8 @@ def test_a_file_of_no_known_layout_is_still_no_pin_target(monkeypatch: pytest.Mo
 
 
 def test_deployed_is_tag_reads_a_package_folder_with_no_skill() -> None:
-    pairs = [("engineering", SKILL), ("gatekeeper-hooks", HOOK)]
-    packages = ["engineering", "gatekeeper-hooks"]
+    pairs = [("engineering", SKILL), ("guards", HOOK)]
+    packages = ["engineering", "guards"]
     tagged = {SKILL_SOURCE: ("100644", SKILL_BLOB), HOOK_SOURCE: ("100644", HOOK_BLOB)}
     placed = {SKILL: ("100644", SKILL_BLOB), HOOK: ("100644", HOOK_BLOB)}
     assert approvals.deployed_is_tag(pairs, packages, tagged, placed)
