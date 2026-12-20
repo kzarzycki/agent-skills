@@ -373,7 +373,7 @@ The agent runner's `match-hosts` lists the environments that match, and the runn
 
 What runs the loop on a machine is not policy, so `.gatekeeper.yml` holds none of it (a key of it there is refused,
 naming the file it belongs in): the agent runner's `.agents/loop.yml` holds it, the gitignored `.agents/loop.local.yml`
-one checkout's own values, and its `loop_config.py` resolves them (the agent runner's SKILL.md, Model and effort, has the
+one checkout's own values, and its `loop_config.py` resolves them (the agent runner's skill documents the
 schema): `backend` (the orchestration backend), `agents.<role>` (harness, model, effort, `autocompact`, `tools`, a
 verifier's `session`), `placement` (`same machine`, `CI`, or `auto`), `cloud.worker`,
 `cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script`, and `ledger.path` (the guards package's `ignore_branches` is `.agents/guards.yml`'s, Three
