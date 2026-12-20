@@ -48,7 +48,7 @@ def _write_step_repo(tmp_path: Path) -> tuple[Path, str, dict[str, str]]:
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", "gate_steps")
     head = git_in(repo, "rev-parse", "HEAD").strip()
-    env = {**env, "GATEKEEPER_POLICY_FROM_WORKING_TREE": "1", "GATE_SLOTS": "2"}
+    env = {**env, "GATEKEEPER_POLICY_FROM_WORKING_TREE": "1"}
     return repo, head, env
 
 

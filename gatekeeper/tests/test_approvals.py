@@ -61,8 +61,8 @@ approvals.main = _main
 approvals.brief, approvals.release = loop_script.brief, loop_script.release
 
 
-def heavy_by_run(words: Any, env: Any = None, **popen: Any) -> tuple[int, Any]:
-    """approvals.run_heavy through `approvals.subprocess.run`, so a test that fakes that run fakes a gate step too."""
+def check_by_run(words: Any, env: Any = None, **popen: Any) -> tuple[int, Any]:
+    """approvals.run_check through `approvals.subprocess.run`, so a test that fakes that run fakes a gate step too."""
     done = approvals.subprocess.run(list(words), check=False, env=env, **popen)
     return done.returncode, getattr(done, "stdout", None)
 
@@ -6126,7 +6126,7 @@ def checkout(
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pull())
     monkeypatch.setattr(approvals, "git", git)
     monkeypatch.setattr(approvals.subprocess, "run", run)
-    monkeypatch.setattr(approvals, "run_heavy", heavy_by_run)
+    monkeypatch.setattr(approvals, "run_check", check_by_run)
     monkeypatch.setattr(approvals, "one_repo", lambda: None)  # the faked run serves the check alone
     # the host's load and swap are read by `sysctl` on macOS, which the faked run cannot answer; no test here reads them
     monkeypatch.setattr(approvals, "host_load", lambda: {"load_1m": None, "swap_used_mb": None})
@@ -6202,19 +6202,19 @@ def test_record_writes_only_a_passing_check_on_a_clean_unchanged_tree(
 
 
 @pytest.mark.parametrize("flags", [[], ["--rerun"]])
-def test_record_on_a_checkout_with_changes_never_takes_the_host_slot(
+def test_record_on_a_checkout_with_changes_never_runs_a_check(
     checkout: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     flags: list[str],
 ) -> None:
-    """The refusal comes before the heavy slot is taken, so a queued host never makes it wait hours (#3006)."""
+    """The refusal comes before any check runs, so a run behind a queued host prefix never makes it wait hours
+    (#3006)."""
 
-    def slot(*_: Any, **__: Any) -> Any:
-        raise AssertionError("a dirty --record took the host gate slot")
+    def ran(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a dirty --record ran a check")
 
-    monkeypatch.setattr(approvals, "heavy_slot", slot)
-    monkeypatch.setattr(approvals, "take_slot", slot)
+    monkeypatch.setattr(approvals, "run_check", ran)
     checkout.update({"status": "?? gate.log\n?? gate.pid\n", "exit": 0})
     try:
         code = approvals.main(["local-ci", "--record", *flags])
@@ -6586,7 +6586,7 @@ def test_a_gate_whose_command_is_not_there_is_refused_naming_it(
         raise FileNotFoundError(2, "No such file or directory", "misee")
 
     monkeypatch.setattr(approvals.subprocess, "run", missing)
-    monkeypatch.setattr(approvals, "run_heavy", heavy_by_run)
+    monkeypatch.setattr(approvals, "run_check", check_by_run)
     assert approvals.main(["local-ci", "--record"]) == 1
     assert "can't run: [Errno 2] No such file or directory: 'misee'" in capsys.readouterr().out
     assert not (checkout["common"] / "approvals").exists()

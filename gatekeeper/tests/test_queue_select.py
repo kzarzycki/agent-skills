@@ -43,7 +43,7 @@ def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     git(repo, "config", "user.email", "loop@example.com")
     git(repo, "config", "user.name", "loop")
     git(repo, "checkout", "-q", "-b", "main")
-    for var in ("GATE_BASE", "FULL_GATE", "GATE_SLOTS"):
+    for var in ("GATE_BASE", "FULL_GATE"):
         monkeypatch.delenv(var, raising=False)
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -53,7 +53,6 @@ def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         **os.environ,
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
         "GATEKEEPER_POLICY_FROM_WORKING_TREE": "1",
-        "GATE_SLOTS": "off",
     }
     ran = tools / "ran.log"
 

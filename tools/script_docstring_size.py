@@ -22,7 +22,6 @@ CAP = 4096  # bytes of the module docstring
 ALLOWED = {
     "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py": 29364,
     "loop/skills/engineering-loop/scripts/cloud_verifier.py": 8407,
-    "loop/skills/engineering-loop/scripts/mutate.py": 5023,
 }
 GLOBS = ("*/skills/*/scripts/*.py", "tools/*.py", "tools/*/*.py", "guards-hooks/hooks/*.py")
 HOME = (
