@@ -9246,7 +9246,6 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
     if named is None:
         return worst, False
     watched.update(base=base, pulls=list(named))
-    own_prs(named)
     # origin's policy now, not the clone's last fetch of it, so no draft is readied under a policy already replaced
     fetch = subprocess.run(
         ["git", "fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"],
@@ -12200,7 +12199,8 @@ def failing_check(group: str, required: set[str]) -> tuple[str, str, list[str]]:
 def queue_landed(pull: dict[str, Any]) -> str:
     """A PR the GitHub merge queue merged gets its `Landed` comment, from the first land that reads it merged: `Base:`
     its merge commit, `Tree:` that commit's tree, `Gate: merge queue` with the links of the runs on it, the queue's
-    `merge_group` CI; and its worker sessions finished. Nothing for a PR it did not merge, or one already commented.
+    `merge_group` CI. Nothing for a PR it did not merge, or one already commented. Its `land` event ends `ok`
+    (land_ended) either way, on which the omnigent-agents supervisor finishes its worker sessions (#4682).
     The comment's link, or "" where none was posted."""
     merged = [removal for removal in queue_events(pull) if removal.get("reason") == QUEUE_MERGED]
     queued = QUEUED in {each["name"] for each in pull["labels"]["nodes"]}
@@ -12239,7 +12239,6 @@ def landed_comment(pull: dict[str, Any], merged: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {tree}\nGate: merge queue, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
-    archive_workers(pull["number"])
     return posted if isinstance(posted, str) else ""
 
 
@@ -12266,7 +12265,6 @@ def mergify_landed(pull: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {commit_tree(commit)}\nGate: {MERGIFY_GATE}, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
-    archive_workers(pull["number"])
     return posted if isinstance(posted, str) else ""
 
 
@@ -12413,7 +12411,6 @@ def merges(
             ),
         )
         mark(pull, "merged", url=posted if isinstance(posted, str) else "")
-        archive_workers(pull["number"])
         land_ended(pull)
 
 
@@ -12446,68 +12443,6 @@ def agent_script() -> Path:
     return (
         found or Path(__file__).resolve().parents[2] / "omnigent-agents" / "scripts"
     ) / "omnigent_agent.py"
-
-
-own_started: set[str] = (
-    set()
-)  # the `owner/name#N` refs own_prs has started, so a land --wait starts each once
-
-
-def own_prs(pulls: Sequence[dict[str, Any]]) -> None:
-    """Start, detached, one run of the omnigent-agents skill's `omnigent_agent.py own-pr <owner/name#N>...` for the
-    PRs this land names, so the merge queue's dequeue of any reaches this session when it is a followed lead that did
-    not start it. One run, one write of the label: runs per PR would each read it and the last would win. Best effort
-    and never waited on: a host without the skill or without Omnigent, or a start that fails, is silent, since the land
-    is not about the session's labels. Each ref is started once per process, however often the land polls."""
-    script = agent_script()
-    if not script.is_file():
-        return
-    refs = [
-        ref
-        for pull in pulls
-        if (repo := (pull.get("baseRepository") or {}).get("nameWithOwner")) and pull.get("number")
-        if (ref := f"{repo}#{pull['number']}") not in own_started
-    ]
-    if not refs:
-        return
-    try:
-        subprocess.Popen(
-            [sys.executable, str(script), "own-pr", *refs],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError:
-        return
-    own_started.update(refs)
-
-
-def archive_workers(number: int) -> None:
-    """Start, detached, the finish of the kept `--pr` worker sessions of PR #number, which merged:
-    the omnigent-agents skill's `omnigent_agent.py reap --merged --pr <n>`. It is not waited on, so a slow Omnigent or
-    GitHub never holds the land, and its outcome goes to its own log, named in the line printed. A checkout without
-    that skill, or a start that fails, is a printed line only: the PR has landed, and a session left open is the
-    next `reap`'s."""
-    script = agent_script()
-    if not script.is_file():
-        print(f"PR #{number}: no worker sessions finished: {script.name} is not installed")
-        return
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", prefix=f"reap-pr{number}-", suffix=".log", delete=False
-        ) as log:
-            subprocess.Popen(
-                [sys.executable, str(script), "reap", "--merged", "--pr", str(number)],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-    except OSError as exc:
-        print(f"PR #{number}: worker sessions not finished: {exc}")
-        return
-    print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
 def approve(

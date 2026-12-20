@@ -3542,8 +3542,6 @@ def lands(
     onto origin's main as GitHub does. The gate fails on a tree holding `red.txt`, and twice on one holding
     `flaky.txt`, and changes `app.py` on one holding `dirty.txt`; on one holding `machine.txt`, it exits 78 the number of
     times the file says, leaving `leftover.txt`; `runs()` counts its runs. `land(*argv)` runs it: (exit, lines)."""
-    # a landed PR's worker sessions are Omnigent's, which no land here may reach (test_approvals_keep_pr_worker.py)
-    monkeypatch.setattr(approvals, "archive_workers", lambda _number: None)
     # its tests rewrite the policy in the work tree after opening PRs, so it is read there, as in a checkout without
     # origin (test_approvals_policy_base.py tests the read from origin/<base>)
     monkeypatch.setenv(approvals.WORKING_TREE_POLICY, "1")
