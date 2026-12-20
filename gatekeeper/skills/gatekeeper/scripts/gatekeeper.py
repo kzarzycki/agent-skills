@@ -12221,7 +12221,7 @@ def queue_landed(pull: dict[str, Any]) -> str:
 
 
 def landed_comment(pull: dict[str, Any], merged: dict[str, Any]) -> str:
-    """queue_landed's `Landed` comment on the commit the queue's `merged` removal names, and the worker sessions."""
+    """queue_landed's `Landed` comment on the commit the queue's `merged` removal names."""
     commit = (merged.get("beforeCommit") or {}).get("oid")
     tree = commit_tree(commit)
     runs = sorted(
@@ -12244,8 +12244,8 @@ def landed_comment(pull: dict[str, Any], merged: dict[str, Any]) -> str:
 
 def mergify_landed(pull: dict[str, Any]) -> str:
     """queue_landed's `Landed` comment on a PR the Mergify queue merged: `Base:` its merge commit, `Tree:` that
-    commit's tree and `Gate: Mergify merge queue` with the links of the Actions runs on that commit; and the worker
-    sessions. ponytail: the merge commit's runs, not those on Mergify's draft PR, which no REST read of the PR names."""
+    commit's tree and `Gate: Mergify merge queue` with the links of the Actions runs on that commit.
+    ponytail: the merge commit's runs, not those on Mergify's draft PR, which no REST read of the PR names."""
     found = merged_pull(pull["number"]) or {}
     commit = found.get("merge_commit_sha")
     if not commit:
