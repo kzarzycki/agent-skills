@@ -12,6 +12,8 @@ import test_omnigent_agent as base
 import test_omnigent_cloud_direct_3432 as direct
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 omnigent_agent = base.omnigent_agent
 ENVS = omnigent_agent.ENVS
 URL = direct.URL

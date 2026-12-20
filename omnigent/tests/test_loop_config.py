@@ -25,6 +25,8 @@ from test_omnigent_agent import (
     told,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 LC = omnigent_agent.LOOP_CONFIG
 SCRIPT = Path(omnigent_agent.__file__).with_name("loop_config.py")
 SKILLS = Path(__file__).resolve().parents[2]
@@ -767,8 +769,8 @@ def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo:
         "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
         "session": "meta-llama/Llama-3-70B-Instruct-Turbo-Free-v2",  # mixed case and digits, with hyphens
     }
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
-    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"  # pragma: allowlist secret
+    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen  # pragma: allowlist secret
     aws = "AKIA" + "ABCDEFGHIJ012345"
     files(
         Path.home(),

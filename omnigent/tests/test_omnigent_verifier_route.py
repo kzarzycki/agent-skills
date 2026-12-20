@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 
 def namespace(**given: str | bool | None) -> argparse.Namespace:
     args = argparse.Namespace(

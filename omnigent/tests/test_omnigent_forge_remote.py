@@ -10,6 +10,8 @@ import pytest
 from test_omnigent_agent import omnigent_agent
 from test_omnigent_claude_cloud_run import checkout, commit, git  # noqa: F401
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 
 def fork_of(tmp_path: Path, work: Path) -> None:
     """A second bare remote ``fork`` holding main, which the branch ``main`` of ``work`` tracks while ``origin`` stays."""

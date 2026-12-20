@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 CODEX_M, AGY_M, CLAUDE_M = "gpt-6.1-terra", "gemini-4-hydrogen-medium", "claude-sonnet-5-5"
 CONFIG = (
     "agents:\n  verifier:\n"
