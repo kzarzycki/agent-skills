@@ -516,11 +516,13 @@ def test_no_exception_points_at_closed_4235():
 # The gatekeeper names no agent runner, its script lookup, its env vars, its chat-link allowance or an agent role
 # (#4683): a gate that knew the runner crept back one fix at a time while nothing refused it. Its CHANGELOG.md keeps the
 # releases that did, since rewriting them would lose history.
+# folders tools write and git ignores; a tracked dot folder such as .claude-plugin/ is guarded
+TOOL_CACHES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv"})
 RUNNER_TERMS = re.compile(r"omnigent|agent_script|OMNIGENT_|AGENT_ROLE|SESSION_LINK", re.IGNORECASE)
 
 
 def runner_terms(root: Path) -> list[str]:
-    """Each `file:line` under `root`/gatekeeper/ (its CHANGELOG.md, caches and dot folders aside) naming a RUNNER_TERMS
+    """Each `file:line` under `root`/gatekeeper/ (its CHANGELOG.md and TOOL_CACHES aside) naming a RUNNER_TERMS
     term, with the line."""
     package = root / "gatekeeper"
     out = []
@@ -528,7 +530,7 @@ def runner_terms(root: Path) -> list[str]:
         parts = file.relative_to(package).parts
         if not file.is_file() or parts == ("CHANGELOG.md",):
             continue
-        if any(part == "__pycache__" or part.startswith(".") for part in parts[:-1]):
+        if any(part in TOOL_CACHES for part in parts[:-1]):
             continue
         for number, line in enumerate(file.read_text(errors="ignore").splitlines(), 1):
             if RUNNER_TERMS.search(line):
@@ -551,6 +553,7 @@ def test_the_gatekeeper_names_no_agent_runner() -> None:
         "skills/gatekeeper/policy.md",
         "tests/x.py",
         "changelog.d/1.md",
+        ".claude-plugin/plugin.json",
     ],
 )
 def test_a_runner_term_anywhere_in_the_gatekeeper_is_named_by_file_and_line(
