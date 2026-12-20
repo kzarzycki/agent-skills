@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.115 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.114 - 2026-12-20
 
 - engineering-loop holds the loop tooling the gatekeeper had (#4681): `scripts/verifier_pass.py` (the shared Codex pass predicate, which finds the gatekeeper's `folding.py` itself), `scripts/verifier_metrics.py` and `scripts/loop_metrics.py`, unchanged in what they report. `loop.py claim --pr` refuses, writing nothing, while a closing issue has no `## Plan` comment and `.agents/loop.yml`'s `workflow.stage_skills` names a `plan` skill (the check `check build` made on `practice.plan`). The roles name `workflow.stage_skills` where they named `practice`.
