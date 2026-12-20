@@ -31,7 +31,7 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
 ## Design rules
 
 - **Progressive adoption ladder.** Teams can start at Rung 1 (`gatekeeper` + `guards` — standalone hooks, static checks and merge gates) and scale rung-by-rung to solo agent, lead/worker/verifier, parallel teams and Chief of Staff (`docs/progressive-adoption.md`). Lower planes never depend on higher ones.
-- **Modular, pluggable craft & swappable flow.** Workflow stages swap to external `SKILL.md` packs via `.gatekeeper.yml` `practice:`, and an external deterministic Software Factory (`Mode B`) can replace `engineering-loop` over the same `gatekeeper`, `craft` and `adapters` contracts (`docs/layers.md`).
+- **Modular, pluggable craft & swappable flow.** Workflow stages swap to external `SKILL.md` packs via `.agents/loop.yml` `workflow.stage_skills`, and an external deterministic Software Factory (`Mode B`) can replace `engineering-loop` over the same `gatekeeper`, `craft` and `adapters` contracts (`docs/layers.md`).
 - **Choices that change often live in config, not in skills.** Models, effort, routes, hosts and budgets are set in YAML (never parsed from `.md` prose or env vars), naming concrete harness/model ids with no literal model ids in skill code (enforced by test) and one validating resolver.
   - Repo policy is `.gatekeeper.yml` at repo root, read from `origin/<base>` so a PR cannot weaken its own gate.
   - Operational config is the symmetrical `loop.yml` / `loop.local.yml` pair (`~/.agents/` setup and machine, `<repo>/.agents/` repo and checkout, then flags); deepest value wins, unset defers to harness defaults.
