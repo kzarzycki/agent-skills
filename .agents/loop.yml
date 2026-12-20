@@ -3,6 +3,9 @@
 # gitignored .agents/loop.local.yml.
 backend: omnigent
 
+# workflow.stage_skills (test: property-testing) is added once apm.yml's omnigent pin includes #4681: the pinned
+# loop_config.py refuses a `workflow:` key it doesn't know, which would stop every installed loop tool in this repo.
+
 agents:
   lead:
     # a lead re-reads its whole context every turn, so a smaller window costs less per turn; its notes file carries the
