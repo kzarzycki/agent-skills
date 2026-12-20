@@ -99,7 +99,7 @@ A host's own settings live in the `host:` map of its machine layer, `~/.agents/l
 (no other layer may set it). With Omnigent, a host's `capabilities` and `placement` come from
 Omnigent's generic host rows (`GET /v1/hosts`) instead; the tuning keys below stay local. A file
 that can't be read, is not YAML, or holds an unknown key or a value off its form is refused naming
-it where a step needs a capability (`land.needs`, `match-hosts`), and read as absent (one stderr
+it where a step needs a capability (`land.needs`, the runner's `match-hosts`), and read as absent (one stderr
 line) by admission, which never fails the gate. A `heavy_wrapper` off its form is refused naming the
 file wherever a heavy step reads it, since it decides whether the step takes a host slot at all.
 
