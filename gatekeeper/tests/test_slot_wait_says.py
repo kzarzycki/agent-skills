@@ -32,12 +32,13 @@ def mutate_module() -> Any:
     return module
 
 
-def held_for(path: Path, seconds: float) -> None:
-    """Hold the flock on `path` for `seconds`, then release it."""
+def held_until(path: Path, said: threading.Event) -> None:
+    """Hold the flock on `path` until `said` is set (30 s at most), then release it: a fixed hold counts lines said
+    in wall time, which a loaded host says fewer of."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT)
     fcntl.flock(fd, fcntl.LOCK_EX)
-    threading.Timer(seconds, os.close, (fd,)).start()
+    threading.Thread(target=lambda: (said.wait(30), os.close(fd)), daemon=True).start()
 
 
 @pytest.mark.parametrize("land", [False, True], ids=["polling-gate", "land-blocking-in-the-kernel"])
@@ -49,8 +50,8 @@ def test_heavy_slot_repeats_its_waiting_line_while_it_waits(
     monkeypatch.setenv("GATE_SLOTS", "1")
     monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
     monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.3)
-    held_for(Path(approvals.slot_path()), 1.5)
-    out = io.StringIO()
+    out = Heard("local-ci: gate: waiting for the host gate slot")
+    held_until(Path(approvals.slot_path()), out.thrice)
     with approvals.heavy_slot("gate", out, land=land):
         pass
     assert out.getvalue().count("local-ci: gate: waiting for the host gate slot") >= 3
@@ -72,9 +73,12 @@ def test_mutate_take_short_repeats_its_waiting_call(
     monkeypatch.delenv(mutate_module.SLOT_HELD, raising=False)
     monkeypatch.setattr(mutate_module.approvals(), "SLOT_SAY_SECONDS", 0.3)
     slot = tmp_path / "short.lock"
-    held_for(slot, 1.5)
     said: list[int] = []
-    fd = mutate_module.take_short(str(slot), lambda: said.append(1))
+    thrice = threading.Event()
+    held_until(slot, thrice)
+    fd = mutate_module.take_short(
+        str(slot), lambda: (said.append(1), len(said) >= 3 and thrice.set())
+    )
     assert fd is not None
     os.close(fd)
     assert len(said) >= 3
