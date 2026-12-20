@@ -5130,11 +5130,8 @@ def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     as Renovate does onto a reused PR, replaced the change they reviewed) are not counted; the numbering stays as it is."""
     if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
         return None
-    kept = contained_passes(pull)
-    if (
-        number - (len(kept[0]) - len(kept[1])) - unlandable_passes(pull, loop, kept[1])
-        <= cap(loop) + 1
-    ):
+    every, kept = contained_passes(pull)
+    if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= cap(loop) + 1:
         return None
     return (
         f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
