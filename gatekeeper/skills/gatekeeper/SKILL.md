@@ -56,13 +56,10 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
   `Spec Verdict` record). Read it to change a rule; verbs.md's `lint-issue` has the verb.
-- `scripts/verifier_pass.py`: the one predicate of a Codex verifier pass on a head, which the gatekeeper, `cloud_verifier.py` and `omnigent_agent.py` share (#3003).
 - `scripts/events.py` and [events.md](events.md): a step's state written as a small git ref
   (`emit`, `read`, `wait`, `clear`), which the gatekeeper reads and the loop and a runner write.
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or
   read an event.
-- `scripts/loop_metrics.py`: `loop-metrics <owner/repo>... --since <date>` prints one read-only line per repo for the week: merged PRs, median ready->merged time, runner-minutes per merged PR, reverts and red nights, with the week before beside them (`merged with no record N of M` reads each merged PR's `land` status, which `land` writes before it deletes the record, #2310). Run it for the weekly numbers; its docstring holds the quota it spends.
-- `scripts/verifier_metrics.py`: `verifier-metrics <owner/repo>... --since <date> [--days N] [--breakdown] [--json]` prints one read-only table per repo of how good the verifier's review was, a row per verifier family and tier: findings by resolution (`ADDRESSED`, `WONT_FIX`, `INVALID`, read from the word each thread's last reply starts with), the `INVALID` share (the verifier's noise), reverts of PRs whose final head had a satisfied verdict (its misses) and verifier passes per landed PR (#1252). Pass `--breakdown` to append ROI (verified PRs with an addressed blocker/major), severity, pass-by-pass, pass-2+ `Origin:` (`missed`/`regression`/`repeat`/`new`) and detection-source (`review`/`repro`/`mutation`/`acceptance`/`proof`) tables with zero extra API calls, or `--json` for machine-readable output (#3521). Run it to judge a change to `verifier.md`, its model tier or its family; its docstring holds the quota it spends and what it does not cover.
 - `scripts/acceptance.py`: runs one spec's acceptance checks from its `acceptance/<issue>/` folder, and
   the gatekeeper's `check` reads the evidence it leaves.
 - `scripts/job.py`: starts, inspects, and stops long-lived jobs in their own session and process

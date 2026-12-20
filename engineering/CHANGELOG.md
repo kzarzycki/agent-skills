@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.112 - 2026-12-20
 
 - `engineering` pulls in the `guards-hooks` package (renamed from `gatekeeper-hooks`, #4756); its package notes and tests follow the rename, and the guard tests moved to `guards/tests/`.

@@ -5,7 +5,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "skills" / "engineering-loop" / "scripts")
+)
 import verifier_pass as vp
 
 HEAD = "a" * 40

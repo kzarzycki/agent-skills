@@ -13,7 +13,7 @@ for the human-facing walkthrough):
    agent, a lead/worker/verifier team, parallel teams, and Chief of Staff supervision —
    without adopting higher planes up front.
 2. **Modular, pluggable craft & swappable flow:** workflow stages can swap to external
-   `SKILL.md` packs via `.gatekeeper.yml` `practice:`, and an external deterministic
+   `SKILL.md` packs via `.agents/loop.yml` `workflow.stage_skills`, and an external deterministic
    Software Factory (`Mode B`) can replace `engineering-loop` over the same `gatekeeper`,
    `craft`, and `adapters` contracts.
 
@@ -267,7 +267,7 @@ gates, or `craft` skills.
 The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML (#4039; the gatekeeper
 skill's policy.md has every key):
 
-- the rule sections: `spec`, `levels`, `loop`, `practice`, `risk`, `verifier`, `plan`, `signoff`, `bot`, `land`, `select`, `timeouts`, `breakglass`, `incubating`, `issue_lint`, `mutate`;
+- the rule sections: `spec`, `levels`, `loop`, `risk`, `verifier`, `plan`, `signoff`, `bot`, `land`, `select`, `timeouts`, `breakglass`, `incubating`, `issue_lint`, `mutate`;
 - `checks`: the repo's check commands (`gate`, `steps`, `affected`, `acceptance` and the rest);
 - `tracker`: the tracker's labels and board;
 - `adapters: {tracker, forge, evidence}`: the adapter for each port.
@@ -275,7 +275,7 @@ skill's policy.md has every key):
 The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
 the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup and this machine,
 `<repo>/.agents/` for the repo and this checkout), which omnigent-agents' `loop_config.py` resolves
-layer first. Where a step may run is no file's list of hosts: a repo declares what a step needs
+layer first; its `workflow.stage_skills` names the skill for each loop stage (#4681). Where a step may run is no file's list of hosts: a repo declares what a step needs
 (`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
 `GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it
 is named), or, without Omnigent, against the `host:` block of `~/.agents/loop.local.yml` (#4040). The

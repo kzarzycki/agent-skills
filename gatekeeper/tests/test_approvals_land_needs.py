@@ -15,7 +15,7 @@ REPO = "owner/repo-a"
 
 def policy(needs: str | None = None, extra: str = "") -> str:
     land = f"land:\n  needs: [{needs}]\n" if needs is not None else ""
-    return f"{land}{extra}practice:\n  spec: to-spec\n"
+    return f"{land}{extra}plan:\n  always: false\n"
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@
     uv run scripts/loop.py brief <pr> [--pass <n>] [--same-family] [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
     uv run scripts/loop.py deviations <pr>            # the PR body's `Spec deviations:` line, checked as `brief` will
     uv run scripts/loop.py claim <issue> [--takeover|--release]  # an early claim: an `Assigned: @` record naming this session
-    uv run scripts/loop.py claim --pr <pr>            # building starts: claim the PR's issues, assign them, write its `Owner:` record
+    uv run scripts/loop.py claim --pr <pr>            # building starts: claim the PR's issues, assign them, write its `Owner:` record; refused while a plan is due
     uv run scripts/loop.py record waiting <pr> --on <what> [--within 4h|2d]  # a `Waiting on:` record and its `Deadline:`; --clear ends it
     uv run scripts/loop.py session-field              # the account's `Session` issue field: a note, else its id recorded in the policy
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
@@ -33,13 +33,14 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _installed import installed
+from _installed import found, installed
 
 
-def load(skill: str, name: str) -> ModuleType:
-    """`<name>.py` from `skill`'s scripts, loaded by path; Python writes no bytecode into the installed skill."""
+def load(skill: str, name: str, folder: Path | None = None) -> ModuleType:
+    """`<name>.py` from `skill`'s scripts (`folder`, else where the host installed it), loaded by path; Python writes no
+    bytecode into the installed skill."""
     sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location(name, installed(skill) / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, (folder or installed(skill)) / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -626,17 +627,66 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
     return 0
 
 
+# --- Stage skills (#4681): `.agents/loop.yml`'s `workflow.stage_skills` names the skill for a loop stage, which was
+# `.gatekeeper.yml`'s `practice:`. Whether a plan is due is the loop's to ask, at building's start (`claim --pr`); the
+# gatekeeper reads no loop.yml, and keeps only its `plan` rule, an existing `## Plan` comment's approval.
+
+
+def stage_skills() -> dict[str, Any]:
+    """The checkout's `workflow.stage_skills`: as omnigent-agents' loop_config.py resolves the loop.yml layers, else,
+    without that skill, as the checkout's own .agents/loop.yml sets it. A config that does not read is refused, so a
+    plan that is due is never read as none."""
+    root = gatekeeper.toplevel()
+    folder = found("omnigent-agents")
+    if folder is not None:
+        config = load("omnigent-agents", "loop_config", folder)
+        try:
+            return config.stage_skills(config.load_config(root))
+        except config.ConfigError as exc:
+            raise gatekeeper.Refused(
+                f"the loop config does not read, so no plan can be judged due: {exc}"
+            ) from None
+    import yaml  # this file's header has PyYAML
+
+    path = root / ".agents" / "loop.yml"
+    try:
+        data = yaml.safe_load(path.read_text()) if path.is_file() else None
+    except (OSError, yaml.YAMLError) as exc:
+        raise gatekeeper.Refused(
+            f"{path} does not read, so no plan can be judged due: {exc}"
+        ) from None
+    workflow = data.get("workflow") if isinstance(data, dict) else None
+    named = workflow.get("stage_skills") if isinstance(workflow, dict) else None
+    return dict(named) if isinstance(named, dict) else {}
+
+
+def plans_due(issues: list[dict[str, Any]], skills: dict[str, Any]) -> list[str]:
+    """`claim --pr`'s refusal while a plan is due: a line per issue with no `## Plan` comment where `skills`
+    (stage_skills) names a `plan` skill, since that skill's plan comes before the build. A wayfinder map is built by
+    no PR of its own, so it owes none."""
+    if not skills.get("plan"):
+        return []
+    return [
+        f"#{issue['number']} has no `## Plan` comment, and one is due"
+        f" (`workflow.stage_skills.plan` names `{skills['plan']}`)"
+        for issue in issues
+        if not any(label.startswith("wayfinder:") for label in gatekeeper.names(issue))
+        and gatekeeper.headed(issue, "## Plan") is None
+    ]
+
+
 def claim_pr(number: int) -> int:
     """`claim --pr <pr>`: building starts on the PR, so the loop claims its closing issues (claim()) and writes the
     PR's `Owner:` record (owner_record), once `check build` passed. Refused, writing nothing, while another session
-    holds an unreleased claim on one of its issues (held_claims), so its claim is never overwritten. Exit 1 on a
+    holds an unreleased claim on one of its issues (held_claims), so its claim is never overwritten, or while one of
+    them owes the plan `workflow.stage_skills.plan` asks for (plans_due), so no build starts before it. Exit 1 on a
     refusal or a write GitHub refused (a Fatal line), 0 otherwise; a missing `Session` field is a printed note. The
     loop config's `workflow.session_required` and `workflow.session_field_id` (#4755) decide whether a session link is
     asked and where it is written."""
     pull = gatekeeper.pull_request(number)
     issues = gatekeeper.closing_issues(pull)
     with gatekeeper.policy_from(pull["baseRefName"]):
-        if found := held_claims(issues):
+        if found := held_claims(issues) or plans_due(issues, stage_skills()):
             print("\n".join(found))
             return 1
         said = claim(pull, issues, gatekeeper.project()[1])

@@ -72,15 +72,15 @@ A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by defa
 
 ### Practice
 
-.gatekeeper.yml's `practice` names the skill for a stage; an unnamed stage runs the default. Either way it produces:
+.agents/loop.yml's `workflow.stage_skills` names the skill for a stage; an unnamed stage runs the default. Either way it produces:
 
 | Stage | Must produce | Default skill |
 |---|---|---|
 | Intent | open questions settled, or asked in the issue | `grilling` |
 | Spec | the spec in the issue, with Before merge and After merge examples and each one's reference | `to-spec` |
-| Plan, only when `practice` names one | ordered slices with checks, as a `## Plan` comment | none |
+| Plan, only when one is named | ordered slices with checks, as a `## Plan` comment | none |
 | Build | commits on the branch, its affected tests green | the worker role |
-| Test, only when `practice` names one | tests per `.gatekeeper.yml`'s `practice.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |
+| Test, only when one is named | tests per `workflow.stage_skills.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |
 | Review | findings with path, cost and repro, then the verdict lines | `code-review`, by the verifier |
 | Land | the PR body | `pr` |
 
@@ -103,6 +103,7 @@ Only people approve, never a bot, and no agent on its own judgment, since an age
 | [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a verifier harness is refused, or a native backend |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
 | [references/agent-tracking.md](references/agent-tracking.md) | claims and waits |
+| [references/scripts.md](references/scripts.md) | loop and verifier metrics, the Codex pass predicate |
 
 - **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.
 - **Worker** ([worker.md](worker.md)): builds a piece of the spec, or a list of findings, on its own branch.

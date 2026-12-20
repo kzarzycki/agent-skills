@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "engineering-loop" / "scripts"
 spec = importlib.util.spec_from_file_location("verifier_metrics", SCRIPTS / "verifier_metrics.py")
 assert spec and spec.loader
 verifier_metrics = importlib.util.module_from_spec(spec)

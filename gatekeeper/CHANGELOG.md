@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.113 - 2026-12-20
+
+- A risk level's `reviewed_by` (`verifier`, `person`, `either` or `none`; default `either`) says what reviews its merge: a person's GitHub approval of the head commit, by a writer who is not the PR's author, can stand in for the verifier's pass, and is also that level's merge go. The Rung 1 example in `docs/progressive-adoption.md` uses `reviewed_by: person` instead of `loop.required: false` (#4754).
+- The gatekeeper holds no host slot, memory or host-settings code any more (#4757): every check it runs (each `local-ci` and `land` step, `pre_land`, `affected-tests`, `shards --record`, mutate.py's runs) goes behind the caller's `GATEKEEPER_RUN_PREFIX` when it is set, a command prefix it never reads into, and runs bare otherwise. The `heavy` verb, `host.heavy_wrapper`, the memory and load admission keys of `~/.agents/loop.local.yml`'s `host:`, `checks.cost`, `loop.short_seconds`, `GATE_SLOTS` and the records' `slot_wait_seconds` are gone; the host queue is the resources package's `heavy` (MIGRATING.md).
+
 ## 0.37.112 - 2026-12-20
 
 - The gatekeeper ships no guard script: `push_merge_guard.py`, `hold_guard.py` and `_guard_common.py` moved to the `guards` skill (#4756). `hook_sync.py` moves a pre-push hook naming a moved script to the guards skill's copy instead of dropping it, and rewrites `gatekeeper-hooks` entries to `guards-hooks`. The Push guards section moved to the guards skill. See [MIGRATING.md](../../MIGRATING.md).
