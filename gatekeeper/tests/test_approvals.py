@@ -8268,7 +8268,7 @@ def test_risk_high_another_word_or_no_line_waits_for_the_owner_and_flags_the_pr(
     assert capsys.readouterr().out.splitlines() == [HELD + why]
     assert added == [(7, "risk:high", True)]
     assert [number for number, _ in comments] == [7]
-    assert comments[0][1].startswith(f"{approvals.FLAGGED}, since {why}.")
+    assert comments[0][1].startswith(f"{approvals.flagged_note(None)}, since {why}.")
     signed = given_go(judged_pr(judging(risk), labels=("risk:high",)), hub)
     assert merge(signed, signed["closingIssuesReferences"]["nodes"], VERIFIED) == []
 
@@ -8355,7 +8355,7 @@ def test_the_gates_risk_high_comes_off_when_a_later_pass_judges_it_low_and_a_rai
     added: list[tuple[int, str, bool]],
 ) -> None:
     state, _ = gating
-    flagged = note(f"{approvals.FLAGGED}, since …", createdAt="2026-10-01T11:00:01Z")
+    flagged = note(f"{approvals.flagged_note(None)}, since …", createdAt="2026-10-01T11:00:01Z")
     rejudged = judging("low — the lead's reason holds", heading="Verifier (claude), pass 2")
     rejudged["body"] += "Scope: full\n"
     state["pull"] = judged_pr(judging("high — x"), rejudged, labels=("risk:high",))
@@ -8511,7 +8511,7 @@ def test_unflag_keeps_the_label_after_a_later_low_and_a_path_rule_label_is_untou
     added: list[tuple[int, str, bool]],
 ) -> None:
     state, _ = gating
-    flagged = note(f"{approvals.FLAGGED}, since …", createdAt="2026-10-01T11:00:01Z")
+    flagged = note(f"{approvals.flagged_note(None)}, since …", createdAt="2026-10-01T11:00:01Z")
     high, low = judging("high — x", commit=OLD_HEAD), later("low — a rebase", 2)
     state["pull"] = judged_pr(high, low, labels=("risk:high",))
     state["pull"]["comments"]["nodes"].append(flagged)
@@ -9687,7 +9687,7 @@ CRITICAL_ORDERS = loop_md(
 ORDERS_HELD = (
     f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`;"
     " `approved:merge` is no go), since it matches a risk rule (path `src/orders/**`),"
-    " and `levels.critical.merge` is `approval`"
+    " and `risk.levels.critical.merge` is `approval`"
 )
 # a satisfied pass that judges the change low, so neither label nor verifier holds it
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
@@ -9717,7 +9717,7 @@ def test_critical_paths_hold_a_pr_whose_files_the_gate_cannot_read_all_of() -> N
     assert approvals.owner_waits(unread, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
         + ", since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person"
-        " judges them, and `levels.critical.merge` is `approval`"
+        " judges them, and `risk.levels.critical.merge` is `approval`"
     ]
 
 
@@ -9856,7 +9856,7 @@ def test_a_moved_file_whose_old_name_github_wont_give_holds(
     assert approvals.owner_waits(moved, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
         + ", since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person"
-        " judges them, and `levels.critical.merge` is `approval`"
+        " judges them, and `risk.levels.critical.merge` is `approval`"
     ]
     assert approvals.risk(moved, [], GITHUB_RULE) == (
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
@@ -9885,7 +9885,7 @@ def test_a_file_list_that_gives_no_old_name_for_each_moved_file_holds(
     assert approvals.touched(moved) is None
     assert approvals.owner_waits(moved, [], ORDERS)[0].endswith(
         "since the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them,"
-        " and `levels.critical.merge` is `approval`"
+        " and `risk.levels.critical.merge` is `approval`"
     )
     assert approvals.risk(moved, [], GITHUB_RULE) == (
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"

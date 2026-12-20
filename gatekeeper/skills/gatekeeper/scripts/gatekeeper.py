@@ -166,7 +166,6 @@ QUOTED = re.compile(
 )
 # the first line of the comment flag() leaves when the verifier's `Risk:` line made it add `risk:high`, which says the
 # label is the gate's to take off again when a later pass judges the risk low
-FLAGGED = f"`{RISK_LABEL}` added by the gate"
 # how far apart a `risk:high` label event and the FLAGGED comment the gate writes beside it may be dated and still be
 # one raise (unflaggable): the gate writes them seconds apart, and GitHub may date the label after the comment
 PAIRED = timedelta(seconds=60)
@@ -439,7 +438,6 @@ OLD_RISK_KEYS = {
 # a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
 RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
 # what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
-OWNER_RENAMED = "rename `owner` to `approval` (an explicit approval by someone, never a bot)"
 SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
@@ -1083,6 +1081,8 @@ def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, A
             raise Refused(
                 f"{where} holds a `targets:` of its own: a target entry sets policy sections alone"
             )
+        if "levels" in entry:
+            raise Refused(f"{where} sets `levels`, which is gone: {OLD_LEVELS}")
         if stray := [name for name in entry if name not in TARGET_SECTIONS]:
             raise Refused(
                 f"{where} sets `{stray[0]}`, which a target may not set: it may set {', '.join(TARGET_SECTIONS)}"
@@ -1860,9 +1860,7 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     `when`, its `label`), and no label on two levels, since each would then rate a change two ways."""
     if rows is None:
         return
-    if not rows:
-        raise Refused(f"{file}'s `risk.levels` is empty: name at least one level, or leave it out")
-    if lowest_row := {key for key in ("when", "label") if rows[0].get(key)}:
+    if lowest_row := {key for key in ("when", "label") if key in rows[0]}:
         raise Refused(
             f"{file}'s `risk.levels` lowest level `{rows[0]['name']}` sets {', '.join(sorted(lowest_row))}: the lowest"
             " level is every change nothing raises"
@@ -2043,7 +2041,7 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
         merge = table[base]["merge"]
         because = f"nothing rates it above {base}"
         if merge == "approval":
-            because += f", and `levels.{base}.merge` is `approval`"
+            because += f", and `risk.levels.{base}.merge` is `approval`"
         return Rated(base, None, merge, base, because)
     level = max((term[0] for term in found), key=order.index)
     why = next(term[2] for term in found if term[0] == level)
@@ -2071,7 +2069,7 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     merge = max((ask[0] for ask in asked), key=MERGE_ACTIONS.index)
     _, source, because = next(ask for ask in asked if ask[0] == merge)
     if merge == "approval":
-        because += f", and `levels.{source}.merge` is `approval`"
+        because += f", and `risk.levels.{source}.merge` is `approval`"
     return Rated(level, why, merge, source, because)
 
 
@@ -2193,7 +2191,7 @@ def reruns(held: str) -> list[tuple[str, str]]:
 
 
 def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str | None:
-    """Why the PR still lacks the independent rerun its level asks (.gatekeeper.yml's `levels.<level>.rerun`, levels),
+    """Why the PR still lacks the independent rerun its level asks (.gatekeeper.yml's `risk.levels.<level>.rerun`, levels),
     or None. Stated in inputs and results: the head's tree needs a record of its selection run where the worker has no
     control, a rerun record (reruns) that either
     - the forge says the CI's app pushed it (pusher: the newest push to its branch set it to that commit, by the app
@@ -2208,7 +2206,7 @@ def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | No
     if not levels(loop)[level].get("rerun"):
         return None
     where, head = f"PR #{pull['number']}", pull["headRefOid"].lower()
-    asked = f"{where} is rated {level}, and `levels.{level}.rerun` asks an independent rerun of its selection on its head:"
+    asked = f"{where} is rated {level}, and `risk.levels.{level}.rerun` asks an independent rerun of its selection on its head:"
     if (held := tree_of(head)) is None:
         return f"{asked} the tree of {head} can't be read here, so no record of it can be"
     found = reruns(held)
@@ -2264,7 +2262,7 @@ def rerun_state(pull: dict[str, Any]) -> int:
     if why := unowed(pull, loop, revert, waived):
         state = f"not needed ({why})"
     elif not levels(loop)[level].get("rerun"):
-        state = f"not needed (`levels.{level}.rerun` is off)"
+        state = f"not needed (`risk.levels.{level}.rerun` is off)"
     else:
         state = "done" if rerun_gap(pull, issues, loop) is None else "needed"
     print(f"PR #{pull['number']}: rerun: {state} (rated {level})")
@@ -2359,6 +2357,23 @@ def worded(body: str, number: int, kind: str) -> str:
     return f"GitHub links #{number} to the PR as closing, with no line in its body"
 
 
+def flagged_label(loop: str | None) -> str | None:
+    """The label the gate's own flag adds (flag): the one of the flagged level (flagged_level); None for a one-level
+    table or a flagged level with no label."""
+    name = flagged_level(loop)
+    return levels(loop)[name]["label"] if name else None
+
+
+def flagged_note(loop: str | None) -> str:
+    """The start of the comment the gate writes beside its flag (raise_risk), naming the flagged level's label."""
+    return f"`{flagged_label(loop)}` added by the gate"
+
+
+def above_flagged(loop: str | None) -> set[str]:
+    """The labels of the levels above the flagged one: the gate adds none and takes none off."""
+    return {level["label"] for level in list(levels(loop).values())[2:] if level["label"]}
+
+
 def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> list[str]:
     """Add `risk:high` to a high-risk PR that lacks it, so the board shows why it waits: take off every other `risk:*`
     label, since two give the board two answers, and comment the reason risk() gave. A line when GitHub refuses,
@@ -2368,12 +2383,13 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     The PR's board `Risk` field (BOARD_RISK) follows (boarded): `High` beside the label. A field already at `High` on a
     PR without the label adds it, naming the field in the comment, since whoever set it made the risk call; a lower
     field never takes the label off, since the label is the merge check's input and only the owner lowers a raise."""
+    tag = flagged_label(loop)
     shown = board_risk(pull["number"])
-    if {level["label"] for level in list(levels(loop).values())[2:]} & names(
+    if tag is None or above_flagged(loop) & names(
         pull
-    ):  # a level above the flagged one: nothing to add, and nothing the gate takes off
+    ):  # no flagged level, or a level above it: nothing to add, and nothing the gate takes off
         return boarded(pull, loop, shown)
-    if RISK_LABEL in names(pull):
+    if tag in names(pull):
         return unflag(pull, issues, loop) + boarded(pull, loop, shown)
     if (why := raises(pull, issues, loop)) is not None:
         if (verdict := judged(pull, loop)) and verdict in why:
@@ -2391,29 +2407,32 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
 def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = False) -> list[str]:
     """flag()'s raise: add `risk:high` for `why`, take off the other `risk:*` labels and comment the reason; `mark`
     puts the label on the PR as read here too, first, so a refused write still holds this run's merge."""
+    tag = flagged_label(loop)
     where, before = f"PR #{pull['number']}", names(pull)
     if mark:
-        pull["labels"] = {"nodes": [{"name": n} for n in sorted(before | {RISK_LABEL})]}
+        pull["labels"] = {"nodes": [{"name": n} for n in sorted(before | {tag})]}
     try:
-        label(pull["number"], RISK_LABEL, add=True)
+        label(pull["number"], tag, add=True)
     except subprocess.CalledProcessError as exc:
         return [
-            f"{where}: could not add `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): add it by hand"
+            f"{where}: could not add `{tag}` ({(exc.stderr or '').strip() or exc}): add it by hand"
         ]
     found = []
-    for other in sorted(n for n in before if n.startswith("risk:") and n != CRITICAL_LABEL):
+    for other in sorted(
+        n for n in before if n.startswith("risk:") and n not in above_flagged(loop)
+    ):
         try:
             label(pull["number"], other, add=False)
         except subprocess.CalledProcessError as exc:
             found.append(
-                f"{where}: could not remove `{other}` beside `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): remove it by hand"
+                f"{where}: could not remove `{other}` beside `{tag}` ({(exc.stderr or '').strip() or exc}): remove it by hand"
             )
     if (verdict := judged(pull, loop)) and verdict in why:
-        body = f"{FLAGGED}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
-        failed = f"{where}: could not comment why the gate added `{RISK_LABEL}`, so it stays until a person removes it"
+        body = f"{flagged_note(loop)}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
+        failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
     else:
-        body = f"`{RISK_LABEL}` added, since {why}.\n"
-        failed = f"{where}: could not comment why `{RISK_LABEL}` was added ({why})"
+        body = f"`{tag}` added, since {why}.\n"
+        failed = f"{where}: could not comment why `{tag}` was added ({why})"
     try:
         comment(pull["number"], body)
     except subprocess.CalledProcessError as exc:
@@ -2430,12 +2449,13 @@ def fresh(
     the newer read rates it low, already carries `risk:high`, or already has the gate's FLAGGED comment for this very
     reason, since a label someone took off since is theirs to put back. A failed read keeps the first one, since a
     raise only holds the merge."""
+    tag = flagged_label(loop)
     where = f"PR #{pull['number']}"
     try:
         again = pull_request(pull["number"])
     except (subprocess.CalledProcessError, OSError, ValueError):
         return pull, raises(pull, issues, loop), []
-    if RISK_LABEL in names(again):
+    if tag in names(again):
         return again, None, []
     why = raises(again, issues, loop)
     if why is None:
@@ -2443,16 +2463,16 @@ def fresh(
             again,
             None,
             [
-                f"{where}: added no `{RISK_LABEL}`, since a newer read finds the verifier judging the risk low"
+                f"{where}: added no `{tag}`, since a newer read finds the verifier judging the risk low"
             ],
         )
-    said = f"{FLAGGED}, since {why}."
+    said = f"{flagged_note(loop)}, since {why}."
     if any(note["body"].startswith(said) for note in notes(again)):
         return (
             again,
             None,
             [
-                f"{where}: added no `{RISK_LABEL}`, since the gate already flagged it for this pass and someone took it off"
+                f"{where}: added no `{tag}`, since the gate already flagged it for this pass and someone took it off"
             ],
         )
     return again, why, []
@@ -2539,16 +2559,17 @@ def unflaggable(
     both name one, since the gate writes the two together and GitHub may date the label after the comment, or a stale
     run re-flagged after a newer pass (#4506); any other add later than the newest FLAGGED comment is a person's raise,
     which only the owner lowers."""
+    tag = flagged_label(loop)
     flagged = [
         (when, (note.get("author") or {}).get("login"))
         for note in notes(pull)
-        if note["body"].startswith(FLAGGED) and (when := parse_time(note["createdAt"]))
+        if note["body"].startswith(flagged_note(loop)) and (when := parse_time(note["createdAt"]))
     ]
     if not flagged:
         return None
     newest = max(when for when, _ in flagged)
     for event in pull["timelineItems"]["nodes"]:
-        if (event.get("label") or {}).get("name") != RISK_LABEL:
+        if (event.get("label") or {}).get("name") != tag:
             continue
         when, actor = parse_time(event["createdAt"]), (event.get("actor") or {}).get("login")
         if when is None:
@@ -2558,7 +2579,7 @@ def unflaggable(
         )
         if not paired and when > newest:
             return None
-    unlabelled = {**pull, "labels": {"nodes": [{"name": n} for n in names(pull) - {RISK_LABEL}]}}
+    unlabelled = {**pull, "labels": {"nodes": [{"name": n} for n in names(pull) - {tag}]}}
     return unlabelled if risk(unlabelled, issues, loop) is None else None
 
 
@@ -2568,12 +2589,13 @@ def flagged_as(
     """The PR as `flag` would leave it, reading only (the board's field included): without the `risk:high` unflag
     would take off (unflaggable), or with the one a board `Risk` field at `High` adds beside a low risk() (flag's
     last case), so a check holds the merge for either as `flag` does in place."""
-    if RISK_LABEL in names(pull):
+    tag = flagged_label(loop)
+    if tag in names(pull):
         return unflaggable(pull, issues, loop) or pull
     if risk(pull, issues, loop) is None and board_risk(pull["number"])[1] == "High":
         return {
             **pull,
-            "labels": {"nodes": [{"name": n} for n in sorted(names(pull) | {RISK_LABEL})]},
+            "labels": {"nodes": [{"name": n} for n in sorted(names(pull) | {tag})]},
         }
     return pull
 
@@ -2582,16 +2604,17 @@ def unflag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     """Take off a `risk:high` the gate added for the verifier's `Risk:` line (FLAGGED) once nothing holds the change
     high without it, since the verifier re-judges a disputed risk. A label added after the gate's comment is a
     person's or the lead's raise, which only the owner lowers."""
+    tag = flagged_label(loop)
     if (unlabelled := unflaggable(pull, issues, loop)) is None:
         return []
     where = f"PR #{pull['number']}"
     try:
-        label(pull["number"], RISK_LABEL, add=False)
+        label(pull["number"], tag, add=False)
     except subprocess.CalledProcessError as exc:
-        return [f"{where}: could not remove `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc})"]
+        return [f"{where}: could not remove `{tag}` ({(exc.stderr or '').strip() or exc})"]
     pull["labels"] = unlabelled["labels"]
     return [
-        f"{where}: removed the `{RISK_LABEL}` the gate added, since the verifier now judges the risk low"
+        f"{where}: removed the `{tag}` the gate added, since the verifier now judges the risk low"
     ]
 
 
@@ -3298,7 +3321,7 @@ def spec_owned(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) ->
     base = lowest(loop)
     if raised or table[base]["spec"] != "approval":
         return None
-    return f"nothing rates it above {base}, and `levels.{base}.spec` is `approval`"
+    return f"nothing rates it above {base}, and `risk.levels.{base}.spec` is `approval`"
 
 
 def cannot_write(login: str | None) -> str:
@@ -7196,7 +7219,7 @@ RERUN_STEP = re.compile(r"\blocal-ci\b[^\n;&|]*--rerun\b")
 def rerun_workflow_gap(
     root: Path, loop: str | None, level: str, ref: str | None = None
 ) -> str | None:
-    """A line, or None: `levels.<level>.rerun` is on, and no workflow under
+    """A line, or None: `risk.levels.<level>.rerun` is on, and no workflow under
     .github/workflows runs `local-ci --record --rerun`, in a step or through a mise task a step runs, so the rerun
     record `rerun_gap` waits on can never come: a setup problem, not a wait. ponytail: a text scan of the workflows and
     of mise's tasks, as setup_problems reads them (#2473's open question); where mise's TOML can't be read (Python
@@ -7233,9 +7256,9 @@ def rerun_workflow_gap(
             if RERUN_STEP.search(runs) or any(runs_task(runs, task) for task in tasks):
                 return None
     return (
-        f"`levels.{level}.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
+        f"`risk.levels.{level}.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
         " `local-ci --record --rerun` (directly or through a mise task), so the rerun record can't come: add a rerun"
-        f" workflow, or set `levels.{level}.rerun: false` in .gatekeeper.yml"
+        f" workflow, or set `risk.levels.{level}.rerun: false` in .gatekeeper.yml"
     )
 
 

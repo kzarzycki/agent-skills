@@ -25,7 +25,7 @@ NEWER = "c" * 40
 def held(head: str = HEAD) -> str:
     return (
         f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {head}`; `approved:merge` is no go),"
-        " since it matches a risk rule (path `src/orders/**`), and `levels.critical.merge` is `approval`"
+        " since it matches a risk rule (path `src/orders/**`), and `risk.levels.critical.merge` is `approval`"
     )
 
 

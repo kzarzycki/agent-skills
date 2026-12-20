@@ -37,7 +37,7 @@ ON = risk_rows(
     high="merge: go, rerun: true", critical="merge: approval, rerun: true"
 )  # the repo opts in (#2472: off by default)
 GATES = risk_rows(high_when="verifier: true", high="merge: gates, rerun: true")
-ASKED = "PR #7 is rated high, and `levels.high.rerun` asks an independent rerun of its selection on its head:"
+ASKED = "PR #7 is rated high, and `risk.levels.high.rerun` asks an independent rerun of its selection on its head:"
 
 
 RERUN_FLOW = (
@@ -188,7 +188,7 @@ def test_a_head_of_the_same_tree_keeps_the_rerun_its_carried_verdict_named(
 def test_a_low_risk_head_merges_on_the_workers_record(
     gating: Gate, forge: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """No rerun record at all: the default `levels.low.rerun: false` keeps the worker's record as the proof."""
+    """No rerun record at all: the default `risk.levels.low.rerun: false` keeps the worker's record as the proof."""
     state, _ = gating
     policy(risk_rows(high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
@@ -207,7 +207,7 @@ def test_each_level_takes_its_own_rerun_option(
     code, out = check_merge(capsys)
     assert code == 1
     assert out[0].startswith(
-        "PR #7 is rated low, and `levels.low.rerun` asks an independent rerun of its selection on its head:"
+        "PR #7 is rated low, and `risk.levels.low.rerun` asks an independent rerun of its selection on its head:"
     )
 
 
@@ -460,7 +460,7 @@ def test_check_rerun_says_needed_done_or_no(
     assert approvals.main(["check", "rerun", "7"]) == 0
     assert (
         capsys.readouterr().out
-        == "PR #7: rerun: not needed (`levels.low.rerun` is off) (rated low)\n"
+        == "PR #7: rerun: not needed (`risk.levels.low.rerun` is off) (rated low)\n"
     )
 
 

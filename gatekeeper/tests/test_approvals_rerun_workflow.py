@@ -1,5 +1,5 @@
 """approvals.py: a rerun record that no workflow can push reads as a setup problem, not a wait (#2473). With
-`levels.<level>.rerun` on and CI on, `check merge`, `land` and `check setup` name the missing rerun workflow."""
+`risk.levels.<level>.rerun` on and CI on, `check merge`, `land` and `check setup` name the missing rerun workflow."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ from test_approvals_setup_check import POLICY, repo_with, run_setup
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 
 MISSING = (
-    "`levels.high.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
+    "`risk.levels.high.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
     " `local-ci --record --rerun` (directly or through a mise task), so the rerun record can't come: add a rerun"
-    " workflow, or set `levels.high.rerun: false` in .gatekeeper.yml"
+    " workflow, or set `risk.levels.high.rerun: false` in .gatekeeper.yml"
 )
 RERUN_FLOW = ".github/workflows/rerun.yml"
 STEP = "uv run scripts/approvals.py local-ci --record --rerun"
@@ -116,7 +116,7 @@ def test_check_setup_warns_for_each_level_with_rerun_on(
     on = risk_rows(high="merge: go, rerun: true", critical="merge: approval, rerun: true")
     repo = repo_with(tmp_path, monkeypatch, {POLICY: gatekeeper_md(on)})
     code, out = run_setup(capsys)
-    assert code == 0 and MISSING in out and "`levels.critical.rerun`" in out
+    assert code == 0 and MISSING in out and "`risk.levels.critical.rerun`" in out
     (repo / RERUN_FLOW).parent.mkdir(parents=True)
     (repo / RERUN_FLOW).write_text(DIRECT)
     code, out = run_setup(capsys)

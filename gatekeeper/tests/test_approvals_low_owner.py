@@ -39,7 +39,7 @@ def test_check_merge_refuses_a_satisfied_pr_with_no_go_under_a_low_level_asking_
     state["pull"] = judged_pr(judging("low — fine"))
     assert approvals.main(["check", "merge", "7"]) == approvals.WAITING
     out = capsys.readouterr().out
-    assert WAITS in out and "`levels.low.merge` is `approval`" in out
+    assert WAITS in out and "`risk.levels.low.merge` is `approval`" in out
 
 
 @STYLES

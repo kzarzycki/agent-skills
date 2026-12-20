@@ -127,7 +127,7 @@ def test_a_low_level_asking_an_approvers_own_go_takes_no_label(
     policy(risk_rows(low="merge: approval"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, _ = check_merge(capsys)
-    why = "nothing rates it above low, and `levels.low.merge` is `approval`"
+    why = "nothing rates it above low, and `risk.levels.low.merge` is `approval`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
     state["pull"]["baseRefName"] = "feature"
     state["pull"]["labels"]["nodes"].append({"name": "approved:merge"})
@@ -141,7 +141,7 @@ def test_a_high_level_asking_an_approvers_own_go_waits_for_it(
     policy(risk_rows(high="merge: approval"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     code, out, err = check_merge(capsys)
-    why = "`risk:high` is on PR #7, and `levels.high.merge` is `approval`"
+    why = "`risk:high` is on PR #7, and `risk.levels.high.merge` is `approval`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
     assert "PR #7: risk: high (`risk:high` is on PR #7); merge: approval" in err
     # a low PR under the same policy is the gates' alone
@@ -163,7 +163,7 @@ def test_the_strictest_action_and_the_highest_level_are_what_the_rating_reports(
         "it matches a risk rule (path `app.py`)",
         "approval",
         "high",
-        "`risk:high` is on PR #7, and `levels.high.merge` is `approval`",
+        "`risk:high` is on PR #7, and `risk.levels.high.merge` is `approval`",
     )
 
 
@@ -202,7 +202,7 @@ def test_a_critical_path_waits_for_an_approvers_go(
     assert code == approvals.WAITING
     assert out == [
         OWNER_ONLY
-        + "it matches a risk rule (path `app.py`), and `levels.critical.merge` is `approval`"
+        + "it matches a risk rule (path `app.py`), and `risk.levels.critical.merge` is `approval`"
     ]
 
 
@@ -346,7 +346,7 @@ def test_a_low_level_asking_the_owners_spec_holds_every_spec_nothing_raises(
     lines = approvals.holds(low, [bug], loop)
     assert len(lines) == 1
     assert lines[0].endswith(
-        "nothing rates it above low, and `levels.low.spec` is `approval`; it still awaits their approval"
+        "nothing rates it above low, and `risk.levels.low.spec` is `approval`; it still awaits their approval"
     )
     # a spec rated high or critical takes that level's `policy`
     for path in ("billing/pay.py", "src/orders/place.py"):
@@ -445,7 +445,7 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
         "`risk:high` is on #1, which it reverts",
     )
     assert approvals.rating(revert, approvals.rated_issues(revert), loop).because == (
-        "`risk:high` is on #1, which it reverts, and `levels.high.merge` is `approval`"
+        "`risk:high` is on #1, which it reverts, and `risk.levels.high.merge` is `approval`"
     )
     monkeypatch.setattr(approvals, "reverts", lambda _pull: (None, []))
     plain = pull(reviews=(judging("low — fine"),), files=("app.py",))
@@ -453,7 +453,7 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
     assert "named" not in plain
     assert approvals.rating(plain, approvals.rated_issues(plain), loop).merge == "gates"
     assert approvals.rating(plain, [issue(3, "risk:high")], loop).because == (
-        "`risk:high` is on #3, and `levels.high.merge` is `approval`"
+        "`risk:high` is on #3, and `risk.levels.high.merge` is `approval`"
     )
 
 

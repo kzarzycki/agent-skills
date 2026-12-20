@@ -104,3 +104,49 @@ def test_no_level_literals_outside_the_default_table() -> None:
 
 def test_the_default_table_is_low_high_critical() -> None:
     assert list(approvals.levels(loop_md("spec:\n  auto: true\n"))) == ["low", "high", "critical"]
+
+
+def test_the_flag_adds_the_second_levels_own_label(
+    monkeypatch: pytest.MonkeyPatch, added: list[tuple[int, str, bool]]
+) -> None:
+    """The gate's flag raises to the table's second level by its own label, not a constant, and takes off no label of
+    a level above it."""
+    monkeypatch.setattr(approvals, "comment", lambda number, body: None)
+    text = loop_md(FOUR)
+    pr = judged_pr(judging("medium — a path rule"), labels=("risk:high",))
+    assert approvals.flagged_label(text) == "risk:medium"
+    assert approvals.flag(pr, [], text) == []
+    assert added == []  # risk:high is above the flagged level: nothing added, nothing removed
+
+
+def test_the_flag_removes_nothing_beside_a_custom_label(
+    monkeypatch: pytest.MonkeyPatch, added: list[tuple[int, str, bool]]
+) -> None:
+    monkeypatch.setattr(approvals, "comment", lambda number, body: None)
+    text = loop_md(FOUR)
+    pr = judged_pr(judging("medium — a path rule"), labels=("risk:medium",))
+    approvals.flag(pr, [], text)
+    assert all(name != "risk:high" for _, name, _ in added)
+
+
+def test_a_when_on_the_lowest_level_is_refused_even_when_empty() -> None:
+    with pytest.raises(approvals.Refused, match="lowest level"):
+        approvals.levels(loop_md("risk:\n  levels:\n    - name: a\n      when: {}\n"))
+
+
+def test_a_target_levels_key_is_refused_naming_the_table() -> None:
+    text = loop_md("targets:\n  dev:\n    levels:\n      high: {merge: go}\n")
+    with pytest.raises(approvals.Refused, match="risk.levels"):
+        approvals.settings(text)
+
+
+def test_the_lowest_level_of_a_custom_table_merges_on_its_gates(
+    gating: Gate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A change no rule raises takes the table's first level, `trivial`, whose merge is `gates`: exit 0."""
+    state, _ = gating
+    policy(FOUR.replace("paths: [app.py]", "paths: [other.py]"))
+    state["pull"] = judged_pr(judging("trivial — fine"))
+    code, _, err = check_merge(capsys)
+    assert code == 0
+    assert any("risk: trivial" in line and "merge: gates" in line for line in err)
