@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.111 - 2026-12-20
+
+- Risk levels are one `risk.levels` table in `.gatekeeper.yml`: the levels lowest first, each with its `when`, `label` and requirements (`spec`, `merge`, `rerun`), and level names are data (no level name in `gatekeeper.py` outside the default table). The settings before it (`levels`, `risk.paths`, `risk.labels`, `risk.always`, `risk.verifier`, `risk.critical_paths`, `risk.merge_paths`) are refused, each with a line naming its replacement; `spec.auto` no longer changes a level. MIGRATING.md has the conversion (#4753).
+
 ## 0.37.110 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
