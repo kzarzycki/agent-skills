@@ -19,7 +19,7 @@ from test_approvals_bot_waive import _bot_pr
 
 import gatekeeper as approvals
 
-LANE = "bot:\n  renovate[bot]:\n    paths:\n      - uv.lock\n      - pyproject.toml\n"
+LANE = "bot_lanes:\n  renovate[bot]:\n    paths:\n      - uv.lock\n      - pyproject.toml\n"
 
 
 def _policy(waive: str | None, extra: str = "") -> approvals.Policy:

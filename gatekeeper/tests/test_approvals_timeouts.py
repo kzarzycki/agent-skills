@@ -252,7 +252,7 @@ def test_affected_tests_over_the_budget_says_so_in_one_line(
 ) -> None:
     slow = worker["repo"].parent / "tools" / "slow.py"
     slow.write_text("import time\ntime.sleep(30)\n")
-    worker["set_loop"](f"checks:\n  affected: {sys.executable} {slow}\n")
+    worker["set_loop"](f"checks:\n  changed: {sys.executable} {slow}\n")
     worker["commit"]("app.py", "value = 2\n")
     worker["commit"]("lib.py", "value = 3\n")  # with .gatekeeper.yml and app.py: 3 files
     monkeypatch.setitem(approvals.TIMEOUTS, "run", "1s")

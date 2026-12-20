@@ -1,6 +1,6 @@
 """A loop claim fails closed (#4287): `claim()` records on an issue already assigned and fails closed on a refused
-write, a policy that opts into sessions (`loop.session_required: true`, the only opt-in; `loop.session_field_id` names
-the write target and requires nothing) refuses a claim with no session link, and `session_link()` never reads the
+write, a loop config that opts into sessions (`.agents/loop.yml`'s `workflow.session_required: true`, the only opt-in;
+`workflow.session_field_id` names the write target and requires nothing, #4755) refuses a claim with no session link, and `session_link()` never reads the
 runner's primary session. The claim moved from the gatekeeper's `check build` to `loop.py claim --pr` with its records
 unchanged (#4679); the gatekeeper's merge check no longer reads any of it (gatekeeper/tests/test_approvals_agent_tracking_4679.py).
 """
@@ -26,7 +26,6 @@ LEAD, OTHER = f"{SERVER}/c/{'1' * 32}", f"{SERVER}/c/{'2' * 32}"
 IMPL = "codex/gpt-5/high"  # not the verdict's family, so the verifier rule holds nothing
 SESSION_IMPL = f"Impl: {IMPL} · Session: {LEAD}"
 EVIDENCE = "## Evidence\n\nlog line\n"
-OPTED_IN = "loop:\n  session_required: true\n"
 
 
 def claimed(session: str = LEAD, record: str = "Assigned") -> str:
@@ -75,13 +74,13 @@ def run(
 @pytest.fixture
 def plain(monkeypatch: pytest.MonkeyPatch) -> None:
     """A repo with no session tracking: neither `session_required` nor `session_field_id`."""
-    monkeypatch.setattr(loop, "session_opted_in", lambda _loop: False)
+    monkeypatch.setattr(loop, "session_opted_in", lambda: False)
 
 
 @pytest.fixture
 def opted_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
     """A repo that asks for sessions."""
-    monkeypatch.setattr(loop, "session_opted_in", lambda _loop: True)
+    monkeypatch.setattr(loop, "session_opted_in", lambda: True)
     return []
 
 
@@ -90,14 +89,19 @@ def test_a_handover_is_an_active_claim() -> None:
     assert loop.claim_record(kept) == ("Handover: @ann", LEAD)
 
 
-def test_the_policy_opts_in_by_session_required_alone() -> None:
-    policy = approvals.Policy
-    assert loop.session_opted_in(policy(OPTED_IN)) is True
-    # a recorded field id names where a link is written; it requires none
-    assert loop.session_opted_in(policy("loop:\n  session_field_id: 7\n")) is False
-    assert loop.session_opted_in(policy("loop:\n  session_required: false\n")) is False
-    assert loop.session_opted_in(policy("loop:\n  cap: 3\n")) is False
-    assert loop.session_opted_in(None) is False
+def test_the_loop_config_opts_in_by_session_required_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4755: `.agents/loop.yml`'s `workflow.session_required: true` is the only opt-in; the policy holds none."""
+    for found, asked in (
+        ({"session_required": True}, True),
+        (
+            {"session_field_id": 7},
+            False,
+        ),  # a recorded field id names where a link is written; it requires none
+        ({"session_required": False}, False),
+        ({}, False),
+    ):
+        monkeypatch.setattr(loop, "workflow", lambda found=found: found)
+        assert loop.session_opted_in() is asked
 
 
 # --- claim() ---
@@ -247,7 +251,7 @@ def test_f1_a_policy_that_asks_for_sessions_fails_before_any_write_and_a_retry_r
     assigned: list[tuple[Any, ...]],
     session_fields: list[tuple[Any, ...]],
 ) -> None:
-    monkeypatch.setattr(loop, "session_opted_in", lambda _loop: True)
+    monkeypatch.setattr(loop, "session_opted_in", lambda: True)
     lines = loop.claim(pull(), [free()])
     assert lines and all(isinstance(line, loop.Fatal) for line in lines)
     assert "names no session" in lines[0]

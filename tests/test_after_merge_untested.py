@@ -211,7 +211,7 @@ def test_land_queue_reads_the_policy_of_the_checkout(tmp_path, monkeypatch):
     for text, expected in (
         ("land:\n  queue: github\n", "github"),
         ("land:\n  queue: mergify\n", "mergify"),
-        ("checks:\n  gate: x\n", None),
+        ("checks:\n  full: x\n", None),
     ):
         policy.write_text(text)
         queue, note = nightly.land_queue()

@@ -86,14 +86,14 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_a_docs_only_head_runs_no_tests_under_a_selector_that_returns_none(
     worker: dict[str, Any],
 ) -> None:
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     worker["commit"]("docs/guide.md", "words\n")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["selected nothing"]
 
 
 def test_a_code_head_runs_the_selection_against_the_merge_base(worker: dict[str, Any]) -> None:
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     worker["commit"]("app.py", "value = 2\n")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["selected app.py"]
@@ -103,7 +103,7 @@ def test_the_base_goes_in_the_variable_the_gate_base_line_names(
     worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worker["set_loop"](
-        f"checks:\n  gate_base: MY_BASE\n  affected: MY_BASE_SET=1 {worker['selector']} MY_BASE\n"
+        f"checks:\n  gate_base: MY_BASE\n  changed: MY_BASE_SET=1 {worker['selector']} MY_BASE\n"
     )
     worker["commit"]("app.py", "value = 2\n")
     monkeypatch.setenv("GATE_BASE", "stale")  # not the project's variable: left as it is
@@ -115,7 +115,7 @@ def test_without_the_line_the_full_check_runs(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """#2217: no selector, and no `select` cut to narrow by: the project's full check runs, never nothing."""
-    worker["set_loop"]("loop:\n  cap: 3\n")
+    worker["set_loop"]("verifier:\n  max_passes: 3\n")
     worker["commit"]("app.py", "x = 1\n")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["mise run check base=unset"]
@@ -129,7 +129,7 @@ def test_a_base_git_cant_resolve_selects_against_the_merge_base(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """#2217: a push of a new branch (an all-zeros base) selects against the merge base with the default branch."""
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     worker["commit"]("app.py", "value = 2\n")
     assert approvals.main(["affected-tests", "--base", "0" * 40]) == 0
     assert worker["ran"]() == ["selected app.py"]
@@ -170,7 +170,7 @@ def test_a_dirty_record_is_refused_before_the_fallback_runs_a_check(
 
 
 def test_a_selector_that_fails_fails_the_gate(worker: dict[str, Any]) -> None:
-    worker["set_loop"](f"checks:\n  affected: {sys.executable} -c 'raise SystemExit(3)'\n")
+    worker["set_loop"](f"checks:\n  changed: {sys.executable} -c 'raise SystemExit(3)'\n")
     assert approvals.main(["affected-tests"]) == 3
 
 
@@ -194,7 +194,7 @@ def test_the_selection_uses_the_merge_base_not_the_tip_of_origins_base(
 ) -> None:
     """Main moves on after `work` branched: its new file is no part of the change."""
     repo = worker["repo"]
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     worker["commit"]("app.py", "value = 2\n")
     git_in(repo, "checkout", "-q", "main")
     worker["commit"]("later.py", "later = 1\n")
@@ -207,7 +207,7 @@ def test_the_selection_uses_the_merge_base_not_the_tip_of_origins_base(
 def test_a_gate_base_line_that_names_no_variable_is_refused(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    worker["set_loop"](f"checks:\n  gate_base: not-a-name\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  gate_base: not-a-name\n  changed: {worker['selector']}\n")
     assert approvals.main(["affected-tests"]) == 1
     assert "no variable name" in capsys.readouterr().out
     assert worker["ran"]() == []
@@ -217,7 +217,7 @@ def test_a_stacked_pr_selects_against_its_own_base(
     worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = worker["repo"]
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     git_in(repo, "checkout", "-q", "-b", "stack", "main")
     worker["commit"]("parent.py", "parent = 1\n")
     git_in(repo, "push", "-q", "origin", "stack")
@@ -238,7 +238,7 @@ def test_a_stacked_pr_selects_against_its_own_base(
 def test_a_shallow_clone_is_deepened_before_the_merge_base(
     worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    worker["set_loop"](f"checks:\n  changed: {worker['selector']}\n")
     worker["commit"]("app.py", "value = 2\n")
     deepened: list[Any] = []
     monkeypatch.setattr(approvals, "deepened", lambda pr: deepened.append(pr))
@@ -253,7 +253,7 @@ def test_run_prefix_takes_the_selection_and_the_fallback(
     full-check fallback."""
     monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "env PROBE_PREFIXED=1")
     probe = f"{sys.executable} -c 'import os, sys; sys.exit(0 if os.environ.get(\"PROBE_PREFIXED\") else 9)'"
-    worker["set_loop"](f"checks:\n  affected: {probe}\n")
+    worker["set_loop"](f"checks:\n  changed: {probe}\n")
     assert approvals.main(["affected-tests"]) == 0
     worker["set_loop"]("")  # no selector: the full check is the fallback
     prefixes: list[list[str]] = []
