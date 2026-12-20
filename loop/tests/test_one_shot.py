@@ -288,21 +288,11 @@ def test_the_briefs_example_is_accepted_by_the_verdict_cli_and_blank_fields_are_
         assert not Path(f"{report}.question").exists(), field
 
 
-STEP_PY = """import fcntl, os, pathlib, subprocess, sys
+STEP_PY = """import os, pathlib, subprocess, sys
 
 name = sys.argv[1]
-held = os.environ.get("LOOP_GATE_SLOT_HELD", "")
-if held:
-    # a second open file description: the parent's exclusive lock on the slot refuses this one while it is held
-    probe = os.open(held, os.O_WRONLY)
-    try:
-        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        slot = "free"
-    except BlockingIOError:
-        slot = "locked"
-else:
-    slot = "none"
-print(f"CHILD:{name} mode={os.environ.get('PROBE_GATE_MODE', 'missing')} base={os.environ.get('GATE_BASE', 'filtered')} slot={slot}")
+prefix = os.environ.get("PROBE_PREFIX", "none")
+print(f"CHILD:{name} mode={os.environ.get('PROBE_GATE_MODE', 'missing')} base={os.environ.get('GATE_BASE', 'filtered')} prefix={prefix}")
 pathlib.Path("MARKERS/ran-" + name).write_text("ran")
 action = os.environ.get("PROBE_" + name.upper(), "")
 if action == "rewrite":
@@ -346,10 +336,8 @@ def _gate_checkout(tmp_path, monkeypatch):
     (tmp_path / "spec.md").write_text("spec")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("GATE_BASE", "ambient-leak")
-    # an isolated slot directory with locking on, whatever this host's own settings are
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("GATE_SLOTS", "2")
-    monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
+    # a run prefix of the test's own, whatever this host's own settings are: the step runs behind it
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "env PROBE_PREFIX=on")
     monkeypatch.setattr(os_, "trusted_gate", lambda h: (0, "recorded"))
     argv = ["bundle", "--head", head, "--spec", str(tmp_path / "spec.md")]
     argv += ["--policy", ".gatekeeper.yml", "--against", base]
@@ -360,16 +348,15 @@ def _ran(markers):
     return sorted(p.name for p in markers.iterdir())
 
 
-def test_the_bundle_cli_runs_each_step_in_the_gatekeepers_env_holding_a_locked_slot(
+def test_the_bundle_cli_runs_each_step_in_the_gatekeepers_env_behind_the_run_prefix(
     tmp_path, monkeypatch, capsys
 ) -> None:
     _, _, markers, argv = _gate_checkout(tmp_path, monkeypatch)
     assert os_.main(argv) == 0
     text = capsys.readouterr().out
-    # the child's own lines: the step's variable set, the ambient gate base filtered out, and the slot's lock refusing
-    # a second open of it (a slot named but not locked reads `free`)
+    # the child's own lines: the step's variable set, the ambient gate base filtered out, and the run prefix around it
     for name in ("first", "second"):
-        assert f"\nCHILD:{name} mode=strict base=filtered slot=locked\n" in text
+        assert f"\nCHILD:{name} mode=strict base=filtered prefix=on\n" in text
     assert "[exit 0]" in text and _ran(markers) == ["ran-first", "ran-second"]
 
 

@@ -1,6 +1,6 @@
 ---
 name: agent-limits
-description: Cap what coding agents and everything they start can use on a host, at the OS level - the agent-limits launcher (a systemd slice on Linux, background priority on macOS) and oom-rerun, which reruns a gate step once when the OOM killer ended it. Use when a heavy agent run takes a host offline, when setting up a machine for agents, or when wrapping a gate run.
+description: Cap what coding agents and everything they start can use on a host, at the OS level - the agent-limits launcher (a systemd slice on Linux, background priority on macOS), oom-rerun, which reruns a gate step once when the OOM killer ended it, and heavy, an optional host queue the gatekeeper's checks wait in. Use when a heavy agent run takes a host offline, when parallel gates overload a host, when setting up a machine for agents, or when wrapping a gate run.
 metadata:
   requires: "python3"
 ---
@@ -33,6 +33,33 @@ host that does not use it behaves as before.
   slice's `memory.events` `oom_kill` count rose during the run. Any other failure, or a host whose
   `memory.events` is unreadable, is never rerun. A caller wraps a gate run in it; the gatekeeper
   takes no part. `OOM_RERUN_MEMORY_EVENTS` names another `memory.events` file.
+- [scripts/heavy.py](scripts/heavy.py): `heavy [--plan] [--] <command...>`, the host queue, off
+  unless `~/.agents/resources.yml` sets `queue`, each part on by itself:
+
+  ```yaml
+  queue:
+    slots: 2                  # at most this many heavy runs at once on the host
+    memory:                   # wait while another heavy run runs and memory is past a limit
+      min_available_mb: 4096
+      max_swap_used_mb: 2048
+  ```
+
+  - `queue.slots` takes the first free `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock` (the
+    files older packs use, so old and new packs on one host share one count), exports
+    `LOOP_GATE_SLOT_HELD` and `GATE_JOBS` (the cores over the slots), and waits, saying so every
+    minute, while every slot is held.
+  - `queue.memory` reads free memory from the nearest cgroup that caps it (from the process's own
+    cgroup up to the first whose `memory.max` is not `max`: `agents.slice`, where agent-limits puts
+    the cap), else the host's, so a run is never admitted into room the slice would kill it in. A run
+    with nothing else running starts at once. Without `slots` it takes no slot.
+  - It takes a host child's `LOOP_HEAVY_LOCK` first, runs a command nested in an admitted run at
+    once, and becomes the command, so the queue stays held until everything the command started exits.
+  - `--plan` prints what the queue would do. The machine keys it replaced (`host.heavy_wrapper`,
+    `host.min_available_mb`, `host.max_swap_used_mb`, `host.load_wait_seconds`) are refused with one
+    line naming their new home (MIGRATING.md).
+  - The gatekeeper runs each check behind `GATEKEEPER_RUN_PREFIX`; `agent-limits` sets it to
+    `heavy.py` for the agent it starts when `queue` is set (a prefix already set is kept). Without the
+    launcher, set it yourself: `export GATEKEEPER_RUN_PREFIX="python3 <this skill's folder>/scripts/heavy.py"`.
 
 ## Setup
 
@@ -50,6 +77,6 @@ other agent CLIs; every new shell, tmux pane included, then starts agents with l
 | herdr, t3code | put `python3 <this skill's folder>/scripts/agent_limits.py <agent>` where the tool takes the agent launch command (its own setting; check its docs, since this pack does not ship them) |
 | Docker, K8s | do not use it: set `--memory` and `--cpus` or pod limits, since the container runs in the runtime's cgroup, not the caller's |
 
-A machine that takes the cap also turns the loop's host slots off in its own
-`~/.agents/loop.local.yml` (`host.heavy_wrapper: none`, memory admission keys unset); that file is
-outside every repo, so no project sees the change.
+A machine whose agents share the slice cap and still run gates in parallel sets `queue` in
+`~/.agents/resources.yml` too: the queue's memory check reads the slice's room, so it holds a gate
+back before the cap would kill one. That file is outside every repo, so no project sees the change.

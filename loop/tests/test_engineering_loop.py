@@ -180,7 +180,7 @@ def test_no_verifier_line_widens_a_selection_into_the_suite() -> None:
 
 def test_no_loop_file_sorts_work_into_heavy_and_light_runs() -> None:
     """One placement rule, no classification: no heavy or light run, no old section name (#2469)."""
-    # ponytail: the host gate slot ("heavy" step, approvals.py heavy) and heavy_run_guard.py
+    # ponytail: the host queue (resources' heavy, behind GATEKEEPER_RUN_PREFIX) and heavy_run_guard.py
     # with its LOOP_HOST_RUN escape keep their names; only the "heavy run" definition goes.
     old_name = "Where heavy " + "steps run"
     for path in sorted(LOOP.parents[1].rglob("*")):

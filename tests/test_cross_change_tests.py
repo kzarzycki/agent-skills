@@ -385,7 +385,6 @@ def worker_head(project, monkeypatch):
     g = c.gatekeeper()
     monkeypatch.setattr(g, "open_pulls", list)
     monkeypatch.setattr(g, "shown", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("GATE_SLOTS", "off")
     monkeypatch.delenv("GATE_BASE", raising=False)
 
     def affected(command: str) -> tuple[str, str]:
@@ -482,12 +481,10 @@ def test_the_floor_finds_a_select_prs_record_from_a_batch_checkout(
 ) -> None:
     """Under .gatekeeper.yml's `select`, the floor keys a PR's record by the PR's head, not by the batch: the batch
     holds another PR's code change, so its diff has a build input that a docs or pack-bump PR's record doesn't.
-    The run takes no host gate slot (#2339): a bare run on a host whose slots are all held must pass, so the test
-    sets `GATE_SLOTS=off` and leaves no slot file in a cache of its own."""
+    The run takes no host queue of its own (#2339, #4757): it runs bare, with no prefix and a cache of its own."""
     cache = tmp_path / "cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
-    monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
-    monkeypatch.setenv("GATE_SLOTS", "off")
+    monkeypatch.delenv("GATEKEEPER_RUN_PREFIX", raising=False)
     worker["start"](SELECT)
     worker["commit"](*paths)
     point = base_of_work()

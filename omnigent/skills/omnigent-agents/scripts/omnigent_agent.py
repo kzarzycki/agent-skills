@@ -1847,9 +1847,9 @@ HOST_RUN_NOTE = (
     " suite, a check, a build) with `LOOP_HOST_RUN=placed `: the engineering pack's hook refuses one"
     " on a host without that prefix, since a lead's own runs go to the cloud (engineering-loop's"
     " SKILL.md, Where work runs). A worker whose brief opens with a `LOOP_HEAVY_LOCK=<path>` line puts that line in"
-    " front of each test run too (`LOOP_HEAVY_LOCK=<path> uv run <gatekeeper>/scripts/approvals.py heavy mise run"
-    " test:changed`, or `affected-tests`), which then takes its lead's lock, so the lead's parallel workers run one"
-    " heavy step at a time; `mutate.py` takes the host slot itself.\n"
+    " front of each test run, which goes behind `$GATEKEEPER_RUN_PREFIX` (`LOOP_HEAVY_LOCK=<path>"
+    " $GATEKEEPER_RUN_PREFIX mise run test:changed`): the resources package's `heavy` then takes its lead's lock, so"
+    " the lead's parallel workers run one heavy step at a time.\n"
 )
 # A cloud session without --pr reports in its last message, since its report file stays in the VM,
 # which the host's file API can't read: wait and report write that message to the report path. A
@@ -5412,7 +5412,7 @@ def gate_slot_folder(environ: str) -> str:
 
 def local_gate_slots() -> tuple[int, int]:
     """(held, total) of this host's gate slots: each `gate.<k>.lock` of its slot folder is held when an exclusive
-    non-blocking flock on it fails, the gatekeeper's own take_slot probe. No folder is no slot yet: (0, 0)."""
+    non-blocking flock on it fails, as the resources package's heavy probes it. No folder is no slot yet: (0, 0)."""
     import fcntl
 
     cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")

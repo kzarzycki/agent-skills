@@ -152,8 +152,3 @@ def test_an_unreadable_host_file_is_refused_naming_the_file(config: Any) -> None
     with pytest.raises(approvals.Refused, match="can't be read") as refused:
         lands(policy("env:loop-work"))
     assert str(path) in str(refused.value)
-
-
-def test_other_readers_of_the_host_file_take_an_unreadable_one_as_absent(config: Any) -> None:
-    config(None).mkdir()
-    assert approvals.host_settings() == {}
