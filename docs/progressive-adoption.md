@@ -13,14 +13,14 @@ See [Planes, packages and contracts](layers.md) for the full architectural DAG a
 
 | Rung | What you adopt | Packages | What it gives you |
 |---|---|---|---|
-| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git `pre-push` / harness hooks | `gatekeeper`, `gatekeeper-hooks` *(optional, Claude Code)* | Harness-independent git `pre-push` guards (`hold_guard.py`, `push_merge_guard.py --git-pre-push`), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Add `gatekeeper-hooks` (`target: claude`) for Claude Code `PreToolUse` guards (`secret_env_guard`, push/hold wrappers). |
+| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git `pre-push` / harness hooks | `gatekeeper`, `guards` *(optional)* | Harness-independent git `pre-push` guards (`guards`' `hold_guard.py`, `push_merge_guard.py --git-pre-push`), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Add `gatekeeper-hooks` (`target: claude`) for Claude Code `PreToolUse` guards (`secret_env_guard`, push/hold wrappers). |
 | **2. Solo agent** | Standalone craft skills (optional loop) | + `engineering` *(note below)* | Composable `SKILL.md` methods (`tdd`, `grilling`, `to-spec`, `code-review`, `diagnosing-bugs`, `property-testing`, `browsing`, `pr`) usable with any coding agent. |
 | **3. Team (Lead / Worker / Verifier)** | Full engineering loop on a tracker & forge | + `loop`, `github` | Spec approval, branch/worktree isolation, worker builds, independent cross-family verifier reviews (`verifier.cross_family`), forge-backed proofs, autonomous landing through a merge queue. |
 | **4. Multi-team fleet & Chief of Staff** | Multi-host/cloud sessions + portfolio supervision | + `omnigent`, `chief-of-staff` | Parallel leads across repos, cloud/host capability placement (`land.needs`), cross-repo supervision, and unattended overnight runs. |
 
 ### Rung 1: Start with gatekeeping only (no workflow lock-in)
 
-Install `gatekeeper` (and `gatekeeper-hooks` if using Claude Code) and commit a minimal `.gatekeeper.yml` at your repo root:
+Install `gatekeeper` (and `guards` for the push guards) and commit a minimal `.gatekeeper.yml` at your repo root:
 
 ```yaml
 loop:

@@ -109,7 +109,7 @@ def source_manifest() -> dict[str, str]:
     deployed: dict[str, dict[str, str]] = {}
     for package in (PACKAGE, *_dependencies()):
         skills = package / "skills"
-        if not skills.is_dir():  # gatekeeper-hooks ships no skill
+        if not skills.is_dir():  # guards ships no skill
             continue
         for folder in sorted(path for path in skills.iterdir() if path.is_dir()):
             deployed[folder.name] = {

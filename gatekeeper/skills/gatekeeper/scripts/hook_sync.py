@@ -4,7 +4,7 @@
     python3 hook_sync.py [--root <repo>] [--check]
 
 `apm install` deletes a hook script a package stopped shipping, or one a package rename moved
-(`.claude/hooks/engineering-hooks/hooks/x.py` to `.claude/hooks/gatekeeper-hooks/hooks/x.py`), but keeps the entries that
+(`.claude/hooks/engineering-hooks/hooks/x.py` to `.claude/hooks/guards/hooks/x.py`), but keeps the entries that
 run it in `.claude/settings.json` and `.claude/apm-hooks.json`, and a project's `.pre-commit-config.yaml` still names the
 old path. A PreToolUse command whose script is gone exits 2 and so refuses every Bash call. A project's agent sync runs
 this after `apm install`, so no one edits a hook entry by hand.
@@ -45,9 +45,27 @@ PACK_PATH = re.compile(
 )
 
 
+# a script the gatekeeper shipped until the `guards` package took the push guards (#4756): its `<rest>` there and where
+# `guards` ships it, so a `pre-push` hook naming the old path is moved, never dropped (which would turn the guard off)
+MOVED = {
+    "scripts/hold_guard.py": "hooks/hold_guard.py",
+    "scripts/push_merge_guard.py": "hooks/push_merge_guard.py",
+    "scripts/_guard_common.py": "hooks/_guard_common.py",
+}
+MOVED_TO = (
+    "guards",
+    ".claude",
+    "hooks",
+)  # the package, and the tree and kind APM deploys its hooks under
+
+
 def candidates(root: Path, path: str) -> list[str]:
-    """The paths that ship `path`'s `<rest>` from another package of its tree, sorted."""
+    """The paths that ship `path`'s `<rest>` from another package of its tree, sorted; for a script the gatekeeper no
+    longer ships, the `guards` package's copy (MOVED)."""
     tree, kind, package, rest = path.split("/", 3)
+    if package == "gatekeeper" and rest in MOVED:
+        moved = f"{MOVED_TO[1]}/{MOVED_TO[2]}/{MOVED_TO[0]}/{MOVED[rest]}"
+        return [moved] if (root / moved).is_file() else []
     base = root / tree / kind
     if not base.is_dir():
         return []

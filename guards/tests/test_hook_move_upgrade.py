@@ -2,9 +2,9 @@
 
 A release that moves its hooks to another package leaves, after one install, the new entries beside the old ones in
 `.claude/settings.json`, whose scripts the same install deleted. The fixture is the pack before such a move (its
-hooks in `engineering-hooks`, wired with the pack's fail-open commands) and after it (the hooks in
-`gatekeeper-hooks`, which depends on `gatekeeper`, #4238). Every hook command the consumer then holds, stale or new,
-must let a Bash call through, and the new ones find the gatekeeper skill they run."""
+hooks in `gatekeeper-hooks`, wired with the pack's fail-open commands) and after it (the hooks in `guards`, which
+depends on nothing and carries every guard script, #4756). Every hook command the consumer then holds, stale or new,
+must let a Bash call through, and the new ones run their scripts, so none is off."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from engineering.tests.test_consumer_e2e import (
 from engineering.tests.test_two_target_install import HOOKS_PACKAGE, _apm
 
 pytestmark = pytest.mark.slow
-GUARD_SCRIPTS = ("push_merge_guard.py", "hold_guard.py", "_guard_common.py")
 
 
 def _tag_new(source: Path, env: dict[str, str]) -> None:
@@ -95,43 +94,26 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     source.mkdir()
     engineering = _copy_package(source)
 
-    # before the move (9.0.0): gatekeeper predates the shared push guards (none of the three scripts exist there yet),
-    # engineering-hooks has no gatekeeper dependency, and loop pulls no hooks package
-    gk_scripts = source / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
-    for name in GUARD_SCRIPTS:
-        (gk_scripts / name).unlink()
-    old = source / "engineering-hooks"
-    shutil.move(source / "gatekeeper-hooks", old)
-    _set_version(old / "apm.yml", "9.0.0", drop="gatekeeper")
+    # before the move (9.0.0): the hooks are the `gatekeeper-hooks` package, which loop and engineering pull in
+    old = source / "gatekeeper-hooks"
+    shutil.move(source / "guards", old)
+    _set_version(old / "apm.yml", "9.0.0")
     (old / "apm.yml").write_text(
-        (old / "apm.yml").read_text().replace("name: gatekeeper-hooks", "name: engineering-hooks")
+        (old / "apm.yml").read_text().replace("name: guards", "name: gatekeeper-hooks")
     )
     hooks_json = old / "hooks" / "hooks-claude.json"
-    hooks_json.write_text(hooks_json.read_text().replace("gatekeeper-hooks:", "engineering-hooks:"))
-    _set_version(source / "loop" / "apm.yml", "9.0.0", drop="gatekeeper-hooks")
-    _set_version(
-        engineering / "apm.yml",
-        "9.0.0",
-        rename=("gatekeeper-hooks", "engineering-hooks"),
-    )
+    hooks_json.write_text(hooks_json.read_text().replace("guards:", "gatekeeper-hooks:"))
+    _set_version(source / "loop" / "apm.yml", "9.0.0", rename=("guards", "gatekeeper-hooks"))
+    _set_version(engineering / "apm.yml", "9.0.0", rename=("guards", "gatekeeper-hooks"))
     _repin_all(source, "9.0.0")
     _run(["git", "init", "-q"], cwd=source, env=env)
     _run(["git", "add", "."], cwd=source, env=env)
     _run(["git", "commit", "-q", "-m", "before the move"], cwd=source, env=env)
     _tag_new(source, env)
 
-    # after the move (9.1.0): gatekeeper ships the shared stdlib push guards, gatekeeper-hooks depends on gatekeeper,
-    # loop restores its gatekeeper-hooks dependency, and every sibling pin advances together
+    # after the move (9.1.0): the package is `guards`, loop and engineering name it, every sibling pin advances together
     shutil.rmtree(old)
-    shutil.rmtree(source / "gatekeeper")
-    shutil.copytree(
-        REPOSITORY / "gatekeeper",
-        source / "gatekeeper",
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    shutil.copytree(
-        HOOKS_PACKAGE, source / "gatekeeper-hooks", ignore=shutil.ignore_patterns("__pycache__")
-    )
+    shutil.copytree(HOOKS_PACKAGE, source / "guards", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(REPOSITORY / "loop" / "apm.yml", source / "loop" / "apm.yml")
     shutil.copy(PACKAGE / "apm.yml", engineering / "apm.yml")
     _repin_all(source, "9.1.0")
@@ -170,20 +152,13 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
             )
         )
         _run([str(apm), "install"], cwd=consumer, env=env)
-        installed_scripts = consumer / ".claude" / "skills" / "gatekeeper" / "scripts"
-        if version == "9.0.0":
-            for name in GUARD_SCRIPTS:
-                assert not (installed_scripts / name).exists()
-        else:
-            for name in GUARD_SCRIPTS:
-                assert (installed_scripts / name).exists()
 
     settings = json.loads((consumer / ".claude" / "settings.json").read_text())
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    new = [c for c in commands if "/.claude/hooks/gatekeeper-hooks/" in c]
+    new = [c for c in commands if "/.claude/hooks/guards/" in c]
     assert len(new) == 5
     assert not (
-        consumer / ".claude" / "hooks" / "engineering-hooks" / "hooks" / "heavy_run_guard.py"
+        consumer / ".claude" / "hooks" / "gatekeeper-hooks" / "hooks" / "heavy_run_guard.py"
     ).exists()
     call = json.dumps(
         {"tool_name": "Bash", "cwd": str(consumer), "tool_input": {"command": "git push"}}
@@ -198,5 +173,5 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
             check=False,
         )
         assert result.returncode == 0, f"{command}\n{result.stderr}"
-        if command in new:  # the new guards found the gatekeeper skill, so none is off
+        if command in new:  # the new guards run their scripts, so none is off
             assert result.stderr == "", f"{command}\n{result.stderr}"

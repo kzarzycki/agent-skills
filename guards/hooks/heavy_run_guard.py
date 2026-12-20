@@ -11,7 +11,7 @@ command one of whose segments is heavy (``heavy``), when all of these hold:
 - the call's ``cwd`` is inside a gated repository (``.gatekeeper.yml`` at its root) whose loop config's
   ``cloud.worker`` (``.agents/loop.yml``, a local layer over it) is not ``none`` (a project that keeps its workers on hosts runs there);
 - the developer has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``
-  at the repo root, #4238), nor is the checked-out branch one the loop config's ``loop.ignore_branches`` names (#4240);
+  at the repo root, #4238), nor is the checked-out branch one the loop config's ``ignore_branches`` in ``.agents/guards.yml`` names (#4240);
   either skips the poll-loop check too;
 - the segment is not prefixed ``LOOP_HOST_RUN=<reason>`` (nor the whole command), the host
   fallback: the cloud route failed, or the run needs this host;
@@ -26,7 +26,7 @@ is the wait, and a loop of one's own can hang a session for hours on a line that
 The refusal names the ``claude-cloud-run`` call for that exact command and the fallback. Anything it
 can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only (PyYAML where it is there), no
 subprocess: it runs on every Bash call. A ``cloud.worker`` it can't read for sure is cloud-routed (fails closed).
-Its shell parsing is the gatekeeper skill's ``_guard_common.py``, found beside these hooks (``gatekeeper_scripts``).
+Its shell parsing is ``_guard_common.py``, beside this file.
 """
 
 from __future__ import annotations
@@ -38,43 +38,7 @@ import shlex
 import sys
 from pathlib import Path
 
-# the gatekeeper skill's scripts folder, which holds _guard_common.py: in this pack's own repo the sibling package, in
-# an install the skill APM deployed beside these hooks (gatekeeper-hooks depends on gatekeeper), first match wins
-GATEKEEPER_SCRIPTS = Path("skills") / "gatekeeper" / "scripts"
-APM_SOURCE = Path("apm_modules") / "kzarzycki" / "agent-skills" / "gatekeeper" / GATEKEEPER_SCRIPTS
-MISSING = (
-    "gatekeeper-hooks: found no gatekeeper skill (its scripts/_guard_common.py) beside these hooks, so their guards"
-    " are off; install the gatekeeper package (gatekeeper-hooks depends on it)"
-)
-
-
-def gatekeeper_scripts(here: Path) -> Path | None:
-    """The gatekeeper skill's ``scripts/`` for the hooks folder ``here``: in an install (``here`` is
-    ``<project>/.claude/hooks/gatekeeper-hooks/hooks``) the skill in the same ``.claude/``, the project's
-    ``.agents/skills`` (the Codex and Antigravity copy) or its ``apm_modules`` source; in this pack's own repo
-    (``here`` is ``<repo>/gatekeeper-hooks/hooks``) the sibling ``gatekeeper/`` package. None when none holds
-    ``_guard_common.py``."""
-    up = list(here.parents)  # [package, .claude/hooks or the repo, .claude, project, ...]
-    candidates = []
-    if len(up) > 1:
-        candidates.append(up[1] / "gatekeeper" / GATEKEEPER_SCRIPTS)
-    if len(up) > 3 and up[1].name == "hooks" and up[2].name == ".claude":
-        candidates += [
-            up[2] / GATEKEEPER_SCRIPTS,
-            up[3] / ".agents" / GATEKEEPER_SCRIPTS,
-            up[3] / APM_SOURCE,
-        ]
-    return next((c for c in candidates if (c / "_guard_common.py").is_file()), None)
-
-
-SCRIPTS_DIR = gatekeeper_scripts(Path(__file__).resolve().parent)
-if SCRIPTS_DIR is None:
-    if __name__ == "__main__":
-        print(MISSING, file=sys.stderr)
-        sys.exit(0)  # fail open, saying so, as a missing hook script does
-    raise ImportError(MISSING)
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.append(str(SCRIPTS_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # _guard_common.py, beside this file
 from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers import these from here)
     HEREDOC,
     HOST_RUN,
@@ -87,7 +51,6 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     gated_repo,
     legacy_gated_files,
     legacy_layout_refusal,
-    loop_layers,
     loop_off,
     repo_root,
     segments,
@@ -161,33 +124,10 @@ UV_VALUED = {
 LAUNCHER = Path("skills") / "omnigent-agents" / "scripts" / "omnigent_agent.py"
 
 
-def run_gatekeeper_guard(name: str) -> int:
-    """Run the gatekeeper skill's ``<name>.py`` guard (``SCRIPTS_DIR``) with this process's arguments and stdin, for
-    the thin hook wrappers beside this file, so its rule is written once; exit 0 with one stderr line when it is
-    missing or fails to load, as a missing hook script does. It lives here because every APM copies this file (a
-    hook command names it), where a helper module no command names may not be copied."""
-    import importlib.util
-
-    try:
-        spec = importlib.util.spec_from_file_location(
-            f"gatekeeper_{name}", SCRIPTS_DIR / f"{name}.py"
-        )
-        assert spec and spec.loader
-        guard = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guard)
-    except Exception:  # noqa: BLE001  (a gatekeeper without this guard, or one that fails to load, never blocks)
-        print(
-            f"gatekeeper-hooks: the gatekeeper skill has no loadable {name}.py, so its guard is off",
-            file=sys.stderr,
-        )
-        return 0
-    return guard.main()
-
-
 def loop_repo(cwd: Path) -> Path | None:
     """The repository root when it runs the loop with cloud workers: it is gated (``.gatekeeper.yml``), the developer
     has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``, #4238), the
-    branch checked out there is not one ``loop.ignore_branches`` names (branch_ignored, #4240) and its loop config's
+    branch checked out there is not one ``ignore_branches`` in ``.agents/guards.yml`` names (branch_ignored, #4240) and its loop config's
     ``cloud.worker`` is not ``none``; else None."""
     root = gated_repo(cwd)
     if root is None or loop_off(root) or branch_ignored(root, load=yaml_load()) or on_hosts(root):
@@ -208,7 +148,8 @@ def yaml_load():
 def loop_files(root: Path) -> list[Path]:
     """The loop config's files, highest layer first (loop_config.py's layers): this checkout's, the repo's, this
     machine's, the setup's."""
-    return loop_layers(root)
+    home = Path.home()
+    return [root / LOCAL_YML, root / LOOP_YML, home / LOCAL_YML, home / LOOP_YML]
 
 
 def worker_of(text: str) -> str | None:

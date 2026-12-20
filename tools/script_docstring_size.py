@@ -24,7 +24,7 @@ ALLOWED = {
     "loop/skills/engineering-loop/scripts/cloud_verifier.py": 8407,
     "loop/skills/engineering-loop/scripts/mutate.py": 5023,
 }
-GLOBS = ("*/skills/*/scripts/*.py", "tools/*.py", "tools/*/*.py", "gatekeeper-hooks/hooks/*.py")
+GLOBS = ("*/skills/*/scripts/*.py", "tools/*.py", "tools/*/*.py", "guards/hooks/*.py")
 HOME = (
     "say what the script is and point to its docs; a rule belongs in policy.md (or the skill's docs), "
     "in the subcommand's help= and in a function's docstring, with a test"

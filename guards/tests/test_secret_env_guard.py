@@ -1,4 +1,4 @@
-"""The gatekeeper-hooks PreToolUse hook refuses a command that prints the whole environment or a
+"""The guards PreToolUse hook refuses a command that prints the whole environment or a
 secret variable's value, and passes ordinary uses (#2359)."""
 
 import importlib.util
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1]
-HOOKS = Path(__file__).resolve().parents[2] / "gatekeeper-hooks" / "hooks"
+HOOKS = Path(__file__).resolve().parents[2] / "guards" / "hooks"
 SCRIPT = HOOKS / "secret_env_guard.py"
 sys.path.insert(0, str(HOOKS))
 spec = importlib.util.spec_from_file_location("secret_env_guard", SCRIPT)

@@ -11,14 +11,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / "gatekeeper"
-    / "skills"
-    / "gatekeeper"
-    / "scripts"
-    / "hold_guard.py"
-)
+SCRIPT = Path(__file__).resolve().parents[2] / "guards" / "hooks" / "hold_guard.py"
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))

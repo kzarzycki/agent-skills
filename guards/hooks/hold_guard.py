@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The gatekeeper's hold guard: refuse a ``git push`` to a held PR's branch and a PR created for a held issue
+"""The hold guard: refuse a ``git push`` to a held PR's branch and a PR created for a held issue
 (#2998), as git's ``pre-push`` hook (``--git-pre-push``) or as a Claude Code PreToolUse hook on Bash (the tool
-call's JSON on stdin, exit 2). gatekeeper-hooks' wrapper runs it in that mode. Stdlib only, Python 3.9+.
+call's JSON on stdin, exit 2). The ``guards`` package's hook runs it in that mode. Stdlib only, Python 3.9+.
 
-A hold is the ``loop:hold`` label on the PR or issue, which gatekeeper's ``hold <n>`` sets; the guard reads it with
-``gh api`` on every call, so removing the label lifts it. Its rules are in the gatekeeper skill's SKILL.md, Push
-guards. Anything it can't read or parse, and an offline run, is allowed (exit 0), so a bug never blocks work.
+A hold is the ``loop:hold`` label on the PR or issue, which the gatekeeper's ``hold <n>`` verb sets (the guard imports none of it); the guard reads it with
+``gh api`` on every call, so removing the label lifts it. Its rules are in the guards
+package's README, Push guards. Anything it can't read or parse, and an offline run, is allowed (exit 0), so a bug never blocks work.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ from _guard_common import (
 )
 
 HOLD = "loop:hold"
-# the words that tie a PR or a commit to the issue it builds: the closing keywords and `Implements #n` (gatekeeper's SKILL.md)
+# the words that tie a PR or a commit to the issue it builds: the closing keywords and `Implements #n` (the gatekeeper skill's SKILL.md)
 CLOSES = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)[ \t]+#(\d+)", re.IGNORECASE
 )

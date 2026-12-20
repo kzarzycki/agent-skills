@@ -1,4 +1,4 @@
-"""gatekeeper-hooks' approve_guard.py refuses a worker, verifier or land session's command that records an approval,
+"""guards' approve_guard.py refuses a worker, verifier or land session's command that records an approval,
 and passes the owner's shell (#4679, moved from the gatekeeper's own `AGENT_ROLE` check of #3104). Each test runs the
 hook as Claude Code does: its command from hooks-claude.json, through bash, with the tool call's JSON on stdin."""
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-PACKAGE = Path(__file__).resolve().parents[2] / "gatekeeper-hooks"
+PACKAGE = Path(__file__).resolve().parents[2] / "guards"
 HEAD = "a" * 40
 
 

@@ -150,8 +150,7 @@ def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
     assert [
         item["git"].removeprefix(f"{SLUG}/")
         for item in apm["dependencies"]["apm"]
-        if item["git"]
-        != f"{SLUG}/gatekeeper-hooks"  # APM only: Claude Code never loaded these hooks
+        if item["git"] != f"{SLUG}/guards"  # APM only: Claude Code never loaded these hooks
     ] == plugin.get("dependencies", [])
     assert set(plugin.get("dependencies", [])) <= set(PACKAGES)
 

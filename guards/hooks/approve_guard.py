@@ -76,7 +76,7 @@ def judge(command: str, role: str, depth: int = 0) -> str:
             continue
         if refused and approves(rest):
             return (
-                f"gatekeeper-hooks: refused for {ROLE}={refused}: a {refused.lower()} session must not record"
+                f"guards: refused for {ROLE}={refused}: a {refused.lower()} session must not record"
                 " approvals; an approval is the owner's go, which their lead records on their word"
             )
     return ""

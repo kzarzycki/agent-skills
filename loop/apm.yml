@@ -14,8 +14,8 @@ dependencies:
   - git: kzarzycki/agent-skills/github
     ref: github-v0.37.106-dev
     skills: [gh-quota, github-tracker]
-  - git: kzarzycki/agent-skills/gatekeeper-hooks
-    ref: gatekeeper-hooks-v0.37.106-dev
+  - git: kzarzycki/agent-skills/guards
+    ref: guards-v0.37.106-dev
   mcp: []
 includes: auto
 scripts: {}

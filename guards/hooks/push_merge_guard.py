@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The gatekeeper's push guard: refuse a ``git push`` of a clean merge of the base into a PR branch (#2602), as
+"""The push guard: refuse a ``git push`` of a clean merge of the base into a PR branch (#2602), as
 git's ``pre-push`` hook (``--git-pre-push``) or as a Claude Code PreToolUse hook on Bash (the tool call's JSON on
-stdin, exit 2), where it also follows a merge and push chained in one command (#3615). gatekeeper-hooks' wrapper
+stdin, exit 2), where it also follows a merge and push chained in one command (#3615). the ``guards`` package's hook
 runs it in that mode. Stdlib only, Python 3.9+.
 
 Its rules, the ``LOOP_MERGE_MAIN=<reason>`` bypass and the scope (a gated repo, the developer's loop opt-out, a
-branch ``loop.ignore_branches`` doesn't name, with an open PR into the base) are in the gatekeeper skill's SKILL.md, Push guards. Anything it can't read
+branch ``.agents/guards.yml``'s ``ignore_branches`` doesn't name, with an open PR into the base) are in the guards package's README, Push guards. Anything it can't read
 or parse is allowed (exit 0), so a bug here never blocks work.
 """
 
@@ -56,7 +56,7 @@ BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
-    "voids the verifier's verdict and costs another pass (gatekeeper's SKILL.md, Push guards). Push without the merge "
+    "voids the verifier's verdict and costs another pass (the guards README, Push guards). Push without the merge "
     "(reset to the commit before it). If `land` would fail on the merged tree — either by a text "
     "conflict (`Conflicts in the landing batch`) or by a failing check needing a fix on top of the "
     f"merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -64,7 +64,7 @@ REFUSAL = (
 CHAINED_REFUSAL = (
     "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
     "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
-    "head, which voids the verifier's verdict and costs another pass (gatekeeper's SKILL.md, Push guards). Drop the "
+    "head, which voids the verifier's verdict and costs another pass (the guards README, Push guards). Drop the "
     "merge from the command and push the PR branch as is. If `land` would fail on the merged tree — "
     "either by a text conflict (`Conflicts in the landing batch`) or by a failing check needing a "
     f"fix on top of the merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -313,7 +313,7 @@ def unscoped(
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> bool:
     """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
-    (``Engineering loop: off``, ``loop_off``), the loop config's ``loop.ignore_branches`` names ``branch``
+    (``Engineering loop: off``, ``loop_off``), ``ignore_branches`` in ``.agents/guards.yml`` names ``branch``
     (branch_ignored, #4240; asked before the forge, so an ignored branch is never looked up), or the forge answers that ``branch`` has no open PR into the base, every
     PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
     is missing, offline or refused, and a reply it can't read keep the guard on, as it was before the scope (#4238):

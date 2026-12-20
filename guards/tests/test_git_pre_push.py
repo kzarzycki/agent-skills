@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# the guards are the gatekeeper's (#4238): git's pre-push hook runs these files, gatekeeper-hooks' wrappers too
-GATEKEEPER = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+# the guards live in the guards package (#4756): git's pre-push hook and the Claude hooks run these files
+GATEKEEPER = ROOT / "guards" / "hooks"
 MERGE = GATEKEEPER / "push_merge_guard.py"
 HOLD = GATEKEEPER / "hold_guard.py"
-WRAPPERS = ROOT / "gatekeeper-hooks" / "hooks"
+WRAPPERS = ROOT / "guards" / "hooks"
 ZERO = "0" * 40
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys

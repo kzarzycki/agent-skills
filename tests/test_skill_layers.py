@@ -209,9 +209,7 @@ def test_every_skill_is_in_its_plugins_plane() -> None:
 def test_every_package_without_skills_is_in_the_package_map() -> None:
     note = NOTE.read_text()
     assert undocumented(REPOSITORY, note) == []
-    row = next(
-        line for line in section(note, "Package map").splitlines() if "`gatekeeper-hooks`" in line
-    )
+    row = next(line for line in section(note, "Package map").splitlines() if "`guards`" in line)
     assert "`adapters`" in row
 
 

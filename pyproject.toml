@@ -49,7 +49,7 @@ line-length = 100
 # .agents/plugins/ carries its package's tests, which the per-file ignores below never reach.
 extend-exclude = [".agents", ".claude"]
 # Shipped scripts run on a consumer's own `python3`; macOS ships 3.9.
-per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "gatekeeper-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
+per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "guards/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
 
 [tool.ruff.lint.per-file-ignores]
 # A module of approvals tests imports a non-autouse fixture it takes from the harness by name (with

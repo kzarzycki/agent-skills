@@ -1,0 +1,10 @@
+name: guards
+version: 0.37.106
+description: The pack's guards, a package of their own that depends on nothing - the push-merge, hold, heavy-run, secret and approve guards, as git's pre-push hook and as Claude Code PreToolUse hooks
+author: Krzysztof Zarzycki
+target: claude
+dependencies:
+  apm: []
+  mcp: []
+includes: auto
+scripts: {}

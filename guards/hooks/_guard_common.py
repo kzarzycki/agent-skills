@@ -1,7 +1,7 @@
-"""What the gatekeeper's push guards (``push_merge_guard.py``, ``hold_guard.py``) and gatekeeper-hooks' Claude Code
+"""What the ``guards`` package's push guards (``push_merge_guard.py``, ``hold_guard.py``) and its Claude Code
 hooks share: finding the gated repository, splitting a shell command into its simple commands, the base branch,
-git's ``pre-push`` ref rows, the loop's local opt-out and its ignored branches (``loop.ignore_branches``). Stdlib only, Python 3.9+, so git's own hook runs it with
-no ``uv`` and no PyYAML. The guards' docs are the gatekeeper skill's SKILL.md, Push guards."""
+git's ``pre-push`` ref rows, the loop's local opt-out and its ignored branches (``ignore_branches`` in ``.agents/guards.yml``). Stdlib only, Python 3.9+, so git's own hook runs it with
+no ``uv`` and no PyYAML. The guards' docs are the guards package's README, Push guards."""
 
 from __future__ import annotations
 
@@ -142,10 +142,8 @@ def loop_off(cwd: Path) -> bool:
     return False
 
 
-# the loop config's files, highest layer first under a root: this checkout's, then the repo's; this machine's and the
-# setup's follow under the home directory (loop_layers)
-LOOP_LOCAL_YML = Path(".agents") / "loop.local.yml"
-LOOP_YML = Path(".agents") / "loop.yml"
+# the guards' settings files, highest layer first under a root: this checkout's, then the repo's; this machine's and the
+# setup's follow under the home directory (guards_layers)
 # a value the guards can't read for sure (a file that is no YAML, a key of another shape): the guard stays on
 UNREAD = "\0unread"
 # a plain YAML scalar the line reader takes as a name; one starting with an indicator, or holding `: ` or ` #`, it
@@ -155,11 +153,15 @@ PLAIN = re.compile(r"[^\s\-?:,\[\]{}#&*!|>'\"%@`][^\n]*")
 YAML_WORDS = {"true", "false", "yes", "no", "on", "off", "y", "n", "null", "~"}
 
 
-def loop_layers(root: Path) -> list[Path]:
-    """The loop config's files for the checkout ``root``, highest layer first: this checkout's, the repo's, this
+GUARDS_LOCAL_YML = Path(".agents") / "guards.local.yml"
+GUARDS_YML = Path(".agents") / "guards.yml"
+
+
+def guards_layers(root: Path) -> list[Path]:
+    """The guards' settings files for the checkout ``root``, highest layer first: this checkout's, the repo's, this
     machine's, the setup's."""
     home = Path.home()
-    return [root / LOOP_LOCAL_YML, root / LOOP_YML, home / LOOP_LOCAL_YML, home / LOOP_YML]
+    return [root / GUARDS_LOCAL_YML, root / GUARDS_YML, home / GUARDS_LOCAL_YML, home / GUARDS_YML]
 
 
 def head_branch(root: Path) -> str | None:
@@ -186,7 +188,7 @@ def head_branch(root: Path) -> str | None:
 
 
 def ignore_branches_of(text: str, load=None):
-    """``loop.ignore_branches`` in a loop.yml's ``text``: its list of globs, None where it sets none, UNREAD where it
+    """``ignore_branches`` in a guards.yml's ``text``: its list of globs, None where it sets none, UNREAD where it
     can't be read for sure (the guard stays on). Read by ``load``, a YAML loader the caller brings (heavy_run_guard's
     PyYAML, where it is installed), else by ``_ignore_branches_by_line``, so this module imports only the standard
     library."""
@@ -200,12 +202,7 @@ def ignore_branches_of(text: str, load=None):
         return None
     if not isinstance(data, dict):
         return UNREAD
-    loop = data.get("loop")
-    if loop is None:
-        return None
-    if not isinstance(loop, dict):
-        return UNREAD
-    found = loop.get("ignore_branches")
+    found = data.get("ignore_branches")
     if found is None:
         return None
     ok = isinstance(found, list) and all(isinstance(p, str) and p.strip() for p in found)
@@ -237,61 +234,40 @@ def _flow_list(value: str):
 
 
 def _ignore_branches_by_line(text: str):
-    """``loop.ignore_branches`` without PyYAML: the forms a person writes (``loop:`` with an indented
-    ``ignore_branches:`` holding ``- <glob>`` rows or a ``[...]`` list, or ``loop: {ignore_branches: [...]}``); any
-    other shape is UNREAD, so this reader is never looser than YAML."""
+    """Top-level ``ignore_branches`` without PyYAML: the forms a person writes (``- <glob>`` rows or a ``[...]``
+    list); any other shape is UNREAD, so this reader is never looser than YAML."""
     lines = text.splitlines()
-    tops = [at for at, line in enumerate(lines) if re.match(r"^loop:", line)]
-    if len(tops) > 1:
-        return UNREAD
+    tops = [at for at, line in enumerate(lines) if re.match(r"^ignore_branches:", line)]
+    if len(tops) > 1 or any(re.match(r"^[\[{]", line) for line in lines):
+        return UNREAD  # a key set twice, or a file that is no map: YAML's to read
     for at in tops:
-        rest = _uncommented(lines[at][len("loop:") :])
-        if rest.startswith("{"):
-            if "ignore_branches" not in rest:
-                return None
-            flow = re.fullmatch(r"\{[ \t]*ignore_branches:[ \t]*(\[[^\]]*\])[ \t]*\}", rest)
-            return _flow_list(flow[1]) if flow else UNREAD
-        if rest:
+        value = _uncommented(lines[at][len("ignore_branches:") :])
+        if value.startswith("["):
+            return _flow_list(value)
+        if value:
             return UNREAD
-        indent = None
-        for n in range(at + 1, len(lines)):
-            row = lines[n]
-            if not row.strip() or row.lstrip().startswith("#"):
+        found = []
+        for sub in lines[at + 1 :]:
+            if not sub.strip() or sub.lstrip().startswith("#"):
                 continue
-            depth = len(row) - len(row.lstrip())
-            if depth == 0:
-                break
-            indent = depth if indent is None else indent
-            item = re.match(r"^[ \t]+ignore_branches:(.*)$", row)
-            if depth != indent or not item:
-                continue
-            value = _uncommented(item[1])
-            if value.startswith("["):
-                return _flow_list(value)
-            if value:
+            if re.match(r"\S", sub) and not sub.startswith("-"):
+                break  # the next key
+            entry = re.match(r"^[ \t]*-(?:[ \t]+(.*))?$", sub)
+            if not entry:
                 return UNREAD
-            found = []
-            for sub in lines[n + 1 :]:
-                if not sub.strip() or sub.lstrip().startswith("#"):
-                    continue
-                entry = re.match(r"^([ \t]*)-[ \t]+(.*)$", sub)
-                below = len(sub) - len(sub.lstrip())
-                if below < depth or (below == depth and not entry):
-                    break
-                glob = _scalar(_uncommented(entry[2])) if entry else UNREAD
-                if glob is UNREAD:
-                    return UNREAD
-                found.append(glob)
-            return found or None
-        return None
+            glob = _scalar(_uncommented(entry[1] or ""))
+            if glob is UNREAD:
+                return UNREAD
+            found.append(glob)
+        return found or None
     return None
 
 
 def ignore_patterns(root: Path, load=None) -> list[str]:
-    """``loop.ignore_branches`` as the highest layer that sets it gives it (``[]`` in a higher layer clears a lower
-    one's list); none when no layer sets it, or when a file the guard reads can't be read for sure (fails closed: a
-    loop guard stays on rather than going off on a guess). ``load`` as ignore_branches_of takes it."""
-    for path in loop_layers(root):
+    """``ignore_branches`` as the highest guards.yml layer that sets it gives it (``[]`` in a higher layer clears a
+    lower one's list); none when no layer sets it, or when a file the guard reads can't be read for sure (fails closed:
+    a guard stays on rather than going off on a guess). ``load`` as ignore_branches_of takes it."""
+    for path in guards_layers(root):
         try:
             text = path.read_text(errors="replace")
         except OSError:
@@ -304,8 +280,8 @@ def ignore_patterns(root: Path, load=None) -> list[str]:
 
 
 def branch_ignored(cwd: Path, branch: str | None = None, load=None) -> bool:
-    """Whether the loop config's ``loop.ignore_branches`` (ignore_patterns) names ``branch``, by default the one
-    checked out where ``cwd`` is (head_branch), as a ``fnmatch`` glob (``spike/*``): the loop's own guards
+    """Whether ``ignore_branches`` in ``.agents/guards.yml`` (ignore_patterns) names ``branch``, by default the one
+    checked out where ``cwd`` is (head_branch), as a ``fnmatch`` glob (``spike/*``): the guards that read it
     (heavy_run_guard, push_merge_guard) leave work on such a branch alone. A detached HEAD is never ignored. ``load``
     as ignore_branches_of takes it."""
     root = repo_root(cwd)

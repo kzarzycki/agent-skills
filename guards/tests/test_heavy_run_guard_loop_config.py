@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-HOOK = ROOT / "gatekeeper-hooks" / "hooks" / "heavy_run_guard.py"
+HOOK = ROOT / "guards" / "hooks" / "heavy_run_guard.py"
 
 
 def load(name: str, path: Path) -> object:
@@ -51,7 +51,13 @@ CASES = [
 ]
 
 
-def repo_with(tmp_path: Path, text: str | None, local: str | None = None) -> Path:
+def repo_with(
+    tmp_path: Path,
+    text: str | None,
+    local: str | None = None,
+    guards: str | None = None,
+    guards_local: str | None = None,
+) -> Path:
     repo = tmp_path / "repo"
     (repo / ".agents").mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -60,6 +66,10 @@ def repo_with(tmp_path: Path, text: str | None, local: str | None = None) -> Pat
         (repo / ".agents" / "loop.yml").write_text(text)
     if local is not None:
         (repo / ".agents" / "loop.local.yml").write_text(local)
+    if guards is not None:
+        (repo / ".agents" / "guards.yml").write_text(guards)
+    if guards_local is not None:
+        (repo / ".agents" / "guards.local.yml").write_text(guards_local)
     return repo
 
 
@@ -151,9 +161,9 @@ def test_the_hook_process_reads_the_loop_config_in_a_restricted_environment(tmp_
     assert run().returncode == 0
 
 
-# --- loop.ignore_branches (#4240): the loop's own guards stand down on a branch the loop config names ---------------
+# --- ignore_branches in .agents/guards.yml (#4240, #4756): the guards stand down on a branch it names ---------------
 
-from engineering.tests.test_push_guard_scope import (  # noqa: F401  (fixtures pytest finds by name)
+from guards.tests.test_push_guard_scope import (  # noqa: F401  (fixtures pytest finds by name)
     COMMANDS,
     HOLD,
     MERGE,
@@ -173,33 +183,25 @@ from engineering.tests.test_push_guard_scope import (  # noqa: F401  (fixtures p
 common = sys.modules[
     "_guard_common"
 ]  # the shared reader heavy_run_guard and push_merge_guard both import
-IGNORE = "loop:\n  ignore_branches:\n    - spike/*\n    - project/*\n"
+IGNORE = "ignore_branches:\n  - spike/*\n  - project/*\n"
 IGNORE_CASES = [
-    # (a loop.yml, whether `spike/try` is ignored)
+    # (a guards.yml, whether `spike/try` is ignored)
     (IGNORE, True),
-    ("loop:\n  ignore_branches: [spike/*]\n", True),
-    ('loop:\n  ignore_branches: ["spike/*", project/*]\n', True),
-    ("loop: {ignore_branches: [spike/*]}\n", True),
-    ("loop:\n  ignore_branches:\n  - spike/*  # spikes\n", True),
-    (
-        "cloud:\n  worker: claude-cloud\nloop:\n  # mine\n  ignore_branches:\n    - 'spike/*'\n",
-        True,
-    ),
-    ("loop:\n  ignore_branches: [project/*]\n", False),
-    ("loop:\n  ignore_branches: []\n", False),
-    ("loop:\n  ignore_branches:\n", False),
-    ("loop: {}\n", False),
-    ("cloud:\n  ignore_branches: [spike/*]\n", False),  # another section's key
-    ("loop:\n  agents:\n    ignore_branches: [spike/*]\n", False),  # deeper than loop's own keys
-    ("loop:\n  ignore_branches: spike/*\n", False),  # not a list: unread, so guarded
-    ("loop:\n  ignore_branches: [spike/*\n", False),  # no YAML: unread, so guarded
-    ("loop:\n  ignore_branches: [true]\n", False),  # not a name
-    ("loop: [spike/*]\n", False),
-    ("loop: {ignore_branches: spike/*}\n", False),  # not a list
-    (
-        "loop:\n  ignore_branches: [spike/*, true]\n",
-        False,
-    ),  # one item no name: the whole list unread
+    ("ignore_branches: [spike/*]\n", True),
+    ('ignore_branches: ["spike/*", project/*]\n', True),
+    ("ignore_branches:\n- spike/*  # spikes\n", True),
+    ("other: 1\n# mine\nignore_branches:\n  - 'spike/*'\n", True),
+    ("ignore_branches: [project/*]\n", False),
+    ("ignore_branches: []\n", False),
+    ("ignore_branches:\n", False),
+    ("other: {}\n", False),
+    ("other:\n  ignore_branches: [spike/*]\n", False),  # another section's key
+    ("loop:\n  ignore_branches: [spike/*]\n", False),  # loop.yml's old place: read nowhere
+    ("ignore_branches: spike/*\n", False),  # not a list: unread, so guarded
+    ("ignore_branches: [spike/*\n", False),  # no YAML: unread, so guarded
+    ("ignore_branches: [true]\n", False),  # not a name
+    ("[spike/*]\n", False),
+    ("ignore_branches: [spike/*, true]\n", False),  # one item no name: the whole list unread
     ("", False),
 ]
 
@@ -212,7 +214,7 @@ def on_branch(repo: Path, branch: str) -> None:
 def test_ignore_branches_lets_a_heavy_run_through_on_a_named_branch_alone(
     tmp_path: Path, text: str, ignored: bool
 ) -> None:
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", local=text)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards_local=text)
     assert guard.loop_repo(repo) == repo  # on the default branch: guarded
     on_branch(repo, "spike/try")
     assert (guard.loop_repo(repo) is None) == ignored
@@ -223,17 +225,17 @@ def test_without_pyyaml_the_ignore_list_is_read_the_same_or_guarded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, ignored: bool
 ) -> None:
     monkeypatch.setitem(sys.modules, "yaml", None)  # an import of it fails, as in a bare python3
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", local=text)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards_local=text)
     on_branch(repo, "spike/try")
     assert (guard.loop_repo(repo) is None) == ignored
 
 
 # texts YAML reads one way and the line reader leaves to it (UNREAD): a key set twice, which YAML keeps the last of
 AGREEMENT_ONLY = [
-    ("loop:\n  ignore_branches: [x]\nloop:\n  ignore_branches: [spike/*]\n", None),
-    ("loop:\n  ignore_branches: [a: b]\n", None),
-    ("loop:\n  ignore_branches:\n    - *alias\n", None),
-    ("loop:\n  ignore_branches:\n    - x\n    -\n", None),
+    ("ignore_branches: [x]\nignore_branches: [spike/*]\n", None),
+    ("ignore_branches: [a: b]\n", None),
+    ("ignore_branches:\n  - *alias\n", None),
+    ("ignore_branches:\n  - x\n  -\n", None),
 ]
 
 
@@ -257,24 +259,22 @@ def test_the_highest_layer_that_sets_the_list_wins(tmp_path: Path, no_setup: Pat
     repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n")
     on_branch(repo, "spike/try")
     (no_setup / ".agents").mkdir()
-    (no_setup / ".agents" / "loop.yml").write_text(IGNORE)  # the setup's
+    (no_setup / ".agents" / "guards.yml").write_text(IGNORE)  # the setup's
     assert guard.loop_repo(repo) is None
-    (no_setup / ".agents" / "loop.local.yml").write_text(
-        "loop:\n  ignore_branches: []\n"
+    (no_setup / ".agents" / "guards.local.yml").write_text(
+        "ignore_branches: []\n"
     )  # this machine clears it
     assert guard.loop_repo(repo) == repo
-    (repo / ".agents" / "loop.yml").write_text(
-        "cloud:\n  worker: claude-cloud\n" + IGNORE
-    )  # the repo's
+    (repo / ".agents" / "guards.yml").write_text(IGNORE)  # the repo's
     assert guard.loop_repo(repo) is None
-    (repo / ".agents" / "loop.local.yml").write_text(
-        "loop:\n  ignore_branches: [project/*]\n"
+    (repo / ".agents" / "guards.local.yml").write_text(
+        "ignore_branches: [project/*]\n"
     )  # this checkout's
     assert guard.loop_repo(repo) == repo
     for unread in (
-        "loop:\n  ignore_branches: [spike/*\n",
-        "loop: [spike/*]\n",
-        "loop:\n  ignore_branches: x\n",
+        "ignore_branches: [spike/*\n",
+        "[spike/*]\n",
+        "ignore_branches: x\n",
     ):
         (repo / ".agents" / "loop.local.yml").write_text(
             unread
@@ -286,20 +286,20 @@ def test_without_pyyaml_an_unreadable_higher_layer_still_keeps_the_guard_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "yaml", None)
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n" + IGNORE)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards=IGNORE)
     on_branch(repo, "spike/try")
     assert guard.loop_repo(repo) is None
     for unread in (
-        "loop:\n  ignore_branches: spike/*\n",
-        "loop: {ignore_branches: spike/*}\n",
-        "loop: [x]\n",
+        "ignore_branches: spike/*\n",
+        "{ignore_branches: spike/*}\n",
+        "[x]\n",
     ):
-        (repo / ".agents" / "loop.local.yml").write_text(unread)
+        (repo / ".agents" / "guards.local.yml").write_text(unread)
         assert guard.loop_repo(repo) == repo, unread
 
 
 def test_a_detached_head_and_a_non_ignored_branch_stay_guarded(tmp_path: Path) -> None:
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n" + IGNORE)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards=IGNORE)
     subprocess.run(
         [
             "git",
@@ -321,24 +321,25 @@ def test_a_detached_head_and_a_non_ignored_branch_stay_guarded(tmp_path: Path) -
     assert guard.loop_repo(repo) == repo
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
     assert common.head_branch(repo) is None and guard.loop_repo(repo) == repo
-    (repo / ".agents" / "loop.local.yml").write_text("loop:\n  ignore_branches: ['*']\n")
+    (repo / ".agents" / "guards.local.yml").write_text("ignore_branches: ['*']\n")
     assert (
         guard.loop_repo(repo) == repo
     )  # even a glob that names every branch names no detached HEAD
-    (repo / ".agents" / "loop.local.yml").unlink()
+    (repo / ".agents" / "guards.local.yml").unlink()
     on_branch(repo, "project/acme")
     assert guard.loop_repo(repo) is None
 
 
 def test_a_linked_worktree_is_judged_by_its_own_branch(tmp_path: Path) -> None:
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n" + IGNORE)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards=IGNORE)
     run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
     run("-c", "user.email=l@e", "-c", "user.name=l", "commit", "-q", "--allow-empty", "-m", "c")
     wt = tmp_path / "wt"
     run("worktree", "add", "-q", "-b", "spike/try", str(wt))
     (wt / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     (wt / ".agents").mkdir(exist_ok=True)
-    (wt / ".agents" / "loop.yml").write_text("cloud:\n  worker: claude-cloud\n" + IGNORE)
+    (wt / ".agents" / "loop.yml").write_text("cloud:\n  worker: claude-cloud\n")
+    (wt / ".agents" / "guards.yml").write_text(IGNORE)
     assert common.head_branch(wt) == "spike/try"
     assert guard.loop_repo(wt) is None  # the worktree's branch is ignored
     assert guard.loop_repo(repo) == repo  # its main checkout's branch is not
@@ -348,7 +349,7 @@ def test_the_hook_as_claude_code_runs_it_lets_an_ignored_branchs_heavy_run_throu
     tmp_path: Path,
 ) -> None:
     """Through the command hooks-claude.json gives Claude Code, in a process with its own HOME."""
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n" + IGNORE)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards=IGNORE)
     [command] = [c for name, c in COMMANDS.items() if name == "heavy_run_guard.py"]
 
     def run(cmd: str) -> int:
@@ -376,9 +377,9 @@ def test_the_hook_as_claude_code_runs_it_lets_an_ignored_branchs_heavy_run_throu
 
 
 def ignore_in(where: Path, globs: str = "[pr]") -> None:
-    """`loop.ignore_branches` in the checkout's repo layer, naming the fixture's PR branch `pr`."""
+    """`ignore_branches` in the checkout's guards.yml, naming the fixture's PR branch `pr`."""
     (where / ".agents").mkdir(exist_ok=True)
-    (where / ".agents" / "loop.yml").write_text(f"loop:\n  ignore_branches: {globs}\n")
+    (where / ".agents" / "guards.yml").write_text(f"ignore_branches: {globs}\n")
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
@@ -438,8 +439,8 @@ def test_with_pyyaml_the_hook_reads_what_only_yaml_reads(
 ) -> None:
     """A list split over lines is a list to YAML: the hook reads it with PyYAML where it is installed, and without it
     leaves it unread (guarded), never looser."""
-    split = "loop:\n  ignore_branches: [\n    spike/*,\n  ]\n"
-    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", local=split)
+    split = "ignore_branches: [\n  spike/*,\n]\n"
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", guards_local=split)
     on_branch(repo, "spike/try")
     assert guard.loop_repo(repo) is None
     monkeypatch.setitem(sys.modules, "yaml", None)

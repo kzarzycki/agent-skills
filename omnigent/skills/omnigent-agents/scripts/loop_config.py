@@ -15,8 +15,7 @@ Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` 
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too
 (exit 1; pre-commit runs it), `export` prints the setup
 file without its `host:` block or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
-schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env`, `watched_files`, `ignored_branches` and
-`branch_ignored` (`loop.ignore_branches`), and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
+schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
 GATEKEEPER_SCHEMA, with `target_policy` resolving its `targets:` for a base branch).
 """
 
@@ -240,12 +239,17 @@ SCHEMA: dict[str, Any] = {
     "ledger": {"path": _text},
     # this machine's own facts: ~/.agents/loop.local.yml only (validate refuses it in any other file)
     "host": HOST,
-    # the branches the loop leaves alone (#4240): globs of branch names (`spike/*`) where the loop's own guards
-    # (heavy_run_guard, push_merge_guard) stand down; the highest layer that sets the list wins, `[]` clears it
-    "loop": {"ignore_branches": _globs},
+    # a loop.yml's `loop:` holds no key: every `loop.` key is the repo policy's (.gatekeeper.yml), and the one it held,
+    # `ignore_branches`, moved to the guards' own file (MOVED_LOOP_KEYS)
+    "loop": {},
 }
-# the operational keys a loop.yml's `loop:` may hold; every other `loop.` key is the repo policy's (.gatekeeper.yml)
-LOOP_OPERATIONAL = ("ignore_branches",)
+# keys that left `loop:` for a file of their own (#4756), each refused where it was, naming where it is now
+MOVED_LOOP_KEYS = {
+    "ignore_branches": ".agents/guards.yml's `ignore_branches` (and .agents/guards.local.yml); the guards package reads it",
+}
+LOOP_OPERATIONAL = tuple(
+    MOVED_LOOP_KEYS
+)  # what the two refusals below pull out of `loop:` before the rest is checked
 
 
 class Required(dict):
@@ -313,7 +317,7 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
     errors: list[str] = []
     for key, value in data.items():
         if key == "loop":
-            # `loop:` here holds the operational keys alone (LOOP_OPERATIONAL); a policy one is named as such
+            # `loop:` here holds no key: a policy one is named as such, a moved one says where it went
             given = value if isinstance(value, dict) else {}
             policy = [
                 k for k in given if k not in LOOP_OPERATIONAL and k in GATEKEEPER_SCHEMA["loop"]
@@ -322,7 +326,13 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
                 f"{where}: loop.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
                 for k in policy
             ]
-            rest = {k: v for k, v in given.items() if k not in policy} if given else value
+            errors += [
+                f"{where}: loop.{k} moved to {MOVED_LOOP_KEYS[k]}"
+                for k in given
+                if k in MOVED_LOOP_KEYS
+            ]
+            skip = [*policy, *(k for k in given if k in MOVED_LOOP_KEYS)]
+            rest = {k: v for k, v in given.items() if k not in skip} if given else value
             _check(SCHEMA["loop"], rest, f"{where}: loop", errors)
         elif key in POLICY_KEYS:
             errors.append(
@@ -637,7 +647,7 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
         ]
         if key == "loop":
             errors += [
-                f"{where}.{k}: is an operational key: it belongs in {SETUP_FILE}'s `loop:`, not in the policy file"
+                f"{where}.{k}: moved to {MOVED_LOOP_KEYS[k]}, not the policy file"
                 for k in value
                 if k in LOOP_OPERATIONAL
             ]
@@ -734,22 +744,6 @@ def target_policy(data: dict[str, Any], branch: str | None) -> tuple[dict[str, A
     if key is None:
         return base, None
     return deep_merged(base, targets[key]), key
-
-
-def ignored_branches(config: Config) -> tuple[list[str], str]:
-    """`loop.ignore_branches` as the highest layer that sets it gives it, and that layer's source; ([], "") where no
-    layer sets it. A higher layer's `[]` clears a lower layer's list."""
-    for layer in reversed(config.layers):
-        loop = layer.data.get("loop")
-        if isinstance(loop, dict) and loop.get("ignore_branches") is not None:
-            return list(loop["ignore_branches"]), layer.path
-    return [], ""
-
-
-def branch_ignored(branch: str | None, patterns: list[str]) -> bool:
-    """Whether `branch` matches one of `patterns` (`loop.ignore_branches`, case-sensitive `fnmatch` globs, where `*`
-    also matches `/`); a detached HEAD (no branch) never does."""
-    return bool(branch) and any(fnmatch.fnmatchcase(branch, p) for p in patterns)  # type: ignore[arg-type]
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
