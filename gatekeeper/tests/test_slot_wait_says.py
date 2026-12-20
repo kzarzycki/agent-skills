@@ -49,7 +49,9 @@ def test_heavy_slot_repeats_its_waiting_line_while_it_waits(
     monkeypatch.setenv("GATE_SLOTS", "1")
     monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
     monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.3)
-    held_for(Path(approvals.slot_path()), 1.5)
+    held_for(
+        Path(approvals.slot_path()), 3.0
+    )  # eight lines nominally: a starved worker still says three
     out = io.StringIO()
     with approvals.heavy_slot("gate", out, land=land):
         pass
