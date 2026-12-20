@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -29,7 +30,7 @@ from engineering.tests.test_consumer_e2e import (
 )
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
+PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "resources")
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
@@ -294,6 +295,12 @@ def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path
     env = _isolated_env(tmp_path)
     source = tmp_path / "source"
     _copy_package(source)
+    if not (
+        source / name
+    ).exists():  # a package engineering does not depend on, opt-in beside it (`resources`)
+        shutil.copytree(
+            REPOSITORY / name, source / name, ignore=shutil.ignore_patterns("__pycache__")
+        )
     _publish(tmp_path, env, source)
     package = source / name
 
