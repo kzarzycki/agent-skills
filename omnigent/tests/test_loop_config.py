@@ -228,6 +228,113 @@ def test_validation_refuses_an_unknown_key_naming_the_nearest_one(
     assert done.returncode == 0 and done.stdout.startswith("ok: "), done.stderr
 
 
+# a loop.yml from a newer pack (#4790): a made-up top-level key, nested keys at two depths, one in `loop:`
+NEWER = (
+    "agents:\n  model: m-repo\n  colour: red\n  verifier: {model: m-v, flavour: x, fallback: [{harness: agy, route: r}]}\n"
+    "  lead: {by_size: {S: {model: m-s, tier: 2}}}\n"
+    "future_key: {a: 1}\nloop:\n  ignore_branches: [spike/*]\n  ignore_tags: [x]\n"
+)
+SKIPPED = (
+    "future_key",
+    "agents.colour",
+    "agents.verifier.flavour",
+    "agents.verifier.fallback[0].route",
+    "agents.lead.by_size.S.tier",
+    "loop.ignore_tags",
+)
+
+
+def test_unknown_key_an_ordinary_read_returns_the_rest_and_names_each_key_once(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(LC, "_SKIPPED", set())
+    files(Path.home(), repo, repo=NEWER, machine="agents:\n  effort: high\n  later_key: 1\n")
+    config = LC.load_config(repo)
+    assert LC.resolve(config, "verifier")["model"] == ("m-v", "repo")
+    assert LC.resolve(config, "lead")["effort"] == ("high", "machine")
+    assert LC.resolve(config, "verifier")["fallback"][0] == [{"harness": "agy"}]
+    assert LC.ignored_branches(config) == (["spike/*"], str(repo / ".agents/loop.yml"))
+    assert LC.resolve(config, "lead", lambda: {"size": "S"})["model"] == ("m-s", "repo")
+    names = {key for key, _, _ in config.leaves()}
+    assert not names & {"future_key", "agents.colour", "loop.ignore_tags", "agents.later_key"}, (
+        names
+    )
+    lines = capsys.readouterr().err.splitlines()
+    repo_file, machine_file = repo / ".agents/loop.yml", Path.home() / ".agents/loop.local.yml"
+    for key in SKIPPED:
+        assert sum(f"{repo_file}: {key}:" in line for line in lines) == 1, (key, lines)
+    assert sum(f"{machine_file}: agents.later_key:" in line for line in lines) == 1, lines
+    assert len(lines) == len(SKIPPED) + 1, lines
+    LC.load_config(repo)  # a second read in the same process names nothing again
+    assert capsys.readouterr().err == ""
+    given = LC.parse(NEWER, "f")  # a caller's own data is never pruned under it
+    assert LC.validate(given, "f", "repo", strict=False) != given == LC.parse(NEWER, "f")
+
+
+def test_unknown_key_every_ordinary_cli_read_runs_on(tmp_path: Path, repo: Path) -> None:
+    home = tmp_path / "home"
+    files(home, repo, repo=NEWER)
+    shown = cli("show", "--repo", str(repo), "--role", "verifier", home=home)
+    assert shown.returncode == 0, shown.stderr
+    assert "verifier.model: m-v" in shown.stdout and "future_key" not in shown.stdout
+    assert shown.stderr.count("unknown key skipped") == len(SKIPPED), shown.stderr
+    assert f"{repo / '.agents/loop.yml'}: future_key: unknown key skipped" in shown.stderr
+    files(home, repo, setup="agents:\n  model: m-setup\n  colour: red\n")
+    exported = cli("export", "--repo", str(repo), home=home)
+    assert exported.returncode == 0, exported.stderr
+    assert "m-setup" in exported.stdout and "colour" not in exported.stdout
+
+
+def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
+    tmp_path: Path, repo: Path
+) -> None:
+    home = tmp_path / "home"
+    files(home, repo, repo=NEWER + "agents_:\n  model: m\n")
+    done = cli("check", "--repo", str(repo), home=home)
+    assert done.returncode == 1, done.stdout
+    for key in SKIPPED:
+        assert f"{key}: unknown key" in done.stderr, (key, done.stderr)
+    assert "agents_: unknown key (did you mean agents?)" in done.stderr
+    assert "loop.ignore_tags: unknown key (did you mean ignore_branches?)" in done.stderr
+    assert "skipped" not in done.stderr
+    with pytest.raises(LC.ConfigError, match=r"future_key: unknown key"):
+        LC.load_config(repo, home=home, strict=True)
+
+
+@pytest.mark.parametrize(
+    ("layer", "text", "named"),
+    [
+        (
+            "repo",
+            "practice: {test: tdd}\n",
+            "practice is a repo policy key: it belongs in .gatekeeper.yml",
+        ),
+        (
+            "repo",
+            "loop:\n  cap: 3\n",
+            "loop.cap is a repo policy key: it belongs in .gatekeeper.yml",
+        ),
+        ("machine", "placement:\n  hosts: [a]\n", "a list of hosts is gone (#4040)"),
+        (
+            "repo",
+            "host:\n  name: a\n",
+            "host: describes one machine: it belongs in ~/.agents/loop.local.yml",
+        ),
+        ("machine", "setup: other.yml\n", "setup: is read only from <repo>/.agents/loop.local.yml"),
+    ],
+)
+def test_removed_key_is_still_refused_on_an_ordinary_read_naming_its_replacement(
+    tmp_path: Path, repo: Path, layer: str, text: str, named: str
+) -> None:
+    files(Path.home(), repo, **{layer: text + "future_key: 1\n"})
+    with pytest.raises(LC.ConfigError, match=re.escape(named)):
+        LC.load_config(repo)
+    home = tmp_path / "home"
+    files(home, repo, **{layer: text})
+    shown = cli("show", "--repo", str(repo), home=home)
+    assert shown.returncode == 2 and named in shown.stderr, shown.stderr
+
+
 @pytest.mark.parametrize(
     "key", ["spec", "land", "risk", "practice", "tracker", "signoff", "policy", "checks", "mutate", "verifier"]
 )  # fmt: skip
@@ -288,10 +395,6 @@ def test_validation_an_empty_fallback_entry_is_refused_never_a_crash_later(
             "by_size.XXL: not one of XS, S, M, L, XL",
         ),
         ("agents:\n  autocompact: 50k\n", "is not a size from 100k to 1M"),
-        (
-            "agents:\n  verifier: {fallback: [{harness: agy, route: x}]}\n",
-            "fallback[0].route: unknown key",
-        ),
         ("setup: other.yml\n", "setup: is read only from <repo>/.agents/loop.local.yml"),
         ("cloud:\n  envs: {not-a-slug: e}\n", "not an owner/repo name"),
         ("agents: [a, b]\n", "agents: must be a map"),
@@ -308,8 +411,8 @@ def test_validation_refuses_a_bad_value_naming_its_file_and_key(
 
 
 def test_validation_a_bad_file_fails_a_start_loudly_never_as_no_setting(tmp_path: Path) -> None:
-    files(Path.home(), tmp_path, setup="agents:\n  modle: m\n")
-    with pytest.raises(omnigent_agent.Fail, match="did you mean model"):
+    files(Path.home(), tmp_path, setup="agents:\n  model: [m]\n")
+    with pytest.raises(omnigent_agent.Fail, match="agents.model: must be a non-empty string"):
         omnigent_agent.start(FakeOmnigent(), "codex", "t", "do X", tmp_path / "r.md", None, 0)
 
 
@@ -597,9 +700,9 @@ def test_cloud_and_reload_the_supervisor_restarts_when_the_setups_loop_yml_chang
 def test_cloud_and_reload_an_invalid_loop_yml_keeps_the_running_supervisor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert reload_run(tmp_path, monkeypatch, "agents:\n  helpr: {model: m-b}\n") == []
+    assert reload_run(tmp_path, monkeypatch, "agents:\n  helper: {harness: gemini}\n") == []
     err = capsys.readouterr().err
-    assert err.count("loop.yml changed but does not load") == 1 and "did you mean helper" in err
+    assert err.count("loop.yml changed but does not load") == 1 and "'gemini' is not one of" in err
 
 
 def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets(

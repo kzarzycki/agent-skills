@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.110 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.109 - 2026-12-20
 
 - Test fixtures and the omnigent-agents docs name Gemini Helium (`gemini-helium-{low,medium,high,xhigh}`) in place of the retired model ids (#4767); effort, signature and quota-group parsing are unchanged.

@@ -13,8 +13,8 @@ Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` 
 (this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout), then flags.
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too
-(exit 1; pre-commit runs it), `export` prints the setup
-file without its `host:` block or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
+(exit 1; pre-commit runs it), while every other read skips a key it has never heard of with one stderr line (#4790);
+`export` prints the setup file without its `host:` block or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
 schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env`, `watched_files`, `ignored_branches` and
 `branch_ignored` (`loop.ignore_branches`), and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
 GATEKEEPER_SCHEMA, with `target_policy` resolving its `targets:` for a base branch).
@@ -256,7 +256,23 @@ class Required(dict):
         self.required = required
 
 
-def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
+# the unknown keys a lenient read has already named on stderr, one line per file and key per process
+_SKIPPED: set[str] = set()
+
+
+def _skip(where: str) -> None:
+    """Name an unknown key a lenient read leaves out, once per process: a newer pack's key in an older pack's read."""
+    if where not in _SKIPPED:
+        _SKIPPED.add(where)
+        print(
+            f"loop_config: {where}: unknown key skipped (a newer pack's?); `loop_config.py check` refuses it",
+            file=sys.stderr,
+        )
+
+
+def _check(node: Any, value: Any, where: str, errors: list[str], strict: bool = True) -> None:
+    """`value` against `node`, appending each problem to `errors`. Not `strict`, an unknown key of a map is removed
+    from `value` in place and named once on stderr, never refused."""
     # a key with nothing after it (`agents:`) sets nothing, save `host.heavy_wrapper:`, which the gatekeeper refuses at
     # every heavy step, so `check` refuses it too
     if value is None and node is not _wrapper:
@@ -272,7 +288,7 @@ def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
             if item is None:  # an empty list item (`- `, `[null]`) is no entry, never a skipped one
                 errors.append(f"{where}[{n}]: must be a map, not empty")
                 continue
-            _check(node[1], item, f"{where}[{n}]", errors)
+            _check(node[1], item, f"{where}[{n}]", errors, strict)
     elif isinstance(node, tuple) and node[:1] == ("map",):
         if not isinstance(value, dict):
             errors.append(f"{where}: must be a map")
@@ -284,7 +300,7 @@ def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
             elif isinstance(keys, re.Pattern) and not keys.fullmatch(str(key)):
                 errors.append(f"{where}.{key}: not an owner/repo name")
             elif inner is not None:
-                _check(inner, item, f"{where}.{key}", errors)
+                _check(inner, item, f"{where}.{key}", errors, strict)
     elif isinstance(node, tuple):
         if value not in node:
             errors.append(f"{where}: {value!r} is not one of {', '.join(node)}")
@@ -292,26 +308,34 @@ def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
         if not isinstance(value, dict):
             errors.append(f"{where}: must be a map")
             return
-        for key, item in value.items():
-            if key not in node:
+        for key, item in list(value.items()):
+            if key not in node and not strict:
+                _skip(f"{where}.{key}")
+                del value[key]
+            elif key not in node:
                 near = difflib.get_close_matches(str(key), list(node), n=1)
                 hint = f" (did you mean {near[0]}?)" if near else f" (known: {', '.join(node)})"
                 errors.append(f"{where}.{key}: unknown key{hint}")
             else:
-                _check(node[key], item, f"{where}.{key}", errors)
+                _check(node[key], item, f"{where}.{key}", errors, strict)
         for key in getattr(node, "required", ()):
             if value.get(key) is None:
                 errors.append(f"{where}: lacks {key}")
 
 
-def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
-    """`data` checked against the schema for a file of `layer`; a `ConfigError` lists every problem."""
+def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str, Any]:
+    """`data` checked against the schema for a file of `layer`; a `ConfigError` lists every problem. Not `strict` (an
+    ordinary read, #4790), a key this pack has never heard of is left out of what is returned and named once on stderr,
+    so a repo's loop.yml that gains a key doesn't stop machines on an older pack; a removed or moved key (a policy key,
+    a misplaced `setup:` or `host:`, `placement.hosts`) and a wrong value are refused either way."""
     if data is None:
         return {}
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: must hold a map of keys, not {type(data).__name__}")
+    if not strict:
+        data = copy.deepcopy(data)
     errors: list[str] = []
-    for key, value in data.items():
+    for key, value in list(data.items()):
         if key == "loop":
             # `loop:` here holds the operational keys alone (LOOP_OPERATIONAL); a policy one is named as such
             given = value if isinstance(value, dict) else {}
@@ -323,7 +347,9 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
                 for k in policy
             ]
             rest = {k: v for k, v in given.items() if k not in policy} if given else value
-            _check(SCHEMA["loop"], rest, f"{where}: loop", errors)
+            _check(SCHEMA["loop"], rest, f"{where}: loop", errors, strict)
+            if not strict and isinstance(rest, dict):
+                data["loop"] = rest
         elif key in POLICY_KEYS:
             errors.append(
                 f"{where}: {key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
@@ -337,12 +363,15 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
                 f"{where}: host: describes one machine: it belongs in ~/{LOCAL_FILE} (this machine's file),"
                 f" never in a {layer} file"
             )
+        elif key not in SCHEMA and not strict:
+            _skip(f"{where}: {key}")
+            del data[key]
         elif key not in SCHEMA:
             near = difflib.get_close_matches(str(key), list(SCHEMA), n=1)
             hint = f" (did you mean {near[0]}?)" if near else f" (known: {', '.join(SCHEMA)})"
             errors.append(f"{where}: {key}: unknown key{hint}")
         else:
-            _check(SCHEMA[key], value, f"{where}: {key}", errors)
+            _check(SCHEMA[key], value, f"{where}: {key}", errors, strict)
     if errors:
         raise ConfigError("\n".join(errors))
     return data
@@ -353,7 +382,6 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
 # reads, each with its type), and by the gatekeeper's own loader for what each value means. tests/ hold the two
 # schemas to the same keys.
 GATEKEEPER_FILE = Path(".gatekeeper.yml")
-LEVEL_NAMES = ("low", "high", "critical")
 
 
 def _bool(where: str, value: Any) -> str | None:
@@ -428,6 +456,15 @@ def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
 
+RISK_LEVEL = Required(
+    "name",
+    name=_text,
+    label=_text,
+    when={"always": _bool, "labels": _strings, "paths": _strings, "verifier": _bool},
+    spec=("policy", "approval"),
+    merge=("gates", "go", "approval"),
+    rerun=_bool,
+)
 GATE_STEP = Required(
     "name",
     "command",
@@ -480,24 +517,13 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "test": _practice_test,
     },
     "risk": {
-        "always": _bool,
-        "labels": _strings,
-        "paths": _strings,
-        "verifier": _bool,
-        "critical_paths": _strings,
-        "merge_paths": _strings,
+        # the levels, lowest first (gatekeeper.py's risk_table); its own checks: the lowest level takes no `when` or
+        # `label`, no label is on two levels
+        "levels": ("list", RISK_LEVEL),
     },
     "verifier": {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
-    },
-    "levels": {
-        level: {
-            "spec": ("policy", "approval"),
-            "merge": ("gates", "go", "approval"),
-            "rerun": _bool,
-        }
-        for level in LEVEL_NAMES
     },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
@@ -554,7 +580,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
 TARGET_SECTIONS = (
     "spec",
     "loop",
-    "levels",
     "checks",
     "risk",
     "verifier",
@@ -921,10 +946,11 @@ def load_config(
     flags: dict[str, Any] | None = None,
     read: Callable[[Path], str | None] | None = None,
     home: Path | None = None,
+    strict: bool = False,
 ) -> Config:
     """Every layer, read and validated: a file that is not there is no layer, one that does not parse or validate is
-    a `ConfigError`. `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under
-    the root (another host's checkout), else the files are read here. `setup` (the `--setup` flag) beats the checkout's
+    a `ConfigError`; an unknown key is skipped with a line on stderr unless `strict` (`check`), which refuses it.
+    `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under the root (another host's checkout), else the files are read here. `setup` (the `--setup` flag) beats the checkout's
     `setup:`, and both replace `~/.agents/loop.yml`. `flags` (`model`, `effort`, `harness`, `env`) are the top layer."""
     home = home_dir(home)
     root = Path(repo) if repo else None
@@ -939,7 +965,7 @@ def load_config(
     found["repo"] = (str(root / SETUP_FILE) if root else "", repo_text(SETUP_FILE))
     found["machine"] = (str(home / LOCAL_FILE), _read_file(home / LOCAL_FILE))
     data = {
-        name: validate(parse(text, where), where, name)
+        name: validate(parse(text, where), where, name, strict)
         for name, (where, text) in found.items()
         if text is not None
     }
@@ -957,7 +983,7 @@ def load_config(
         found["setup"] = (str(home / SETUP_FILE), _read_file(home / SETUP_FILE))
     if found["setup"][1] is not None:
         data["setup"] = validate(
-            parse(found["setup"][1], found["setup"][0]), found["setup"][0], "setup"
+            parse(found["setup"][1], found["setup"][0]), found["setup"][0], "setup", strict
         )
     layers = [Layer("defaults", "defaults", DEFAULTS)]
     layers += [Layer(n, found[n][0], data[n]) for n in LAYERS[1:5] if n in data]
@@ -1181,7 +1207,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.repo) if args.repo else repo_root(None)
     flags = {k: getattr(args, k, None) for k in ("model", "effort", "harness", "env")}
     try:
-        config = load_config(root, args.setup, flags)
+        config = load_config(root, args.setup, flags, strict=args.command == "check")
     except ConfigError as e:
         print(f"loop_config: {e}", file=sys.stderr)
         return 1 if args.command == "check" else 2

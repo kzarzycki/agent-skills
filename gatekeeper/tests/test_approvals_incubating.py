@@ -14,6 +14,7 @@ from approvals_harness import (
     pull,
     verdict_on,
 )
+from test_approvals import risk_rows
 
 BODY = "Incubates: #9\n"
 POLICY = loop_md("incubating:\n  append_paths: [mise.toml]\n")
@@ -83,7 +84,7 @@ def test_a_closed_epic_owes_the_full_loop(epic: dict[str, Any]) -> None:
 
 
 def test_a_high_risk_change_is_not_eligible() -> None:
-    loop = loop_md("incubating:\n  append_paths: []\nrisk:\n  paths: [secure/**]\n")
+    loop = loop_md("incubating:\n  append_paths: []\n" + risk_rows(high_when="paths: [secure/**]"))
     found = merge([new_file("secure/key.py")], loop=loop)
     assert any("rates high or critical" in line for line in found)
 

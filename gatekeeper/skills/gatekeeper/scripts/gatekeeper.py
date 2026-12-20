@@ -165,7 +165,6 @@ QUOTED = re.compile(
 )
 # the first line of the comment flag() leaves when the verifier's `Risk:` line made it add `risk:high`, which says the
 # label is the gate's to take off again when a later pass judges the risk low
-FLAGGED = f"`{RISK_LABEL}` added by the gate"
 # how far apart a `risk:high` label event and the FLAGGED comment the gate writes beside it may be dated and still be
 # one raise (unflaggable): the gate writes them seconds apart, and GitHub may date the label after the comment
 PAIRED = timedelta(seconds=60)
@@ -416,17 +415,39 @@ STEP_PLACES = ("any", "host", "linux")
 STAGES = ("intent", "spec", "plan", "build", "review", "test", "land")
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
-# the levels the risk rating gives a change, lowest first (.gatekeeper.yml's `levels`: what each asks of the spec and
-# the merge); `low` is every change nothing raises
-LEVELS = ("low", "high", "critical")
+# the default risk table (.gatekeeper.yml's `risk.levels`), lowest first: each level's name, the label that raises a
+# change to it, and what it asks of the spec and the merge. The first level is every change nothing raises; the second
+# is the one the gate's own flag raises to (flagged_level). These are the only level names in the code.
+DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
+    {"name": "low", "spec": "policy", "merge": "gates"},
+    {"name": "high", "label": RISK_LABEL, "spec": "policy", "merge": "go"},
+    {"name": "critical", "label": CRITICAL_LABEL, "spec": "policy", "merge": "approval"},
+)
+# the top-level `levels` section before the table
+OLD_LEVELS = "a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`"
+# the `risk` keys the settings before the table had, each refused with the key that replaces it (settings)
+OLD_RISK_KEYS = {
+    "paths": "write them as `when: {paths: [...]}` on the level they raise to in `risk.levels`",
+    "critical_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
+    "merge_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
+    "labels": "write them as `when: {labels: [...]}` on the level they raise to in `risk.levels`",
+    "verifier": "write it as `when: {verifier: true}` on the level it raises to in `risk.levels`",
+    "always": "write it as `when: {always: true}` on the level it raises to in `risk.levels`",
+}
+# a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
+RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
 # what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
-OWNER_RENAMED = "rename `owner` to `approval` (an explicit approval by someone, never a bot)"
 SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
-SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable", "allow")
+SAME_FAMILY_LIMITS = (
+    "never",
+    *(level["name"] for level in DEFAULT_LEVELS[:-1]),
+    "when_unavailable",
+    "allow",
+)
 # `verifier.cross_family` (#4550), the way a team's hard merge gate asks for a verifier of another model family:
 # `required` lands no same-family verdict; omitted asks nothing, and `preferred` is a developer's own loop.yml choice
 # (#4632), deprecated here with the same effect as omitted. The legacy `verifier.same_family` reads as it: never ->
@@ -490,23 +511,20 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "test": either("a skill name or a non-empty list of skill names", str, list),
     },
     "risk": {
-        "always": bool,
-        "labels": list,
-        "paths": list,
-        "verifier": bool,
-        "critical_paths": list,
-        "merge_paths": list,
+        # the risk table, lowest first (risk_table)
+        "levels": Rows(
+            name=str,
+            label=str,
+            when=RULE_TERMS,
+            spec=Choice(SPEC_ACTIONS),
+            merge=Choice(MERGE_ACTIONS),
+            rerun=bool,
+            unique=("name",),
+            optional=("label", "when", "spec", "merge", "rerun"),
+        ),
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
     "verifier": {"cross_family": Choice(CROSS_FAMILY), "same_family": Choice(SAME_FAMILY_LIMITS)},
-    "levels": {
-        level: {
-            "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
-            "merge": removing(Choice(MERGE_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
-            "rerun": bool,
-        }
-        for level in LEVELS
-    },
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
@@ -606,7 +624,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
 TARGET_SECTIONS = (
     "spec",
     "loop",
-    "levels",
     "checks",
     "risk",
     "verifier",
@@ -949,7 +966,12 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             data["tracker"] = tracker_sections(section, file)
         elif name == "targets":
             targets_checked(section, file)
-        elif name in SCHEMA:
+        elif name in SCHEMA or name == "levels":
+            if name == "levels":
+                raise Refused(f"{file}'s `levels` is gone: {OLD_LEVELS}")
+            for key in section if name == "risk" and isinstance(section, dict) else ():
+                if key in OLD_RISK_KEYS:
+                    raise Refused(f"{file}'s `risk.{key}` is gone: {OLD_RISK_KEYS[key]}")
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
             if name == "verifier":
                 verifier_family(data[name], file)
@@ -990,14 +1012,8 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                         f"{file}'s `timeouts.{key}` is {given!r}: write it as days, hours, minutes and seconds"
                         " in that order, such as `90s`, `60m` or `4h15m`"
                     )
-            if name == "risk" and "merge_paths" in section:
-                # two sources of one list would drift, so the old name is read only alone
-                if "critical_paths" in section:
-                    raise Refused(
-                        f"{file}'s `risk` sets both `critical_paths` and `merge_paths`, its deprecated name:"
-                        " keep `critical_paths`"
-                    )
-                deprecated("risk.merge_paths", "name its globs `risk.critical_paths`")
+            if name == "risk":
+                risk_levels_checked(data[name].get("levels"), file)
             for port_name, adapter in data[name].items() if name == "adapters" else ():
                 if adapter not in ADAPTERS:
                     raise Refused(unknown_adapter(file, port_name, adapter))
@@ -1064,6 +1080,8 @@ def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, A
             raise Refused(
                 f"{where} holds a `targets:` of its own: a target entry sets policy sections alone"
             )
+        if "levels" in entry:
+            raise Refused(f"{where} sets `levels`, which is gone: {OLD_LEVELS}")
         if stray := [name for name in entry if name not in TARGET_SECTIONS]:
             raise Refused(
                 f"{where} sets `{stray[0]}`, which a target may not set: it may set {', '.join(TARGET_SECTIONS)}"
@@ -1473,11 +1491,7 @@ def ineligible(
         return f"it changes existing code (`{path}`, {str(kind).lower()})"
     # risk() drops a term the spec hold answered (`spec.auto`), which would let an added `.github/` file through; the
     # paths a rule names are existing code's boundary here whoever approved the spec, so read them directly
-    if (
-        why := risk(pull, issues, loop)
-        or ruled(names(pull), touched(pull), loop)
-        or critical(pull, loop)
-    ):
+    if why := risk(pull, issues, loop) or ruled(names(pull), touched(pull), loop):
         return f"it rates high or critical ({why})"
     return None
 
@@ -1809,113 +1823,121 @@ def previous(pull: dict[str, Any]) -> dict[str, str] | None:
     }
 
 
+def rule_terms(
+    labels: set[str], files: list[str] | None, loop: str | None, judged: str | None = None
+) -> Iterator[tuple[str, str]]:
+    """Each level whose rule (`when`, risk_table) holds on these labels and files, highest first, with why: paths the gate
+    can't judge for want of the files hold, since nothing else would enforce them. `judged` is why the verifier holds the
+    change (judged()), which a rule's `verifier` term reads; None where no verdict is read, such as a spec before the
+    build."""
+    for name, level in reversed(levels(loop).items()):
+        when = level["when"]
+        hit = matches(when, labels, files)
+        if hit:
+            yield name, f"it matches a risk rule ({hit})"
+        elif hit is None:
+            yield (
+                name,
+                (
+                    "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person"
+                    " judges them"
+                ),
+            )
+        elif judged and when.get("verifier"):
+            yield name, f"it matches a risk rule (verifier): {judged}"
+
+
 def ruled(
     labels: set[str], files: list[str] | None, loop: str | None, judged: str | None = None
 ) -> str | None:
-    """Why .gatekeeper.yml's `risk` rule holds on these labels and files, or None; paths the gate can't judge for want of the
-    files hold, since nothing else would enforce them. `judged` is why the verifier holds the change high (judged()),
-    which its `verifier` term reads; None where no verdict is read, such as a spec before the build."""
-    terms = settings(loop).get("risk", {})
-    hit = matches(terms, labels, files)
-    if hit:
-        return f"it matches a risk rule ({hit})"
-    if hit is None:
-        return "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
-    if judged and terms.get("verifier"):
-        return f"it matches a risk rule (verifier): {judged}"
-    return None
+    """Why a level's rule (rule_terms) holds on these labels and files, the highest level's first, or None."""
+    return next((why for _, why in rule_terms(labels, files, loop, judged)), None)
 
 
-def critical_globs(loop: str | None) -> tuple[str, list[str]]:
-    """The key naming the critical paths, `critical_paths` or its deprecated name `merge_paths` (settings() refuses
-    both), and its globs."""
-    terms = settings(loop).get("risk", {})
-    key = "merge_paths" if "merge_paths" in terms else "critical_paths"
-    return key, terms.get(key, [])
-
-
-def critical(pull: dict[str, Any], loop: str | None) -> str | None:
-    """Why the change rates `critical`, or None: it touches a path `risk.critical_paths` names, whatever its labels,
-    `spec.auto` and the verifier's `Risk:` line say. Files the gate can't read hold, as a risk rule's `paths` do."""
-    key, globs = critical_globs(loop)
-    if not globs:
-        return None
-    sole = levels(loop)["critical"]["merge"] == "approval"
-    files = touched(pull)
-    if files is None:
-        who = "an approver judges" if sole else "a person judges"
-        return (
-            f"the gate can't read every file the PR changes, so `risk.{key}` holds until {who} them"
+def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
+    """`risk.levels` as a team may write it: not empty, nothing on the lowest level that raises a change to it (its
+    `when`, its `label`), and no label on two levels, since each would then rate a change two ways."""
+    if rows is None:
+        return
+    if lowest_row := {key for key in ("when", "label") if key in rows[0]}:
+        raise Refused(
+            f"{file}'s `risk.levels` lowest level `{rows[0]['name']}` sets {', '.join(sorted(lowest_row))}: the lowest"
+            " level is every change nothing raises"
         )
-    for glob in globs:
-        for path in files:
-            if fnmatch.fnmatch(path, glob):
-                why = f"it touches `{path}`, which `risk.{key}` names (`{glob}`)"
-                return why + ", so only an approver approves its merge" if sole else why
-    return None
+    labels = [row["label"] for row in rows if row.get("label")]
+    if again := sorted({label for label in labels if labels.count(label) > 1}):
+        raise Refused(f"{file}'s `risk.levels` gives `{again[0]}` to more than one level")
+
+
+def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
+    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun}: .gatekeeper.yml's `risk.levels`
+    as written, each key it leaves out at {no label, no rule, policy, gates, no rerun}, else DEFAULT_LEVELS."""
+    blank = {"label": None, "when": {}, "spec": "policy", "merge": "gates", "rerun": False}
+    rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
+    return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
 
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:
-    """What each level (LEVELS) asks of the spec (SPEC_ACTIONS) and the merge (MERGE_ACTIONS), and whether its merge
-    needs an independent rerun of the head's selection (`rerun`, rerun_gap): .gatekeeper.yml's `levels`, each key it
-    leaves out at its default, which is the rule before levels existed: `low` {policy, gates}; `high` {policy, go}, or
-    under `spec.auto: true` {owner, gates}, since there the owner approved the change before it was built; `critical`
-    {policy, owner}; `rerun` false at every level (#2472): a repo opts in once it has a workflow that pushes the rerun record
-    (#2240), since for a high-risk change a red the nightly finds is found too late."""
-    high: dict[str, Any] = (
-        {"spec": "approval", "merge": "gates"}
-        if spec_auto(loop)
-        else {"spec": "policy", "merge": "go"}
-    )
-    table: dict[str, dict[str, Any]] = {
-        "low": {"spec": "policy", "merge": "gates", "rerun": False},
-        "high": {**high, "rerun": False},
-        "critical": {"spec": "policy", "merge": "approval", "rerun": False},
-    }
-    for level, actions in settings(loop).get("levels", {}).items():
-        table[level] = {**table[level], **actions}
-    return table
+    """The risk table (risk_table): what each level asks of the spec (SPEC_ACTIONS) and the merge (MERGE_ACTIONS), and
+    whether its merge needs an independent rerun of the head's selection (`rerun`, rerun_gap)."""
+    return risk_table(loop)
+
+
+def lowest(loop: str | None) -> str:
+    """The level every change nothing raises rates."""
+    return next(iter(levels(loop)))
+
+
+def flagged_level(loop: str | None) -> str | None:
+    """The level the gate's own flag raises a change to (flag), which a carried or reverted risk rates: the second;
+    None for a one-level table."""
+    return next(iter(list(levels(loop))[1:]), None)
+
+
+def level_labels(loop: str | None) -> list[str]:
+    """The labels that raise a change, lowest level first."""
+    return [level["label"] for level in levels(loop).values() if level["label"]]
 
 
 def terms(
     pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
 ) -> Iterator[tuple[str, bool, str]]:
-    """The risk terms that hold on the change, in the order the gate quotes them, each as (level, after, why): `high`
-    for `risk:high` on the PR or an issue it names (or, for a feature branch's merge to the default branch, on a PR
-    merged into it), an exact revert of a high-risk change, a risk rule's `always`, `labels` or `paths` (ruled) on the
-    labels of the PR and its issues and its files, and its `verifier` term on the verifier's `Risk:` line (judged);
-    `critical` for a path `risk.critical_paths` names (critical). `after` marks a term the spec's own hold never reads
-    (spec_owned), the label, the revert and the verifier, so it rates the change only after its spec was approved. Lazy, so a
-    caller that needs the first term reads no more. An exact revert's issues (gated's `named`) count as its issues."""
+    """The risk terms that hold on the change, in the order the gate quotes them, each as (level, after, why): per level,
+    lowest first, its label on the PR or an issue it names, and at the flagged level (flagged_level) a feature branch's
+    merge carrying a raised PR merged into it, and an exact revert of a raised change; then each level's rule (rule_terms)
+    on the labels of the PR and its issues and its files, and its `verifier` term on the verifier's `Risk:` line (judged).
+    `after` marks a term the spec's own hold never reads (spec_owned), the label, the revert and the verifier, so it
+    rates the change only after its spec was approved. Lazy, so a caller that needs the first term reads no more. An
+    exact revert's issues (gated's `named`) count as its issues."""
     issues = issues + pull.get("named", [])
-    marked = [f"PR #{pull['number']}"] * (RISK_LABEL in names(pull)) + [
-        f"#{issue['number']}" for issue in issues if RISK_LABEL in names(issue)
-    ]
-    if not marked and default(pull) and not pull["isCrossRepository"]:
-        # a feature branch's merge to the default branch carries every high-risk PR that landed in it
-        marked = [
-            f"#{n}, merged into {pull['headRefName']}" for n in merged_high(pull["headRefName"])
-        ]
-    if marked:
-        yield "high", True, f"`{RISK_LABEL}` is on {', '.join(marked)}"
-    if why := pull.get("reverted"):
-        yield "high", True, why
-    marked = [f"PR #{pull['number']}"] * (CRITICAL_LABEL in names(pull)) + [
-        f"#{issue['number']}" for issue in issues if CRITICAL_LABEL in names(issue)
-    ]
-    if marked:
-        yield "critical", True, f"`{CRITICAL_LABEL}` is on {', '.join(marked)}"
-    if why := critical(pull, loop):
-        yield "critical", False, why
+    table = levels(loop)
+    flagged = flagged_level(loop)
+    for name, level in table.items():
+        tag = level["label"]
+        marked = (
+            [f"PR #{pull['number']}"] * (tag in names(pull))
+            + [f"#{issue['number']}" for issue in issues if tag in names(issue)]
+            if tag
+            else []
+        )
+        if name == flagged and not marked and default(pull) and not pull["isCrossRepository"]:
+            # a feature branch's merge to the default branch carries every raised PR that landed in it
+            marked = [
+                f"#{n}, merged into {pull['headRefName']}"
+                for n in merged_high(pull["headRefName"], level_labels(loop))
+            ]
+        if marked:
+            yield name, True, f"`{tag}` is on {', '.join(marked)}"
+        if name == flagged and (why := pull.get("reverted")):
+            yield name, True, why
     labels = names(pull).union(*(names(issue) for issue in issues))
-    if why := ruled(labels, touched(pull), loop):
-        yield "high", False, why
-    if settings(loop).get("risk", {}).get("verifier") and (why := judged(pull, loop)):
+    for name, why in rule_terms(labels, touched(pull), loop):
+        yield name, False, why
+    verified = [name for name, level in table.items() if level["when"].get("verifier")]
+    if verified and (why := judged(pull, loop)):
         # spec_hold() read the paths and labels before the build; the verdict comes after it
-        if spec_auto(loop):
-            yield "high", True, f"it matches a risk rule's `verifier` term: {why}"
-        else:
-            yield "high", True, f"it matches a risk rule (verifier): {why}"
+        for name in reversed(verified):
+            yield name, True, f"it matches a risk rule (verifier): {why}"
 
 
 def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
@@ -1930,8 +1952,8 @@ def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
 
 class Rated(NamedTuple):
     """The change's rating and the merge action it gets (rating): `level`, the highest it rates, and `why`, the first
-    term at that level (None for `low`); `merge`, the strictest action any of its terms asks, `low`'s when none holds,
-    with `source`, the level of the first term that asks it, and `because`, that term's why."""
+    term at that level (None for the lowest); `merge`, the strictest action any of its terms asks, the lowest level's
+    when none holds, with `source`, the level of the first term that asks it, and `because`, that term's why."""
 
     level: str
     why: str | None
@@ -1941,22 +1963,24 @@ class Rated(NamedTuple):
 
     def line(self, pull: dict[str, Any], loop: str | None = None) -> str:
         """The line `check merge`, `land` and `record verdict` print: the level, why, and the action they applied.
-        The gate's rule only knows `low`, `high` and `critical`, so a PR whose `risk:*` label or verifier `Risk:` word
-        says more (`risk:medium`) shows that word instead of `low`, and when the label and the verdict disagree the line
-        names both (stated_risk)."""
+        The gate's rule only knows the table's levels, so a PR whose `risk:*` label or verifier `Risk:` word says more
+        (`risk:medium`) shows that word instead of the lowest level, and when the label and the verdict disagree the
+        line names both (stated_risk)."""
+        order = list(levels(loop))
         label, said = stated_risk(pull, loop)
         words = {*label, *([said] if said else [])}
         level, why = self.level, self.why
-        if self.level == "low" and words:
-            level = max(words, key=risk_rank)
-            if risk_rank(level) > 0:
+        base = self.level == order[0]
+        if base and words:
+            level = max(words, key=lambda word: risk_rank(word, order))
+            if risk_rank(level, order) > 0:
                 why = " and ".join(stated_parts(label, said)) + "; no gate rule rates it higher"
         shown = f"{level} ({why})" if why else level
         note = ""
         extra = ""
-        if self.level == "low" and len(words) > 1:
+        if base and len(words) > 1:
             note = f"; {stated_who(label, said, True)}: {' vs '.join(stated_parts(label, said))}"
-        elif self.level != "low" and (words - {self.level} or len(words) > 1):
+        elif not base and (words - {self.level} or len(words) > 1):
             # the gate's own rating and merge action stand, on the line as before; what the PR says beside it (the
             # label and the verdict as stated, a low one included) goes on a line of its own, unless it only repeats
             # the rating
@@ -1967,12 +1991,10 @@ class Rated(NamedTuple):
         return f"PR #{pull['number']}: risk: {shown}; merge: {self.merge}{note}{extra}"
 
 
-RISK_WORDS = ("low", "medium", "high", "critical")
-
-
-def risk_rank(word: str) -> int:
-    """How high a `risk:*` label's or verdict's word ranks: its place in RISK_WORDS, a word it does not list as medium's."""
-    return RISK_WORDS.index(word) if word in RISK_WORDS else 1
+def risk_rank(word: str, order: list[str]) -> int:
+    """How high a `risk:*` label's or verdict's word ranks among the table's levels (`order`): twice its place there, so
+    a word the table does not name (`medium`) ranks 1, above the lowest level and below the next."""
+    return 2 * order.index(word) if word in order else 1
 
 
 def stated_risk(pull: dict[str, Any], loop: str | None = None) -> tuple[list[str], str | None]:
@@ -2009,16 +2031,18 @@ def stated_parts(label: list[str], said: str | None) -> list[str]:
 
 def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> Rated:
     """The change's level (terms) and what its merge needs (merge_for), the strictest any term asks; a change no term
-    raises is `low` and takes `levels.low.merge`."""
+    raises rates the lowest level and takes its `merge`."""
     table = levels(loop)
+    order = list(table)
     found = list(terms(pull, issues, loop))
     if not found:
-        merge = table["low"]["merge"]
-        because = "nothing rates it above low"
+        base = order[0]
+        merge = table[base]["merge"]
+        because = f"nothing rates it above {base}"
         if merge == "approval":
-            because += ", and `levels.low.merge` is `approval`"
-        return Rated("low", None, merge, "low", because)
-    level = max((term[0] for term in found), key=LEVELS.index)
+            because += f", and `risk.levels.{base}.merge` is `approval`"
+        return Rated(base, None, merge, base, because)
+    level = max((term[0] for term in found), key=order.index)
     why = next(term[2] for term in found if term[0] == level)
     # a bot lane that waives `issue` and names none has no approved spec, so nothing stood in for the go a level on
     # {spec: approval, merge: gates} owes its merge: every term counts as read after the spec (#4434); bot_waives last,
@@ -2043,8 +2067,8 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     asked = [(merge_for(lvl, after, table), lvl, because) for lvl, after, because in found]
     merge = max((ask[0] for ask in asked), key=MERGE_ACTIONS.index)
     _, source, because = next(ask for ask in asked if ask[0] == merge)
-    if merge == "approval" and source != "critical":
-        because += f", and `levels.{source}.merge` is `approval`"
+    if merge == "approval":
+        because += f", and `risk.levels.{source}.merge` is `approval`"
     return Rated(level, why, merge, source, because)
 
 
@@ -2097,7 +2121,7 @@ def judged(pull: dict[str, Any], loop: str | None = None) -> str | None:
         ]
         for number, commit, lines in family[whole[-1] if whole else 0 :]:
             said = lines.get("Risk")
-            if not re.match(r"low\b", said or "", re.IGNORECASE):
+            if not re.match(rf"{re.escape(lowest(loop))}\b", said or "", re.IGNORECASE):
                 line = "has no `Risk:` line" if said is None else f"says `Risk: {said}`"
                 return f"the verifier's pass {number} on {commit[:7]} {line}"
     return None
@@ -2166,7 +2190,7 @@ def reruns(held: str) -> list[tuple[str, str]]:
 
 
 def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str | None:
-    """Why the PR still lacks the independent rerun its level asks (.gatekeeper.yml's `levels.<level>.rerun`, levels),
+    """Why the PR still lacks the independent rerun its level asks (.gatekeeper.yml's `risk.levels.<level>.rerun`, levels),
     or None. Stated in inputs and results: the head's tree needs a record of its selection run where the worker has no
     control, a rerun record (reruns) that either
     - the forge says the CI's app pushed it (pusher: the newest push to its branch set it to that commit, by the app
@@ -2181,7 +2205,7 @@ def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | No
     if not levels(loop)[level].get("rerun"):
         return None
     where, head = f"PR #{pull['number']}", pull["headRefOid"].lower()
-    asked = f"{where} is rated {level}, and `levels.{level}.rerun` asks an independent rerun of its selection on its head:"
+    asked = f"{where} is rated {level}, and `risk.levels.{level}.rerun` asks an independent rerun of its selection on its head:"
     if (held := tree_of(head)) is None:
         return f"{asked} the tree of {head} can't be read here, so no record of it can be"
     found = reruns(held)
@@ -2237,7 +2261,7 @@ def rerun_state(pull: dict[str, Any]) -> int:
     if why := unowed(pull, loop, revert, waived):
         state = f"not needed ({why})"
     elif not levels(loop)[level].get("rerun"):
-        state = f"not needed (`levels.{level}.rerun` is off)"
+        state = f"not needed (`risk.levels.{level}.rerun` is off)"
     else:
         state = "done" if rerun_gap(pull, issues, loop) is None else "needed"
     print(f"PR #{pull['number']}: rerun: {state} (rated {level})")
@@ -2250,7 +2274,9 @@ def raises(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     than the level it shows: not a rule that held the spec at a level on {owner, gates}, nor a `critical` level on
     `gates` beside a `high` one on `go`. By default that is every term risk() shows."""
     table = levels(loop)
-    label = MERGE_ACTIONS.index(merge_for("high", True, table))
+    if (flagged := flagged_level(loop)) is None:
+        return None
+    label = MERGE_ACTIONS.index(merge_for(flagged, True, table))
     for level, after, why in terms(pull, issues, loop):
         if MERGE_ACTIONS.index(merge_for(level, after, table)) >= label:
             return why
@@ -2330,6 +2356,23 @@ def worded(body: str, number: int, kind: str) -> str:
     return f"GitHub links #{number} to the PR as closing, with no line in its body"
 
 
+def flagged_label(loop: str | None) -> str | None:
+    """The label the gate's own flag adds (flag): the one of the flagged level (flagged_level); None for a one-level
+    table or a flagged level with no label."""
+    name = flagged_level(loop)
+    return levels(loop)[name]["label"] if name else None
+
+
+def flagged_note(loop: str | None) -> str:
+    """The start of the comment the gate writes beside its flag (raise_risk), naming the flagged level's label."""
+    return f"`{flagged_label(loop)}` added by the gate"
+
+
+def above_flagged(loop: str | None) -> set[str]:
+    """The labels of the levels above the flagged one: the gate adds none and takes none off."""
+    return {level["label"] for level in list(levels(loop).values())[2:] if level["label"]}
+
+
 def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> list[str]:
     """Add `risk:high` to a high-risk PR that lacks it, so the board shows why it waits: take off every other `risk:*`
     label, since two give the board two answers, and comment the reason risk() gave. A line when GitHub refuses,
@@ -2339,12 +2382,13 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     The PR's board `Risk` field (BOARD_RISK) follows (boarded): `High` beside the label. A field already at `High` on a
     PR without the label adds it, naming the field in the comment, since whoever set it made the risk call; a lower
     field never takes the label off, since the label is the merge check's input and only the owner lowers a raise."""
+    tag = flagged_label(loop)
     shown = board_risk(pull["number"])
-    if CRITICAL_LABEL in names(
+    if tag is None or above_flagged(loop) & names(
         pull
-    ):  # the level above `high`: nothing to add, and nothing the gate takes off
+    ):  # no flagged level, or a level above it: nothing to add, and nothing the gate takes off
         return boarded(pull, loop, shown)
-    if RISK_LABEL in names(pull):
+    if tag in names(pull):
         return unflag(pull, issues, loop) + boarded(pull, loop, shown)
     if (why := raises(pull, issues, loop)) is not None:
         if (verdict := judged(pull, loop)) and verdict in why:
@@ -2362,29 +2406,32 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
 def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = False) -> list[str]:
     """flag()'s raise: add `risk:high` for `why`, take off the other `risk:*` labels and comment the reason; `mark`
     puts the label on the PR as read here too, first, so a refused write still holds this run's merge."""
+    tag = flagged_label(loop)
     where, before = f"PR #{pull['number']}", names(pull)
     if mark:
-        pull["labels"] = {"nodes": [{"name": n} for n in sorted(before | {RISK_LABEL})]}
+        pull["labels"] = {"nodes": [{"name": n} for n in sorted(before | {tag})]}
     try:
-        label(pull["number"], RISK_LABEL, add=True)
+        label(pull["number"], tag, add=True)
     except subprocess.CalledProcessError as exc:
         return [
-            f"{where}: could not add `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): add it by hand"
+            f"{where}: could not add `{tag}` ({(exc.stderr or '').strip() or exc}): add it by hand"
         ]
     found = []
-    for other in sorted(n for n in before if n.startswith("risk:") and n != CRITICAL_LABEL):
+    for other in sorted(
+        n for n in before if n.startswith("risk:") and n not in above_flagged(loop)
+    ):
         try:
             label(pull["number"], other, add=False)
         except subprocess.CalledProcessError as exc:
             found.append(
-                f"{where}: could not remove `{other}` beside `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): remove it by hand"
+                f"{where}: could not remove `{other}` beside `{tag}` ({(exc.stderr or '').strip() or exc}): remove it by hand"
             )
     if (verdict := judged(pull, loop)) and verdict in why:
-        body = f"{FLAGGED}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
-        failed = f"{where}: could not comment why the gate added `{RISK_LABEL}`, so it stays until a person removes it"
+        body = f"{flagged_note(loop)}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
+        failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
     else:
-        body = f"`{RISK_LABEL}` added, since {why}.\n"
-        failed = f"{where}: could not comment why `{RISK_LABEL}` was added ({why})"
+        body = f"`{tag}` added, since {why}.\n"
+        failed = f"{where}: could not comment why `{tag}` was added ({why})"
     try:
         comment(pull["number"], body)
     except subprocess.CalledProcessError as exc:
@@ -2401,12 +2448,13 @@ def fresh(
     the newer read rates it low, already carries `risk:high`, or already has the gate's FLAGGED comment for this very
     reason, since a label someone took off since is theirs to put back. A failed read keeps the first one, since a
     raise only holds the merge."""
+    tag = flagged_label(loop)
     where = f"PR #{pull['number']}"
     try:
         again = pull_request(pull["number"])
     except (subprocess.CalledProcessError, OSError, ValueError):
         return pull, raises(pull, issues, loop), []
-    if RISK_LABEL in names(again):
+    if tag in names(again):
         return again, None, []
     why = raises(again, issues, loop)
     if why is None:
@@ -2414,16 +2462,16 @@ def fresh(
             again,
             None,
             [
-                f"{where}: added no `{RISK_LABEL}`, since a newer read finds the verifier judging the risk low"
+                f"{where}: added no `{tag}`, since a newer read finds the verifier judging the risk low"
             ],
         )
-    said = f"{FLAGGED}, since {why}."
+    said = f"{flagged_note(loop)}, since {why}."
     if any(note["body"].startswith(said) for note in notes(again)):
         return (
             again,
             None,
             [
-                f"{where}: added no `{RISK_LABEL}`, since the gate already flagged it for this pass and someone took it off"
+                f"{where}: added no `{tag}`, since the gate already flagged it for this pass and someone took it off"
             ],
         )
     return again, why, []
@@ -2475,7 +2523,7 @@ def boarded(
     run), else to the verifier's `Risk:` word on the head (head_passes), so whoever makes the risk call sets it; no
     pass yet, or the field already at that option, leaves it. Best effort, like a column move: a board that can't
     be read or set is a line, never a failure, since the label is what the merge check reads."""
-    if high or names(pull) & {RISK_LABEL, CRITICAL_LABEL}:
+    if high or names(pull) & set(level_labels(loop)):
         option = "High"
     elif isinstance(found := head_passes(pull, loop), str) or not found[1]:
         return []
@@ -2492,7 +2540,7 @@ def boarded(
         except (ValueError, LookupError, TypeError, OSError, subprocess.CalledProcessError) as exc:
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
     # a Low PR has no label, so the verifier's line is what still shows its risk
-    shows = f"`{RISK_LABEL}` label" if option == "High" else "verifier's `Risk:` line"
+    shows = f"`{flagged_label(loop)}` label" if option == "High" else "verifier's `Risk:` line"
     return [
         (
             f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}); the"
@@ -2510,16 +2558,17 @@ def unflaggable(
     both name one, since the gate writes the two together and GitHub may date the label after the comment, or a stale
     run re-flagged after a newer pass (#4506); any other add later than the newest FLAGGED comment is a person's raise,
     which only the owner lowers."""
+    tag = flagged_label(loop)
     flagged = [
         (when, (note.get("author") or {}).get("login"))
         for note in notes(pull)
-        if note["body"].startswith(FLAGGED) and (when := parse_time(note["createdAt"]))
+        if note["body"].startswith(flagged_note(loop)) and (when := parse_time(note["createdAt"]))
     ]
     if not flagged:
         return None
     newest = max(when for when, _ in flagged)
     for event in pull["timelineItems"]["nodes"]:
-        if (event.get("label") or {}).get("name") != RISK_LABEL:
+        if (event.get("label") or {}).get("name") != tag:
             continue
         when, actor = parse_time(event["createdAt"]), (event.get("actor") or {}).get("login")
         if when is None:
@@ -2529,7 +2578,7 @@ def unflaggable(
         )
         if not paired and when > newest:
             return None
-    unlabelled = {**pull, "labels": {"nodes": [{"name": n} for n in names(pull) - {RISK_LABEL}]}}
+    unlabelled = {**pull, "labels": {"nodes": [{"name": n} for n in names(pull) - {tag}]}}
     return unlabelled if risk(unlabelled, issues, loop) is None else None
 
 
@@ -2539,12 +2588,17 @@ def flagged_as(
     """The PR as `flag` would leave it, reading only (the board's field included): without the `risk:high` unflag
     would take off (unflaggable), or with the one a board `Risk` field at `High` adds beside a low risk() (flag's
     last case), so a check holds the merge for either as `flag` does in place."""
-    if RISK_LABEL in names(pull):
+    tag = flagged_label(loop)
+    if (
+        tag is None
+    ):  # a table with no flagged level or no label on it: nothing to add, nothing to take off
+        return pull
+    if tag in names(pull):
         return unflaggable(pull, issues, loop) or pull
     if risk(pull, issues, loop) is None and board_risk(pull["number"])[1] == "High":
         return {
             **pull,
-            "labels": {"nodes": [{"name": n} for n in sorted(names(pull) | {RISK_LABEL})]},
+            "labels": {"nodes": [{"name": n} for n in sorted(names(pull) | {tag})]},
         }
     return pull
 
@@ -2553,16 +2607,17 @@ def unflag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     """Take off a `risk:high` the gate added for the verifier's `Risk:` line (FLAGGED) once nothing holds the change
     high without it, since the verifier re-judges a disputed risk. A label added after the gate's comment is a
     person's or the lead's raise, which only the owner lowers."""
+    tag = flagged_label(loop)
     if (unlabelled := unflaggable(pull, issues, loop)) is None:
         return []
     where = f"PR #{pull['number']}"
     try:
-        label(pull["number"], RISK_LABEL, add=False)
+        label(pull["number"], tag, add=False)
     except subprocess.CalledProcessError as exc:
-        return [f"{where}: could not remove `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc})"]
+        return [f"{where}: could not remove `{tag}` ({(exc.stderr or '').strip() or exc})"]
     pull["labels"] = unlabelled["labels"]
     return [
-        f"{where}: removed the `{RISK_LABEL}` the gate added, since the verifier now judges the risk low"
+        f"{where}: removed the `{tag}` the gate added, since the verifier now judges the risk low"
     ]
 
 
@@ -3203,7 +3258,7 @@ def row_gap(
     """Why the parent's approved spec doesn't cover a migration row's issue, whose body opens with its row line
     (`claimed`, row()), or None when it does: the line names the issue's native parent; neither the issue nor the PR carries
     `risk:high`; the risk rule (ruled, the verifier's `Risk:` line included once a review is read) doesn't hold on
-    their labels and every path the PR touches, nor `risk.critical_paths` (critical); and the parent's spec is approved
+    their labels and every path the PR touches, nor a path a `risk.levels` rule names (the top level); and the parent's spec is approved
     for it (parent_gaps). The gate takes the line as the row's claim that the parent's table holds it; the verifier
     checks that claim, and fails a row that adds scope."""
     number, parent = claimed[0], issue.get("parent")
@@ -3211,16 +3266,15 @@ def row_gap(
         return f"it is no sub-issue of #{number}"
     if parent["number"] != number:
         return f"its row line names #{number}, but its parent is #{parent['number']}"
-    risky = {RISK_LABEL, CRITICAL_LABEL}
-    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
-    if risky & names(pull):  # an unopened branch has no number and no labels
+    tags = level_labels(loop)
+    marked = [f"#{issue['number']}"] * bool(set(tags) & names(issue))
+    if set(tags) & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
+        shown = next(tag for tag in tags if tag in names(pull) | names(issue))
+        return f"`{shown}` is on {', '.join(marked)}"
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), touched(pull), loop, verdict):
-        return why
-    if why := critical(pull, loop):
         return why
     return "; ".join(parent_gaps(issue, pull, loop)) or None
 
@@ -3259,20 +3313,18 @@ def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
 def spec_owned(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str | None:
     """Why the spec's rating leaves it to the owner whatever `spec.auto` says, or None: a level whose `spec` is `approval`
     (levels) that the terms read before the build give it, a risk rule (ruled) on the labels of the issue and the PR
-    and the files pushed so far for `high`, `risk.critical_paths` (critical) for `critical`, or `low` when neither
+    and the files pushed so far for `high`, the top level's `when` paths for it, or the lowest level when neither
     holds, so a file the spec didn't foresee still reaches the owner. Only a level that asks it is judged. By default
     that is `high` under `spec.auto: true`."""
     table = levels(loop)
-    if table["high"]["spec"] == "approval" and (
-        why := ruled(names(issue) | names(pull), touched(pull), loop)
-    ):
-        return why
-    if table["critical"]["spec"] == "approval" and (why := critical(pull, loop)):
-        return why
-    if table["low"]["spec"] != "approval":
+    raised = list(rule_terms(names(issue) | names(pull), touched(pull), loop))
+    for name, why in raised:
+        if table[name]["spec"] == "approval":
+            return why
+    base = lowest(loop)
+    if raised or table[base]["spec"] != "approval":
         return None
-    raised = ruled(names(issue) | names(pull), touched(pull), loop) or critical(pull, loop)
-    return None if raised else "nothing rates it above low, and `levels.low.spec` is `approval`"
+    return f"nothing rates it above {base}, and `risk.levels.{base}.spec` is `approval`"
 
 
 def cannot_write(login: str | None) -> str:
@@ -3306,12 +3358,13 @@ def scoped(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str
     globs = spec_paths(loop)
     if not globs:
         return f"`spec.auto` names no `paths`, so `{SCOPED}` approves nothing"
-    risky = {RISK_LABEL, CRITICAL_LABEL}
-    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
-    if risky & names(pull):  # an unopened branch has no number and no labels
+    tags = level_labels(loop)
+    marked = [f"#{issue['number']}"] * bool(set(tags) & names(issue))
+    if set(tags) & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
+        shown = next(tag for tag in tags if tag in names(pull) | names(issue))
+        return f"`{shown}` is on {', '.join(marked)}"
     files = touched(pull)
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), files, loop, verdict):
@@ -4077,19 +4130,19 @@ def same_family(
     in_pass = [lines for number, lines in on_head if number == last]
     if not all(kindred(lines["Family"], author) for lines in in_pass):
         return None
+    order = (
+        "never",
+        *levels(loop),
+    )  # a change rates the lowest level at the least, so `never` lands none
     found = [level for level, _, _ in terms(pull, issues, loop)]
-    level = "critical" if "critical" in found else "high" if found else "low"
+    level = max(found, key=order.index) if found else order[1]
     named = (
         "verifier.cross_family: required"
         if limit == "never" and "cross_family" in settings(loop).get("verifier", {})
         else f"verifier.same_family: {limit}"
     )
-    order = (
-        "never",
-        "low",
-        "high",
-        "critical",
-    )  # a change rates low at the least, so `never` lands none
+    if limit not in order:
+        raise Refused(f"`{named}` names no level of the risk table ({', '.join(order[1:])})")
     if order.index(level) <= order.index(limit):
         return None
     return (
@@ -5189,7 +5242,7 @@ def go_waits(
     (owned): an approver's. Into the default branch only such a head-pinned go counts, since a label there is no go;
     into a feature branch the `approved:merge` label, added by an approver after the head's push, counts too.
     `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `approval`, by
-    default a path `risk.critical_paths` names, takes an approver's go on the head, into any branch, and no label.
+    default a path the top `risk.levels` rule names, takes an approver's go on the head, into any branch, and no label.
     """
     where, found = f"PR #{pull['number']}", []
     rated = rating(pull, issues, loop)
@@ -6566,11 +6619,11 @@ comment = through("tracker", "comment")
 edit_comment = through("tracker", "edit_comment")
 
 
-def merged_high(branch: str) -> list[int]:
-    """The merged PRs into `branch` that carry `risk:high` (flag() adds it to each high-risk PR that lands) or
-    `risk:critical` (flag() adds no `risk:high` beside it, so a feature branch's merge carries it as high too)."""
+def merged_high(branch: str, tags: list[str]) -> list[int]:
+    """The merged PRs into `branch` that carry one of the levels' labels `tags` (flag() adds the flagged level's to each
+    raised PR that lands, and none beside a higher one, so a feature branch's merge carries any as the flagged level)."""
     found: set[int] = set()
-    for name in (RISK_LABEL, CRITICAL_LABEL):
+    for name in tags:
         found.update(port("forge").merged_labelled(branch, name))
     return sorted(found)
 
@@ -7046,8 +7099,8 @@ def reverted(number: int) -> str | None:
     last verdict judging it high (judged), since undoing a high-risk change (or re-landing one, a revert of its
     revert) changes as much as making it."""
     original = pull_request(number)
-    if found := {RISK_LABEL, CRITICAL_LABEL} & names(original):
-        return f"`{RISK_LABEL if RISK_LABEL in found else CRITICAL_LABEL}` is on #{number}, which it reverts"
+    if found := [tag for tag in level_labels(project()[1]) if tag in names(original)]:
+        return f"`{found[0]}` is on #{number}, which it reverts"
     if why := judged(original):
         return f"it reverts #{number}, and {why}"
     return None
@@ -7169,7 +7222,7 @@ RERUN_STEP = re.compile(r"\blocal-ci\b[^\n;&|]*--rerun\b")
 def rerun_workflow_gap(
     root: Path, loop: str | None, level: str, ref: str | None = None
 ) -> str | None:
-    """A line, or None: `levels.<level>.rerun` is on, and no workflow under
+    """A line, or None: `risk.levels.<level>.rerun` is on, and no workflow under
     .github/workflows runs `local-ci --record --rerun`, in a step or through a mise task a step runs, so the rerun
     record `rerun_gap` waits on can never come: a setup problem, not a wait. ponytail: a text scan of the workflows and
     of mise's tasks, as setup_problems reads them (#2473's open question); where mise's TOML can't be read (Python
@@ -7206,9 +7259,9 @@ def rerun_workflow_gap(
             if RERUN_STEP.search(runs) or any(runs_task(runs, task) for task in tasks):
                 return None
     return (
-        f"`levels.{level}.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
+        f"`risk.levels.{level}.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
         " `local-ci --record --rerun` (directly or through a mise task), so the rerun record can't come: add a rerun"
-        f" workflow, or set `levels.{level}.rerun: false` in .gatekeeper.yml"
+        f" workflow, or set `risk.levels.{level}.rerun: false` in .gatekeeper.yml"
     )
 
 
