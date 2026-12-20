@@ -1,0 +1,46 @@
+---
+title: Agentic Delivery
+description: Ship changes with coding agents, one layer at a time.
+template: splash
+hero:
+  tagline: Let coding agents build, review and land changes. Adopt one layer at a time. Stop at any layer.
+  actions:
+    - text: Quickstart
+      link: /agent-skills/quickstart/
+      icon: right-arrow
+    - text: Adopt step by step
+      link: /agent-skills/adopt/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+:::caution[Working title]
+"Agentic Delivery" is a placeholder. The final name is not picked yet. See [Naming](/agent-skills/naming/).
+:::
+
+## Four layers, no all-or-nothing
+
+```mermaid
+flowchart LR
+  S0["0 · Skills<br/>craft methods"] --> S1["1 · Gatekeeper<br/>merge gates"]
+  S1 --> S2["2 · Loop<br/>lead · worker · verifier"]
+  S2 --> S3["3 · Fleet<br/>many repos, cloud, unattended"]
+```
+
+<CardGrid>
+  <Card title="0 · Skills" icon="open-book">
+    Reusable methods (`tdd`, `grilling`, `code-review`). Any agent, no policy.
+  </Card>
+  <Card title="1 · Gatekeeper" icon="approve-check">
+    One YAML file decides if a PR may merge. Same answer on a laptop and in CI.
+  </Card>
+  <Card title="2 · Loop" icon="random">
+    Spec, build, independent review, land. Proof lives on the PR.
+  </Card>
+  <Card title="3 · Fleet" icon="rocket">
+    Parallel leads, cloud workers, a chief of staff over many repos.
+  </Card>
+</CardGrid>
+
+Every layer works without the ones above it. Nothing below ever needs something above.
