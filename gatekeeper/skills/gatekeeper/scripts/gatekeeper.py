@@ -445,7 +445,12 @@ SPEC_ACTIONS = ("policy", "approval")
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
-SAME_FAMILY_LIMITS = ("never", *(level["name"] for level in DEFAULT_LEVELS[:-1]), "when_unavailable", "allow")
+SAME_FAMILY_LIMITS = (
+    "never",
+    *(level["name"] for level in DEFAULT_LEVELS[:-1]),
+    "when_unavailable",
+    "allow",
+)
 # `verifier.cross_family` (#4550), the way a team's hard merge gate asks for a verifier of another model family:
 # `required` lands no same-family verdict; omitted asks nothing, and `preferred` is a developer's own loop.yml choice
 # (#4632), deprecated here with the same effect as omitted. The legacy `verifier.same_family` reads as it: never ->
@@ -1872,9 +1877,7 @@ def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
     as written, each key it leaves out at {no label, no rule, policy, gates, no rerun}, else DEFAULT_LEVELS."""
     blank = {"label": None, "when": {}, "spec": "policy", "merge": "gates", "rerun": False}
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
-    return {
-        row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows
-    }
+    return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
 
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:

@@ -95,7 +95,8 @@ def test_no_level_literals_outside_the_default_table() -> None:
 
     src = Path(approvals.__file__).read_text().splitlines()
     hits = [
-        n for n, line in enumerate(src, 1)
+        n
+        for n, line in enumerate(src, 1)
         if re.search(r"[\"'](low|high|critical)[\"']", line) and '"name":' not in line
     ]
     assert hits == []
