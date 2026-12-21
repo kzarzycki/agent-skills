@@ -16,7 +16,7 @@ heavy-run, secret and approve guards) is the `guards-hooks` package's, which dep
 ## Settings: `.agents/guards.yml`
 
 ```yaml
-ignore_branches: [spike/*]   # branch globs push_merge_guard and heavy_run_guard stand down on; [] in a higher layer clears it
+ignore_branches: [spike/*]   # branch globs push_merge_guard and poll_loop_guard stand down on; [] in a higher layer clears it
 ```
 
 Layers, highest first: `.agents/guards.local.yml` (gitignored, this checkout), `.agents/guards.yml` (committed, the

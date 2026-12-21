@@ -1,12 +1,12 @@
-"""The heavy-run hook also refuses a hand-written poll loop, in a cloud session too (#2623)."""
+"""The poll-loop hook refuses a hand-written poll loop, in a cloud session too (#2623)."""
 
 import importlib.util
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "guards-hooks" / "hooks" / "heavy_run_guard.py"
-spec = importlib.util.spec_from_file_location("heavy_run_guard_poll", SCRIPT)
+SCRIPT = Path(__file__).resolve().parents[2] / "guards-hooks" / "hooks" / "poll_loop_guard.py"
+spec = importlib.util.spec_from_file_location("poll_loop_guard_test", SCRIPT)
 assert spec and spec.loader
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
@@ -50,16 +50,16 @@ def call(command: str, cwd: Path) -> dict:
 def test_a_hand_written_poll_loop_is_refused_and_names_the_helper(
     repo: Path, command: str, env: dict[str, str]
 ) -> None:
-    code, line = guard.verdict(call(command, repo), env)
+    code, line = guard.verdict(call(command, repo))
     assert code == 2
     assert "wait-for" in line and "--budget 570" in line
 
 
 @pytest.mark.parametrize("command", ALLOWED)
 def test_the_helper_and_a_short_pause_are_allowed(repo: Path, command: str) -> None:
-    assert guard.verdict(call(command, repo), CLOUD) == (0, "")
+    assert guard.verdict(call(command, repo)) == (0, "")
 
 
 def test_a_repo_that_does_not_run_the_loop_is_left_alone(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
-    assert guard.verdict(call(POLLS[0], tmp_path), CLOUD) == (0, "")
+    assert guard.verdict(call(POLLS[0], tmp_path)) == (0, "")

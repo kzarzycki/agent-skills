@@ -352,11 +352,11 @@ def refreshed(
 
 
 def environments_client():
-    """the omnigent-agents skill's claude.ai environment client (`claude_environments.py`), the one client of that API,
+    """the cloud-run skill's claude.ai environment client (`claude_environments.py`), the one client of that API,
     loaded by path from the skill beside this one, which the loop's package installs with it."""
-    path = installed("omnigent-agents") / "claude_environments.py"
+    path = installed("cloud-run") / "claude_environments.py"
     if not path.is_file():
-        raise Refused(f"{path} is missing: install the omnigent-agents skill beside this one")
+        raise Refused(f"{path} is missing: install the cloud-run skill beside this one")
     spec = importlib.util.spec_from_file_location(f"{__name__}_claude_environments", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

@@ -111,6 +111,7 @@ skills:
   operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
+  cloud-run: {plane: adapters}   # runs a command in a Claude cloud session; depends on nothing, used by loop and omnigent (#4758)
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
@@ -119,6 +120,7 @@ exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
   orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
+  orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
   omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
   omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
@@ -133,8 +135,10 @@ exceptions:
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
 | `engineering` | `craft` | every craft skill above under `engineering/`, `orchestrating-agents` with its native backend, `browsing` |
+| `cloud-run` | `adapters` | `cloud-run`: run a command in a Claude cloud session on a pushed head and get its exit code, set up and check the repo's cloud environment (`claude_cloud.py`, `claude_environments.py`); depends on nothing, used by `loop` and `omnigent` (#4758) |
 | `guards` | `adapters` | `guards`: the push guards (`push_merge_guard`, `hold_guard`) and their shell parser, git's pre-push hook for any agent or person, settings in `.agents/guards.yml`; ships to every target and depends on nothing (#4756) |
-| `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, heavy-run, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
+| `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
+| `cloud-run-hooks` | `adapters` | no skill: the Claude Code hook of `cloud-run` (`cloud_run_guard`, sending a heavy test run to a cloud session); an APM-only package (`target: claude`) depending on `cloud-run` and `guards` (#4758) |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
 | `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |

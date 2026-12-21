@@ -87,7 +87,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 
 ## Push guards
 
-The push guards (`push_merge_guard`, `hold_guard`, `heavy_run_guard`, `secret_env_guard`, `approve_guard`) are the pack's separate guards package's, not the gatekeeper's: they are not merge decisions, and the gatekeeper ships no guard script (#4756). A hold is the `loop:hold` label that `hold <n>` sets; the push guard `hold_guard` reads it itself, with no import of `gatekeeper.py`. Install the guards package for them; its SKILL.md has their rules, the git `pre-push` wiring and `.agents/guards.yml`.
+The push guards (`push_merge_guard`, `hold_guard`, `poll_loop_guard`, `secret_env_guard`, `approve_guard`) are the pack's separate guards package's, not the gatekeeper's: they are not merge decisions, and the gatekeeper ships no guard script (#4756). A hold is the `loop:hold` label that `hold <n>` sets; the push guard `hold_guard` reads it itself, with no import of `gatekeeper.py`. Install the guards package for them; its SKILL.md has their rules, the git `pre-push` wiring and `.agents/guards.yml`.
 
 ## Host config
 

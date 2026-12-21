@@ -31,7 +31,16 @@ from engineering.tests.test_consumer_e2e import (
 )
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-PACKAGES = ("gatekeeper", "guards", "loop", "github", "chief-of-staff", "omnigent", "resources")
+PACKAGES = (
+    "gatekeeper",
+    "guards",
+    "loop",
+    "github",
+    "chief-of-staff",
+    "omnigent",
+    "resources",
+    "cloud-run",
+)
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
@@ -82,7 +91,7 @@ FORWARDED = [
     (
         "orchestrating-agents/scripts/claude_cloud.py",
         ["--help"],
-        "omnigent-agents/scripts/claude_cloud.py",
+        "cloud-run/scripts/claude_cloud.py",
     ),
     (
         "orchestrating-agents/scripts/omnigent_agent.py",
@@ -245,7 +254,11 @@ def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
     assert [
         item["git"].removeprefix(f"{SLUG}/")
         for item in apm["dependencies"]["apm"]
-        if item["git"] != f"{SLUG}/guards-hooks"  # APM only: Claude Code never loaded these hooks
+        if item["git"]
+        not in (
+            f"{SLUG}/guards-hooks",
+            f"{SLUG}/cloud-run-hooks",
+        )  # APM only: Claude Code never loads these hooks
     ] == plugin.get("dependencies", [])
     assert set(plugin.get("dependencies", [])) <= set(PACKAGES)
 

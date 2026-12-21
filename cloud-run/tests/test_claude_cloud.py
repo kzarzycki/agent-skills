@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/claude_cloud.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/cloud-run/scripts/claude_cloud.py"
 spec = importlib.util.spec_from_file_location("claude_cloud", SCRIPT)
 assert spec and spec.loader
 cc = importlib.util.module_from_spec(spec)
@@ -140,7 +140,8 @@ exit 1
 echo "$@" >> "$FAKE_LOG/claude-args"
 if [ -n "$FAKE_PROOF" ]; then
   c=$(git commit-tree 'HEAD^{tree}' -p HEAD -m "$FAKE_PROOF")
-  git push -q origin "$c:refs/heads/claude-cloud-proof/ana"
+  ref=$(echo "$@" | grep -o 'claude-cloud-[a-z]*/ana[A-Za-z0-9/_-]*' | head -1)
+  git push -q origin "$c:refs/heads/$ref"
 fi
 printf '\\033[1mSession\\033[0m https://claude.ai/code/session_01Abc23 started\\r\\n'
 exit ${FAKE_EXIT:-0}
@@ -451,28 +452,6 @@ def test_a_project_without_an_environment_gets_one_line_naming_setup_and_nothing
     assert pin_of(root) == "env_w"
 
 
-def test_claude_cloud_env_and_its_old_name_run_the_shared_code_without_secrets(
-    tmp_path: Path, world: World
-) -> None:
-    from test_omnigent_cloud_env import omnigent_agent
-
-    root = make_repo(tmp_path)
-    ENVS = omnigent_agent.ENVS
-    for name in ("claude-cloud-env", "cloud-env"):
-        world.envs.clear()
-        world.requests.clear()
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(ENVS, "call", world.call)
-            mp.setattr(ENVS, "headers", lambda *a, **k: {"Authorization": "Bearer login"})
-            assert omnigent_agent.main([name, str(root)]) == 0
-        config = world.envs["env_new"]["config"]
-        # the definition's variables, and the setup's loop config for the VM (#4037)
-        assert config["environment"].keys() == {"REGISTRY_USER", "AGENTS_LOOP_YML"}
-        assert config["environment"]["REGISTRY_USER"] == "example"
-        assert config["network_config"]["allowed_hosts"] == ["pypi.org", HOST, *ENVS.MISE_HOSTS]
-        assert not [p for _, p, _ in world.requests if p.startswith(cc.CREDENTIALS)]
-
-
 def test_access_none_allows_only_the_listed_hosts(tmp_path: Path, world: World) -> None:
     root = make_repo(
         tmp_path, {**DEFINITION, "network": {"access": "none", "allowed_hosts": ["pypi.org"]}}
@@ -536,3 +515,94 @@ def test_the_session_url_is_read_through_terminal_escapes(tmp_path: Path) -> Non
     say.stream = type("S", (), {"write": lambda _s, t: lines.append(t), "flush": lambda _s: None})()
     assert cc.start_session("x", root, "main", run, say) == 0
     assert "session session_Z9" in "".join(lines)
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_run_exits_with_the_commands_code_from_the_handoff_commit_and_125_when_the_route_fails(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    git("push", "-q", "origin", "feature", cwd=root)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    monkeypatch.setenv("FAKE_PROOF", "exit 3\n\nboom: the last line")
+    assert cc.run_command("sh -c 'exit 3'", path=str(root), **no_wait()) == 3
+    out, err = capfd.readouterr()
+    assert "boom: the last line" in out and "claude-cloud run: exit 3" in err
+    args = (world.log / "claude-args").read_text()  # type: ignore[attr-defined]
+    assert "sh -c 'exit 3'" in args and "claude-cloud-run/ana/" in args
+    bare = tmp_path / "origin/widget.git"
+    assert (
+        git("branch", "--list", "claude-cloud-run/*", cwd=bare) == ""
+    )  # the handoff branch is deleted
+    monkeypatch.setenv("FAKE_PROOF", "no code here")
+    assert cc.run_command("true", path=str(root), **no_wait()) == 125
+    monkeypatch.setenv("FAKE_EXIT", "1")  # claude never started a session
+    assert cc.run_command("true", path=str(root), **no_wait()) == 125
+    monkeypatch.delenv("FAKE_EXIT")
+    monkeypatch.delenv("FAKE_PROOF")
+    ticks = iter(range(0, 10_000, 400))
+    assert (
+        cc.run_command(
+            "true", wait=600, path=str(root), sleep=lambda _s: None, clock=lambda: next(ticks)
+        )
+        == 125
+    )
+    assert "did not appear in 10 minutes" in capfd.readouterr().err
+
+
+def test_run_and_check_refuse_what_a_cloud_session_cannot_see_and_never_push(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    # no pinned environment: an unpinned `claude --cloud` would start in another project's environment
+    assert cc.run_command("true", path=str(root), **no_wait()) == cc.RUN_FAILED
+    assert "no cloud environment for this project" in capfd.readouterr().err
+    assert cc.check(str(root)) == 1
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    # a HEAD the remote branch does not hold: refused, and nothing pushed for the user
+    assert cc.run_command("true", path=str(root), **no_wait()) == cc.RUN_FAILED
+    assert "is not on origin/feature" in capfd.readouterr().err
+    assert git("branch", "--list", "feature", cwd=tmp_path / "origin/widget.git") == ""
+    git("push", "-q", "origin", "feature", cwd=root)
+    assert cc.check(str(root)) == 0
+    assert "ok, environment env_x" in capfd.readouterr().out
+    # tracked changes are never seen by the session
+    (root / ".agents/scripts/cloud-setup.sh").write_text("changed\n")
+    assert cc.run_command("true", path=str(root), **no_wait()) == cc.RUN_FAILED
+    err = capfd.readouterr().err
+    assert "tracked changes" in err and "run it on this host instead: true" in err
+    assert cc.check(str(root)) == 1
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_run_passes_when_the_remote_branch_is_ahead_and_never_pushes(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    git("push", "-q", "origin", "feature", cwd=root)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    other = tmp_path / "other"
+    git(
+        "clone",
+        "-q",
+        "-b",
+        "feature",
+        str(tmp_path / "origin/widget.git"),
+        str(other),
+        cwd=tmp_path,
+    )
+    (other / "more.txt").write_text("x")
+    git("add", "-A", cwd=other)
+    git("commit", "-q", "-m", "ahead", cwd=other)
+    git("push", "-q", "origin", "feature", cwd=other)  # the remote is ahead of the checkout's HEAD
+    monkeypatch.setenv("FAKE_PROOF", "exit 0\n\nok")
+    assert cc.run_command("true", path=str(root), **no_wait()) == 0

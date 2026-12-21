@@ -69,9 +69,12 @@ def checkout(root: Path) -> Path:
     (root / ".git").mkdir(parents=True)
     (root / ".claude-plugin").mkdir()
     (root / ".claude-plugin" / "marketplace.json").write_text("{}")
-    for name in ("loop", "gatekeeper", "omnigent"):
+    for name in ("loop", "gatekeeper", "omnigent", "cloud-run"):
         plugin(root / name)
     skill(root / "gatekeeper/skills/gatekeeper")
+    skill(
+        root / "cloud-run/skills/cloud-run"
+    )  # omnigent_agent.py loads its environments client at import (#4758)
     skill(root / "omnigent/skills/omnigent-agents")
     return root
 
@@ -336,6 +339,8 @@ def test_the_driver_refuses_a_service_from_a_checkout_naming_the_cached_copy(
     an installed copy is its own service script."""
     root = checkout(tmp_path / "pack")
     shutil.rmtree(root / "omnigent/skills/omnigent-agents")
+    shutil.rmtree(root / "cloud-run/skills/cloud-run")
+    copy_skill("cloud-run/skills/cloud-run/scripts", root / "cloud-run/skills/cloud-run/scripts")
     scripts = copy_skill(
         "omnigent/skills/omnigent-agents/scripts", root / "omnigent/skills/omnigent-agents/scripts"
     )
@@ -349,6 +354,9 @@ def test_the_driver_refuses_a_service_from_a_checkout_naming_the_cached_copy(
     installed = copy_skill(
         "omnigent/skills/omnigent-agents/scripts",
         tmp_path / "project/.agents/skills/omnigent-agents/scripts",
+    )
+    copy_skill(
+        "cloud-run/skills/cloud-run/scripts", tmp_path / "project/.agents/skills/cloud-run/scripts"
     )
     assert (
         load(installed / "omnigent_agent.py").service_script()

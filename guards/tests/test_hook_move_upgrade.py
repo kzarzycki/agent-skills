@@ -24,7 +24,16 @@ from engineering.tests.test_consumer_e2e import (
     _isolated_env,
     _run,
 )
-from engineering.tests.test_two_target_install import GUARDS_PACKAGE, HOOKS_PACKAGE, _apm
+from engineering.tests.test_two_target_install import (
+    CLOUD_HOOKS_PACKAGE,
+    GUARDS_PACKAGE,
+    HOOKS_PACKAGE,
+    _apm,
+)
+
+CLOUD_RUN_PACKAGE = (
+    REPOSITORY / "cloud-run"
+)  # #4758: the cloud-run package and its hooks, not yet in the old pack
 
 pytestmark = pytest.mark.slow
 
@@ -99,6 +108,11 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     old = source / "gatekeeper-hooks"
     shutil.move(source / "guards-hooks", old)
     shutil.rmtree(source / "guards", ignore_errors=True)
+    for later in ("cloud-run-hooks", "cloud-run"):  # #4758: these packages come with the move too
+        shutil.rmtree(source / later, ignore_errors=True)
+        for package in ("loop", "omnigent"):
+            _set_version(source / package / "apm.yml", "9.0.0", drop=later)
+        _set_version(engineering / "apm.yml", "9.0.0", drop=later)
     data = yaml.safe_load((old / "apm.yml").read_text())
     data["name"] = "gatekeeper-hooks"
     data["dependencies"]["apm"] = []
@@ -117,11 +131,12 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     # after the move (9.1.0): `guards-hooks` and the `guards` skill it depends on, loop and engineering name the hooks,
     # every sibling pin advances together
     shutil.rmtree(old)
-    for package in (HOOKS_PACKAGE, GUARDS_PACKAGE):
+    for package in (HOOKS_PACKAGE, CLOUD_HOOKS_PACKAGE, CLOUD_RUN_PACKAGE, GUARDS_PACKAGE):
         shutil.copytree(
             package, source / package.name, ignore=shutil.ignore_patterns("__pycache__", "tests")
         )
     shutil.copy(REPOSITORY / "loop" / "apm.yml", source / "loop" / "apm.yml")
+    shutil.copy(REPOSITORY / "omnigent" / "apm.yml", source / "omnigent" / "apm.yml")
     shutil.copy(PACKAGE / "apm.yml", engineering / "apm.yml")
     _repin_all(source, "9.1.0")
     _run(["git", "add", "."], cwd=source, env=env)

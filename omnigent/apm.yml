@@ -11,6 +11,9 @@ dependencies:
   - git: kzarzycki/agent-skills/gatekeeper
     ref: gatekeeper-v0.37.117-dev
     skills: [gatekeeper]
+  - git: kzarzycki/agent-skills/cloud-run
+    ref: cloud-run-v0.37.117-dev
+    skills: [cloud-run]
   mcp: []
 includes: auto
 scripts: {}
