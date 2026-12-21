@@ -2,6 +2,8 @@
 
 ### Adopting the loop
 
+To start a repo on the ladder, the gatekeeper skill's `scripts/init.py` scaffolds `.gatekeeper.yml` and this skill's `scripts/init_loop.py --rung <2|3>` scaffolds `.agents/loop.yml` and a starter `.agents/loop.md`, both additively (`docs/progressive-adoption.md`, Scaffolding a rung); the files below are what a rung 3 project takes on top.
+
 Every agent reads `.agents/loop.md` on every step, like a system prompt, so it holds only what agents act on, with a reason only where it changes a decision; history and evidence go in the PR or issue that set the line.
 
 kzarzycki/project-templates holds the repo files the loop runs on, so the pack keeps no
