@@ -2913,3 +2913,30 @@ def test_repo_checkout_guards_scripts_prefers_sibling_over_global_agents(tmp_pat
     assert HEAVY.guards_scripts(hooks) == sibling
     (sibling / "_guard_common.py").unlink()
     assert HEAVY.guards_scripts(hooks) is None
+
+
+# --- each guard follows only its own switch, at its entry point (#4595) ---
+
+
+def test_push_merge_switch_leaves_the_poll_loop_guard_on(gated):
+    switch_file(gated, PUSH_OFF)
+    assert HEAVY.verdict(call("sleep 60", gated))[0] == 2
+
+
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
+def test_poll_loop_switch_leaves_the_merge_guard_on(merged, forge):
+    forge.set(pulls=OPEN_INTO_MAIN)
+    switch_file(merged.main, POLL_OFF)
+    assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
+    assert claude("git push origin pr", merged, dict(forge.env))[0] == 2
+
+
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
+def test_the_retired_line_notice_follows_the_repo_a_push_names(merged, forge, tmp_path):
+    """A push run from outside the repo (``git -C <repo> push``) is judged in that repo, and so is the notice."""
+    forge.set(pulls=OPEN_INTO_MAIN)
+    (merged.main / "AGENTS.local.md").write_text(LOOP_OFF)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    code, err = claude(f"git -C {merged} push origin pr", elsewhere, dict(forge.env))
+    assert code == 2 and "workflow.enabled" in err and "push_merge: off" in err

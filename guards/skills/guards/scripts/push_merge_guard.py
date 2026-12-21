@@ -545,11 +545,11 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     if local in merged and merged_row_in_scope(
                         repo_dir, ref, remote, cfg_opts=cfg_opts
                     ):
-                        return CHAINED_REFUSAL
+                        return with_retired_notice(CHAINED_REFUSAL, repo_dir, SWITCH)
                     if local not in merged and refused_row(
                         repo_dir, oid, ref, remote, cfg_opts=cfg_opts
                     ):
-                        return REFUSAL
+                        return with_retired_notice(REFUSAL, repo_dir, SWITCH)
                 continue
             if gated_repo(repo_dir) is None:
                 continue
@@ -558,7 +558,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 refused_row(repo_dir, oid, ref, remote, cfg_opts=cfg_opts)
                 for _local, oid, ref in rows
             ):
-                return REFUSAL
+                return with_retired_notice(REFUSAL, repo_dir, SWITCH)
     return None
 
 
@@ -570,7 +570,7 @@ def verdict(payload: dict) -> tuple[int, str]:
         return 0, ""
     cwd = Path(payload.get("cwd") or os.getcwd())
     reason = judge(command, cwd)
-    return (2, with_retired_notice(reason, cwd, SWITCH)) if reason else (0, "")
+    return (2, reason) if reason else (0, "")
 
 
 def git_pre_push(text: str, cwd: Path, remote: str = "origin", url: str | None = None) -> str:

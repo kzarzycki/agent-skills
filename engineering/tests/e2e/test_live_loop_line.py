@@ -29,8 +29,8 @@ from engineering.tests.e2e.live_contract import (
 )
 
 LINE = (
-    "Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says "
-    "`workflow.enabled: false`."
+    "Load the `engineering-loop` skill for every change; see `CLAUDE.local.md` and `AGENTS.local.md`, and "
+    "skip it if `workflow.enabled: false` is set in `.agents/loop.local.yml`."
 )
 
 
@@ -98,12 +98,12 @@ def test_missing_loop_line_fails_saying_so(body: str, tmp_path: Path) -> None:
     [
         ("Load the project's notes first.", "`engineering-loop`"),
         (
-            "Load the `engineering-loop` skill unless `CLAUDE.local.md` says `workflow.enabled: false`.",
+            "Load the `engineering-loop` skill unless `.agents/loop.local.yml` says `workflow.enabled: false`.",
             "`AGENTS.local.md`",
         ),
         (
             "Load the `engineering-loop` skill; see `CLAUDE.local.md` and `AGENTS.local.md`.",
-            "`Engineering loop: off`",
+            "`workflow.enabled: false`",
         ),
     ],
 )

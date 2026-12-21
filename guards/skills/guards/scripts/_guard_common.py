@@ -313,9 +313,6 @@ def branch_ignored(cwd: Path, branch: str | None = None, load=None) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in ignore_patterns(root, load))
 
 
-SWITCHES = ("push_merge", "poll_loop")
-
-
 def _switch_value(value):
     """One switch's value as a loader or the line reader gives it: True where it is off, False where it is on, UNREAD
     otherwise. YAML 1.1 reads a bare ``off`` as False and ``on`` as True, so those count as the words."""

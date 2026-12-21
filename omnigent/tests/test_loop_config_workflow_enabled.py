@@ -67,8 +67,7 @@ def test_workflow_enabled_unset_is_no_error() -> None:
 
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".git").mkdir(parents=True)  # a minimal checkout root, no git process
     return repo
 
 
@@ -84,7 +83,7 @@ def _check(repo: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.slow
+@pytest.mark.slow  # spawns loop_config.py as a subprocess (coding-standards: a test that spawns a process)
 def test_workflow_enabled_false_in_the_checkouts_loop_yml_passes_check(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / ".agents").mkdir()
@@ -93,7 +92,7 @@ def test_workflow_enabled_false_in_the_checkouts_loop_yml_passes_check(tmp_path:
     assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.slow
+@pytest.mark.slow  # spawns loop_config.py as a subprocess (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize("name", ["AGENTS.local.md", "CLAUDE.local.md"])
 def test_engineering_loop_off_refused_by_check(tmp_path: Path, name: str) -> None:
     repo = _repo(tmp_path)
@@ -105,7 +104,7 @@ def test_engineering_loop_off_refused_by_check(tmp_path: Path, name: str) -> Non
     assert "MIGRATING.md" in said and "#4595" in said
 
 
-@pytest.mark.slow
+@pytest.mark.slow  # spawns loop_config.py as a subprocess (coding-standards: a test that spawns a process)
 def test_a_prose_mention_is_not_the_retired_line(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "AGENTS.local.md").write_text("Never write `Engineering loop: off` here.\n")
