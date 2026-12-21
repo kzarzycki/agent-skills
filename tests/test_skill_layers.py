@@ -585,6 +585,7 @@ def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) ->
             "gatekeeper/CHANGELOG.md": "- Omnigent's host rows (#4040)\n",
             "gatekeeper/skills/gatekeeper/SKILL.md": "the agent runner\n",
             "omnigent/skills/omnigent-agents/SKILL.md": "Omnigent\n",
+            "gatekeeper/tests/.pytest_cache/README.md": "omnigent\n",
         },
     )
     assert runner_terms(tmp_path) == []
