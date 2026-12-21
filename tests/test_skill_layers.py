@@ -48,7 +48,9 @@ def mention(name: str, plain_word: bool = False) -> re.Pattern[str]:
         # a name that is also a label, a profile or a route (`verify`): only the invoked `/verify`, `verify skill`
         # or a `skills/verify/` path is the skill, a bare backticked word is not
         word = re.escape(name)
-        return re.compile(rf"(?<![\w`.-])/{word}`|(?<![\w.-]){word} skill\b|skills/{word}/")
+        return re.compile(
+            rf"(?<![\w.)/-])/{word}(?![\w-])|(?<![\w.-])`?{word}`? skill\b|skills/{word}/"
+        )
     if "-" in name:
         return re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
     # A one-word name is often a plain word (`pr`, `implement`), so only a reference to the skill counts;
@@ -636,5 +638,8 @@ def test_the_loop_config_scan_finds_a_read() -> None:
 def test_a_plain_word_name_counts_only_as_an_invoked_skill() -> None:
     plain = mention("verify", plain_word=True)
     assert not plain.search("the `verify` label and a `verify` profile")
-    assert plain.search("run `/verify` by hand") and plain.search("the verify skill")
+    assert plain.search("run `/verify` by hand") and plain.search("run /verify by hand")
+    assert plain.search("the verify skill") and plain.search("see the `verify` skill")
+    assert not plain.search("https://example.com/verify")
+    assert not plain.search("$(mktemp -d)/verify")
     assert plain.search("loop/skills/verify/SKILL.md")
