@@ -25,7 +25,7 @@ The hooks find the skill where APM deployed it beside them (`.claude/skills/guar
 - `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
   `AGENT_ROLE`, or the last one the command assigns (as the shell runs it), is `land`, `worker` or `verifier`; an unset
   role, the owner's shell, passes (#4679). The gatekeeper reads no role, so a person or CI running `approve` is never refused.
-- `poll_loop_guard.py` acts in a gated repo, and skips one whose developer turned the loop off or whose branch `ignore_branches` names. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
+- `poll_loop_guard.py` acts in a gated repo, and skips one where `poll_loop: off` is set in `.agents/guards.yml` or `guards.local.yml` (the prose line `Engineering loop: off` is no longer read, #4595), or whose branch `ignore_branches` names. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
   `.gatekeeper.yml`) still fails closed in every guard but the secret one.
 
 

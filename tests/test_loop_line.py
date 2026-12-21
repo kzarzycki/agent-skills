@@ -33,7 +33,8 @@ def test_skill_quotes_the_loop_line() -> None:
     line = skill_line(SKILL.read_text())
     assert "`engineering-loop`" in line
     assert "`CLAUDE.local.md`" in line and "`AGENTS.local.md`" in line
-    assert "`Engineering loop: off`" in line
+    assert "`workflow.enabled: false`" in line and "`.agents/loop.local.yml`" in line
+    assert "Engineering loop: off" not in line  # a prose line is read by nothing (#4595)
 
 
 def test_agents_md_starts_with_the_line_skill_md_quotes() -> None:

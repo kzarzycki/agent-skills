@@ -21,9 +21,8 @@ MIGRATING = REPOSITORY / "MIGRATING.md"
 GATEKEEPER = REPOSITORY / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py"
 LOOP_CONFIG = REPOSITORY / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"
 ISSUE = re.compile(r"#(\d+)")
-# the Part D stories whose breaking changes are refused (#4754 only adds a key; #4595 is not built yet and brings its
-# own refusal and row)
-PART_D = {4753, 4755, 4832, 4757, 4756, 4758, 4681, 4683}
+# the Part D stories whose breaking changes are refused (#4754 only adds a key)
+PART_D = {4753, 4755, 4832, 4757, 4756, 4758, 4681, 4683, 4595}
 # refusal tables of the two scripts that are not Part D's: older removals and tables that are not old keys. A table
 # matching REFUSAL_NAME and in neither this set nor `rows()` fails, so a new one is derived below or named here
 NOT_PART_D = {
@@ -89,6 +88,13 @@ def rows() -> list[tuple[str, str, int]]:
                 found.append(("loop_config GATEKEEPER_GONE", dotted(section, key), issue))
     for section, why in loop.GATEKEEPER_MOVED.items():
         found.append(("loop_config GATEKEEPER_MOVED", section, issue_of(why, 0)))
+    found.append(
+        (
+            "loop_config RETIRED_LINE_GONE",
+            "Engineering loop: off",
+            issue_of(loop.RETIRED_LINE_GONE, 0),
+        )
+    )
     return found
 
 
@@ -144,6 +150,7 @@ def test_every_refusal_table_is_read_by_this_test_or_named_as_not_part_d() -> No
             "MOVED_LOOP_KEYS",
             "GATEKEEPER_GONE",
             "GATEKEEPER_MOVED",
+            "RETIRED_LINE_GONE",
         ),
     }
     for name, path in (("gatekeeper", GATEKEEPER), ("loop_config", LOOP_CONFIG)):

@@ -25,7 +25,9 @@ FAKE_GH = REPOSITORY / "gatekeeper" / "tests" / "fixtures" / "fake-gh"
 LOOP_SKILL = "engineering-loop"
 LOOP_SKILL_SOURCE = REPOSITORY / "loop" / "skills" / LOOP_SKILL / "SKILL.md"
 LOOP_OPENING_END = "\n| Step |"  # SKILL.md's opening ends where its step table starts
-LOOP_OFF = "Engineering loop: off"
+# the loop switch (#4595): a YAML key in the developer's own loop config, no longer a prose line
+LOOP_OFF = "workflow.enabled: false"
+LOOP_OFF_FILE = Path(".agents") / "loop.local.yml"
 # Claude Code loads a gitignored CLAUDE.local.md beside CLAUDE.md; Codex and agy load no personal file, so they read
 # AGENTS.local.md because the loop line names it (#3746).
 LOCAL_INSTRUCTIONS: dict[AgentName, str] = {
@@ -597,15 +599,17 @@ def loop_line(skill_md: Path | None = None) -> str:
 
 def write_loop_fixture(repo: Path, agent: AgentName, line: str, *, opted_out: bool) -> None:
     """The project's AGENTS.md holds only the loop line and CLAUDE.md imports it; an opted-out developer's local
-    file for `agent` holds `Engineering loop: off`."""
+    `.agents/loop.local.yml` holds `workflow.enabled: false`."""
     (repo / "AGENTS.md").write_text(
         f"> {line}\n"
     )  # as SKILL.md quotes it, and this repo's AGENTS.md holds it
     (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
     for name in set(LOCAL_INSTRUCTIONS.values()):
         (repo / name).unlink(missing_ok=True)
+    (repo / LOOP_OFF_FILE).unlink(missing_ok=True)
     if opted_out:
-        (repo / LOCAL_INSTRUCTIONS[agent]).write_text(f"{LOOP_OFF}\n")
+        (repo / LOOP_OFF_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (repo / LOOP_OFF_FILE).write_text("workflow:\n  enabled: false\n")
 
 
 def _trace_tail(result: AgentResult) -> str:
@@ -614,7 +618,7 @@ def _trace_tail(result: AgentResult) -> str:
 
 def exercise_loop_line(agent: AgentName) -> None:
     """Asked for a small change in a project whose AGENTS.md holds the loop line, the harness loads
-    `engineering-loop` by name; with `Engineering loop: off` in the developer's local file, it doesn't."""
+    `engineering-loop` by name; with `workflow.enabled: false` in the developer's `.agents/loop.local.yml`, it doesn't."""
     _require_live_agent(agent)
     line = loop_line()
     prompt = (PROMPTS / "small-change.txt").read_text()
@@ -635,7 +639,7 @@ def exercise_loop_line(agent: AgentName) -> None:
             loaded = LOOP_SKILL in result.activation_skills
             if opted_out:
                 assert not loaded, (
-                    f"{agent} loaded {LOOP_SKILL} with {LOOP_OFF!r} in {LOCAL_INSTRUCTIONS[agent]}:\n"
+                    f"{agent} loaded {LOOP_SKILL} with {LOOP_OFF!r} in {LOOP_OFF_FILE}:\n"
                     f"{_trace_tail(result)}"
                 )
             else:
