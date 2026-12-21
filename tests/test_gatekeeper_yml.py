@@ -584,3 +584,9 @@ def test_the_pass_budget_is_refused_in_the_policy_naming_the_loop_config(
         loop_config.validate_gatekeeper(
             loop_config.parse(text, ".gatekeeper.yml"), ".gatekeeper.yml"
         )
+
+
+def test_issue_forms_match_policy() -> None:
+    """This repo's own Issue Forms list the components and categories of its `.gatekeeper.yml`, so a PR that adds a
+    component without running `issue_forms.py --sync` fails here (#4891)."""
+    assert issue_forms.run(Path(__file__).resolve().parent.parent, sync=False) == 0

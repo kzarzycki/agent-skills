@@ -20,11 +20,12 @@ body:
         - area:experimental
         - area:gatekeeper
         - area:github
+        - area:guards
         - area:loop
         - area:omnigent
-        - area:resources
         - area:playwright
         - area:research
+        - area:resources
         - area:utilities
     validations:
       required: true
