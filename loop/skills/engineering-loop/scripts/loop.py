@@ -1200,6 +1200,7 @@ def brief(
         runner = reviewed_path(runner, top)
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
+        "- Protocol: the `verify` skill; the parameters below are its run parameters",
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
