@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.126 - 2026-12-21
+
+- `omnigent_telemetry.py` follows every page of `/v1/usage/telemetry` (`next_cursor`, or `has_more` with `offset`; a single-page server still works) and fails loudly: when a source answers HTTP 422, times out or dies, the report still prints what answered, names the missing sections, prints an `ERROR` banner on stderr and exits 1 instead of dropping them silently (#4932).
+
 ## 0.37.125 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
