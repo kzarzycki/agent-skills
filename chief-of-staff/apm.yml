@@ -10,7 +10,7 @@ dependencies:
   apm:
   - git: kzarzycki/agent-skills/loop
     ref: loop-v0.37.119-dev
-    skills: [engineering-loop]
+    skills: [engineering-loop, verify]
   - git: kzarzycki/agent-skills/omnigent
     ref: omnigent-v0.37.119-dev
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
