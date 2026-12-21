@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.121 - 2026-12-21
+
+- New standalone `verify` skill (`disable-model-invocation: true`): the verification protocol (criteria first, run the checks, probe, mutate, structured verdict) a human runs as `/verify` or a verifier agent's brief calls; `verifier.md` builds on it and `loop.py brief` names it as the protocol, the brief's parameters being its run parameters (#4759).
+
 ## 0.37.120 - 2026-12-21
 
 - `scripts/init_loop.py` scaffolds `.agents/loop.yml` and a starter `.agents/loop.md` for rung 2 or 3 of the adoption ladder, additively and fail-closed like the gatekeeper's `init.py` (#4598).
