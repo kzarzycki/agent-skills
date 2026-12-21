@@ -458,6 +458,9 @@ def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plu
     env["PATH"] = f"{native_plugin_apm}{os.pathsep}{env['PATH']}"
     source = tmp_path / "source"
     _copy_package(source)
+    # the shipped gatekeeper has a `.apm/` directory, so apm 0.39 installs it as a skill (#4922); without it, a package
+    # with no dependency is a native plugin, the layout the scripts must still find gatekeeper in
+    shutil.rmtree(source / "gatekeeper" / ".apm")
     _publish(tmp_path, env, source)
     # in its own folder: the cache layout's glob reads the consumer's parent, which must not hold `source`
     consumer = tmp_path / "work" / "consumer"
