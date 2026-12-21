@@ -85,7 +85,15 @@ def pull(number=7, branch="pr", base="main", sha=None, labels=(), repo="acme/wid
 
 
 OPEN_INTO_MAIN = [pull()]
-LOOP_OFF = "# mine\n\nEngineering loop: off\n"
+LOOP_OFF = "# mine\n\nEngineering loop: off\n"  # the retired prose line (#4595): read by no guard
+PUSH_OFF = "push_merge: off\n"
+POLL_OFF = "poll_loop: off\n"
+
+
+def switch_file(root, text, name="guards.local.yml"):
+    """A guards settings file under ``root``/.agents."""
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents" / name).write_text(text)
 
 
 class Forge:
@@ -289,16 +297,15 @@ def test_the_scope_is_looked_up_for_the_destination_branch(merged, forge):
     assert "head=acme:spike" in forge.asked()
 
 
-# --- the developer's loop opt-out ---
+# --- the developer's switch for this guard (#4595) ---
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-@pytest.mark.parametrize("name", ["CLAUDE.local.md", "AGENTS.local.md"])
-def test_loop_off_in_a_local_file_skips_the_merge_guard(merged, forge, name):
+@pytest.mark.parametrize("name", ["guards.local.yml", "guards.yml"])
+def test_push_merge_switch_in_a_guards_file_skips_the_merge_guard(merged, forge, name):
     forge.set(pulls=OPEN_INTO_MAIN)
-    (merged.main / name).write_text(
-        LOOP_OFF
-    )  # the main checkout's, which a linked worktree reads too
+    # the main checkout's local file, which a linked worktree reads too; the repo's own file is in the worktree
+    switch_file(merged.main if name == "guards.local.yml" else merged, PUSH_OFF, name)
     assert run_hook(MERGE, merged, row(merged), env=forge.env) == (0, "")
     assert forge.asked() == ""
 
@@ -313,7 +320,7 @@ def test_other_words_in_a_local_file_keep_the_guard_on(merged, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_loop_off_never_lifts_the_legacy_layout_refusal(tmp_path):
+def test_the_retired_line_never_lifts_the_legacy_layout_refusal(tmp_path):
     repo = tmp_path / "legacy"
     (repo / "docs" / "agents").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -332,9 +339,9 @@ def test_loop_off_never_lifts_the_legacy_layout_refusal(tmp_path):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_loop_off_leaves_a_hold_in_force(merged, forge):
+def test_the_switches_leave_a_hold_in_force(merged, forge):
     """A hold is the owner's stop, not the loop's process: hold_guard reads only the label (#4238 leaves it as is)."""
-    (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
+    switch_file(merged.main, PUSH_OFF + POLL_OFF)
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     code, err = run_hook(HOLD, merged, row(merged), env=forge.env)
     assert code == 1 and "loop:hold" in err
@@ -547,14 +554,14 @@ def gated(tmp_path):
     return repo
 
 
-@pytest.mark.parametrize("name", ["CLAUDE.local.md", "AGENTS.local.md"])
-def test_loop_off_lets_a_poll_loop_through(gated, name):
+@pytest.mark.parametrize("name", ["guards.local.yml", "guards.yml"])
+def test_poll_loop_switch_lets_a_poll_loop_through(gated, name):
     assert HEAVY.verdict(call("sleep 60", gated))[0] == 2
-    (gated / name).write_text("engineering loop: OFF\n")
+    switch_file(gated, POLL_OFF, name)
     assert HEAVY.verdict(call("sleep 60", gated)) == (0, "")
 
 
-def test_loop_off_at_a_linked_worktrees_main_checkout_counts(gated, tmp_path):
+def test_poll_loop_switch_at_a_linked_worktrees_main_checkout_counts(gated, tmp_path):
     main = gated
     (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
     wt = tmp_path / "wt"
@@ -562,7 +569,7 @@ def test_loop_off_at_a_linked_worktrees_main_checkout_counts(gated, tmp_path):
     (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
     (wt / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     assert HEAVY.verdict(call("sleep 60", wt))[0] == 2
-    (main / "CLAUDE.local.md").write_text(LOOP_OFF)
+    switch_file(main, POLL_OFF)
     assert HEAVY.verdict(call("sleep 60", wt)) == (0, "")
 
 
@@ -582,14 +589,15 @@ def test_a_relative_gitdir_is_read_from_the_worktree(gated, tmp_path):
     )  # a path with no `gitdir:` is no worktree link
     assert common.main_checkout(wt) is None
     assert common.main_checkout(gated) is None  # a main checkout's .git is a directory
-    assert common.loop_off(tmp_path / "nowhere") is False
-    loose = tmp_path / "loose"  # no checkout: a local file outside one opts nothing out
+    assert common.guard_off(tmp_path / "nowhere", "poll_loop") is False
+    loose = tmp_path / "loose"  # no checkout: a switch file outside one turns nothing off
     loose.mkdir()
-    (loose / "CLAUDE.local.md").write_text(LOOP_OFF)
-    assert common.loop_off(loose) is False
+    switch_file(loose, POLL_OFF)
+    assert common.guard_off(loose, "poll_loop") is False
+    assert not hasattr(common, "loop_off")  # the prose line is read by no code (#4595)
 
 
-def test_loop_off_keeps_the_legacy_layout_fail_closed(tmp_path):
+def test_the_retired_line_keeps_the_legacy_layout_fail_closed(tmp_path):
     legacy = tmp_path / "legacy"
     (legacy / ".git").mkdir(parents=True)
     (legacy / "docs" / "agents").mkdir(parents=True)
@@ -600,8 +608,8 @@ def test_loop_off_keeps_the_legacy_layout_fail_closed(tmp_path):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_the_secret_guard_ignores_the_opt_out(gated):
-    (gated / "CLAUDE.local.md").write_text(LOOP_OFF)
+def test_the_secret_guard_ignores_both_switches(gated):
+    switch_file(gated, PUSH_OFF + POLL_OFF)
     payload = json.dumps(call("env", gated))
     done = subprocess.run(
         [sys.executable, str(WRAPPERS / "secret_env_guard.py")],
@@ -771,24 +779,45 @@ QUOTED = "Engineering loop: on\nNever set `Engineering loop: off` in this checko
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
+def test_engineering_loop_off_refused_by_both_guards(merged, forge, tmp_path):
+    """The prose line turns no guard off (#4595): each stays on, and the refusal adds one line naming both
+    replacements and MIGRATING.md. A mention inside a sentence adds nothing."""
+    forge.set(pulls=OPEN_INTO_MAIN)
+    for text in (LOOP_OFF, "Engineering loop: on\n  Engineering loop: off  \n"):
+        (merged.main / "AGENTS.local.md").write_text(text)
+        code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
+        assert code == 1 and err.count("no longer read") == 1, err
+        assert (
+            "workflow.enabled" in err
+            and "push_merge: off" in err
+            and ".agents/guards.local.yml" in err
+        )
+        assert "MIGRATING.md" in err and "#4595" in err
+        code, err = claude("git push origin pr", merged, dict(forge.env))
+        assert code == 2 and "workflow.enabled" in err and "push_merge: off" in err
+    gated = tmp_path / "gated"
+    (gated / ".git").mkdir(parents=True)
+    (gated / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    (gated / "CLAUDE.local.md").write_text(LOOP_OFF)
+    code, err = HEAVY.verdict(call("sleep 60", gated))
+    assert code == 2 and "workflow.enabled" in err and "poll_loop: off" in err
+    assert "MIGRATING.md" in err and "#4595" in err
+
+
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
+def test_a_quoted_prose_line_adds_no_notice(merged, forge, tmp_path):
     (merged.main / "AGENTS.local.md").write_text(QUOTED)
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
-    assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
+    code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
+    assert code == 1 and "no longer read" not in err
     assert claude("git push origin pr", merged, dict(forge.env))[0] == 2
     assert run_hook(HOLD, merged, row(merged), env=forge.env)[0] == 1
     gated = tmp_path / "gated"
     (gated / ".git").mkdir(parents=True)
     (gated / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     (gated / "CLAUDE.local.md").write_text(QUOTED)
-    assert HEAVY.verdict(call("sleep 60", gated))[0] == 2
-    (merged.main / "AGENTS.local.md").write_text(
-        "Engineering loop: on\n  Engineering loop: off  \n"
-    )
-    assert run_hook(MERGE, merged, row(merged), env=forge.env) == (
-        0,
-        "",
-    )  # a line of its own, however indented
+    code, err = HEAVY.verdict(call("sleep 60", gated))
+    assert code == 2 and "no longer read" not in err
 
 
 @pytest.fixture
@@ -1803,8 +1832,8 @@ def _git_spy(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], Path]
 
 @pytest.mark.slow  # spawns git and the guards
 def test_an_opted_out_push_asks_no_remote(merged, forge, tmp_path):
-    """F3: with the loop off, the merge guard returns before it reads the base, the push's rows or the forge."""
-    (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
+    """F3: with ``push_merge: off``, the merge guard returns before it reads the base, the push's rows or the forge."""
+    switch_file(merged.main, PUSH_OFF)
     env, log = _git_spy(tmp_path, dict(forge.env))
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude("git push --all origin", merged, env) == (0, "")
@@ -2043,9 +2072,9 @@ def test_multi_ref_push_with_unchanged_pr_allows_spike(
 def test_opted_out_chained_fetch_merge_pull_push_makes_no_network_calls(
     merged, forge, tmp_path, prefix
 ):
-    """Pass 6 F5: with ``Engineering loop: off`` in ``AGENTS.local.md``, chained fetch/merge/pull + push checks
+    """Pass 6 F5: with ``push_merge: off`` in ``guards.local.yml``, chained fetch/merge/pull + push checks
     opt-out before calling ``base_ref`` (zero ``ls-remote`` or ``push`` calls in normal clones and linked worktrees)."""
-    (merged.main / "AGENTS.local.md").write_text(LOOP_OFF)
+    switch_file(merged.main, PUSH_OFF)
     env, log = _git_spy(tmp_path, dict(forge.env))
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude(f"{prefix} && git push origin pr", merged, env) == (0, "")

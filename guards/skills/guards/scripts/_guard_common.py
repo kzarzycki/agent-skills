@@ -1,6 +1,6 @@
 """What the ``guards`` package's push guards (``push_merge_guard.py``, ``hold_guard.py``) and its Claude Code
 hooks share: finding the gated repository, splitting a shell command into its simple commands, the base branch,
-git's ``pre-push`` ref rows, the loop's local opt-out and its ignored branches (``ignore_branches`` in ``.agents/guards.yml``). Stdlib only, Python 3.9+, so git's own hook runs it with
+git's ``pre-push`` ref rows, each guard's own switch (``push_merge: off``, ``poll_loop: off``) and its ignored branches (both in ``.agents/guards.yml``). Stdlib only, Python 3.9+, so git's own hook runs it with
 no ``uv`` and no PyYAML. The guards' docs are the guards skill's SKILL.md, Push guards."""
 
 from __future__ import annotations
@@ -21,11 +21,17 @@ LEGACY_GATEKEEPER_FILES = (
     Path("docs/agents/gatekeeper.md"),
     Path("docs/agents/loop.md"),
 )
-# a developer's own instructions at the repo root; the line `Engineering loop: off` in one keeps the loop's guards
-# off their work (the loop line every loop repo's AGENTS.md starts with names the same files)
+# a developer's own instructions at the repo root. The prose line `Engineering loop: off` in one is read by nothing
+# since #4595 (a choice lives in YAML): a guard that finds it stays on and says what to write (retired_line_notice)
 LOCAL_INSTRUCTIONS = ("AGENTS.local.md", "CLAUDE.local.md")
-# the opt-out is a line of its own: a mention of it inside a sentence (``Never set `Engineering loop: off` ...``) is none
+# the retired line is a line of its own: a mention of it inside a sentence (``Never set `Engineering loop: off` ...``) is none
 LOOP_OFF = re.compile(r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE)
+RETIRED_LINE = (
+    "`Engineering loop: off` is no longer read (#4595), so this guard stays on: turn the loop off with"
+    " `workflow.enabled: false` in your loop config, and this guard off with `{key}: off` in"
+    " .agents/guards.local.yml (see https://github.com/kzarzycki/agent-skills/blob/main/MIGRATING.md"
+    "#the-loop-and-each-guard-have-a-switch-of-their-own-4595-part-d-of-611)."
+)
 HOST_RUN = "LOOP_HOST_RUN"
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", ";;", "(", ")", "\n"}
@@ -125,10 +131,9 @@ def main_checkout(root: Path) -> Path | None:
     )
 
 
-def loop_off(cwd: Path) -> bool:
-    """Whether the developer turned the loop off for this checkout: ``Engineering loop: off`` in ``AGENTS.local.md``
-    or ``CLAUDE.local.md`` at its root, or, in a linked worktree, at its main checkout's root, where those untracked
-    files live."""
+def retired_line_found(cwd: Path) -> bool:
+    """Whether ``Engineering loop: off`` stands in ``AGENTS.local.md`` or ``CLAUDE.local.md`` at the checkout's root
+    (in a linked worktree, also at its main checkout's). Nothing acts on it (#4595); a guard asks only to say so."""
     root = repo_root(cwd)
     if root is None:
         return False
@@ -140,6 +145,18 @@ def loop_off(cwd: Path) -> bool:
             except OSError:
                 continue
     return False
+
+
+def retired_line_notice(cwd: Path, key: str) -> str:
+    """The one line a refusal of the guard whose switch is ``key`` adds when the retired prose line stands in ``cwd``'s
+    checkout, else ``""``."""
+    return RETIRED_LINE.format(key=key) if retired_line_found(cwd) else ""
+
+
+def with_retired_notice(refusal: str, cwd: Path, key: str) -> str:
+    """``refusal``, then ``retired_line_notice`` on a line of its own when there is one."""
+    notice = retired_line_notice(cwd, key) if refusal else ""
+    return f"{refusal}\n{notice}" if notice else refusal
 
 
 # the guards' settings files, highest layer first under a root: this checkout's, then the repo's; this machine's and the
@@ -159,9 +176,12 @@ GUARDS_YML = Path(".agents") / "guards.yml"
 
 def guards_layers(root: Path) -> list[Path]:
     """The guards' settings files for the checkout ``root``, highest layer first: this checkout's, the repo's, this
-    machine's, the setup's."""
+    machine's, the setup's. A linked worktree has no copy of the untracked ``guards.local.yml``, so its main
+    checkout's comes next after its own."""
     home = Path.home()
-    return [root / GUARDS_LOCAL_YML, root / GUARDS_YML, home / GUARDS_LOCAL_YML, home / GUARDS_YML]
+    main = main_checkout(root)
+    local = [root / GUARDS_LOCAL_YML] + ([main / GUARDS_LOCAL_YML] if main is not None else [])
+    return [*local, root / GUARDS_YML, home / GUARDS_LOCAL_YML, home / GUARDS_YML]
 
 
 def head_branch(root: Path) -> str | None:
@@ -291,6 +311,75 @@ def branch_ignored(cwd: Path, branch: str | None = None, load=None) -> bool:
     if not name:
         return False
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in ignore_patterns(root, load))
+
+
+SWITCHES = ("push_merge", "poll_loop")
+
+
+def _switch_value(value):
+    """One switch's value as a loader or the line reader gives it: True where it is off, False where it is on, UNREAD
+    otherwise. YAML 1.1 reads a bare ``off`` as False and ``on`` as True, so those count as the words."""
+    if value is False:
+        return True
+    if value is True:
+        return False
+    if isinstance(value, str):
+        word = value.strip().lower()
+        return True if word == "off" else False if word == "on" else UNREAD
+    return UNREAD
+
+
+def switch_of(text: str, key: str, load=None):
+    """``key`` (a guard's switch, ``push_merge`` or ``poll_loop``) in a guards.yml's ``text``: True where it says
+    ``off``, False where it says ``on``, None where the file doesn't set it, UNREAD where it can't be read for sure.
+    Read by ``load`` as ignore_branches_of takes it, else line by line."""
+    if load is None:
+        return _switch_by_line(text, key)
+    try:
+        data = load(text)
+    except Exception:  # noqa: BLE001  (no YAML, or a loader's own error: unread)
+        return UNREAD
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        return UNREAD
+    if key not in data:
+        return None
+    return _switch_value(data[key])
+
+
+def _switch_by_line(text: str, key: str):
+    """Top-level ``key: off`` or ``on`` without PyYAML; any other shape is UNREAD, so this reader is never looser than
+    YAML."""
+    lines = text.splitlines()
+    tops = [at for at, line in enumerate(lines) if re.match(rf"^{re.escape(key)}[ \t]*:", line)]
+    if len(tops) > 1 or any(re.match(r"^[\[{]", line) for line in lines):
+        return UNREAD  # a key set twice, or a file that is no map: YAML's to read
+    if not tops:
+        return None
+    value = _uncommented(lines[tops[0]].split(":", 1)[1])
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return _switch_value(value)
+
+
+def guard_off(cwd: Path, key: str, load=None) -> bool:
+    """Whether the guard whose switch is ``key`` is off at ``cwd``'s checkout: the highest guards.yml layer that sets
+    it says ``off``. A layer it can't read for sure keeps the guard on (a higher layer that sets it still decides first).
+    Each guard follows only its own key; the hold and secret guards have none."""
+    root = repo_root(cwd)
+    if root is None:
+        return False
+    for path in guards_layers(root):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        found = switch_of(text, key, load)
+        if found is None:
+            continue
+        return found is True
+    return False
 
 
 def drop_heredocs(command: str) -> str:

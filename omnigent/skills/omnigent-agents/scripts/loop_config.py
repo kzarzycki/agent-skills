@@ -29,6 +29,7 @@ import difflib
 import fnmatch
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -426,7 +427,9 @@ def _int(where: str, value: Any) -> str | None:
 
 # the loop's workflow (#4755), out of the repo policy: `check stalled`'s idle limit (the supervisor passes it as
 # `--stalled-after-hours`), and whether a claim needs a session URL and the issue field it writes one to (loop.py)
+# and `enabled` (#4595): false in any layer turns the loop off for that developer; true where it is not set
 SCHEMA["workflow"].update(
+    enabled=_bool,
     stalled_after_hours=_int,
     max_passes=_int,
     session_required=_bool,
@@ -1588,6 +1591,41 @@ def _show_value(value: Any) -> str:
     )
 
 
+# the prose line that turned the loop off before #4595: read by nothing now, refused by `check` with the text the guards
+# add to a refusal (guards' _guard_common.RETIRED_LINE)
+RETIRED_LINE = re.compile(r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE)
+RETIRED_LINE_GONE = (
+    "`Engineering loop: off` is no longer read (#4595): turn the loop off with `workflow.enabled: false` in your loop"
+    " config (.agents/loop.local.yml), and the guards off with `push_merge: off` and `poll_loop: off` in"
+    " .agents/guards.local.yml (see https://github.com/kzarzycki/agent-skills/blob/main/MIGRATING.md"
+    "#the-loop-and-each-guard-have-a-switch-of-their-own-4595-part-d-of-611)."
+)
+
+
+def retired_line_files(root: Path) -> list[Path]:
+    """The developer's local instructions at ``root`` (and at its main checkout, for a linked worktree) that still hold
+    the retired prose line."""
+    bases = [root]
+    try:
+        text = (root / ".git").read_text() if (root / ".git").is_file() else ""
+    except OSError:
+        text = ""
+    if found := re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip()):
+        gitdir = Path(found[1])
+        gitdir = gitdir if gitdir.is_absolute() else Path(os.path.normpath(root / gitdir))
+        if gitdir.parent.name == "worktrees" and len(gitdir.parents) > 2:
+            bases.append(gitdir.parents[2])
+    hits = []
+    for base in dict.fromkeys(bases):
+        for name in ("AGENTS.local.md", "CLAUDE.local.md"):
+            try:
+                if RETIRED_LINE.search((base / name).read_text(errors="replace")):
+                    hits.append(base / name)
+            except OSError:
+                continue
+    return hits
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1641,6 +1679,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         read = [f for f in config.files if Path(f).is_file()]
         if root is not None:
+            if retired_line_files(root):
+                print(f"loop_config: {RETIRED_LINE_GONE}", file=sys.stderr)
+                return 1
             try:
                 _, policy = load_gatekeeper(root, working_tree=True, strict=True)
             except ConfigError as e:

@@ -5,8 +5,8 @@ of the guards skill's scripts for the guards-hooks wrappers beside this file (``
 A hand-written poll loop (``poll_loop``: a ``while``/``until`` loop that ``sleep``s, or a bare ``sleep`` of 30 seconds or
 more) is refused in a gated repository (``.gatekeeper.yml`` at its root), a cloud session too: the pack's ``wait-for``
 helper is the wait, and a loop of one's own can hang a session for hours on a line that never comes (``POLL_REFUSAL``
-names it). It is off where the developer turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or
-``CLAUDE.local.md`` at the repo root, #4238) or the checked-out branch is one ``ignore_branches`` in ``.agents/guards.yml``
+names it). It is off where the developer wrote ``poll_loop: off`` in ``.agents/guards.yml`` or ``guards.local.yml`` (#4595; the
+prose line ``Engineering loop: off`` is no longer read: a refusal adds one line saying what to write) or the checked-out branch is one ``ignore_branches`` in ``.agents/guards.yml``
 names (#4240). Sending a heavy run to a cloud session is the cloud-run package's ``cloud_run_guard`` (#4758).
 
 It reads the tool call's JSON on stdin and refuses with exit 2 and the reason on stderr, as Claude Code's PreToolUse
@@ -69,13 +69,14 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     chdir,
     drop_heredocs,
     gated_repo,
+    guard_off,
     legacy_gated_files,
     legacy_layout_refusal,
-    loop_off,
     repo_root,
     segments,
     shell_string,
     strip_leading,
+    with_retired_notice,
 )
 
 # the loop config (omnigent-agents' loop_config.py), whose `cloud.worker` says whether workers run in the cloud
@@ -103,10 +104,10 @@ def run_guard(name: str) -> int:
 
 
 def loop_repo(cwd: Path) -> Path | None:
-    """The repository root when it is gated (``.gatekeeper.yml``), the developer has not turned the loop off (#4238) and
+    """The repository root when it is gated (``.gatekeeper.yml``), the developer has not turned this guard off (``poll_loop: off``, #4595) and
     the branch checked out there is not one ``ignore_branches`` in ``.agents/guards.yml`` names (#4240); else None."""
     root = gated_repo(cwd)
-    if root is None or loop_off(root) or branch_ignored(root):
+    if root is None or guard_off(root, "poll_loop") or branch_ignored(root):
         return None
     return root
 
@@ -158,7 +159,7 @@ def verdict(payload: dict) -> tuple[int, str]:
     cwd = Path(payload.get("cwd") or os.getcwd())
     if poll_loop(command):  # a cloud session too: its waits are where this hangs
         if loop_repo(cwd):
-            return 2, POLL_REFUSAL
+            return 2, with_retired_notice(POLL_REFUSAL, cwd, "poll_loop")
         if legacy := legacy_gated_files(cwd):
             return 2, legacy_layout_refusal("poll_loop_guard", legacy)
     return 0, ""
