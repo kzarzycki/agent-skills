@@ -149,6 +149,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "approve_guard.py",
         "cloud_run_guard.py",
+        "leak_guard.py",
         "hold_guard.py",
         "poll_loop_guard.py",
         "push_merge_guard.py",
