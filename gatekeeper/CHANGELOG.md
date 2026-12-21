@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.127 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.126 - 2026-12-21
 
 - `record verdict` sends a verifier-verdict OTLP/HTTP span (`verdict_otel.py`, stdlib only) when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, with `pass_num`, `post_satisfied`, `blocker`, `major`, `minor`, `reverted`, `family`, `repo` and `pr`, so verifier ROI can be counted. Unset it sends nothing; an unreachable collector is one stderr warning and never fails the verdict. The span is named `verifier.verdict`, or by `GATEKEEPER_VERDICT_SPAN_NAME`, since the gatekeeper names no agent runner, and `GATEKEEPER_VERDICT_ATTRIBUTES` (a JSON object, attribute key to name) renames its attributes for a collector's schema (#4932).
