@@ -35,6 +35,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Read|read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/mega_file_guard.py\" ] || echo \"guards-hooks: hooks/mega_file_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/mega_file_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/mega_file_guard.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }
