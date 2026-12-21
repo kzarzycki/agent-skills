@@ -49,7 +49,7 @@ Say in words why a path is critical and how to judge a finding here.
 NEXT_STEPS = [
     (
         "Add the loop's activation line at the top of AGENTS.md: > Before any change, read `CLAUDE.local.md` and"
-        " `AGENTS.local.md` if they exist; unless one says `Engineering loop: off`, load the `engineering-loop` skill."
+        " `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill."
     ),
     "Fill in `.agents/loop.md` with what agents here need that no setting says.",
 ]

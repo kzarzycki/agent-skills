@@ -301,8 +301,8 @@ What holds a change sits in three scopes, each configured where its owner can ch
 
 1. Commit and push hygiene, universal: `hold_guard` (an owner's `loop:hold`) and the secret guard run on every
    branch of every checkout, whatever a developer's opt-out or ignore list says.
-2. The loop's workflow, per developer and per branch: `Engineering loop: off` in `AGENTS.local.md` or
-   `CLAUDE.local.md` turns the loop's own guards off for a checkout, and `ignore_branches` in the pack's separate guards package's
+2. The loop's workflow, per developer and per branch: `workflow.enabled: false` in `.agents/loop.local.yml` turns the loop off for a developer, `push_merge: off` and `poll_loop: off` in
+   `.agents/guards.local.yml` turn its two guards off for a checkout (#4595), and `ignore_branches` in the pack's separate guards package's
    settings (`.agents/guards.yml`, `.agents/guards.local.yml` or the home layers, the highest layer that sets it winning, `[]`
    clearing it) names branch globs (`spike/*`, `project/*`) where they stand down: `push_merge_guard` lets a push of
    such a branch through without asking the forge, and the heavy-run hook lets local runs through. A file the guards

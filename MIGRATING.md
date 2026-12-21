@@ -156,6 +156,19 @@ One row per moved or renamed key, path or package. A refusal names the row's rep
 | #4756 | pre-push hook `.agents/skills/gatekeeper/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`) | `.agents/skills/guards/scripts/hold_guard.py --git-pre-push` (and `push_merge_guard.py`), every target | the gatekeeper ships no guard script, so a stale path fails loudly instead of the guard going off; `hook_sync.py` moves the entry. A template repo's `_precommit_hooks.yml.jinja` takes the same path update |
 | #4756 | `.agents/loop.yml` `loop.ignore_branches` (and `loop.local.yml`) | `.agents/guards.yml` `ignore_branches` (and `guards.local.yml`) | `loop_config.py check` refuses `loop.ignore_branches`, naming `.agents/guards.yml` |
 
+## The loop and each guard have a switch of their own (#4595, Part D of #611)
+
+The prose line `Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md` is read by nothing: a choice lives in YAML. The loop
+has its switch in `.agents/loop.yml`, and the two loop-scoped guards each have one in `.agents/guards.yml`, the same layers as
+`ignore_branches` (a value the guards can't read for sure keeps the guard on). `hold_guard` and the secret guard have no switch.
+
+| Since | Was | Now | What refuses the old one |
+|---|---|---|---|
+| #4595 | the line `Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md`, turning the loop off for the agent | `workflow.enabled: false` in `.agents/loop.local.yml` (or `~/.agents/loop.local.yml` for every repo on the machine) | `loop_config.py check` exits 1 with one line naming the replacements; the loop line in `AGENTS.md` and `engineering-loop`'s `SKILL.md` no longer mentions the prose line |
+| #4595 | the same line, turning `push_merge_guard` and `poll_loop_guard` off | `push_merge: off` and `poll_loop: off` in `.agents/guards.local.yml` (`guards.yml` for the team, the same two names under `~/.agents/`); each guard follows only its own key | the guards no longer read the line: they stay on, and a refusal adds one line naming both replacements |
+
+A project from `kzarzycki/project-templates` updates its loop line (`_agents_md_line.md.jinja`, `_readme_section.md.jinja`, `loop.md.jinja`) there.
+
 ## Cloud run: a package of its own, and the hook that sends heavy runs there (#4758, Part D of #611)
 
 Running a command in a Claude cloud session no longer needs the loop or Omnigent. The `cloud-run` package holds the cloud

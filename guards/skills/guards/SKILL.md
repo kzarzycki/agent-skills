@@ -16,6 +16,7 @@ heavy-run, secret and approve guards) is the `guards-hooks` package's, which dep
 ## Settings: `.agents/guards.yml`
 
 ```yaml
+push_merge: off              # this guard off (#4595); `poll_loop: off` is the other's, each guard follows only its own
 ignore_branches: [spike/*]   # branch globs push_merge_guard and poll_loop_guard stand down on; [] in a higher layer clears it
 ```
 
@@ -34,9 +35,10 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   the tip's tree is that mechanical merge (#2602). `land` merges each head onto the base itself, and a merge of the
   base changes the head, voiding the verifier's verdict on it. A merge that resolved a conflict, one carrying a
   semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
-  `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (the line `Engineering loop: off`
-  on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout, read
-  before anything reaches the network), when `ignore_branches` in `.agents/guards.yml`
+  `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned this guard off (`push_merge: off` in
+  `.agents/guards.yml`, `.agents/guards.local.yml` or their home layers, the highest that sets it winning, read before anything
+  reaches the network; a linked worktree reads its main checkout's `guards.local.yml` too, an unreadable value keeps the
+  guard on, #4595), when `ignore_branches` in `.agents/guards.yml`
   (`.agents/guards.local.yml` or their home layers, the highest that sets it winning) names the destination branch as a
   glob (#4240, also read before the network; an unreadable file keeps the guard on), or when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
   judged by the commit pushed to it, so a spike destination never exempts a PR branch in the same push, and a merge

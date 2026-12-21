@@ -32,11 +32,11 @@ from _guard_common import (
     git,
     git_config_opts,
     git_subcommand,
+    guard_off,
     hook_remote,
     hook_url,
     legacy_gated_files,
     legacy_layout_refusal,
-    loop_off,
     norm_head,
     open_pulls,
     positional,
@@ -50,9 +50,11 @@ from _guard_common import (
     shell_string,
     simulated_checkout,
     strip_leading,
+    with_retired_notice,
 )
 
 BYPASS = "LOOP_MERGE_MAIN"
+SWITCH = "push_merge"  # this guard's own key in .agents/guards.yml (#4595)
 REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
@@ -312,14 +314,14 @@ def unscoped(
     url: str | None = None,
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> bool:
-    """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
-    (``Engineering loop: off``, ``loop_off``), ``ignore_branches`` in ``.agents/guards.yml`` names ``branch``
+    """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned this guard off
+    (``push_merge: off`` in ``.agents/guards.yml``, ``guard_off``, #4595), ``ignore_branches`` in ``.agents/guards.yml`` names ``branch``
     (branch_ignored, #4240; asked before the forge, so an ignored branch is never looked up), or the forge answers that ``branch`` has no open PR into the base, every
     PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
     is missing, offline or refused, and a reply it can't read keep the guard on, as it was before the scope (#4238):
     the merge check itself needs no network. Asked only once a push would be refused, so an allowed push never waits
     on the forge. The repo and base are those of ``remote``, the one the push goes to (a fork's upstream, say)."""
-    if loop_off(cwd) or (branch and branch_ignored(cwd, branch)):
+    if guard_off(cwd, SWITCH) or (branch and branch_ignored(cwd, branch)):
         return True
     repo = repo_of(cwd, remote, url, cfg_opts=cfg_opts) if branch else None
     base = base_ref(cwd, remote, url, cfg_opts=cfg_opts) if repo else None
@@ -466,7 +468,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     st.pending_base_merge.pop(key, None)
         elif subcmd == "fetch":
             if (
-                not loop_off(repo_dir)
+                not guard_off(repo_dir, SWITCH)
                 and gated_repo(repo_dir) is not None
                 and (base := base_ref(repo_dir, cfg_opts=git_config_opts(rest))) is not None
             ):
@@ -478,7 +480,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     if not pending:
                         st.pending_base_merge.pop(key, None)
                 continue
-            if bypass or loop_off(repo_dir) or (targets := _merge_targets(args)) is None:
+            if bypass or guard_off(repo_dir, SWITCH) or (targets := _merge_targets(args)) is None:
                 continue
             if (
                 gated_repo(repo_dir) is not None
@@ -496,7 +498,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             ):
                 st.pending_base_merge.setdefault(key, set()).add(_merged_ref(st, key, repo_dir))
         elif subcmd == "pull":
-            if bypass or loop_off(repo_dir):
+            if bypass or guard_off(repo_dir, SWITCH):
                 continue
             if (
                 gated_repo(repo_dir) is not None
@@ -520,8 +522,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 return legacy_layout_refusal("push_merge_guard", legacy)
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
-            if loop_off(repo_dir):
-                continue  # the developer turned the loop off: no probe, no forge
+            if guard_off(repo_dir, SWITCH):
+                continue  # the developer turned this guard off: no probe, no forge
             cfg_opts = git_config_opts(rest)
             checkout = _checkout(st, key, repo_dir)
             remote = push_remote(
@@ -543,11 +545,11 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     if local in merged and merged_row_in_scope(
                         repo_dir, ref, remote, cfg_opts=cfg_opts
                     ):
-                        return CHAINED_REFUSAL
+                        return with_retired_notice(CHAINED_REFUSAL, repo_dir, SWITCH)
                     if local not in merged and refused_row(
                         repo_dir, oid, ref, remote, cfg_opts=cfg_opts
                     ):
-                        return REFUSAL
+                        return with_retired_notice(REFUSAL, repo_dir, SWITCH)
                 continue
             if gated_repo(repo_dir) is None:
                 continue
@@ -556,7 +558,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 refused_row(repo_dir, oid, ref, remote, cfg_opts=cfg_opts)
                 for _local, oid, ref in rows
             ):
-                return REFUSAL
+                return with_retired_notice(REFUSAL, repo_dir, SWITCH)
     return None
 
 
@@ -578,11 +580,11 @@ def git_pre_push(text: str, cwd: Path, remote: str = "origin", url: str | None =
         if legacy := legacy_gated_files(cwd):
             return legacy_layout_refusal("push_merge_guard", legacy)
         return ""
-    if os.environ.get(BYPASS, "").strip() or loop_off(cwd):
-        return ""  # the bypass, or the developer turned the loop off: no probe, no forge
+    if os.environ.get(BYPASS, "").strip() or guard_off(cwd, SWITCH):
+        return ""  # the bypass, or the developer turned this guard off: no probe, no forge
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
         if refused_row(cwd, oid, remote_ref, remote, url):
-            return REFUSAL
+            return with_retired_notice(REFUSAL, cwd, SWITCH)
     return ""
 
 
