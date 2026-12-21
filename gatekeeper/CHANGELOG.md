@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.125 - 2026-12-21
+
+- Install as a plain skill on apm 0.39 too: the package gains a `.apm/` directory, without which apm 0.39 deployed it as a native plugin (#4922).
+- `hook_sync.py` keeps a hook and exits 1 naming the plugin copy when the guard script it names exists only in a native plugin install (`.agents/plugins/`), instead of dropping it as "no package ships it" (#4922).
+
 ## 0.37.124 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
