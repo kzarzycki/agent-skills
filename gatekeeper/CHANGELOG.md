@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.120 - 2026-12-21
+
+- `scripts/init.py` scaffolds a repo's `.gatekeeper.yml` for one rung of the adoption ladder (`--rung 1|2|3`, `gatekeeper`, `solo`, `team`), adding only keys the repo has not set, keeping its comments, writing nothing on a rerun and refusing a downgrade or a malformed file; `--dry-run` and `--check` (#4598).
+
 ## 0.37.119 - 2026-12-21
 
 - `tests/test_migrating_rows.py` derives the rows `MIGRATING.md` must have from the refusal tables of `gatekeeper.py` and `loop_config.py`, so a refusal added with no row fails; a pre-Part-D fixture repo proves `check setup` lists each old setting and passes once converted (#4761).

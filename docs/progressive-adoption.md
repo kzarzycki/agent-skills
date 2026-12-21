@@ -65,6 +65,21 @@ Add `omnigent` (host & cloud runner adapter) and `chief-of-staff` (`supervision`
 - Operational routing stays in symmetrical YAML (`~/.agents/loop.yml`, `~/.agents/loop.local.yml`, `<repo>/.agents/loop.yml`, `<repo>/.agents/loop.local.yml`) — never hardcoded in skills.
 - Repos declare required capabilities (`land.needs`) rather than hostnames; Omnigent matches them against online hosts and cloud environments.
 
+### Scaffolding a rung
+
+Two small scripts write the files of a rung, so Day 1 needs no hand-authored YAML. Each adds only keys the repo has not set, keeps comments, writes nothing on a rerun, and refuses (exit 1, nothing written) a lower rung than the repo's without `--allow-downgrade` and a file that is not a YAML mapping. `--dry-run` prints the files it would write; `--check` validates the result.
+
+```
+uv run <gatekeeper skill>/scripts/init.py --rung <1|2|3|gatekeeper|solo|team> [--repo DIR] [--gate-cmd CMD] [--dry-run] [--check] [--allow-downgrade]
+uv run <engineering-loop skill>/scripts/init_loop.py --rung <2|3|solo|team> [--repo DIR] [--dry-run] [--check] [--allow-downgrade]
+```
+
+- **Rung 1**: `init.py` writes `.gatekeeper.yml` (`checks.full`, default `mise run check`, and `risk.levels` with `reviewed_by: person`) and prints the git `pre-push` wiring of the guards.
+- **Rung 2**: `init.py --rung 2` writes the same policy with `reviewed_by: either`; `init_loop.py --rung 2` adds `.agents/loop.yml` (`workflow.max_passes`) and a starter `.agents/loop.md` where none exists.
+- **Rung 3**: `init.py --rung 3` adds `verifier.cross_family: required`, a `low` level (`merge: gates`) and a `high` level (`risk:high`, `merge: go`); `init_loop.py --rung 3` adds `backend: native` where `backend` is unset.
+
+The two are separate because the gatekeeper (`enforcement` plane) reads and names no loop file, and rung 1 needs no loop. `--check` runs `gatekeeper.py check setup`, and the agent runner's `loop_config.py check` for the loop's files.
+
 ---
 
 ## Swapping Practices (Pluggable `SKILL.md` Craft)

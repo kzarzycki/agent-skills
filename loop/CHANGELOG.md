@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.120 - 2026-12-21
+
+- `scripts/init_loop.py` scaffolds `.agents/loop.yml` and a starter `.agents/loop.md` for rung 2 or 3 of the adoption ladder, additively and fail-closed like the gatekeeper's `init.py` (#4598).
+
 ## 0.37.119 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
