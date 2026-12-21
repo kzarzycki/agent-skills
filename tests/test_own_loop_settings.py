@@ -75,13 +75,15 @@ def test_hook_script_the_settings_name_is_tracked() -> None:
     root = Path(__file__).resolve().parents[1]
     settings = json.loads((root / ".claude" / "settings.json").read_text())
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    # the hooks package the pinned release ships them under (engineering-hooks, later gatekeeper-hooks)
-    named = [re.search(r"(\.claude/hooks/[\w.-]+/hooks/heavy_run_guard\.py)", c) for c in commands]
-    (script,) = [m[1] for m in named if m]
-    tracked = subprocess.run(
-        ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
-    )
-    assert tracked.stdout.strip() == script
+    # every hook script the settings run, whatever package the pinned release ships it under
+    scripts = sorted({m for c in commands for m in re.findall(r"\.claude/hooks/[\w./-]+\.py", c)})
+    assert scripts, "settings.json names no .claude/hooks script"
+    for script in scripts:
+        assert (root / script).is_file(), f"{script} is named by settings.json but missing"
+        tracked = subprocess.run(
+            ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
+        )
+        assert tracked.stdout.strip() == script, f"{script} is not git-tracked"
     # --no-index: git skips ignore rules for a tracked path, so the plain command passes with the ignore line back
     ignored = subprocess.run(
         ["git", "check-ignore", "-q", "--no-index", ".claude/hooks"], cwd=root, check=False
