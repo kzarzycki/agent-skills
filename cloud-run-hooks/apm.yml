@@ -1,15 +1,15 @@
 name: cloud-run-hooks
-version: 0.37.125
+version: 0.37.126
 description: The Claude Code PreToolUse hook that sends a heavy test or check run to a Claude cloud session (cloud_run_guard), a package of its own that APM deploys to Claude only
 author: Krzysztof Zarzycki
 target: claude
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/guards
-    ref: guards-v0.37.125-dev
+    ref: guards-v0.37.126-dev
     skills: [guards]
   - git: kzarzycki/agent-skills/cloud-run
-    ref: cloud-run-v0.37.125-dev
+    ref: cloud-run-v0.37.126-dev
     skills: [cloud-run]
   mcp: []
 includes: auto
