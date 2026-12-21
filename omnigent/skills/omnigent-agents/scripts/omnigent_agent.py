@@ -7630,6 +7630,22 @@ def newer_generation(model: str, listed: list[str]) -> list[str]:
     return [i for g, i in newer if g == newer[0][0]]
 
 
+def family_alias(
+    og: Omnigent, agent: str, model: str, listed: list[str], host_id: str | None
+) -> str:
+    """``model``, or the Claude family alias to send for it: a versioned Claude ID
+    that ``listed`` lacks becomes its family (``sonnet``) where the list has that alias (#4633). Refused when the
+    alias's row names another concrete model, since a pin never changes version silently."""
+    found = re.fullmatch(r"claude-(sonnet|opus|haiku)-\d+(?:-\d+)*", model)
+    if model in listed or not found or (family := found[1]) not in listed:
+        return model
+    for row in og.model_options(agent, host_id)["models"]:
+        resolved = str(row.get("model") or "")
+        if row.get("id") == family and resolved.startswith("claude-") and resolved != model:
+            raise Fail(f"{agent}'s {family} resolves to {resolved}, not {model}")
+    return family
+
+
 def granted_mode(info: dict) -> str:
     """The permission mode session record ``info`` says the session got: the server's own
     ``permission_mode`` field (a cloud session's), else its ``omnigent.acp.permission_mode`` label
@@ -7817,6 +7833,15 @@ def start(
                 file=sys.stderr,
             )
             listed = [chosen]
+        try:
+            named = family_alias(og, agent, chosen, listed, host_id)
+        except Fail as e:
+            raise Fail(f"{source}: {e}") from e
+        if named != chosen:
+            print(
+                f"{source}: {agent} lists {named}, not {chosen}; sending {named}", file=sys.stderr
+            )
+            model = chosen = named
         if chosen not in listed:
             raise Fail(f"{source}: {agent} lists no such model; it lists {', '.join(listed)}")
         if (newer := newer_generation(chosen, listed)) and not allow_older_model:
