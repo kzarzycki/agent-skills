@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.127 - 2026-12-21
+
+- `guards`: `leak_guard.py`, a stdlib-only leak guard with two rules: `home-path` (a hardcoded `/Users/<name>/` or `/home/<name>/`) and `private-term` (a term of the `LOOP_DENY_LIST` file or a `leak_denylist:` file in `.agents/guards.yml`). It scans staged files, named files, a diff's added lines or text, prints `file:line:col: [rule] why - fix`, skips binary files, honours a `leak-guard: allow` line marker and `leak_guard: off` (#4937).
+
 ## 0.37.126 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.

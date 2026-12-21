@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.127 - 2026-12-21
+
+- `guards-hooks`: `hooks/leak_guard.py`, a PreToolUse hook that refuses an outbound `gh issue`/`gh pr` post or `gh api` field whose title or body (or body file or here-document) names a home path or a deny-list term; it follows only `leak_guard: off` in `.agents/guards.yml` (#4937).
+
 ## 0.37.126 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
