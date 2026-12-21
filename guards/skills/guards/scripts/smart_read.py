@@ -154,8 +154,6 @@ class _Masker:
                 return pos
 
     def regex_here(self, at: int) -> bool:
-        if self.text[at + 1 : at + 2] == ">":  # a JSX self-closing tag
-            return False
         before = self.text[max(0, at - 40) : at].rstrip()
         return not before or before[-1] in REGEX_AFTER or bool(REGEX_WORDS.search(before))
 
@@ -213,10 +211,8 @@ class _Masker:
         if lang == "swift":
             return at + 1
         if lang in ("rust", "go", "c", "java", "kotlin"):
-            before = re.search(r"\w*$", text[max(0, at - 8) : at])
-            prefix = before[0] if before else ""
             literal = CHAR_LITERAL.match(text, at)
-            if not literal or (prefix and prefix not in ("b", "L", "u", "U", "u8")):
+            if not literal:
                 return at + 1  # a lifetime, a digit separator
             self.blank(at + 1, literal.end() - 1)
             return literal.end()

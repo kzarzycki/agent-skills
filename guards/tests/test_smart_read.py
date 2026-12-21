@@ -113,6 +113,17 @@ export type Pair = { <<Pair
 describe("x", () => {
   it("y", () => {})
 })
+
+export function quote(ok: boolean) { <<quote
+  const open = /[{]+\\//g
+  const close = s.split(/>{/)
+  return <p>it's {ok ? "x" : 'y'}</p>
+} >>quote
+
+start()
+const settings = {
+  a: 1,
+}
 """
 
 JAVASCRIPT = """\
@@ -174,7 +185,7 @@ add(int a, int b) <<
 
 void Widget::draw() const { <<Widget.draw
     int big = 1'000'000;
-    const char *raw = R"x(} )x";
+    const char *raw = R"x(" } )x";
     if (big) {
         add(1, 2);
     }
@@ -227,6 +238,9 @@ BEGIN
   RETURN 1;
 END;
 $$ LANGUAGE plpgsql; >>bump
+
+CREATE VIEW v AS <<v
+SELECT "a;b" FROM t; >>v
 """
 
 
