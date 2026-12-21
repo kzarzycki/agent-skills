@@ -18,6 +18,11 @@ entry naming one that does not exist:
 - in `.pre-commit-config.yaml`, the path is rewritten to the one package that has `<rest>`, and the hook item naming it
   is removed when none has it.
 
+When the script is missing from `<tree>/<kind>/<package>/` but a copy sits in a native plugin
+(`.agents/plugins/**/<kind>/<any package>/<rest>`, which an install deploys when apm treats the package as a plugin, #4922),
+nothing is dropped or rewritten: the entry is left and the run names the plugin copy and exits 1, since dropping a pre-push
+hook there would turn the push guard off without a word.
+
 An entry naming no pack path, or only pack paths that exist, is left as it is, a project's own hooks among them. A
 missing file is skipped, and a file it changes nothing in is not written. It prints one line per change. Exit 0 done
 (with `--check`: nothing to change), 1 when `--check` finds a change to make, or a missing path has several packages
@@ -55,6 +60,31 @@ def candidates(root: Path, path: str) -> list[str]:
         f"{tree}/{kind}/{other.name}/{rest}"
         for other in base.iterdir()
         if other.is_dir() and other.name != package and (other / rest).is_file()
+    )
+
+
+PLUGIN_ROOTS = (".agents/plugins", ".claude/plugins")
+
+
+def native_copies(root: Path, path: str) -> list[str]:
+    """Where a native plugin install holds the script `path` names, which the plain-skill path does not, sorted."""
+    _, kind, _, tail = path.split("/", 3)
+    found = []
+    for base in PLUGIN_ROOTS:
+        if (root / base).is_dir():
+            found += [
+                found_path.relative_to(root).as_posix()
+                for found_path in (root / base).glob(f"**/{kind}/*/{tail}")
+                if found_path.is_file()
+            ]
+    return sorted(found)
+
+
+def refusal(where: str, path: str, copies: list[str]) -> str:
+    return (
+        f"{where}: {path} is missing but {', '.join(copies)} holds it: the package was installed as a native plugin, "
+        "not as a skill, so the hook is kept; install it as a skill (the package needs a `.apm/` directory beside its "
+        "apm.yml, or `skills: [<name>]` on the dependency) rather than drop the hook"
     )
 
 
@@ -128,6 +158,9 @@ class Sync:
                 )
                 return None
             found = candidates(self.root, path)
+            if not found and (copies := native_copies(self.root, path)):
+                self.unresolved.append(refusal(f"{name}: {event}", path, copies))
+                return hook
             if not found:
                 self.changes.append(f"{name}: {event}: dropped {path} (no package ships it)")
                 return None
@@ -177,6 +210,8 @@ class Sync:
                     self.unresolved.append(
                         f"{PRE_COMMIT}:{index + 1}: {stale} is missing and {', '.join(found)} all ship it: edit the hook"
                     )
+                elif copies := native_copies(self.root, stale):
+                    self.unresolved.append(refusal(f"{PRE_COMMIT}:{index + 1}", stale, copies))
                 elif (span := item(lines, index)) is None:
                     self.unresolved.append(
                         f"{PRE_COMMIT}:{index + 1}: {stale} is missing and no package ships it, outside a hook item"
