@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.118 - 2026-12-21
+
+- `claude_cloud.py` and `claude_environments.py` move to the new `cloud-run` package; `omnigent_agent.py` and `agy_cloud_token.py` find them there (#4758).
+
 ## 0.37.117 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.118 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.117 - 2026-12-20
 
 - `check merge` and `land` no longer warn that the base is red because of a non-`push` run (such as an `issues`-event workflow) or a cancelled, superseded run: `red_base()` reads only failed `push` runs (#4861).

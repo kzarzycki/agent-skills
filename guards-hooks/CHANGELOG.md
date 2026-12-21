@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.118 - 2026-12-21
+
+- `heavy_run_guard` moves to the new `cloud-run-hooks` package as `cloud_run_guard`; the poll-loop guard stays here as `poll_loop_guard` (#4758).
+
 ## 0.37.117 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
