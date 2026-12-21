@@ -175,3 +175,11 @@
   skill: wizard
   decision: ported
   note: "template.sh survives terminals without tput dim (ANSI fallback) and other missing capabilities"
+- upstream: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  skill: wayfinder
+  decision: ported
+  note: "A research ticket always blocks the grilling ticket that discusses its findings; with the frontier empty, ask how to turn Not yet specified into tickets"
+- upstream: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  skill: wizard
+  decision: ported
+  note: "template.sh re-prompts on a saved .env value it can't decode instead of letting a bare Enter wipe it"

@@ -56,7 +56,7 @@ A ticket is a child issue of the map, sized to one agent session (about 100K tok
 
 The answer goes in the resolution, not the body; link assets created while resolving instead of pasting them. Label each ticket `wayfinder:<type>`. These are the only labels a map and its tickets carry, never a triage label such as `ready-for-agent`, since they hold decisions, not implementation work:
 
-- **research** (AFK): a fact a decision waits on that lives outside the working directory: documentation, third-party APIs, knowledge bases. Resolved with the `research` skill.
+- **research** (AFK): a fact a decision waits on that lives outside the working directory: documentation, third-party APIs, knowledge bases. Resolved with the `research` skill; it always blocks a grilling ticket where its findings are discussed.
 - **prototype** (HITL): use the `prototype` skill and link the result, when how something should look or behave is the question.
 - **grilling** (HITL): a conversation; the default type. Use the `grilling` and `domain-modeling` skills.
 - **task** (AFK or HITL): work that must happen before a decision can be made, such as signing up for a service to judge its API, provisioning access, or moving data to see its shape. Do it yourself where you can; otherwise give the user a precise checklist. The resolution records what was done and the facts later tickets depend on (credential location, new URLs, row counts).
@@ -85,7 +85,7 @@ The user invokes with a loose idea.
 The user invokes with a map (URL or number) and optionally a ticket. Resolve at most one ticket per session; research tickets are the exception.
 
 1. Load the map body, not every ticket.
-2. Take the named ticket, else the first ticket the frontier query returns, and claim it before any work.
+2. Take the named ticket, else the first ticket the frontier query returns, and claim it before any work. With the frontier empty, ask the user how to turn Not yet specified into tickets: the map isn't done until it is empty.
 3. Resolve it as the type its `wayfinder:<type>` label names; read the label, since the body never states the type. Open related or closed tickets as needed and use the skills the Notes name; with no guidance, `grilling` and `domain-modeling`.
 4. Post the answer as a resolution comment, close the ticket, and add its line under the map's `## Decisions so far` heading.
 5. Create the tickets the answer surfaced (create, then wire). Graduate fog it made specifiable, removing it from Not yet specified. Rule out of scope any ticket it showed to be past the destination. Update or close tickets it invalidated; never delete one, the trail is the record.
