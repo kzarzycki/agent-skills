@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.123 - 2026-12-21
 
 - `poll_loop_guard` follows its own `poll_loop: off` switch in `.agents/guards.yml` layers instead of the prose line `Engineering loop: off`; where the line stands the guard stays on and its refusal says what to write (#4595).
