@@ -6563,6 +6563,7 @@ github = sibling("github_adapter")
 # every comment the loop writes: a heading, a short summary and the rest folded (folding.py)
 folding = sibling("folding")
 denylist = sibling("denylist")
+verdict_otel = sibling("verdict_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
 issue_lint = sibling("issue_lint")
@@ -12611,8 +12612,37 @@ def verdict(pr: int, report: Path) -> int:
         post_review(
             pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments}
         )
+    report_verdict_span(pr, pull, heading, closing)
     hand_over(pr)
     return 0
+
+
+def report_verdict_span(pr: int, pull: dict[str, Any], heading: str, closing: list[str]) -> None:
+    """Send the verdict as a verifier-verdict span (verdict_otel.py) when an OTLP endpoint is configured;
+    never raises, since a collector outage must not fail a recorded verdict. `reverted` is whether the PR is itself an
+    exact revert (reverts): the only revert fact the forge shows when the verdict is recorded."""
+    if not verdict_otel.endpoint():
+        return
+    try:
+        family, number = PASS.fullmatch(heading).groups()  # type: ignore[union-attr]
+        counted = COUNTED.fullmatch(closing[0])
+        assert counted  # parse_report refused a report without one
+        blocker, major, minor = map(int, counted.groups())
+        verdict_otel.emit(
+            {
+                "pass_num": int(number),
+                "post_satisfied": closing[1].lower().split()[1:2] == ["yes"],
+                "blocker": blocker,
+                "major": major,
+                "minor": minor,
+                "reverted": reverts(pull)[0] is not None,
+                "family": family,
+                "repo": pull["baseRepository"]["nameWithOwner"],
+                "pr": pr,
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 - the span is telemetry, never part of the verdict
+        print(f"warning: verdict span skipped: {exc}", file=sys.stderr)
 
 
 def git(*args: str) -> str:
