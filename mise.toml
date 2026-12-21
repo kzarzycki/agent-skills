@@ -1,4 +1,5 @@
 [tools]
+<<<<<<< before updating
 python = "3.14.6"
 node = "24.18.0"
 uv = "0.11.8"
@@ -12,6 +13,31 @@ APM_MANAGED = '^(\.agents|\.claude|\.codex)/'
 
 [tasks.agent-sync]
 alias = "agent:sync"
+=======
+python = "3.14"
+uv = "0.11.29"
+pre-commit = "4.6.0"
+# The lint: tasks' tools; each version lives only here.
+"pipx:pre-commit-hooks" = "6.0.0"
+"pipx:detect-secrets" = "1.5.0"
+"pipx:conventional-pre-commit" = "4.4.0"
+"pipx:copier" = "9.17.0"  # deps:renovate applies template updates with it
+gitleaks = "8.30.1"
+actionlint = "1.7.12"
+zizmor = "1.27.0"
+ghalint = "1.6.0"  # job timeouts and other workflow policies
+
+"github:microsoft/apm" = "0.33.0"
+fnox = "1.30.0"
+
+
+# A pack ships its own tasks as mise-tasks.toml (mise's task-file format) in a skill folder; no template copy.
+[task_config]
+includes = [".agents/skills/*/mise-tasks.toml"]
+
+[tasks."agent:sync"]
+alias = "agent-sync"
+>>>>>>> after updating
 description = "Converge project-owned coding agent configuration."
 usage = '''
 flag "--refresh" help="Resolve available dependency releases before convergence"
@@ -66,6 +92,7 @@ if [ -z "$agent_targets" ]; then
   exit 2
 fi
 if [ "$mode" = frozen ]; then
+<<<<<<< before updating
   frozen_check || exit 1
   # The watched paths start clean, so a failed --frozen puts them back at HEAD, which is how it found them;
   # files outside them, and ignored ones inside, stay as they were (#3230).
@@ -76,11 +103,21 @@ if [ "$mode" = frozen ]; then
       echo "agent-sync --frozen failed: the agent configuration is back at HEAD" >&2
     fi
     exit "$status"' EXIT
+=======
+  frozen_changes="$(git status --porcelain=v1 --untracked-files=all -- apm.yml apm.lock.yaml .agents .claude .codex)"
+  if [ -n "$frozen_changes" ]; then
+    echo "error: frozen agent configuration changed:" >&2
+    echo "$frozen_changes" >&2
+    echo "run 'mise run agent:sync'; commit only apm.yml and apm.lock.yaml and the files you own, never an installed skill" >&2
+    exit 1
+  fi
+>>>>>>> after updating
 fi
 case "$mode" in
   default) apm install --target "$agent_targets" ;;
   refresh) apm update --yes --target "$agent_targets" ;;
   frozen)
+<<<<<<< before updating
     apm install --frozen --target "$agent_targets"
     apm audit --ci --no-policy
     ;;
@@ -94,6 +131,68 @@ for skill in gatekeeper/skills/gatekeeper .agents/skills/gatekeeper .claude/skil
 done
 if [ -n "$hook_sync" ]; then
   python3 "$hook_sync"
+=======
+    # apm writes no lock for a manifest that installs nothing, and --frozen refuses without one. A plain install
+    # proves there is nothing: the check below refuses the lock or any file it writes.
+    # apm_modules/ is gitignored cache that survives a pack bump; --frozen reads its stale apm.yml instead of the
+    # lock's pinned commit and fails with "incompatible immutable requirements", so drop it and refetch from the lock.
+    if [ -f apm.lock.yaml ]; then rm -rf apm_modules; apm install --frozen --target "$agent_targets"; else apm install --target "$agent_targets"; fi
+    ;;
+esac
+apm prune
+# A pack lists what it deploys that git should ignore in gitignore.lines inside its skill folder. One marked block of
+# .gitignore is rewritten from every installed pack's file, so the block is the same on every sync (a pack shipping
+# none leaves .gitignore alone) and an out-of-date one shows as a diff.
+python3 - <<'PY'
+from pathlib import Path
+
+begin = "# >>> pack-declared ignore lines (written by agent:sync) >>>"
+end = "# <<< pack-declared ignore lines <<<"
+lines = []
+for source in sorted(Path(".agents/skills").glob("*/gitignore.lines")):
+    for line in source.read_text().splitlines():
+        line = line.rstrip()
+        if line and line not in lines:
+            lines.append(line)
+target = Path(".gitignore")
+text = target.read_text() if target.is_file() else ""
+start = text.find(begin)
+stop = text.find(end, start) if start != -1 else -1
+if start != -1 and stop != -1:
+    head, tail = text[:start], text[stop + len(end):].lstrip("\\n")
+else:
+    head, tail = text, ""
+head = head.rstrip("\\n")
+parts = [head] if head else []
+if lines or (start != -1 and stop != -1):  # markers a template rendered stay, empty, so the block keeps its place
+    parts.append("\\n".join([begin, *lines, end]))
+if tail.strip():
+    parts.append(tail.strip("\\n"))
+result = "\\n\\n".join(parts) + "\\n" if parts else ""
+if start == -1 and not lines:
+    result = text
+if result != text:
+    target.write_text(result)
+PY
+# An install deletes a hook script a package moved or stopped shipping but keeps the entries that run it in
+# .claude/settings.json and .claude/apm-hooks.json, and a missing PreToolUse script refuses every Bash call: the
+# hook_sync.py, which a pack ships in a skill folder, rewrites or drops them in this one pass, before the audit and the
+# frozen check read them. The folder is found by the script's name, so no pack's skill name is written here.
+hook_sync=""
+for script in .agents/skills/*/scripts/hook_sync.py .claude/skills/*/scripts/hook_sync.py; do
+  if [ -f "$script" ]; then hook_sync="$script"; break; fi
+done
+if [ -n "$hook_sync" ]; then
+  python3 "$hook_sync"
+else
+  echo "warning: no installed skill ships hook_sync.py, so stale hook entries were not reconciled" >&2
+fi
+# The audit's drift check replays the install into a scratch dir and diffs it against the working
+# tree. Only frozen mode needs that (a committed tree against the lock); after an install this task
+# just ran, it would compare the install with itself and cost about half the audit.
+if [ "$mode" = frozen ]; then
+  apm audit --ci --no-policy
+>>>>>>> after updating
 else
   echo "agent-sync: no gatekeeper scripts/hook_sync.py installed, so hook entries were not reconciled" >&2
 fi
@@ -103,7 +202,17 @@ apm audit --ci --no-policy
 if [ -f .mcp.json ]; then python3 -m json.tool .mcp.json >/dev/null; fi
 if [ -f .codex/config.toml ]; then python3 -c 'import tomllib; tomllib.load(open(".codex/config.toml", "rb"))'; fi
 if [ "$mode" = frozen ]; then
+<<<<<<< before updating
   frozen_check
+=======
+  frozen_changes="$(git status --porcelain=v1 --untracked-files=all -- apm.yml apm.lock.yaml .agents .claude .codex)"
+  if [ -n "$frozen_changes" ]; then
+    echo "error: frozen agent configuration changed:" >&2
+    echo "$frozen_changes" >&2
+    echo "run 'mise run agent:sync'; commit only apm.yml and apm.lock.yaml and the files you own, never an installed skill" >&2
+    exit 1
+  fi
+>>>>>>> after updating
 fi
 """
 
@@ -192,7 +301,7 @@ while IFS= read -r check; do sh -c "$check" || { echo "error: the unkeyed check 
 uv run pytest -q -m 'not live_agent and not slow' -p tools.gate_workers -n auto --dist loadfile --junitxml=.qualify/junit.xml $targets"""
 
 [tasks."lint:pack-lock"]
-description = "Fails while apm.yml pins a pack release that apm.lock.yaml, and so the vendored skills, doesn't hold: run mise run agent:sync and commit its output."
+description = "Fails while apm.yml pins a pack release that apm.lock.yaml, and so the vendored skills, doesn't hold: run mise run agent:sync."
 # copier update can raise the pack pin in apm.yml (the floor its files need), and a project that merged that without
 # re-vendoring would run the old pack against the new files. A lint: task, so check:lint runs it: CI's always-on lint
 # job, the local-ci gate and test:affected. It takes no file list and reads the two files only, with no network. No
@@ -254,7 +363,7 @@ stale = [f"{source} {ref} (apm.lock.yaml: {locked[source]['resolved_ref'] if sou
 for line in stale:
     print(f"lint:pack-lock: apm.yml pins {line}", file=sys.stderr)
 if stale:
-    sys.exit("lint:pack-lock: the vendored pack is not the pinned release; run mise run agent:sync and commit its output")
+    sys.exit("lint:pack-lock: the vendored pack is not the pinned release; run mise run agent:sync")
 print(f"lint:pack-lock: apm.lock.yaml holds every pin ({len(pins)})")
 PY
 '''
@@ -596,7 +705,8 @@ description = "Incubating, not proven yet: creates or updates your own claude-cl
 run = """
 command -v python3 >/dev/null || { echo "error: python3 is required; run 'mise install'" >&2; exit 127; }
 command -v claude >/dev/null || { echo "error: claude is required; install Claude Code and add 'claude' to PATH" >&2; exit 127; }
-script=.agents/skills/orchestrating-agents/scripts/claude_cloud.py
+script=.agents/skills/omnigent-agents/scripts/claude_cloud.py
+test -f "$script" || script=.agents/skills/orchestrating-agents/scripts/claude_cloud.py
 test -f "$script" || { echo "error: $script is missing; run 'mise run agent:sync' with a pack that ships it" >&2; exit 1; }
 python3 "$script" setup
 """
@@ -741,6 +851,7 @@ run = 'scripts/files-or-repo --only "^\.github/workflows/[^/]+\.ya?ml$" ghalint 
 description = "Fails on a broken or absolute symlink."
 run = "scripts/check-symlinks.sh"
 
+<<<<<<< before updating
 [tasks."lint:ruff"]
 description = "Lints Python with ruff; fixes what it can in place."
 run = 'scripts/files-or-repo --only "\.pyi?$" --skip "${APM_MANAGED:-}" uv run ruff check --fix --exit-non-zero-on-fix --'
@@ -758,6 +869,20 @@ alias = "bootstrap"
 description = "Installs the dependencies and the git hooks on a fresh checkout."
 tools = { pre-commit = "4.6.0", "pipx:copier" = "9.17.0" }
 run = "uv sync && pre-commit install --allow-missing-config --install-hooks"
+=======
+[tasks."ci:queued"]
+description = "Prints the URL of a passing merge_group run of this workflow on this commit and exits 0, else exits 1: a merge queue lands the commit it tested, so the push to the default branch need not test it again."
+# The one lookup (_queue_run.part) behind ci:parts and the narrowed push run (loop-ci.yml); both render it.
+run = '''
+# Sets queued to the URL of a passing merge_group run of this workflow on this commit, else to "". Fails open: any answer
+# but a found run, a failed lookup included, leaves it empty, since a wrong skip leaves the default branch untested.
+workflow="${GITHUB_WORKFLOW_REF%%@*}"; workflow="${workflow##*/}"
+queued="$(gh api "repos/${GITHUB_REPOSITORY:-}/actions/workflows/$workflow/runs?event=merge_group&status=success&head_sha=${GITHUB_SHA:-}" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null)" || queued=""
+case "$queued" in *[[:space:]]*) queued="" ;; https://*) ;; *) queued="" ;; esac
+[ -n "$queued" ] || exit 1
+echo "$queued"
+'''
+>>>>>>> after updating
 
 [tasks."deps:renovate"]
 description = "Runs Renovate (renovate.json) on this repo with your gh login: opens or updates its dependency PRs. `-- --branch <name>` instead dry-runs that branch with this checkout's renovate.json and opens nothing. Needs gh logged in with the repo and workflow scopes."
@@ -773,7 +898,7 @@ fi
 base="${XDG_CACHE_HOME:-$HOME/.cache}/renovate"
 export RENOVATE_TOKEN="$token" RENOVATE_PLATFORM=github RENOVATE_ONBOARDING=false RENOVATE_REQUIRE_CONFIG=required \\
   RENOVATE_REPOSITORIES="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \\
-  RENOVATE_ALLOW_SCRIPTS=true RENOVATE_ALLOWED_COMMANDS='["^mise run agent:sync -- --refresh$"]' \\
+  RENOVATE_ALLOW_SCRIPTS=true RENOVATE_ALLOWED_COMMANDS='["^sh -c .files=[$][(]grep -rIl .* exit 1; [}].$","^mise run agent:sync -- --refresh$"]' \\
   RENOVATE_BINARY_SOURCE=global RENOVATE_BASE_DIR="$base" \\
   RENOVATE_GIT_AUTHOR="$(git config user.name) <$(git config user.email)>" \\
   MISE_TRUSTED_CONFIG_PATHS="$base${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
@@ -802,3 +927,60 @@ git config --global user.name renovate
 git config --global user.email renovate@users.noreply.github.com
 mise run deps:renovate
 """
+<<<<<<< before updating
+=======
+
+
+
+[tasks."lint:ruff"]
+description = "Lints Python with ruff; fixes what it can in place."
+run = 'scripts/files-or-repo --only "\.pyi?$" --skip "${APM_MANAGED:-}" uv run ruff check --fix --exit-non-zero-on-fix --'
+
+[tasks."lint:ruff-format"]
+description = "Formats Python with ruff; fixes in place."
+run = 'scripts/files-or-repo --only "\.pyi?$" --skip "${APM_MANAGED:-}" uv run ruff format --exit-non-zero-on-format --'
+
+[tasks."test:fast"]
+alias = "test"
+description = "Runs the fast tier (the pyproject default selection)."
+run = "uv run pytest"
+
+[tasks."test:unit"]
+description = "Runs every test but the Docker, live and cloud tiers: the fast tier plus slow."
+# ponytail: the template has one tier, so this is test:fast's selection; add `-m` here once a tier is marked.
+run = "uv run pytest"
+
+[tasks."test:changed:before"]
+description = "Runs before test:changed; empty here. A project redefines it in its own mise.local.toml (or conf.d file) with `depends`, e.g. a build task, so that file stays its own."
+run = "true"
+
+[tasks."test:changed"]
+description = "Runs only the tests the change affects (pytest-testmon), from the default branch's recorded data; without data it runs them all. TESTMON_PYTEST_OPTS under [env] adds pytest options, e.g. -n auto --dist loadgroup."
+depends = ["test:changed:before"]
+run = "uv run python scripts/testmon_data.py run" # restores the data (exits non-zero only in CI, when GitHub refuses the download), runs pytest with the mode flag, retries a failed database read and stamps a whole-tier pass
+
+[tasks."testmon:key"]
+description = "Writes the dependency key of the testmon data to $GITHUB_OUTPUT, for the CI job that records the data (its artifact name)."
+run = 'echo "key=$(uv run python scripts/testmon_data.py key)" >> "$GITHUB_OUTPUT"'
+
+[tasks."testmon:record"]
+description = "Runs the whole fast tier with testmon and keeps .testmondata, for the CI job that records the data."
+run = 'PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} $(uv run python scripts/testmon_data.py ignore)" mise run --skip-tools test:fast -- --testmon-noselect' # the workspace members' option, as the restore check expects
+
+[tasks."check:unit"]
+description = "Runs test:unit in a host gate slot (gate-slot) with coverage, then fails on any changed line not covered (diff-cover)."
+run = '''
+scripts/gate-slot mise run --skip-tools test:unit -- --cov --cov-report=xml
+# The branch's base: origin/$BASE_REF (default main); a caller skips the diff while it doesn't exist.
+# CI passes a 40-hex commit instead: on a push the commit before it, in a merge queue the queue's base.
+ref="${BASE_REF:-main}"
+# Length via wc: a brace followed by a hash opens a template comment.
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+if git rev-parse -q --verify "$base^{commit}" >/dev/null; then uv run diff-cover coverage.xml --compare-branch="$base" --fail-under=100; fi
+'''
+
+[tasks."setup:dev"]
+alias = "bootstrap"
+description = "Installs the dependencies and the git hooks on a fresh checkout."
+run = "uv sync && pre-commit install --allow-missing-config --install-hooks -t pre-commit -t commit-msg -t pre-push"
+>>>>>>> after updating
