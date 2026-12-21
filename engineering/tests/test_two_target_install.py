@@ -151,6 +151,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         "cloud_run_guard.py",
         "hold_guard.py",
         "leak_guard.py",
+        "mega_file_guard.py",
         "poll_loop_guard.py",
         "push_merge_guard.py",
         "secret_env_guard.py",

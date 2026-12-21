@@ -1,6 +1,6 @@
 ---
 name: guards
-description: The pack's push guards - refuse a push of a clean merge of the base into a PR branch (push_merge_guard) and a push or PR for a held PR or issue (hold_guard), as git's pre-push hook for any agent or person, with settings in .agents/guards.yml. Use when wiring a pre-push guard, setting the branches the guards skip, or when a push is refused by one.
+description: The pack's push guards - refuse a push of a clean merge of the base into a PR branch (push_merge_guard) and a push or PR for a held PR or issue (hold_guard), as git's pre-push hook for any agent or person, with settings in .agents/guards.yml. Its smart_read.py prints one function or type of a large file with its line numbers. Use when wiring a pre-push guard, setting the branches the guards skip, when a push is refused by one, or to read part of a file too big to read whole.
 ---
 
 # Guards
@@ -10,6 +10,7 @@ the gatekeeper imports none of it (#4756). It ships to every target, since git's
 for any agent or person, Codex-only installs included. The Claude Code PreToolUse wiring of the same guards (and the
 heavy-run, secret and approve guards) is the `guards-hooks` package's, which depends on this skill.
 
+- `scripts/smart_read.py`: the smart reader (below), which the `mega_file_guard` hook names in its refusal.
 - `scripts/leak_guard.py`: the leak guard (below); `--hook` is the `guards-hooks` wrapper's mode.
 - `scripts/push_merge_guard.py` and `scripts/hold_guard.py`: the two push guards; `scripts/_guard_common.py` is the
   shell parser and repo discovery they share (stdlib only, Python 3.9+, so git's hook runs them with no `uv`).
@@ -21,6 +22,9 @@ push_merge: off              # this guard off (#4595); `poll_loop: off` is the o
 leak_guard: off              # the leak guard off; it follows only this key
 leak_denylist: ~/.agents/deny.txt   # extra deny-list file(s), one term per line; LOOP_DENY_LIST is read too
 leak_allow_homes: [ci]       # home-directory names that are no leak
+mega_file: off               # the mega-file read guard off; it follows only this key
+mega_file_max_bytes: 100000  # the mega-file read guard's limits (these are the defaults)
+mega_file_max_lines: 2000
 ignore_branches: [spike/*]   # branch globs push_merge_guard and poll_loop_guard stand down on; [] in a higher layer clears it
 ```
 
@@ -112,3 +116,24 @@ read is a hit). `leak_guard.py` scans the staged blobs, `leak_guard.py PATH...` 
 lines, `--text TEXT|-` text. It prints `file:line:col: [rule] why - fix`, exits 1 on a hit and skips binary files. A line
 with `leak-guard: allow` is exempt. As a pre-commit hook: `entry: python3 .agents/skills/guards/scripts/leak_guard.py`
 with `stages: [pre-commit]`, `pass_filenames: false`. `guards-hooks` runs it as a PreToolUse hook on outbound `gh` posts.
+
+## Smart reader (`smart_read.py`)
+
+Reads one symbol of a file instead of the whole file. Stdlib only, no index, nothing left behind.
+
+```sh
+python3 scripts/smart_read.py --list <file>                # `line: kind name`, nested names as `Type.method`
+python3 scripts/smart_read.py <file> <symbol>              # `path:start-end`, then those lines, numbered
+python3 scripts/smart_read.py <file> <symbol> --context 5 --max-lines 200
+```
+
+It reads Python (by `ast`), Swift, TypeScript, JavaScript, Go, Rust, C, C++, Java, Kotlin (by matching declarations and
+braces outside comments and strings) and SQL `CREATE ... VIEW`, `TABLE` and `FUNCTION`. Every match of `<symbol>` is
+printed. Exit 1: no such symbol; 2: a file it can't read or a language it doesn't know. The brace and SQL reading is no
+parser, so a macro-heavy or unusual declaration can be missed: read its line range then.
+
+## Mega-file read guard
+
+The `guards-hooks` hook `mega_file_guard.py` refuses a `Read` or `read_file` with no line range of a text file over
+100,000 bytes or 2000 lines, and names the `smart_read.py` and line-range reads instead. Binary files, images, PDFs and
+notebooks pass, as does anything it can't read.
