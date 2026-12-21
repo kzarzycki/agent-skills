@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.128 - 2026-12-21
+
+- `omnigent-agents`: `start` and `claude-cloud-run` accept a versioned Claude model ID (`claude-sonnet-5-6`) on a
+  harness that lists only the family alias, and send the alias. Where the list names the model the alias resolves
+  to, another version is refused (#4633).
+
 ## 0.37.127 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.

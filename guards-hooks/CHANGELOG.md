@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.128 - 2026-12-21
+
+- `mega_file_guard.py` refuses a `Read` with no line range of a text file over 100,000 bytes or 2000 lines and names the narrower reads; `mega_file: off` in `.agents/guards.yml` turns it off (#4942).
+
 ## 0.37.127 - 2026-12-21
 
 - `guards-hooks`: `hooks/leak_guard.py`, a PreToolUse hook that refuses an outbound `gh issue`/`gh pr` post or `gh api` field whose title or body (or body file or here-document) names a home path or a deny-list term; it follows only `leak_guard: off` in `.agents/guards.yml` (#4937).
