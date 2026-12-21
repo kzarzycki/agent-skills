@@ -119,6 +119,8 @@ def ensure(data: Any, *keys: str, value: Any) -> None:
 def ensure_level(policy: Any, name: str, row: dict[str, Any]) -> None:
     """Add risk level `name` when no level carries it, and fill its absent keys when one does."""
     risk = policy.setdefault("risk", {})
+    if not hasattr(risk, "items"):
+        raise Refused(f"{POLICY}: `risk` is not a mapping; nothing written")
     levels = risk.get("levels")
     if levels is None:
         levels = risk["levels"] = []

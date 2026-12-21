@@ -101,3 +101,13 @@ def test_a_malformed_policy_refuses_and_touches_nothing(repo: Path, bad: str) ->
 def test_check_fails_on_a_bad_policy(repo: Path) -> None:
     (repo / POLICY).write_text("nonsense_section: 1\n")
     assert init(repo, "--rung", "2", "--check").returncode == 1
+
+
+@pytest.mark.parametrize("risk", ["1", "null", "[a]"])
+def test_a_non_mapping_risk_section_refuses_cleanly(repo: Path, risk: str) -> None:
+    (repo / POLICY).write_text(f"risk: {risk}\n")
+    done = init(repo, "--rung", "3")
+    assert (
+        done.returncode == 1 and "Traceback" not in done.stderr and "nothing written" in done.stderr
+    )
+    assert (repo / POLICY).read_text() == f"risk: {risk}\n"
