@@ -35,8 +35,22 @@ from datetime import datetime
 from pathlib import Path
 
 
+def _cloud_run_scripts() -> Path:
+    spec = importlib.util.spec_from_file_location(
+        f"{__name__}_installed", Path(__file__).resolve().with_name("_installed.py")
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.installed("cloud-run")
+
+
 def _load(name: str):
     path = Path(__file__).resolve().with_name(f"{name}.py")
+    if (
+        name == "claude_cloud"
+    ):  # the cloud-run skill's (#4758), found as omnigent_agent.installed finds a sibling skill
+        path = _cloud_run_scripts() / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

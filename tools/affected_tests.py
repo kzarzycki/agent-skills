@@ -52,6 +52,7 @@ ALL = [
     "chief-of-staff/tests",
     "omnigent/tests",
     "resources/tests",
+    "cloud-run/tests",
 ]
 # files every test reads (the runner's config, the lock, the toolchain pins, the root conftest): a change runs the suite
 # (.gatekeeper.yml's `select.build_inputs` is this list, which tests/test_own_loop_settings.py holds: the selector's own code

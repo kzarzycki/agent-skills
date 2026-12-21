@@ -16,7 +16,7 @@ The engineering pack's PreToolUse hook makes the cloud route the default in a Cl
 
 ## A native backend
 
-Where the orchestration backend is native (no Omnigent), a run's cloud route is orchestrating-agents' `scripts/claude_cloud.py start <task file>`, which pushes the branch and starts the cloud session from any agent's Bash, since a bare `claude --cloud` needs a terminal a subagent lacks. The lead or subagent then waits on the session's results through the branch's PR (`gh pr view`, `gh pr checks`). Where the project's cloud environment is missing, `start` prints one line naming `claude-cloud:setup` and exits 2: the step then runs locally, and the report says so in one line naming `claude-cloud:setup`, since the colleague who has not run it is the one who can fix it.
+Where the orchestration backend is native (no Omnigent), a run's cloud route is the cloud-run skill's `scripts/claude_cloud.py run -- <command>` (a command, its exit code back), or `start <task file>` for a task, which pushes the branch and starts the cloud session from any agent's Bash, since a bare `claude --cloud` needs a terminal a subagent lacks. The lead or subagent then waits on the session's results through the branch's PR (`gh pr view`, `gh pr checks`). Where the project's cloud environment is missing, `start` prints one line naming `claude-cloud:setup` and exits 2: the step then runs locally, and the report says so in one line naming `claude-cloud:setup`, since the colleague who has not run it is the one who can fix it.
 
 ## Verifier harnesses
 

@@ -41,7 +41,7 @@ The gatekeeper's policy is `.gatekeeper.yml` at the repo root, read only by the 
 
 ### Scopes
 
-Hygiene (the hold and secret guards) holds on every branch. The workflow is per developer (`Engineering loop: off`) and per branch: on a branch `.agents/guards.yml`'s `ignore_branches` names (`spike/*`) no step is forced, and the pack's push-merge and heavy-run hooks stand down. Merge authority is per base: a PR meets its base's `.gatekeeper.yml` and `branches:` entry; under `spec.required: false` it needs no approved spec but every other proof, so a promoted spike is verified and landed from Verify on (the gatekeeper skill's policy.md, Three scopes).
+Hygiene (the hold and secret guards) holds on every branch. The workflow is per developer (`Engineering loop: off`) and per branch: on a branch `.agents/guards.yml`'s `ignore_branches` names (`spike/*`) no step is forced, and the push-merge hook stands down (heavy-run: `cloud-run.yml`). Merge authority is per base: a PR meets its base's `.gatekeeper.yml` and `branches:` entry; under `spec.required: false` it needs no approved spec but every other proof, so a promoted spike is verified and landed from Verify on (the gatekeeper skill's policy.md, Three scopes).
 
 ## A check runs only if it can fail because of the change
 

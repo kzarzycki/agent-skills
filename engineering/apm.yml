@@ -25,6 +25,8 @@ dependencies:
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   - git: kzarzycki/agent-skills/guards-hooks
     ref: guards-hooks-v0.37.117-dev
+  - git: kzarzycki/agent-skills/cloud-run-hooks
+    ref: cloud-run-hooks-v0.37.117-dev
   mcp: []
 includes: auto
 scripts: {}

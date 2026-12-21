@@ -9,7 +9,7 @@ takes it) a command one of whose segments runs the gatekeeper's ``approve`` verb
 ``approvals.py approve`` or ``record approval`` (any kind: spec, plan, merge, breakglass), while the role is ``land``,
 ``worker`` or ``verifier`` (any case): the session's own ``AGENT_ROLE``, or the last one the segment assigns itself. It matches
 the verb on the command line as ``hold_guard.py`` matches its verbs, with the guards skill's shell parsing
-(``heavy_run_guard``'s imports), through ``bash -c`` strings too. An unset role, or any other, passes: the owner's
+(``poll_loop_guard``'s imports), through ``bash -c`` strings too. An unset role, or any other, passes: the owner's
 shell has none. Anything it can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
 subprocess: it runs on every Bash call. Its rule is in this package's README, Scope.
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from heavy_run_guard import SHELL_DEPTH, segments, shell_string, strip_leading
+    from poll_loop_guard import SHELL_DEPTH, segments, shell_string, strip_leading
 except (
     ImportError
 ) as missing:  # the shell parser is the guards skill's: fail open without it, saying so

@@ -63,6 +63,13 @@
       "tags": ["github", "issues", "labels", "project-board", "tracker"]
     },
     {
+      "name": "cloud-run",
+      "description": "Run a command in a Claude cloud session on a pushed head and get its exit code; set up and check the repo's cloud environment. Depends on nothing.",
+      "source": "./cloud-run",
+      "category": "development",
+      "tags": ["cloud", "claude-cloud", "remote-run", "tests"]
+    },
+    {
       "name": "resources",
       "description": "Manage what coding agents can use on a host: the agent-limits launcher, oom-rerun and an optional host queue.",
       "source": "./resources",
