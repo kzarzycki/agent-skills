@@ -10,6 +10,7 @@ the gatekeeper imports none of it (#4756). It ships to every target, since git's
 for any agent or person, Codex-only installs included. The Claude Code PreToolUse wiring of the same guards (and the
 heavy-run, secret and approve guards) is the `guards-hooks` package's, which depends on this skill.
 
+- `scripts/leak_guard.py`: the leak guard (below); `--hook` is the `guards-hooks` wrapper's mode.
 - `scripts/push_merge_guard.py` and `scripts/hold_guard.py`: the two push guards; `scripts/_guard_common.py` is the
   shell parser and repo discovery they share (stdlib only, Python 3.9+, so git's hook runs them with no `uv`).
 
@@ -17,6 +18,9 @@ heavy-run, secret and approve guards) is the `guards-hooks` package's, which dep
 
 ```yaml
 push_merge: off              # this guard off (#4595); `poll_loop: off` is the other's, each guard follows only its own
+leak_guard: off              # the leak guard off; it follows only this key
+leak_denylist: ~/.agents/deny.txt   # extra deny-list file(s), one term per line; LOOP_DENY_LIST is read too
+leak_allow_homes: [ci]       # home-directory names that are no leak
 ignore_branches: [spike/*]   # branch globs push_merge_guard and poll_loop_guard stand down on; [] in a higher layer clears it
 ```
 
@@ -98,3 +102,13 @@ repos:
         pass_filenames: false
         always_run: true
 ```
+
+## Leak guard (`leak_guard.py`)
+
+Stdlib-only, no gatekeeper import. Two rules: `home-path` (a hardcoded `/Users/<name>/` or `/home/<name>/`; placeholder
+names such as `user` and `leak_allow_homes` entries pass) and `private-term` (a term of the deny list: the file
+`LOOP_DENY_LIST` names, in the gatekeeper `denylist.py` format, plus `leak_denylist:` files; a named list that can't be
+read is a hit). `leak_guard.py` scans the staged blobs, `leak_guard.py PATH...` files, `--diff [FILE]` a diff's added
+lines, `--text TEXT|-` text. It prints `file:line:col: [rule] why - fix`, exits 1 on a hit and skips binary files. A line
+with `leak-guard: allow` is exempt. As a pre-commit hook: `entry: python3 .agents/skills/guards/scripts/leak_guard.py`
+with `stages: [pre-commit]`, `pass_filenames: false`. `guards-hooks` runs it as a PreToolUse hook on outbound `gh` posts.

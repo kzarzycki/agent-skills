@@ -28,6 +28,11 @@
             "type": "command",
             "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/approve_guard.py\" ] || echo \"guards-hooks: hooks/approve_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/approve_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/approve_guard.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/leak_guard.py\" ] || echo \"guards-hooks: hooks/leak_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/leak_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/leak_guard.py\"",
+            "timeout": 10
           }
         ]
       }

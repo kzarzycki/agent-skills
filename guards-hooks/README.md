@@ -12,6 +12,7 @@ manifest and no marketplace entry: a manifest makes apm 0.39 deploy the package 
 |---|---|
 | `hooks/push_merge_guard.py`, `hooks/hold_guard.py` | thin wrappers that run the `guards` skill's scripts of the same name |
 | `hooks/poll_loop_guard.py` | a hand-written `while`/`until` poll loop or long `sleep` in a gated repo (the shared loader of the wrappers' `guards` skill lookup); the heavy-run hook is the `cloud-run-hooks` package's `cloud_run_guard` since #4758 |
+| `hooks/leak_guard.py` | an outbound `gh issue`/`gh pr` post or `gh api` field whose body or title names a home path or a deny-list term (runs the `guards` skill's `leak_guard.py --hook`; `leak_guard: off` in `.agents/guards.yml` turns it off) |
 | `hooks/secret_env_guard.py` | a command that prints the environment or a secret |
 | `hooks/approve_guard.py` | an approval recorded by a worker, verifier or land session |
 
