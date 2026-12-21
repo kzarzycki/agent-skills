@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.118 - 2026-12-21
+
+- Depends on the new `cloud-run-hooks` package (the heavy-run hook, now `cloud_run_guard`, with its own switch in `.agents/cloud-run.yml`) beside `guards-hooks` (#4758).
+
 ## 0.37.117 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.

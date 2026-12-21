@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.118 - 2026-12-21
+
+- Depends on the new `cloud-run` and `cloud-run-hooks` packages; `cloud_verifier.py` reads the environments client from the cloud-run skill (#4758).
+
 ## 0.37.117 - 2026-12-20
 
 - No changes in this package; bumped in lockstep.
