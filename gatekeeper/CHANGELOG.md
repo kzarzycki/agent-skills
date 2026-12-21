@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.119 - 2026-12-21
+
+- `tests/test_migrating_rows.py` derives the rows `MIGRATING.md` must have from the refusal tables of `gatekeeper.py` and `loop_config.py`, so a refusal added with no row fails; a pre-Part-D fixture repo proves `check setup` lists each old setting and passes once converted (#4761).
+
 ## 0.37.118 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
