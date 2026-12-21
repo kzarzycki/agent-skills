@@ -327,7 +327,7 @@ def _switch_value(value):
 
 
 def switch_of(text: str, key: str, load=None):
-    """``key`` (a guard's switch, ``push_merge`` or ``poll_loop``) in a guards.yml's ``text``: True where it says
+    """``key`` (a guard's switch, ``push_merge``, ``poll_loop`` or ``mega_file``) in a guards.yml's ``text``: True where it says
     ``off``, False where it says ``on``, None where the file doesn't set it, UNREAD where it can't be read for sure.
     Read by ``load`` as ignore_branches_of takes it, else line by line."""
     if load is None:

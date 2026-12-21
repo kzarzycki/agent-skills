@@ -1,6 +1,6 @@
 # guards-hooks
 
-The Claude Code PreToolUse hooks on Bash (`hooks/hooks-claude.json`) of the pack's guards. It is an APM package of its
+The Claude Code PreToolUse hooks on Bash and Read (`hooks/hooks-claude.json`) of the pack's guards. It is an APM package of its
 own (`target: claude`) that depends on the `guards` skill package, which ships the push guards' scripts to every target:
 APM 0.36 and later send every hook file in a package to every target the package serves and refuse hooks that would
 newly reach Codex, so the hooks cannot share a package with scripts a Codex-only project needs for git's pre-push hook.
@@ -13,6 +13,7 @@ manifest and no marketplace entry: a manifest makes apm 0.39 deploy the package 
 | `hooks/push_merge_guard.py`, `hooks/hold_guard.py` | thin wrappers that run the `guards` skill's scripts of the same name |
 | `hooks/poll_loop_guard.py` | a hand-written `while`/`until` poll loop or long `sleep` in a gated repo (the shared loader of the wrappers' `guards` skill lookup); the heavy-run hook is the `cloud-run-hooks` package's `cloud_run_guard` since #4758 |
 | `hooks/leak_guard.py` | an outbound `gh issue`/`gh pr` post or `gh api` field whose body or title names a home path or a deny-list term (runs the `guards` skill's `leak_guard.py --hook`; `leak_guard: off` in `.agents/guards.yml` turns it off) |
+| `hooks/mega_file_guard.py` | a `Read`/`read_file` with no line range of a text file over 100,000 bytes or 2000 lines, naming the `smart_read.py` and line-range reads instead (`mega_file: off` in `.agents/guards.yml` turns it off) |
 | `hooks/secret_env_guard.py` | a command that prints the environment or a secret |
 | `hooks/approve_guard.py` | an approval recorded by a worker, verifier or land session |
 
@@ -21,6 +22,7 @@ The hooks find the skill where APM deployed it beside them (`.claude/skills/guar
 
 ## Scope
 
+- `mega_file_guard.py` runs on every `Read` and `read_file` call, in any directory.
 - `secret_env_guard.py` runs on every Bash call, in every repo.
 - `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
 - `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
@@ -30,7 +32,7 @@ The hooks find the skill where APM deployed it beside them (`.claude/skills/guar
   `.gatekeeper.yml`) still fails closed in every guard but the secret one.
 
 
-## A missing script does not block Bash
+## A missing script blocks nothing
 
 Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, prints one stderr line
 naming it and exits 0; when it does, it runs the script and passes its exit code through, so a real block (exit 2)

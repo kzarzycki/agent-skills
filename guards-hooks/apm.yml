@@ -1,6 +1,6 @@
 name: guards-hooks
 version: 0.37.127
-description: The guards' Claude Code PreToolUse hooks (push, hold, heavy-run, secret and approve guards), a package of their own that APM deploys to Claude only
+description: The guards' Claude Code PreToolUse hooks (push, hold, heavy-run, secret, approve and mega-file guards), a package of their own that APM deploys to Claude only
 author: Krzysztof Zarzycki
 target: claude
 dependencies:
