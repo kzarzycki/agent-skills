@@ -38,8 +38,8 @@ def _run(command: str, root: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_the_pack_ships_five_hook_commands() -> None:
-    assert len(COMMANDS) == 5
+def test_the_pack_ships_six_hook_commands() -> None:
+    assert len(COMMANDS) == 6
 
 
 @pytest.mark.parametrize("command", COMMANDS)
