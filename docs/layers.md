@@ -50,6 +50,8 @@ backticks (`retro`, or invoked as `/retro`), followed by `skill`, or as a path s
 
 ### Plane map
 
+A skill named by a plain word that is also a label, a profile or a route (`verify`) carries `plain_word: true`: only `/verify`, "verify skill" or a `skills/verify/` path counts as naming it.
+
 Every skill under a local plugin has an entry, so a new skill gets a plane when it is
 added; an unknown plane fails the test. `exceptions` lists today's mentions the DAG forbids,
 each `skill -> named skill` with its reason and the story that removes it; an exception that
@@ -60,6 +62,7 @@ skills:
   chief-of-staff: {plane: supervision}
   overnight-run: {plane: supervision}   # the chief of staff's procedure for an unattended run
   engineering-loop: {plane: flow}
+  verify: {plane: flow, plain_word: true}   # the standalone verification protocol; the loop's verifier runs it (#4759)
   gatekeeper: {plane: enforcement}
   agent-hygiene: {plane: craft}
   ask-matt: {plane: craft}
