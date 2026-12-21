@@ -1,6 +1,6 @@
 """The verifier-verdict span: `record verdict` reports a pass to an OTLP/HTTP collector, when one is configured.
 
-`emit` posts one `verifier.verdict` span (named by `$GATEKEEPER_VERDICT_SPAN_NAME` when set, since the name a collector keys on is
+`emit` posts one `verifier.verdict` span (named by `$GATEKEEPER_VERDICT_SPAN_NAME` when set, its attributes by `$GATEKEEPER_VERDICT_ATTRIBUTES`, since the name a collector keys on is
 its deployment's, and this skill names no agent runner) as OTLP/HTTP JSON to `$OTEL_EXPORTER_OTLP_ENDPOINT/v1/traces`
 (`$OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` wins, used as written). With neither set it does nothing. It is best effort: a
 short timeout, and every failure is one stderr warning, never an exception, since a collector outage must not stop a
@@ -19,6 +19,7 @@ from typing import Any
 
 SPAN = "verifier.verdict"  # the default; a deployment whose collector keys on another name sets SPAN_ENV
 SPAN_ENV = "GATEKEEPER_VERDICT_SPAN_NAME"
+ATTRS_ENV = "GATEKEEPER_VERDICT_ATTRIBUTES"  # a JSON object: each attribute key above -> the name to send it under
 SERVICE = "gatekeeper"
 TIMEOUT = 3.0  # seconds a collector gets, a whole post
 
@@ -73,6 +74,22 @@ def payload(attributes: dict[str, Any], now: float | None = None) -> dict[str, A
     }
 
 
+def renamed(attributes: dict[str, Any]) -> dict[str, Any]:
+    """`attributes` under the names `$GATEKEEPER_VERDICT_ATTRIBUTES` gives (a JSON object, key -> name); a key it omits keeps
+    its own name. A value that is no such object is one stderr warning and changes nothing."""
+    raw = os.environ.get(ATTRS_ENV, "").strip()
+    if not raw:
+        return attributes
+    try:
+        names = json.loads(raw)
+        if not isinstance(names, dict) or not all(isinstance(v, str) and v for v in names.values()):
+            raise ValueError("want a JSON object of non-empty names")
+    except ValueError as exc:
+        print(f"warning: {ATTRS_ENV} ignored: {exc}", file=sys.stderr)
+        return attributes
+    return {names.get(key, key): value for key, value in attributes.items()}
+
+
 def emit(attributes: dict[str, Any]) -> bool:
     """Post the span; True when a collector took it, False when none is configured or it failed (warned on stderr)."""
     url = endpoint()
@@ -81,7 +98,7 @@ def emit(attributes: dict[str, Any]) -> bool:
     try:
         request = urllib.request.Request(
             url,
-            data=json.dumps(payload(attributes)).encode(),
+            data=json.dumps(payload(renamed(attributes))).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",
         )

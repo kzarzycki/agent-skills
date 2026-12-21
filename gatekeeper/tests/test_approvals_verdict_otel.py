@@ -108,6 +108,34 @@ def test_verdict_otel_span_name_is_the_deployments_when_set(
     )
 
 
+def test_verdict_otel_attributes_take_the_names_the_deployment_gives(
+    forge: None, collector, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url, got = collector
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", url)
+    names = {"family": "team.v.family", "pr": "team.pr", "blocker": "team.v.blocker_count"}
+    monkeypatch.setenv("GATEKEEPER_VERDICT_ATTRIBUTES", json.dumps(names))
+    assert record(tmp_path) == 0
+    found = attrs(got[0]["json"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0])
+    assert {"team.v.family", "team.pr", "team.v.blocker_count", "pass_num", "repo"} <= set(found)
+    assert not {"family", "pr", "blocker"} & set(found)
+
+
+def test_verdict_otel_a_bad_attribute_map_warns_and_keeps_the_names(
+    forge: None,
+    collector,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url, got = collector
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", url)
+    monkeypatch.setenv("GATEKEEPER_VERDICT_ATTRIBUTES", "[1")
+    assert record(tmp_path) == 0
+    assert "pass_num" in attrs(got[0]["json"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0])
+    assert "GATEKEEPER_VERDICT_ATTRIBUTES ignored" in capsys.readouterr().err
+
+
 def test_verdict_otel_sends_nothing_when_no_endpoint_is_set(
     forge: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
