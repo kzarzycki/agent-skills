@@ -318,11 +318,13 @@ USAGE = {
 }
 
 
-def served_report(monkeypatch, capsys, argv: list[str], docs: dict) -> tuple[list, dict]:
+def served_report(
+    monkeypatch, capsys, argv: list[str], docs: dict, code: int = 0
+) -> tuple[list, dict]:
     calls: list = []
     monkeypatch.setattr(telemetry, "Omnigent", Served(docs, calls))
     monkeypatch.setattr(telemetry, "codex_rate_limits", lambda: None)
-    assert telemetry.main([*argv, "--json"]) == 0
+    assert telemetry.main([*argv, "--json"]) == code
     return calls, json.loads(capsys.readouterr().out)
 
 
@@ -389,7 +391,7 @@ def test_a_failed_telemetry_call_names_its_sections_and_the_usage_sections_still
     monkeypatch, capsys
 ) -> None:
     docs = {"/v1/usage/telemetry": telemetry.Fail("HTTP 404"), "/v1/usage": USAGE}
-    _, r = served_report(monkeypatch, capsys, [], docs)
+    _, r = served_report(monkeypatch, capsys, [], docs, code=1)
     assert all("HTTP 404" in r["left_out"][s] for s in telemetry.API_SECTIONS)
     assert r["spend"]["cost_last_7d"] == 10.5 and r["daily"] is None
 
