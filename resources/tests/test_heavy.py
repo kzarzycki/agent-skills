@@ -432,7 +432,11 @@ def test_queue_memory_marker_a_run_left_is_removed_and_a_held_one_kept(home: Pat
     folder = home / "cache" / "gatekeeper"
     folder.mkdir(parents=True)
     stale = folder / "heavy.111.lock"
-    stale.write_text("123\n")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    stale.write_text(
+        f"{gone.pid}\n"
+    )  # a pid that has ended: a live owner is never stale, whatever pid 123 is on a host
     proc = holder(folder / "heavy.222.lock", "123")
     try:
         mine = folder / "heavy.999.lock"
