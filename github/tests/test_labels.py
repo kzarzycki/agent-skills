@@ -206,3 +206,24 @@ def test_risk_critical_is_a_loop_label() -> None:
     assert labels.LOOP_LABELS["risk:critical"][0] == "b60205"
     assert labels.LOOP_LABELS["risk:critical"] != labels.LOOP_LABELS["risk:high"]
     assert "risk:critical" in labels.wanted(TRACKER)
+
+
+def test_create_only_creates_and_updates_but_never_renames_folds_or_deletes(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert labels.main(["--create-only"]) == 0
+    out = capsys.readouterr().out
+    assert "create area:web" in out
+    assert not any(word in out for word in ("rename", "fold", "delete", "kept"))
+    assert all(write[0] != "DELETE" for write in repo.writes)
+    assert {"bug", "chore", "documentation", "api", "question"} <= set(repo.labels)
+    assert repo.carried["bug"] == [1, 4] and "kind:bug" not in repo.carried
+
+
+def test_create_only_still_updates_a_listed_label_whose_colour_differs() -> None:
+    colour, text = labels.LOOP_LABELS["kind:chore"]
+    stale = {"kind:chore": ("000000", text), "frontend": ("ededed", "")}
+    actions, unlisted = labels.plan(stale, TRACKER, additive=True)
+    assert ("update", "kind:chore", colour, text) in actions
+    assert not any(verb in ("rename", "fold") for verb, *_ in actions)
+    assert unlisted == []

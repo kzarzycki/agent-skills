@@ -101,7 +101,9 @@ leading line when it reads the heading.
 
 `uv run <this skill's folder>/scripts/labels.py` syncs the repo's labels with issues.md, Labels; `--dry-run`
 prints the same plan and writes nothing. The project's `mise run setup:github` runs it; run
-it by hand, `--dry-run` first, only to resync between setups. Its docstring says what it does, in order. The calls it makes:
+it by hand, `--dry-run` first, only to resync between setups. Its docstring says what it does, in order. `--create-only`
+creates and updates the listed labels and never renames, folds or deletes: a repo's workflow can run it when `.gatekeeper.yml`
+changes (this repo's `labels-create-only.yml` does), leaving folds to a manual run. The calls it makes:
 
 - Rename in place, so every open and closed issue and PR keeps the label and its timeline
   shows no remove and add: `gh api -X PATCH 'repos/{owner}/{repo}/labels/<old>' -f new_name=<new>`
