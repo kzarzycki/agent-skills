@@ -240,7 +240,8 @@ END;
 $$ LANGUAGE plpgsql; >>bump
 
 CREATE VIEW v AS <<v
-SELECT "a;b" FROM t; >>v
+SELECT "a;b"
+FROM t; >>v
 """
 
 
