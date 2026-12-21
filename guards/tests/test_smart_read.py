@@ -204,6 +204,13 @@ class Store(val name: String) { <<Store
 
     fun <T> List<T>.second(): T = this[1] <<Store.List.second >>Store.List.second
 } >>Store
+
+data class Point(val x: Int) <<Point >>Point
+
+data class Size(val w: Int) <<Size >>Size
+
+private object Origin { <<Origin
+} >>Origin
 """
 
 SQL = """\

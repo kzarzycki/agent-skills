@@ -92,7 +92,7 @@ def verdict(payload: dict) -> tuple[int, str]:
     if path.suffix.lower() in RENDERED or not path.is_file():
         return 0, ""
     root = repo_root(cwd) or cwd
-    if guard_off(root, "mega_file"):
+    if guard_off(root, "mega_file", anywhere=True):
         return 0, ""
     layers = guards_layers(root)
     why = too_big(

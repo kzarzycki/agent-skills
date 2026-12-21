@@ -360,11 +360,12 @@ def _switch_by_line(text: str, key: str):
     return _switch_value(value)
 
 
-def guard_off(cwd: Path, key: str, load=None) -> bool:
+def guard_off(cwd: Path, key: str, load=None, anywhere: bool = False) -> bool:
     """Whether the guard whose switch is ``key`` is off at ``cwd``'s checkout: the highest guards.yml layer that sets
     it says ``off``. A layer it can't read for sure keeps the guard on (a higher layer that sets it still decides first).
-    Each guard follows only its own key; the hold and secret guards have none."""
-    root = repo_root(cwd)
+    Each guard follows only its own key; the hold and secret guards have none. ``anywhere`` is for a guard that also
+    runs outside a checkout, where the home layers still decide."""
+    root = repo_root(cwd) or (cwd if anywhere else None)
     if root is None:
         return False
     for path in guards_layers(root):

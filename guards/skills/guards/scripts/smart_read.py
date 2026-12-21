@@ -350,8 +350,9 @@ METHODS = {
 }
 STRUCTURE = re.compile(r"[{}()\[\];\n]|=>")
 NEXT_DECLARATION = re.compile(
-    r"[ \t\n]*(?:\}|(?:(?:public|private|internal|fileprivate|override|static|mutating|open)[ \t]+)*"
-    r"(?:func|fun|var|val|let|init|associatedtype|typealias|case|class|struct)\b)"
+    r"[ \t\n]*(?:\}|@\w|(?:(?:public|private|protected|internal|fileprivate|override|static|mutating|open"
+    r"|abstract|final|data|sealed|suspend|inline)[ \t]+)*"
+    r"(?:func|fun|var|val|let|init|associatedtype|typealias|case|class|struct|object|interface)\b)"
 )
 ATTRIBUTE_LINE = re.compile(r"[ \t]*(?:@|#\[|template\b)")
 

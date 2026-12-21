@@ -94,6 +94,16 @@ def test_its_own_switch_turns_it_off(repo, name):
     assert hook(repo, file_path="big.py").returncode == 0
 
 
+def test_the_home_switch_holds_outside_a_checkout(tmp_path_factory, monkeypatch):
+    outside = tmp_path_factory.mktemp("outside")
+    monkeypatch.setenv("HOME", str(outside / "home"))
+    (outside / "big.py").write_text("x = 1\n" * 20_000)
+    assert hook(outside, file_path="big.py").returncode == 2
+    (outside / "home" / ".agents").mkdir(parents=True)
+    (outside / "home" / ".agents" / "guards.yml").write_text("mega_file: off\n")
+    assert hook(outside, file_path="big.py").returncode == 0
+
+
 def test_no_other_switch_turns_it_off(repo):
     (repo / ".agents" / "guards.yml").write_text(
         "push_merge: off\npoll_loop: off\nleak_guard: off\nignore_branches: ['*']\n"
