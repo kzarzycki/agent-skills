@@ -124,3 +124,14 @@ def test_the_switch_turns_it_off(repo):
 def test_it_imports_nothing_of_other_packages():
     text = SCRIPT.read_text()
     assert "import gatekeeper" not in text and "omnigent" not in text.split('"""', 2)[2]
+
+
+@pytest.mark.parametrize(
+    "text", ["file:///Users/alice/dev/x", "[n](file:///home/bob/notes.md)", "err:/Users/alice/x"]
+)
+def test_a_file_url_home_path_is_a_hit(repo, text):
+    assert lg.scan_text(text, "f", lg.Denylist(repo), set())
+
+
+def test_a_slash_before_the_path_inside_a_longer_path_is_still_no_hit(repo):
+    assert lg.scan_text("a/home/b/c and x/Users/y/z", "f", lg.Denylist(repo), set()) == []

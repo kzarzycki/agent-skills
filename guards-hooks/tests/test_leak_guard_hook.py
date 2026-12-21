@@ -94,3 +94,20 @@ def test_the_wrapper_exits_2_with_the_reason_and_fails_open_on_junk(repo):
         [sys.executable, str(HOOK)], input="not json", text=True, capture_output=True, check=False
     )
     assert junk.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh pr comment 1 --body "[a](file:///Users/alice/x)"',
+        "gh api repos/o/r/issues/1/comments --field=body=/Users/alice/x",
+        "gh api repos/o/r/issues/1/comments --raw-field=body=/Users/alice/x",
+        "gh api repos/o/r/issues/1/comments --input=sub/body.json",
+        "cd sub && gh issue create --title t --body-file body.md",
+    ],
+)
+def test_the_long_flag_forms_file_urls_and_cd_are_read(repo, command):
+    (repo / "sub").mkdir()
+    (repo / "sub" / "body.json").write_text('{"body": "/Users/alice/x"}')
+    (repo / "sub" / "body.md").write_text("/Users/alice/x\n")
+    assert lg.hook_verdict(call(command, repo))[0] == 2

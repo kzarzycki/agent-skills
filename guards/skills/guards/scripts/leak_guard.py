@@ -52,7 +52,7 @@ DENY_LIST = "LOOP_DENY_LIST"
 ALLOW_MARKER = "leak-guard: allow"
 # a chat link (`<scheme>://<host>[:port]/c/<32 hex id>`) may be posted, as denylist.py allows
 CHAT_LINK = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/<>()\[\]]+/c/[0-9a-f]{32}\b", re.IGNORECASE)
-HOME_PATH = re.compile(r"(?<![\w.~$/-])/(?:Users|home)/([A-Za-z0-9][A-Za-z0-9._-]*)/")
+HOME_PATH = re.compile(r"(?<![\w.~$-])(?<![\w.~$-]/)/(?:Users|home)/([A-Za-z0-9][A-Za-z0-9._-]*)/")
 # names that stand for "someone", not a person: no leak
 PLACEHOLDER_HOMES = {
     "user", "username", "name", "you", "me", "example", "foo", "bar", "runner", "yourname", "your-name",
@@ -204,7 +204,8 @@ def gh_post_words(words: list[str]) -> list[str] | None:
         return rest if positional[1] in POST_VERBS[positional[0]] else None
     if positional and positional[0] == "api":
         fields = {"-f", "-F", "--field", "--raw-field", "--input"}
-        return rest if any(w in fields or w.startswith(("-f", "-F")) for w in rest) else None
+        long = ("--field=", "--raw-field=", "--input=")
+        return rest if any(w in fields or w.startswith(("-f", "-F") + long) for w in rest) else None
     return None
 
 
@@ -218,7 +219,10 @@ def outbound_texts(command: str, cwd: Path, depth: int = 0) -> list[tuple[str, s
         return []
     found: list[tuple[str, str]] = []
     posts = False
+    here: Path | None = cwd  # the directory a relative body file is read from, moved by each `cd`
     for words in parts:
+        _, _, here_now = strip_leading(words, here)
+        here, there = here_now, here_now
         if depth < SHELL_DEPTH and (inner := shell_string(words)):
             found += outbound_texts(inner, cwd, depth + 1)
         if (post := gh_post_words(words)) is None:
@@ -229,15 +233,18 @@ def outbound_texts(command: str, cwd: Path, depth: int = 0) -> list[tuple[str, s
             value = None
             if word in FILE_FLAGS or word == "--input":
                 value = post[i + 1] if i + 1 < len(post) else None
-            elif word.startswith("--body-file="):
+            elif word.startswith(("--body-file=", "--input=")):
                 value = word.split("=", 1)[1]
-            elif "=@" in word:  # -F body=@file
+            elif word.startswith(("--field=", "--raw-field=")) and "=@" in word or "=@" in word:
                 value = word.split("=@", 1)[1]
             elif word in ("-f", "-F") and i + 1 < len(post) and "=@" in post[i + 1]:
                 value = post[i + 1].split("=@", 1)[1]
             if value and value != "-":
                 path = Path(os.path.expanduser(value))
-                path = path if path.is_absolute() else cwd / path
+                if not path.is_absolute():
+                    if there is None:  # a `cd` to a place it can't know: the file can't be found
+                        continue
+                    path = there / path
                 try:
                     if (text := decode(path.read_bytes())) is not None:
                         found.append((value, text))
