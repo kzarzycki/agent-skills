@@ -43,7 +43,12 @@ def skills(root: Path) -> dict[str, Path]:
     return found
 
 
-def mention(name: str) -> re.Pattern[str]:
+def mention(name: str, plain_word: bool = False) -> re.Pattern[str]:
+    if plain_word:
+        # a name that is also a label, a profile or a route (`verify`): only the invoked `/verify`, `verify skill`
+        # or a `skills/verify/` path is the skill, a bare backticked word is not
+        word = re.escape(name)
+        return re.compile(rf"(?<![\w`.-])/{word}`|(?<![\w.-]){word} skill\b|skills/{word}/")
     if "-" in name:
         return re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
     # A one-word name is often a plain word (`pr`, `implement`), so only a reference to the skill counts;
@@ -88,7 +93,11 @@ def problems(root: Path, data: dict) -> list[str]:
             if not file.is_file() or "__pycache__" in file.parts:
                 continue
             text = file.read_text(errors="ignore")
-            forbidden |= {f"{skill} -> {name}" for name in barred if mention(name).search(text)}
+            forbidden |= {
+                f"{skill} -> {name}"
+                for name in barred
+                if mention(name, bool(entries[name].get("plain_word"))).search(text)
+            }
     implemented = {
         f"{name} -> {port}"
         for name, entry in entries.items()
@@ -622,3 +631,10 @@ def test_neither_the_gatekeeper_nor_a_guard_reads_the_loop_config() -> None:
 def test_the_loop_config_scan_finds_a_read() -> None:
     """The scan above finds what it forbids: the loop's own reader names the file."""
     assert loop_config_reads(REPOSITORY / "loop/skills/engineering-loop/scripts/cloud_verifier.py")
+
+
+def test_a_plain_word_name_counts_only_as_an_invoked_skill() -> None:
+    plain = mention("verify", plain_word=True)
+    assert not plain.search("the `verify` label and a `verify` profile")
+    assert plain.search("run `/verify` by hand") and plain.search("the verify skill")
+    assert plain.search("loop/skills/verify/SKILL.md")
