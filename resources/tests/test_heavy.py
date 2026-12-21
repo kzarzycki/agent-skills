@@ -437,7 +437,7 @@ def test_queue_memory_marker_a_run_left_is_removed_and_a_held_one_kept(home: Pat
     stale.write_text(
         f"{gone.pid}\n"
     )  # a pid that has ended: a live owner is never stale, whatever pid 123 is on a host
-    proc = holder(folder / "heavy.222.lock", "123")
+    proc = holder(folder / "heavy.222.lock", str(gone.pid))
     try:
         mine = folder / "heavy.999.lock"
         assert heavy.another_running(mine) is True  # the held marker is a run
