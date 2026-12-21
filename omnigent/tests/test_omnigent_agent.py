@@ -474,6 +474,78 @@ def test_start_refuses_a_model_the_harness_does_not_list(
     assert not og.sessions
 
 
+def family_picker(
+    monkeypatch: pytest.MonkeyPatch, og: FakeOmnigent, row: dict, routable: tuple[str, ...] = ()
+) -> None:
+    """``og`` lists models as the real client reads them: ``row``, after another family's row, whose
+    concrete model says nothing about ``row``'s."""
+    other = {"id": "fable", "model": "claude-fable-5-2"}
+    picker = {"models": [other, row], "routable_models": list(routable)}
+    monkeypatch.setattr(og, "model_options", lambda *_: picker, raising=False)
+    monkeypatch.setattr(og, "models", omnigent_agent.Omnigent.models.__get__(og))
+
+
+def test_start_sends_a_routed_versioned_claude_model_as_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ID the endpoint routes is launchable, whatever its family alias resolves to (#4633)."""
+    og = FakeOmnigent()
+    row = {"id": "sonnet", "model": "claude-sonnet-5-6"}
+    family_picker(monkeypatch, og, row, routable=("claude-sonnet-5-5",))
+    sid, _ = omnigent_agent.start(
+        og, "claude", "t", "do X", tmp_path / "r.md", None, 0, model="claude-sonnet-5-5"
+    )
+    assert og.overrides[sid] == "claude-sonnet-5-5"
+
+
+@pytest.mark.parametrize(
+    ("row", "asked", "sent"),
+    [
+        ({"id": "sonnet"}, "claude-sonnet-5-6", "sonnet"),
+        ({"id": "opus", "model": "opus"}, "claude-opus-5-6", "opus"),
+        ({"id": "haiku"}, "claude-haiku-4-5-20251001", "haiku"),
+        ({"id": "sonnet", "model": "claude-sonnet-5-6"}, "claude-sonnet-5-6", "claude-sonnet-5-6"),
+    ],
+)
+def test_start_takes_a_versioned_claude_model_where_the_alias_is_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict, asked: str, sent: str
+) -> None:
+    """A full ID is sent as its listed family alias, or as it is where the alias resolves to it (#4633)."""
+    og = FakeOmnigent()
+    family_picker(monkeypatch, og, row)
+    sid, _ = omnigent_agent.start(
+        og, "claude", "t", "do X", tmp_path / "r.md", None, 0, model=asked
+    )
+    assert og.overrides[sid] == sent
+
+
+@pytest.mark.parametrize(
+    ("row", "asked", "refusal"),
+    [
+        (
+            {"id": "sonnet", "model": "claude-sonnet-5-6"},
+            "claude-sonnet-5-5",
+            "flag model: claude's sonnet resolves to claude-sonnet-5-6, not claude-sonnet-5-5",
+        ),
+        (
+            {"id": "sonnet"},
+            "claude-opus-5-6",
+            "lists no such model; it lists fable, claude-fable-5-2, sonnet",
+        ),
+        ({"id": "sonnet"}, "claude-sonnet-5-6[1m]", "lists no such model"),
+    ],
+)
+def test_start_refuses_a_versioned_claude_model_no_alias_stands_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict, asked: str, refusal: str
+) -> None:
+    """A pin the alias resolves away from, another family, or a variant the alias would drop (#4633)."""
+    og = FakeOmnigent()
+    family_picker(monkeypatch, og, row)
+    with pytest.raises(omnigent_agent.Fail, match=refusal):
+        omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0, model=asked)
+    assert not og.sessions
+
+
 def test_start_passes_a_model_the_host_has_no_list_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
