@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.125 - 2026-12-21
+
+- Tests that the leaf packs (guards, resources, cloud-run, gatekeeper) install as plain skills, never native plugins, on apm 0.33.0 and 0.39.2 (#4922).
+
 ## 0.37.124 - 2026-12-21
 
 - Take in `mattpocock/skills` `4cf254eb..6634aff3` (#4914): `wayfinder` ported (a research ticket always blocks the grilling ticket that discusses its findings; with the frontier empty, ask how to turn Not yet specified into tickets), `wizard` ported (`template.sh` re-prompts on a saved `.env` value it can't decode instead of letting a bare Enter wipe it).

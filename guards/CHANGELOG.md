@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.125 - 2026-12-21
+
+- Install as plain skills on apm 0.39 too: the package gains a `.apm/` directory, without which apm 0.39 read its empty dependency list as no APM package and deployed it as a native plugin that worktrees and `claude -p` runs do not load (#4922).
+
 ## 0.37.124 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
