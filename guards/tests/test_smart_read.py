@@ -299,6 +299,21 @@ def test_list_and_extract(tmp_path):
     ]
 
 
+def test_a_closed_pipe_is_no_traceback(tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    pass\n" * 5000)
+    run = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--list", "a.py"],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    run.stdout.readline()
+    run.stdout.close()
+    assert run.stderr.read() == ""
+    assert run.wait() == 0
+
+
 def test_context_and_max_lines(tmp_path):
     (tmp_path / "a.py").write_text(clean(PYTHON)[0])
     out = cli("a.py", "Store.save", "--context", "1", "--max-lines", "2", cwd=tmp_path).stdout
