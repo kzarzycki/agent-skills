@@ -4,3 +4,7 @@
 
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
+
+## 0.37.118 - 2026-12-21
+
+- New `cloud-run` package (adapters plane) with the `cloud-run` skill: `claude_cloud.py run [--checkout DIR] [--timeout S] -- <command>` runs a command in a Claude cloud session on the pushed head and exits with its code (125 when the cloud route itself fails), `check` reports whether the checkout can run one, and `setup` and `start` come with it from omnigent-agents; none needs the loop or Omnigent. The `cloud_run_guard` hook (package `cloud-run-hooks`, from guards-hooks' `heavy_run_guard`) sends a heavy test run there, switched by `guard` in `.agents/cloud-run.yml`, not by the loop (#4758).
