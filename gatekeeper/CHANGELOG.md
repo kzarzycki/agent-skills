@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.121 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.120 - 2026-12-21
 
 - `scripts/init.py` scaffolds a repo's `.gatekeeper.yml` for one rung of the adoption ladder (`--rung 1|2|3`, `gatekeeper`, `solo`, `team`), adding only keys the repo has not set, keeping its comments, writing nothing on a rerun and refusing a downgrade or a malformed file; `--dry-run` and `--check` (#4598).

@@ -1,12 +1,12 @@
 name: guards-hooks
-version: 0.37.120
+version: 0.37.121
 description: The guards' Claude Code PreToolUse hooks (push, hold, heavy-run, secret and approve guards), a package of their own that APM deploys to Claude only
 author: Krzysztof Zarzycki
 target: claude
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/guards
-    ref: guards-v0.37.120-dev
+    ref: guards-v0.37.121-dev
     skills: [guards]
   mcp: []
 includes: auto

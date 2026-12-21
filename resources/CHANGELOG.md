@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.121 - 2026-12-21
+
+- A heavy-run test that checks a stale run marker is removed names a pid that has ended, since it named pid 123, which is a live process on some hosts and then is never stale (#4759).
+
 ## 0.37.120 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
