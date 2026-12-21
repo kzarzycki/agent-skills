@@ -1,6 +1,6 @@
 """#4238: the push guards are the gatekeeper's, guards' Claude hooks run them, and the loop's guards leave
 a developer's non-loop work alone: push_merge_guard skips a branch with no open PR into the base and a checkout whose
-developer turned the loop off, heavy_run_guard skips that checkout too, while hold_guard and secret_env_guard stay
+developer turned the loop off, poll_loop_guard skips that checkout too, while hold_guard and secret_env_guard stay
 as they were."""
 
 from __future__ import annotations
@@ -518,14 +518,14 @@ def test_a_wrapper_run_as_git_pre_push_is_the_gatekeepers_guard(merged, forge, s
     assert code == 1 and "refused" in err
 
 
-# --- heavy_run_guard and the opt-out; secret_env_guard stays universal ---
+# --- poll_loop_guard and the opt-out; secret_env_guard stays universal ---
 
 
 def _heavy():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "heavy_run_guard_scope", WRAPPERS / "heavy_run_guard.py"
+        "poll_loop_guard_scope", WRAPPERS / "poll_loop_guard.py"
     )
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
@@ -533,7 +533,6 @@ def _heavy():
 
 
 HEAVY = _heavy()
-HOST = {"RUNNER_SERVER_URL": "http://127.0.0.1:1"}
 
 
 def call(command: str, cwd: Path) -> dict:
@@ -549,12 +548,10 @@ def gated(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["CLAUDE.local.md", "AGENTS.local.md"])
-def test_loop_off_lets_a_heavy_run_and_a_poll_loop_through(gated, name):
-    assert HEAVY.verdict(call("pytest", gated), HOST)[0] == 2
-    assert HEAVY.verdict(call("sleep 60", gated), {})[0] == 2
+def test_loop_off_lets_a_poll_loop_through(gated, name):
+    assert HEAVY.verdict(call("sleep 60", gated))[0] == 2
     (gated / name).write_text("engineering loop: OFF\n")
-    assert HEAVY.verdict(call("pytest", gated), HOST) == (0, "")
-    assert HEAVY.verdict(call("sleep 60", gated), {}) == (0, "")
+    assert HEAVY.verdict(call("sleep 60", gated)) == (0, "")
 
 
 def test_loop_off_at_a_linked_worktrees_main_checkout_counts(gated, tmp_path):
@@ -564,9 +561,9 @@ def test_loop_off_at_a_linked_worktrees_main_checkout_counts(gated, tmp_path):
     wt.mkdir()
     (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
     (wt / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
-    assert HEAVY.verdict(call("pytest", wt), HOST)[0] == 2
+    assert HEAVY.verdict(call("sleep 60", wt))[0] == 2
     (main / "CLAUDE.local.md").write_text(LOOP_OFF)
-    assert HEAVY.verdict(call("pytest", wt), HOST) == (0, "")
+    assert HEAVY.verdict(call("sleep 60", wt)) == (0, "")
 
 
 def test_a_relative_gitdir_is_read_from_the_worktree(gated, tmp_path):
@@ -598,7 +595,7 @@ def test_loop_off_keeps_the_legacy_layout_fail_closed(tmp_path):
     (legacy / "docs" / "agents").mkdir(parents=True)
     (legacy / "docs" / "agents" / "gatekeeper.md").write_text("# legacy\n")
     (legacy / "CLAUDE.local.md").write_text(LOOP_OFF)
-    code, err = HEAVY.verdict(call("pytest", legacy), HOST)
+    code, err = HEAVY.verdict(call("sleep 60", legacy))
     assert code == 2 and "docs/agents/gatekeeper.md" in err
 
 
@@ -784,7 +781,7 @@ def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
     (gated / ".git").mkdir(parents=True)
     (gated / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     (gated / "CLAUDE.local.md").write_text(QUOTED)
-    assert HEAVY.verdict(call("pytest", gated), HOST)[0] == 2
+    assert HEAVY.verdict(call("sleep 60", gated))[0] == 2
     (merged.main / "AGENTS.local.md").write_text(
         "Engineering loop: on\n  Engineering loop: off  \n"
     )
@@ -2797,7 +2794,7 @@ def test_hold_guard_switch_detach_clears_simulated_branch(fresh, forge):
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize(
-    "script", ["push_merge_guard.py", "hold_guard.py", "heavy_run_guard.py", "secret_env_guard.py"]
+    "script", ["push_merge_guard.py", "hold_guard.py", "poll_loop_guard.py", "secret_env_guard.py"]
 )
 def test_without_the_guards_skill_each_hook_allows_and_says_so(tmp_path, script):
     """A hooks folder with no guards skill anywhere it looks: the guard is off, never a blocked Bash call."""
@@ -2837,7 +2834,7 @@ def test_an_installed_hook_finds_the_guards_skill_apm_deployed(tmp_path, layout)
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
-            "heavy_run_guard_layout", hooks / "heavy_run_guard.py"
+            "poll_loop_guard_layout", hooks / "poll_loop_guard.py"
         )
         guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)

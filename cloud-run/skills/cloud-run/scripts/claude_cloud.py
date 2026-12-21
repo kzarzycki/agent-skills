@@ -3,6 +3,8 @@
 
     python3 scripts/claude_cloud.py setup [--secret-as-variable] [--no-proof]
     python3 scripts/claude_cloud.py start <task file> [--branch <b>]
+    python3 scripts/claude_cloud.py run [--checkout DIR] [--timeout S] -- <command...>
+    python3 scripts/claude_cloud.py check [--checkout DIR]
 
 ``setup`` makes, or brings up to date, the colleague's own claude.ai cloud environment from the committed
 ``.claude/claude-cloud-environment.json`` (``name``, ``setup_script``, ``network``, ``variables``, ``registries``,
@@ -20,6 +22,13 @@ endpoint is undocumented and sits behind ``Secrets``; when it fails, ``setup`` s
 ``start`` is the route with no terminal: it pushes the branch, runs ``claude --cloud <task>`` under ``script`` (a
 pseudo-terminal, since ``claude --cloud`` exits 1 without one), prints the session id and URL from the recorded
 output and exits with claude's exit code. The session's results come back through the branch and its PR.
+
+``run`` runs one command in a cloud session on the checkout's HEAD and exits with the command's own code (125 when the
+cloud route itself fails or is refused, as ``docker run``'s 125 is its own): the session checks the head out, runs the
+command and pushes one empty commit whose message is ``exit <code>`` and the output's last lines to a branch this script
+polls, prints the lines and deletes the branch. It refuses a checkout with no pinned environment (an unpinned
+``claude --cloud`` would start in another project's), tracked changes, a detached HEAD and a HEAD its branch's remote
+does not hold, never pushing for the user. ``check`` reports whether ``run`` can run in the checkout.
 
 Standard library only, plus ``git``, ``gh``, ``claude``, ``script`` and, optionally, ``fnox``.
 """
@@ -224,8 +233,9 @@ def start_session(
     run: Callable[..., subprocess.CompletedProcess],
     say: Out,
     platform: str = sys.platform,
+    push: bool = True,
 ) -> int:
-    """Push ``branch``, run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL, and
+    """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL, and
     return claude's exit code."""
     if not pinned(root):
         try:
@@ -234,7 +244,8 @@ def start_session(
             say(MISSING, err=True)
             return 2
         write_pin(root, str(hit["environment_id"]))
-    run("git", "-C", str(root), "push", "-u", "origin", branch)
+    if push:
+        run("git", "-C", str(root), "push", "-u", "origin", branch)
     cmd = ["claude", "--cloud", task]
     if platform == "darwin":
         wrapped = ["script", "-q", "/dev/null", *cmd]
@@ -270,6 +281,31 @@ def prove(
     user = run("gh", "api", "user", "--jq", ".login").stdout.strip()
     branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     ref = f"claude-cloud-proof/{user}"
+    message = handoff(
+        proof_task(commands, user), ref, root, branch, run, say, PROOF_WAIT, sleep, clock
+    )
+    bad = 0
+    for line in message.splitlines():
+        say(f"proof: {line}")
+        found = re.search(r"exit (\d+)\s*$", line)
+        bad += bool(found and found.group(1) != "0")
+    return 1 if bad or not message else 0
+
+
+def handoff(
+    task: str,
+    ref: str,
+    root: Path,
+    branch: str,
+    run: Callable[..., subprocess.CompletedProcess],
+    say: Out,
+    wait: float,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    push: bool = True,
+) -> str:
+    """Start a session on ``task``, which ends by pushing one commit to ``ref``; poll ``ref`` with
+    ``git ls-remote`` for up to ``wait`` seconds, return that commit's message and delete ``ref``."""
     origin = ["git", "-C", str(root)]
 
     def remote_head() -> str:
@@ -278,26 +314,134 @@ def prove(
 
     if remote_head():  # an earlier run's
         run(*origin, "push", "origin", "--delete", ref)
-    code = start_session(proof_task(commands, user), root, branch, run, say)
+    code = start_session(task, root, branch, run, say, push=push)
     if code:
-        raise Refused(f"the proof run did not start: claude exited {code}")
-    end = clock() + PROOF_WAIT
+        raise Refused(f"the cloud run did not start: claude exited {code}")
+    end = clock() + wait
     while not remote_head():
         if clock() >= end:
+            # ponytail: a session that pushes after this leaves {ref} on origin; a sweep of stale refs is the fix
             raise Refused(
-                f"the proof branch {ref} did not appear in {PROOF_WAIT // 60} minutes: the session may"
+                f"the branch {ref} did not appear in {wait / 60:g} minutes: the session may"
                 " still be running, see claude.ai/code"
             )
         sleep(PROOF_EVERY)
     run(*origin, "fetch", "-q", "origin", ref)
     message = run(*origin, "log", "-1", "--format=%B", "FETCH_HEAD").stdout.strip()
     run(*origin, "push", "origin", "--delete", ref)
-    bad = 0
-    for line in message.splitlines():
-        say(f"proof: {line}")
-        found = re.search(r"exit (\d+)\s*$", line)
-        bad += bool(found and found.group(1) != "0")
-    return 1 if bad or not message else 0
+    return message
+
+
+RUN_FAILED = 125  # run's own exit when the cloud route fails, as docker run's 125, so it never reads as the command's
+RUN_TAIL = 30  # output lines the session copies into the handoff commit
+RUN_EXIT = re.compile(r"^exit (\d+)\s*$")
+
+
+def run_task(command: str, branch: str, head: str, ref: str) -> str:
+    fence = "`" * max(3, max((len(m) for m in re.findall(r"`+", command)), default=0) + 1)
+    return (
+        f"Check out commit {head} of branch {branch} (`git fetch origin {branch} && git checkout --detach {head}`)."
+        f" From the repository root run this command exactly as written, and note its exit code and output:\n\n"
+        f"{fence}sh\n{command}\n{fence}\n\n"
+        f"Then make one empty commit on top of {head} whose message is the line `exit <code>` (the command's own"
+        f" exit code), a blank line, and the last {RUN_TAIL} lines of the command's output copied verbatim. Push"
+        f" it to origin as the new branch {ref}. Change nothing else, push nothing else and open no pull request."
+    )
+
+
+def pushed(root: Path, branch: str, head: str) -> None:
+    """Refuse what a cloud session can't see: tracked changes, or a HEAD its branch's remote doesn't hold, since the
+    session clones from the remote. ``run`` never pushes for the user, so it publishes no commit as a side effect."""
+    changed = _run(
+        "git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"
+    ).stdout.split("\n")
+    changed = [line for line in changed if line.strip()]
+    if changed:
+        listed = ", ".join(line[3:] for line in changed[:5])
+        raise Refused(
+            f"{root} has tracked changes ({listed}), which a cloud session never sees: commit and `git push`, then run again"
+        )
+    _run("git", "-C", str(root), "fetch", "-q", "origin", branch, check=False)
+    held = _run(
+        "git", "-C", str(root), "merge-base", "--is-ancestor", head, f"origin/{branch}", check=False
+    )
+    if held.returncode:
+        raise Refused(
+            f"HEAD {head[:12]} is not on origin/{branch}, which the cloud session clones: `git push origin {branch}`, then run again"
+        )
+
+
+def run_command(
+    command: str,
+    wait: float = PROOF_WAIT,
+    path: str = ".",
+    run: Callable[..., subprocess.CompletedProcess] = _run,
+    say: Out | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Run ``command`` in a cloud session on the checkout's HEAD, which must be pushed and clean, in the checkout's
+    pinned environment; print its output tail and return its exit code, ``RUN_FAILED`` when the cloud route fails or
+    is refused."""
+    say = say or Out()
+    try:
+        root = checkout(path)
+        if not pinned(root):
+            raise Refused(
+                MISSING
+            )  # an unpinned `claude --cloud` starts in another project's environment
+        branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if branch == "HEAD":
+            raise Refused("a detached HEAD has no branch to push: check one out")
+        head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
+        pushed(root, branch, head)
+        user = run("gh", "api", "user", "--jq", ".login").stdout.strip()
+        ref = f"claude-cloud-run/{user}/{head[:8]}-{int(time.time())}"
+        message = handoff(
+            run_task(command, branch, head, ref),
+            ref,
+            root,
+            branch,
+            run,
+            say,
+            wait,
+            sleep,
+            clock,
+            push=False,
+        )
+    except (Refused, OSError, subprocess.CalledProcessError) as e:
+        say(f"claude-cloud run: the cloud route failed: {e}", err=True)
+        say(f"claude-cloud run: run it on this host instead: {command}", err=True)
+        return RUN_FAILED
+    first, _, rest = message.partition("\n")
+    found = RUN_EXIT.match(first.strip())
+    if not found:
+        say(f"claude-cloud run: the handoff commit names no `exit <n>` line:\n{message}", err=True)
+        return RUN_FAILED
+    if rest.strip():
+        say(rest.strip("\n"))
+    say(f"claude-cloud run: exit {found.group(1)}", err=True)
+    return int(found.group(1))
+
+
+def check(path: str = ".", say: Out | None = None) -> int:
+    """Whether ``run`` can run here: a pinned cloud environment, a clean pushed HEAD. One line per finding; 0 when it can."""
+    say = say or Out()
+    try:
+        root = checkout(path)
+        if not pinned(root):
+            say(f"claude-cloud check: {MISSING}", err=True)
+            return 1
+        branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
+        if branch == "HEAD":
+            raise Refused("a detached HEAD has no branch to push: check one out")
+        pushed(root, branch, head)
+    except (Refused, OSError, subprocess.CalledProcessError) as e:
+        say(f"claude-cloud check: {e}", err=True)
+        return 1
+    say(f"claude-cloud check: ok, environment {pinned(root)}, {branch} at {head[:12]}")
+    return 0
 
 
 def setup(
@@ -417,7 +561,30 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("start", help="start a cloud session from a task file, with no terminal")
     st.add_argument("task_file")
     st.add_argument("--branch", default="")
+    r = sub.add_parser(
+        "run",
+        help="run one command in a cloud session and exit with its code (125: the route failed)",
+    )
+    r.add_argument(
+        "--timeout", type=float, default=PROOF_WAIT, help="seconds to wait for the result"
+    )
+    r.add_argument(
+        "--checkout", default=".", help="the checkout to run on (default: the current one)"
+    )
+    sub.add_parser("check", help="say whether `run` can run in this checkout").add_argument(
+        "--checkout", default="."
+    )
+    r.add_argument("command", nargs=argparse.REMAINDER)
     args = p.parse_args(argv)
+    if args.cmd == "run":
+        words = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not words:
+            p.error("run needs -- <command>")
+        return run_command(
+            words[0] if len(words) == 1 else shlex.join(words), args.timeout, args.checkout
+        )
+    if args.cmd == "check":
+        return check(args.checkout)
     if args.cmd == "setup":
         return setup(args.secret_as_variable, proof=not args.no_proof)
     return start(args.task_file, args.branch)

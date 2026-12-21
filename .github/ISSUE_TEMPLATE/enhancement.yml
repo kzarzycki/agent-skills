@@ -14,6 +14,7 @@ body:
       options:
         - area:chief-of-staff
         - area:ci
+        - area:cloud-run
         - area:content
         - area:engineering
         - area:experimental

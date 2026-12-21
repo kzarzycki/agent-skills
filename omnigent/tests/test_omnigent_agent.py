@@ -16406,6 +16406,9 @@ def test_a_child_that_is_no_lead_gets_no_session_link_line(
     )  # #2825: only a lead's signature names its session
 
 
+CLOUD_RUN_SCRIPTS = Path(omnigent_agent.__file__).parents[4] / "cloud-run/skills/cloud-run/scripts"
+
+
 def _pack_script(tmp_path: Path, git: bool) -> Path:
     """A copy of this script laid out as a pack: a checkout (a .git and the marketplace file) or an installed copy."""
     root = tmp_path / ("checkout" if git else "installed")
@@ -16414,6 +16417,13 @@ def _pack_script(tmp_path: Path, git: bool) -> Path:
         Path(omnigent_agent.__file__).parent, scripts, ignore=shutil.ignore_patterns("__pycache__")
     )
     (scripts.parent / "SKILL.md").write_text("x")
+    # the environments client the driver loads at import (#4758): the cloud-run skill beside it
+    shutil.copytree(
+        CLOUD_RUN_SCRIPTS,
+        root / "cloud-run/skills/cloud-run/scripts",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (root / "cloud-run/skills/cloud-run/SKILL.md").write_text("x")
     script = scripts / "omnigent_agent.py"
     if git:
         (root / ".git").mkdir()

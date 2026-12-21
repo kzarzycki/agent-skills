@@ -11,7 +11,7 @@ manifest and no marketplace entry: a manifest makes apm 0.39 deploy the package 
 | Hook | Refuses |
 |---|---|
 | `hooks/push_merge_guard.py`, `hooks/hold_guard.py` | thin wrappers that run the `guards` skill's scripts of the same name |
-| `hooks/heavy_run_guard.py` | a heavy test run in a host session with a cloud route (moves to its own package with #4758) |
+| `hooks/poll_loop_guard.py` | a hand-written `while`/`until` poll loop or long `sleep` in a gated repo (the shared loader of the wrappers' `guards` skill lookup); the heavy-run hook is the `cloud-run-hooks` package's `cloud_run_guard` since #4758 |
 | `hooks/secret_env_guard.py` | a command that prints the environment or a secret |
 | `hooks/approve_guard.py` | an approval recorded by a worker, verifier or land session |
 
@@ -25,8 +25,7 @@ The hooks find the skill where APM deployed it beside them (`.claude/skills/guar
 - `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
   `AGENT_ROLE`, or the last one the command assigns (as the shell runs it), is `land`, `worker` or `verifier`; an unset
   role, the owner's shell, passes (#4679). The gatekeeper reads no role, so a person or CI running `approve` is never refused.
-- `heavy_run_guard.py` acts in a gated repo whose workers run in the cloud, and skips one whose developer turned the
-  loop off. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
+- `poll_loop_guard.py` acts in a gated repo, and skips one whose developer turned the loop off or whose branch `ignore_branches` names. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
   `.gatekeeper.yml`) still fails closed in every guard but the secret one.
 
 

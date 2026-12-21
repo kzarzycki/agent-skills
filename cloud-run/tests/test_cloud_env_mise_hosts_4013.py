@@ -8,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = (
-    Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/claude_environments.py"
-)
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/cloud-run/scripts/claude_environments.py"
 spec = importlib.util.spec_from_file_location("claude_environments_4013", SCRIPT)
 assert spec and spec.loader
 ce = importlib.util.module_from_spec(spec)

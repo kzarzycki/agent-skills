@@ -112,6 +112,7 @@ def problems(root: Path, data: dict) -> list[str]:
 PLUGIN_PLANE = {
     "gatekeeper": "enforcement",
     "guards": "adapters",
+    "cloud-run": "adapters",
     "loop": "flow",
     "chief-of-staff": "supervision",
     "github": "adapters",
@@ -579,12 +580,11 @@ def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) ->
 
 
 # the repo's loop config, the loop's workflow (#4755): the gatekeeper (enforcement) and a guard never open it, so a
-# team that installs them without the loop keeps every merge rule in .gatekeeper.yml alone. heavy_run_guard reads
-# `cloud.worker` there to send a heavy run to the cloud, and leaves the guards with the cloud-run package (#4758).
+# team that installs them without the loop keeps every merge rule in .gatekeeper.yml alone. the hook that sends a heavy run to the cloud (`cloud_run_guard`) has its own
+# setting, `.agents/cloud-run.yml`, and reads no loop config (#4758).
 # the checkout's own layer over it too; a bare `loop.local.yml` is also the machine layer's name, whose `host:` map is a
 # host's config the gatekeeper reads for `land.needs` (~/.agents/loop.local.yml), not the loop's workflow
 LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml", ".agents/loop.local.yml"})
-READS_THE_LOOP_CONFIG_UNTIL_4758 = frozenset({"guards-hooks/hooks/heavy_run_guard.py"})
 
 
 def loop_config_reads(path: Path) -> list[str]:
@@ -611,14 +611,11 @@ def test_neither_the_gatekeeper_nor_a_guard_reads_the_loop_config() -> None:
         *sorted((REPOSITORY / "gatekeeper/skills/gatekeeper/scripts").glob("*.py")),
         *sorted((REPOSITORY / "guards/skills/guards/scripts").glob("*.py")),
         *sorted((REPOSITORY / "guards-hooks/hooks").glob("*.py")),
+        *sorted((REPOSITORY / "cloud-run-hooks/hooks").glob("*.py")),
+        *sorted((REPOSITORY / "cloud-run/skills/cloud-run/scripts").glob("*.py")),
     ]
     assert len(scripts) > 5  # the folders are where this test looks
-    reads = [
-        read
-        for path in scripts
-        if str(path.relative_to(REPOSITORY)) not in READS_THE_LOOP_CONFIG_UNTIL_4758
-        for read in loop_config_reads(path)
-    ]
+    reads = [read for path in scripts for read in loop_config_reads(path)]
     assert reads == []
 
 

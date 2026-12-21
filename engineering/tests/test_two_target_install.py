@@ -34,6 +34,7 @@ pytestmark = pytest.mark.slow
 # the apm releases consumers pin (their mise.toml) and the newest one, which `uv tool install` resolves
 APM_RELEASES = ["0.30.0", "0.33.0", "latest"]
 HOOKS_PACKAGE = PACKAGE.parent / "guards-hooks"
+CLOUD_HOOKS_PACKAGE = PACKAGE.parent / "cloud-run-hooks"
 GUARDS_PACKAGE = PACKAGE.parent / "guards"
 GUARDS_SKILL = GUARDS_PACKAGE / "skills" / "guards"
 
@@ -73,12 +74,22 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     assert guards["dependencies"]["apm"] == []
     assert guards["targets"] == ["claude", "codex", "antigravity"]
     assert not (GUARDS_PACKAGE / "hooks").exists(), "a hook file would reach every target"
+    cloud_hooks = yaml.safe_load((CLOUD_HOOKS_PACKAGE / "apm.yml").read_text())
+    assert (
+        cloud_hooks["target"] == "claude"
+    )  # #4758: the heavy-run hook, a hooks package of its own
+    assert not (CLOUD_HOOKS_PACKAGE / ".claude-plugin").exists()
+    assert [item["git"] for item in cloud_hooks["dependencies"]["apm"]] == [
+        "kzarzycki/agent-skills/guards",
+        "kzarzycki/agent-skills/cloud-run",
+    ]
     for package in ("engineering", "loop"):
         manifest = yaml.safe_load((PACKAGE.parent / package / "apm.yml").read_text())
-        assert {
-            "git": "kzarzycki/agent-skills/guards-hooks",
-            "ref": f"guards-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
-        } in manifest["dependencies"]["apm"], package
+        for hooks in ("guards-hooks", "cloud-run-hooks"):
+            assert {
+                "git": f"kzarzycki/agent-skills/{hooks}",
+                "ref": f"{hooks}-v{engineering['version']}-dev",  # the same release's tag (#2767)
+            } in manifest["dependencies"]["apm"], (package, hooks)
     assert not (PACKAGE / "hooks").exists(), (
         "a hook file in engineering would reach Codex on apm 0.36+"
     )
@@ -92,7 +103,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     source = tmp_path / "source"
     source.mkdir()
     _copy_package(source)
-    for package in (HOOKS_PACKAGE, GUARDS_PACKAGE):
+    for package in (HOOKS_PACKAGE, CLOUD_HOOKS_PACKAGE, GUARDS_PACKAGE):
         shutil.copytree(
             package,
             source / package.name,
@@ -131,16 +142,22 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         path.parent.name for name in native for path in (source / name).glob("skills/*/SKILL.md")
     }
     assert loose | through_plugins == expected
-    assert "guards-hooks" not in native  # a native plugin would skip the settings.json hooks
+    assert (
+        not {"guards-hooks", "cloud-run-hooks"} & native
+    )  # a native plugin would skip the settings.json hooks
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "approve_guard.py",
-        "heavy_run_guard.py",
+        "cloud_run_guard.py",
         "hold_guard.py",
+        "poll_loop_guard.py",
         "push_merge_guard.py",
         "secret_env_guard.py",
     ]
-    assert all("/.claude/hooks/guards-hooks/" in c for c in commands)
+    assert all(
+        "/.claude/hooks/guards-hooks/" in c or "/.claude/hooks/cloud-run-hooks/" in c
+        for c in commands
+    )
     # each installed hook finds the guards skill APM deployed beside it, so none is off (#4756): a call it allows
     # says nothing, where a hook without the skill's _guard_common.py names that on stderr
     call = json.dumps(
@@ -181,9 +198,11 @@ def test_engineering_installs_into_a_three_target_project(tmp_path: Path) -> Non
     assert {
         "push_merge_guard.py",
         "hold_guard.py",
-        "heavy_run_guard.py",
+        "poll_loop_guard.py",
         "secret_env_guard.py",
     } <= {p.name for p in wrappers.iterdir()}
+    cloud = consumer / ".claude" / "hooks" / "cloud-run-hooks" / "hooks"
+    assert "cloud_run_guard.py" in {p.name for p in cloud.iterdir()}
     assert leaked_hooks(consumer) == []
 
 
@@ -192,7 +211,11 @@ def leaked_hooks(consumer: Path) -> list[Path]:
     a guards-hooks file the guards skill doesn't ship itself (its push guards are the skill's, for any
     agent). A skill script merely named for hooks, such as the gatekeeper's `hook_sync.py`, is no leaked hook."""
     skill_scripts = {p.name for p in (GUARDS_SKILL / "scripts").iterdir()}
-    hook_only = {p.name for p in (HOOKS_PACKAGE / "hooks").iterdir()} - skill_scripts
+    hook_only = {
+        p.name
+        for hooks in (HOOKS_PACKAGE, CLOUD_HOOKS_PACKAGE)
+        for p in (hooks / "hooks").iterdir()
+    } - skill_scripts
     return [
         path
         for root in (".agents", ".codex", ".gemini", ".agent")
@@ -212,8 +235,8 @@ def test_leaked_hooks_flags_a_hook_wrapper_and_ignores_a_skill_script(tmp_path: 
         (scripts / name).write_text("")
     assert leaked_hooks(tmp_path) == []
 
-    wrapper = tmp_path / ".agents" / "heavy_run_guard.py"
-    shutil.copy(HOOKS_PACKAGE / "hooks" / "heavy_run_guard.py", wrapper)
+    wrapper = tmp_path / ".agents" / "cloud_run_guard.py"
+    shutil.copy(CLOUD_HOOKS_PACKAGE / "hooks" / "cloud_run_guard.py", wrapper)
     manifest = tmp_path / ".codex" / "hooks" / "anything.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text("{}")

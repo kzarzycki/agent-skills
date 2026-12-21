@@ -431,7 +431,7 @@ A patch or minor bump lands on its checks (and, in a `verifier: required` lane, 
 Since `v0.37.44`, the pack reads policy only from `.gatekeeper.yml` and operational settings from `.agents/loop.yml`;
 `docs/agents/gatekeeper.md`, `docs/agents/loop.md` and `docs/agents/issue-tracker.md` are no longer read. When
 `docs/agents/gatekeeper.md` or `docs/agents/loop.md` exists without `.gatekeeper.yml`, `gatekeeper.py` (including
-`check setup`) and the hooks (`hold_guard.py`, `push_merge_guard.py`, `heavy_run_guard.py`) fail closed so a repo
+`check setup`) and the hooks (`hold_guard.py`, `push_merge_guard.py`, `poll_loop_guard.py`) fail closed so a repo
 never silently loses gating on a pack bump (#4188).
 
 To migrate a repository:

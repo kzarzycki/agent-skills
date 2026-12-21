@@ -205,7 +205,7 @@ reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) 
 or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
-Cloud environments (``claude_environments.py`` beside this file, on the host's Claude Code login, whose token goes
+Cloud environments (cloud-run's ``claude_environments.py``, on the host's Claude Code login, whose token goes
 into a request header only, never an argument list, a log or the output). The loop config's ``cloud.worker``
 (``.agents/loop.yml``) names the cloud agent; unset means ``claude-cloud`` with the policy's gate, and ``none`` means host
 workers (``cloud_worker``). A cloud ``start`` sends the environment the loop config's ``cloud.envs.<owner/repo>`` or
@@ -5988,9 +5988,14 @@ def refuse_far_pinned_checkout(og: Omnigent, agent: str, workspace: Path, host_i
 
 
 def _load_environments() -> Any:
-    """``claude_environments.py`` beside this file, loaded by path under a name of this module's, so a project's
-    copy and an installed one each load their own."""
-    path = Path(__file__).resolve().with_name("claude_environments.py")
+    """The cloud-run skill's ``claude_environments.py`` (the claude.ai environments client), loaded by path under a name
+    of this module's, so a project's copy and an installed one each load their own (#4758)."""
+    folder = installed("cloud-run")
+    if folder is None:
+        raise SystemExit(
+            "omnigent_agent.py needs the `cloud-run` skill (its claude_environments.py): install the cloud-run package"
+        )
+    path = folder / "claude_environments.py"
     spec = importlib.util.spec_from_file_location(f"{__name__}_claude_environments", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

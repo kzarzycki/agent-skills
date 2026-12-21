@@ -1,7 +1,7 @@
 """claude.ai's cloud environments, on the Claude Code login this host already has.
 
 The one client for `/v1/environment_providers`: `omnigent_agent.py` resolves and pins an environment with it and
-makes one with `claude-cloud-env` (`cloud-env`), and engineering-loop's `cloud_verifier.py seed` stores its login with it. Not a command;
+makes one with `claude-cloud-env` (`cloud-env`), and the loop's `cloud_verifier.py seed` stores its login with it. Not a command;
 it is loaded by path, so a project's copy and an installed one never mix.
 
 Every environment it makes or updates with the VM's default hosts also allows `MISE_HOSTS`, so `mise install` works in
@@ -244,7 +244,7 @@ MISE_HOSTS = (
 )
 # agy proxy auth (#4655): a definition with `"agy_proxy_auth": true` gets the hosts agy calls with the owner's Google
 # login allowed, and `agy_cloud_token.py` keeps a bearer network secret on each, so the VM holds no Google token.
-# engineering-loop's cloud_verifier.py reads the same key in the VM. A network secret covers a whole host: the API
+# the loop's cloud_verifier.py reads the same key in the VM. A network secret covers a whole host: the API
 # refuses a host with a path and ignores a path field, so these are bare hosts.
 AGY_OPT_IN = "agy_proxy_auth"
 AGY_SECRET_HOSTS = (

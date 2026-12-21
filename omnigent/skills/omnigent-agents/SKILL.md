@@ -367,13 +367,13 @@ belongs to one claude.ai account, so the config names it and each host resolves 
 environment is refused before any session exists, naming `claude-cloud:setup` and `claude-cloud-env`. `claude-cloud-env <checkout>` (alias `cloud-env`) makes
 that environment (the config's `cloud.env`, else the repository's name) with the checkout's committed
 `.agents/scripts/cloud-setup.sh` (or the script `cloud.setup_script` names) as its setup script and the committed
-`.claude/claude-cloud-environment.json`'s network and variables, or, when it exists, replaces only those (`native.md` has `claude_cloud.py setup`, the same step with secrets and a proof)
+`.claude/claude-cloud-environment.json`'s network and variables, or, when it exists, replaces only those (the cloud-run skill's `claude_cloud.py setup` is the same step with secrets and a proof)
 (`POST /v1/environment_providers/<id>` with the config it read and `config.init_script` changed,
 no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which a pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
 and the login's token goes into request headers only, never an argument list, a log or the
 output, which masks the environment's variables in a refusal the server echoes. Run it once on a
 host whose login has no environment for the project, and again after the setup script changes.
-The client is `scripts/claude_environments.py`, which engineering-loop's `cloud_verifier.py seed`
+The client is the cloud-run skill's `scripts/claude_environments.py` (the `cloud-run` package, which this one depends on, with `claude_cloud.py`: `setup`, `start` and `run`, the route with no Omnigent), which engineering-loop's `cloud_verifier.py seed`
 also uses.
 
 **agy proxy auth.** A definition with `"agy_proxy_auth": true` gets agy's two Google hosts allowed, and its VM's agy
