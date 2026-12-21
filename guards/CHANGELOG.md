@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.123 - 2026-12-21
 
 - `push_merge: off` and `poll_loop: off` in `.agents/guards.yml` layers (`guards.local.yml`, home layers; a linked worktree reads its main checkout's `guards.local.yml`) turn off only their own guard, read like `ignore_branches` (an unreadable value keeps the guard on). `loop_off()` and the prose line `Engineering loop: off` are gone: a guard that finds the line stays on and its refusal adds one line naming `workflow.enabled`, `.agents/guards.local.yml` and MIGRATING.md. `hold_guard` and the secret guard have no switch (#4595).
