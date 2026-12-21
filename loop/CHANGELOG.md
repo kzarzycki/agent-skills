@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.123 - 2026-12-21
 
 - The loop's switch is `workflow.enabled: false` in `.agents/loop.local.yml` (any `.agents/loop.yml` layer, a boolean, default true); the loop line in `AGENTS.md`, `SKILL.md` and `init_loop.py`'s next step name it instead of the prose line `Engineering loop: off`, which nothing reads (#4595).

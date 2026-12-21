@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.123 - 2026-12-21
 
 - `loop_config.py` validates `workflow.enabled` as a boolean in every layer (default true) and `check` exits 1 on the retired prose line `Engineering loop: off` with one line naming `workflow.enabled`, `.agents/guards.local.yml` and MIGRATING.md (#4595).
