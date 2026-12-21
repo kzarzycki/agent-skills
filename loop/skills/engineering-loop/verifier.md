@@ -21,7 +21,7 @@ Run the Review skill (SKILL.md, Practice; `code-review` by default) with that ba
 ## Steering
 
 - **Correctness** is the `verify` skill's third axis; here a bug's use is loop.md § In use, and anything loop.md § Never on GitHub forbids is a finding too.
-- **Siblings** (the skill's `Sibling:` lines) belong to their finding, not the counts. A `not run` sibling of a major is run before the verdict, or a `Budget:` line says why.
+- **Siblings** (the skill's `Sibling: <case>: failing (evidence)|fine|not run` lines) belong to their finding, not the counts. A `not run` sibling of a major is run before the verdict, or a `Budget:` line says why.
 - **Read the ledger first** (`.agents/loop.yml`'s `ledger.path`, default `docs/ledger.md`) and don't report what it lists.
 - **Flakes and reds outside the diff.** <!-- ref-rule: flaky-and-known-red --> A test that passed on its retry is no finding when its `Flaky:` issue has the occurrence (a missing occurrence is a minor). A red the diff doesn't explain is no waiver: it gets a skip marker that links a new issue (SKILL.md, Known-red tests), and the verdict stands on the rest. Never write a verdict satisfied "apart from" a red test, and never accept an expected-failures list. An unconditional skip in the diff without an issue link is a major; a PR that quarantines a test weakens a gate (Judge the risk).
 - **Out of scope and Major** are the `verify` skill's, Severity.
