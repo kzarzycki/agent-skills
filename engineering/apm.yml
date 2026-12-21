@@ -13,7 +13,7 @@ dependencies:
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
     ref: loop-v0.37.117-dev
-    skills: [engineering-loop]
+    skills: [engineering-loop, verify]
   - git: kzarzycki/agent-skills/github
     ref: github-v0.37.117-dev
     skills: [gh-quota, github-tracker]
