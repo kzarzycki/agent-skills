@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.146 - 2026-12-22
 
 - **The chief of staff follows leads by subscription (#4290).** The supervisor left `omnigent_agent.py`, and with it the `Supervisor [act]` posts, the automatic nudges and revives and the repo-wide stall and nightly alarms. The skill now reads Omnigent's own notices (`quiet_seconds` keeps them few) and sends the one nudge or revive itself. `intake_dispatcher.py` still finds approved specs, bugs and dequeued or red PRs from GitHub.

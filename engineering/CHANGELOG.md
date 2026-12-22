@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.146 - 2026-12-22
 
 - `orchestrating-agents` maps Omnigent's `await`, `watch` and `place` to the server's own subscriptions, PR watches, reminders and capability placement; no supervisor service is part of any backend (#4290).
