@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.129 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.128 - 2026-12-21
 
 - `smart_read.py` prints one function or type of a source or SQL file with exact line numbers, or lists the file's symbols, with no index or dependency (#4942).
