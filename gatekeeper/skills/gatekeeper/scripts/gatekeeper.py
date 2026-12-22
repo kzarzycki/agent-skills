@@ -682,7 +682,7 @@ def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
 
 # the policy's old spellings (#4755), each with the section and key it is now: refused, naming the new one, since an
 # old key read as unknown would drop a merge rule nobody removed (MIGRATING.md has the conversion). A section of its own
-# (`bot`, `targets`) is renamed whole
+# (`bot`, `targets`) is renamed whole. The base's copy alone is read with them, under the new names (current_keys, #4948)
 RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("bot", ""): ("bot_lanes", ""),
     ("targets", ""): ("branches", ""),
@@ -763,8 +763,11 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             continue
         name, now = said_key(old, old_key), said_key(new, new_key)
         target = data.get(new)
-        if target is not None and (
-            not new_key or not isinstance(target, dict) or new_key in target
+        # a whole section under its new name collides even when blank; a blank section header holds no key
+        if (
+            target is not None and (not isinstance(target, dict) or new_key in target)
+            if new_key
+            else new in data
         ):
             raise Refused(f"{file} sets both `{name}` and `{now}`: keep `{now}`")
         if old_key:
@@ -792,8 +795,7 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
 
 
 def base_copy(text: str | None) -> str | None:
-    """A committed policy's text, the base's or a red head's, which a PR that bumps the pack across a rename can't
-    change: read under the current key names (current_keys). As written where it sets no old key."""
+    """The base's policy text, which a PR that bumps the pack across a rename can't change: read under the current key names (current_keys). As written where it sets no old key."""
     if text is None or not old_spelling(parsed := block(text), str(POLICY)):
         return text
     converted = current_keys(parsed, str(POLICY))
@@ -7087,7 +7089,7 @@ def base_policy(base: str, checkout: str | None) -> str | None:
     )
     if found.returncode:
         return checkout
-    return chosen(targeted(base_copy(found.stdout), base))
+    return chosen(targeted(found.stdout, base))
 
 
 def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, Any]]:
@@ -14305,7 +14307,7 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     base = selection_base(
         given, merge=False
     )  # fix_since reads the red run's own base, not this branch's
-    text = Policy(base_copy((shown_at(toplevel(), red, POLICY) or b"").decode()))
+    text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
     if narrowing(text) is None:
         did_not_run(f"{red}'s {POLICY} names no `checks.changed` selector")
         return DID_NOT_RUN

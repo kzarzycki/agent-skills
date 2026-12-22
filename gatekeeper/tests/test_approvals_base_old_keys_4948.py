@@ -3,6 +3,7 @@ old keys are read under their current names with an `ignored:` line each; the wo
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -75,9 +76,35 @@ def test_check_setup_passes_on_a_base_in_the_old_spellings(
     code = approvals.main(["check", "setup"])
     out = capsys.readouterr()
     assert code == 0, out.out + out.err
-    old = [approvals.said_key(*key) for key in approvals.RENAMED]
-    for key in [*old, "loop.cap", "verifier.max_passes", "loop.session_field_id"]:
-        assert f"`{key}`" in out.err, key
+    renamed = [
+        "bot",
+        "targets",
+        "checks.gate",
+        "checks.affected",
+        "checks.machine_exit",
+        "loop.local_ci_env",
+        "loop.pack_staleness",
+        "loop.required",
+        "loop.forge_remote",
+        "loop.pre_land",
+        "loop.head_proof",
+        "loop.spec_required",
+        "loop.rerun_pusher",
+    ]
+    dropped = [
+        "verifier.max_passes",
+        "loop.cap",
+        "loop.stalled_after_hours",
+        "loop.session_required",
+        "loop.session_field_id",
+    ]
+    in_branch = ["loop.required", "loop.spec_required"]
+    said = [line for line in out.err.splitlines() if line.startswith("ignored: ")]
+    # one line per old key: the key named first, and the branch entry it was found in
+    named = [(("branches.dev" in line), re.findall(r"`([\w.]+)` is ", line)) for line in said]
+    assert sorted((branch, keys[0]) for branch, keys in named) == sorted(
+        [(False, key) for key in renamed + dropped] + [(True, key) for key in in_branch]
+    ), said
     read = approvals.settings(approvals.project()[1])
     assert read["gate"] == "true" and read["affected_tests"] == "true"
     assert read["bot"] == [{"login": "dependabot[bot]", "paths": ["uv.lock"]}]
@@ -136,7 +163,15 @@ def test_the_working_tree_stays_strict(
     assert "`bot` is renamed (#4755): write it as `bot_lanes`" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("both", ["checks: {gate: a, full: b}", "bot: {}\nbot_lanes: {}"])
+@pytest.mark.parametrize(
+    "both",
+    [
+        "checks: {gate: a, full: b}",
+        "bot: {}\nbot_lanes: {}",
+        "bot: {}\nbot_lanes:",
+        "targets: {main: {}}\nbranches:",
+    ],
+)
 def test_a_base_with_both_spellings_is_refused(both: str) -> None:
     with pytest.raises(approvals.Refused, match="sets both"):
         approvals.base_copy(both)

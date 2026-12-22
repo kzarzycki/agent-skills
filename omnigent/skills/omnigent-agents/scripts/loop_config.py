@@ -617,7 +617,8 @@ TARGET_SECTIONS = (
 TARGET_ENTRY: dict[str, Any] = {name: GATEKEEPER_SCHEMA[name] for name in TARGET_SECTIONS}
 GATEKEEPER_SCHEMA["branches"] = ("map", None, TARGET_ENTRY)
 # the policy's old spellings (#4755), each with the section and key it is now, as gatekeeper.py's RENAMED holds them:
-# refused on every read, naming the new one; a section of its own (`bot`, `targets`) is renamed whole
+# refused, naming the new one, save in the base's copy (current_keys, #4948); a section of its own (`bot`, `targets`) is
+# renamed whole
 RENAMED: dict[tuple[str, str], tuple[str, str]] = {
     ("bot", ""): ("bot_lanes", ""),
     ("targets", ""): ("branches", ""),
@@ -691,8 +692,11 @@ def current_keys(data: dict[str, Any], where: str) -> dict[str, Any]:
             continue
         said, now = (f"{old}.{old_key}", f"{new}.{new_key}") if old_key else (old, new)
         target = data.get(new)
-        if target is not None and (
-            not new_key or not isinstance(target, dict) or new_key in target
+        # a whole section under its new name collides even when blank; a blank section header holds no key
+        if (
+            target is not None and (not isinstance(target, dict) or new_key in target)
+            if new_key
+            else new in data
         ):
             raise ConfigError(f"{where}: sets both {said} and {now}: keep {now}")
         if old_key:

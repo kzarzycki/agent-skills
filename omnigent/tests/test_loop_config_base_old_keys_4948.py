@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
+import test_omnigent_agent_needs_3133 as placing
 
 LC = base.omnigent_agent.LOOP_CONFIG
 OLD = """checks: {gate: make check}
@@ -39,6 +40,35 @@ def test_the_old_base_is_read_under_the_new_names(
     assert data["checks"] == {"full": "make check"} and data["land"] == {"remote": "origin"}
     assert data["bot_lanes"] == {"a[bot]": {"paths": ["x"]}}
     assert data["branches"] == {"dev": {"spec": {"required": False}}}
-    assert "loop" not in data and "checks.gate: is renamed" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "loop" not in data and "checks.gate: is renamed" in said
+    assert "loop.cap: is no merge rule" in said
     with pytest.raises(LC.ConfigError, match="is renamed"):
         LC.load_gatekeeper(tmp_path, working_tree=True)
+
+
+@pytest.mark.parametrize(
+    "both",
+    ["checks: {gate: a, full: b}", "bot: {}\nbot_lanes:", "targets: {main: {}}\nbranches:"],
+)
+def test_a_base_with_both_spellings_is_refused(both: str) -> None:
+    with pytest.raises(LC.ConfigError, match="sets both"):
+        LC.current_keys(LC.parse(both, "base"), "base")
+
+
+def test_a_lead_is_placed_by_the_old_bases_needs(tmp_path: Path) -> None:
+    """Through `start`'s placement: the needs a lead is judged by come from the base, read across the rename."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / ".gatekeeper.yml").write_text(OLD + "land: {needs: [tool:only-on-base]}\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (tmp_path / ".gatekeeper.yml").write_text("checks: {full: make check}\n")
+    args = placing.args(
+        workspace=tmp_path, role="loop/skills/engineering-loop/lead.md", top_level=True
+    )
+    with pytest.raises(base.omnigent_agent.Fail, match="offers tool:only-on-base"):
+        base.omnigent_agent.place_by_needs(
+            placing.og_with(placing.row("h1", "here", 1, ["os:linux"])), args
+        )
+    assert args.host_needs == ["tool:only-on-base"]
