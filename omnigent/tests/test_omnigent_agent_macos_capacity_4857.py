@@ -55,17 +55,47 @@ def test_a_host_that_is_not_darwin_or_has_no_memory_reading_is_none() -> None:
         (
             {"available_mb": 4000, "swap_mb": 100, "pressure": 1},
             True,
-            "4000 MB available (min 1536), swap 100 MB (max 4096), memory pressure normal (1)",
+            "4000 MB available (min 1536), swap 100 MB (not counted), memory pressure normal (1)",
         ),
         ({"available_mb": 1000, "swap_mb": 100, "pressure": 1}, False, "1000 MB available"),
-        ({"available_mb": 4000, "swap_mb": 9000, "pressure": 1}, False, "swap 9000 MB"),
+        ({"available_mb": 4000, "swap_mb": 9000}, False, "swap 9000 MB (max 4096)"),
         ({"available_mb": 4000, "swap_mb": 100, "pressure": 2}, False, "pressure warn (2)"),
         ({"available_mb": 4000, "swap_mb": 100, "pressure": 4}, False, "pressure critical (4)"),
     ],
 )
 def test_memory_is_judged_on_available_swap_and_pressure(
-    sample: dict[str, float], ok: bool, line: str
+    sample: dict[str, float], ok: bool, line: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("OMNIGENT_MAX_SWAP_MB", raising=False)
+    room, text = omnigent_agent.mac_memory_judgment(sample, 1536)
+    assert room is ok
+    assert line in text
+
+
+@pytest.mark.parametrize(
+    ("pressure", "limit", "ok", "line"),
+    [
+        (1, None, True, "swap 7000 MB (not counted)"),
+        (1, "", True, "swap 7000 MB (not counted)"),
+        (2, None, False, "memory pressure warn (2)"),
+        (None, None, False, "swap 7000 MB (max 4096)"),
+        (1, "4096", False, "swap 7000 MB (max 4096)"),
+        (1, "8000", True, "swap 7000 MB (max 8000)"),
+    ],
+)
+def test_mac_swap_counts_only_without_pressure_or_with_a_set_limit(
+    pressure: int | None,
+    limit: str | None,
+    ok: bool,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OMNIGENT_MAX_SWAP_MB", raising=False)
+    if limit is not None:
+        monkeypatch.setenv("OMNIGENT_MAX_SWAP_MB", limit)
+    sample = {"available_mb": 11000, "swap_mb": 7000}
+    if pressure is not None:
+        sample["pressure"] = pressure
     room, text = omnigent_agent.mac_memory_judgment(sample, 1536)
     assert room is ok
     assert line in text
