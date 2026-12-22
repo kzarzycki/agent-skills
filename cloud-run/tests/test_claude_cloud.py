@@ -714,10 +714,11 @@ def test_start_stops_at_the_trust_dialog_naming_it_and_the_repository_and_writes
         f"printf '\\033[2GTrust\\033[8Gthis\\033[13G{question}?\\r\\n> No,\\033[8Gexit\\r\\n  Yes,\\033[9G{yes}\\r\\n'\n"
         "exec sleep 600\n"
     )
+    monkeypatch.setattr(cc, "START_LIMIT", 40)
     began = time.monotonic()
     try:
         assert cc.start(str(task), path=str(tree)) == 125
-        assert time.monotonic() - began < 30  # START_LIMIT is 300
+        assert time.monotonic() - began < 30  # before the time limit
         err = capfd.readouterr().err
         assert "trust dialog" in err and f"{root.resolve()} is not trusted" in err
         assert not alive(int(pid.read_text()))
