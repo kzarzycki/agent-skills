@@ -78,7 +78,7 @@ PULL = f"""id number url title isCrossRepository author {{ __typename login }} {
   removals: timelineItems(last: 50, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {{ nodes {{
     ... on RemovedFromMergeQueueEvent {{ reason createdAt beforeCommit {{ oid }} }} }} }}
   commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ totalCount nodes {{
-    __typename ... on CheckRun {{ name status conclusion startedAt completedAt checkSuite {{ status workflowRun {{ workflow {{ name }} }} }} }}
+    __typename ... on CheckRun {{ databaseId name status conclusion startedAt completedAt checkSuite {{ status workflowRun {{ workflow {{ name }} }} }} }}
     ... on StatusContext {{ context state createdAt targetUrl }} }} }} }} }} }} }}
   closingIssuesReferences(first: 50) {{ nodes {{ repository {{ nameWithOwner }} {ISSUE} }} }}"""
 
@@ -823,6 +823,7 @@ def read_runs(head: str) -> tuple[list[dict[str, Any]], bool]:
         nodes.append(
             {
                 "__typename": "CheckRun",
+                "databaseId": run.get("id"),
                 "name": run["name"],
                 "status": (run.get("status") or "").upper(),
                 "conclusion": (run.get("conclusion") or "").upper() or None,
@@ -2000,13 +2001,36 @@ def dequeue_pull(number: int, node: str) -> None:
     )
 
 
+def newest_of(
+    runs: list[dict[str, Any]],
+    start: Callable[[dict[str, Any]], str | None],
+    ident: Callable[[dict[str, Any]], int | None],
+) -> dict[str, Any]:
+    """The run of one check that started last, the higher id on a tie, whatever order GitHub lists them in; by id
+    alone when any of them has no start, since a queued run may be the newest."""
+    dated = all(start(run) for run in runs)
+    return max(runs, key=lambda run: (start(run) if dated else "", ident(run) or 0))
+
+
+def newest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each name's newest_of() of REST check runs: one head holds several runs of a name, and `filter=latest` is per
+    check suite."""
+    named: dict[str, list[dict[str, Any]]] = {}
+    for run in runs:
+        named.setdefault(run["name"], []).append(run)
+    return {
+        name: newest_of(each, lambda run: run.get("started_at"), lambda run: run.get("id"))
+        for name, each in named.items()
+    }
+
+
 def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
     """The newest run of each check on commit (or branch) `ref`, by name: its conclusion as GraphQL spells it, link,
     id, which for an Actions job is the job's, and its output's title and summary. ponytail: check runs only, one per name; read status contexts and
     workflow names when a queue's required check is a status or one name runs in two workflows."""
     runs = rest_pages(f"commits/{ref}/check-runs?filter=latest&per_page=100", ".check_runs[]")
     return {
-        run["name"]: {
+        name: {
             "conclusion": (run.get("conclusion") or "").upper(),
             "url": run.get("html_url") or "",
             "head_sha": run.get("head_sha") or "",
@@ -2015,7 +2039,7 @@ def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
             "summary": (run.get("output") or {}).get("summary") or "",
             "completed_at": run.get("completed_at") or "",
         }
-        for run in runs
+        for name, run in newest_runs(runs).items()
     }
 
 
