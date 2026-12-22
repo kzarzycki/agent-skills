@@ -247,8 +247,7 @@ levels passes unchecked.
 (`mcp_registry_services` in `POST /v1/sessions`, merged and deduplicated; omitted when empty).
 
 **Lean children.** A Claude child started with `--role` naming a role file whose frontmatter has
-`tools` (`worker.md`, `verifier.md`) gets only those built-in tools (today Bash, Read, Edit, Write,
-Agent, Skill, ToolSearch, WebFetch, WebSearch) and none of the user's or project's MCP servers
+`tools` (`worker.md`, `verifier.md`) gets only those built-in tools and none of the user's or project's MCP servers
 (`--strict-mcp-config`, `--tools`), since every turn re-reads each loaded tool's schema and
 listing; Omnigent's own server and plugins' servers stay. That roughly halves the first turn (49k to
 25k input tokens on a host with a full user configuration). A role that needs more names it in the
