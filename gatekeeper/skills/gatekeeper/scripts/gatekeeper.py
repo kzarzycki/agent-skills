@@ -4218,6 +4218,11 @@ VENDORED = re.compile(r"\.[^/]+/skills/(.+)")
 # a file apm deploys under a harness root namespaced by its package (`.claude/hooks/<virtual_path>/hooks/x.py`), from
 # the pack's `<virtual_path>/`: a package with no skill, such as a hooks-only one (#4419); tag_source() reads it
 PACKAGED = re.compile(r"\.[^/]+/[^/]+/([^/]+)/(.+)")
+# the two files apm merges a package's hooks into for Claude Code; a project commits them with its own permissions and
+# hooks beside the pack's, so merged_hooks_are_tag() proves them by content, never by path (#5015)
+MERGED_HOOKS = (".claude/settings.json", ".claude/apm-hooks.json")
+# the hook files of a package folder that apm merges
+HOOK_DOCUMENT = re.compile(r"(?:\.apm/)?hooks/[^/]+\.json")
 
 
 def tag_source(virtual: str, deployed: str) -> str | None:
@@ -4317,13 +4322,15 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     dependency's `resolved_ref`, whose `resolved_commit` must be the tag's commit, with apm.yml pinning that ref; a
     `resolved_ref` that is a full commit SHA names the release tag at that commit (sha_tag); a
     vendored file is one either side's lock lists among the pack's `deployed_files`. The tag is read from the pack's
-    repository, never from the PR's tree, which its author controls. Any read that fails, or a file list past the
-    one REST gives: None, so main's rule judges, as before."""
+    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
+    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
+    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
     shaped = touched(pull)
     if shaped is not None and (
         not shaped
         or any(
-            path not in PIN_FILES and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
+            path not in PIN_FILES + MERGED_HOOKS
+            and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
             for path in shaped
         )
     ):
@@ -4359,6 +4366,20 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     files = released[1]
     if not deployed_is_tag(deployed, packages, files, placed):
         return None
+    merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
+    if merged:
+        # a package main's lock lists still counts: a release that retires one may take its hooks out, and a head
+        # can't drop hooks the tag still ships by dropping their package from its lock
+        shipping = dict.fromkeys([*packages, *(base[2] if base else ())])
+        # a removed or renamed one, or a symlink, is no merge apm made
+        if any(
+            change.get("status") not in ("added", "modified")
+            or placed.get(change["filename"], ("",))[0] != "100644"
+            for change in merged
+        ) or not merged_hooks_are_tag(
+            pull["baseRefOid"], pull["headRefOid"], list(shipping), released[0], files
+        ):
+            return None
     owned = {
         path: v for v, path in (base[3] if base else ())
     }  # main's lock alone controls what a PR may remove
@@ -4375,7 +4396,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         old = change.get("previous_filename")
         if old and status == "renamed" and ((was := source(old, True)) is None or was in files):
             return None
-        if path in PIN_FILES:
+        if path in PIN_FILES + MERGED_HOOKS:
             continue
         if (want := source(path, status == "removed")) is None:
             return None
@@ -4448,6 +4469,84 @@ def deployed_is_tag(
                 if path not in placed or not covered:
                     return False
     return True
+
+
+def merged_hooks_are_tag(
+    base: str, head: str, packages: list[str], commit: str, tagged: dict[str, tuple[str, str]]
+) -> bool:
+    """Whether the head's MERGED_HOOKS hold exactly what the tag's hooks produce: the entries apm-hooks.json marks as
+    one of `packages`' equal the hook files the tag ships for it (HOOK_DOCUMENT), rendered as apm renders them for
+    Claude Code (`${CLAUDE_PLUGIN_ROOT}/` to the package's folder under `.claude/hooks/`), with settings.json holding
+    each; and everything else in both files equals the base's (a file the base lacks is an empty one). False on a
+    file that can't be read or parsed, on a duplicated key, and on any rendering this doesn't reproduce.
+    ponytail: the one rewrite the pack's hooks need; a hook apm renders another way fails here, closed."""
+
+    def strict(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        found = dict(pairs)
+        if len(found) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return found
+
+    def document(text: str | None) -> Any:
+        return {} if text is None else json.loads(text, object_pairs_hook=strict)
+
+    def canon(value: Any) -> str:
+        return json.dumps(value, sort_keys=True)  # type-strict: `true` is not `1`
+
+    def events(found: Any) -> dict[str, list[Any]]:
+        if not isinstance(found, dict) or not all(isinstance(e, list) for e in found.values()):
+            raise TypeError("not a mapping of events to entries")
+        return found
+
+    sources = {f"{PACK_REPO}/{virtual}": virtual for virtual in packages}
+
+    def split(at: str) -> tuple[dict[tuple[str, str], list[str]], tuple[str, ...]]:
+        """(the pack's entries by (source, event), the project's part of both files) at commit `at`."""
+        settings, sidecar = (document(file_at(at, path)) for path in MERGED_HOOKS)
+        left = {
+            event: [canon(entry) for entry in entries]
+            for event, entries in events(settings.pop("hooks", {})).items()
+        }
+        pack: dict[tuple[str, str], list[str]] = {}
+        own: dict[str, list[str]] = {}
+        for event, entries in events(sidecar).items():
+            for entry in entries:
+                source = entry.get("_apm_source")
+                if source not in sources:
+                    own.setdefault(event, []).append(canon(entry))
+                    continue
+                bare = canon({k: v for k, v in entry.items() if k != "_apm_source"})
+                left[event].remove(bare)  # settings.json must hold each entry the sidecar claims
+                pack.setdefault((source, event), []).append(bare)
+        return pack, (canon(settings), canon({e: f for e, f in left.items() if f}), canon(own))
+
+    try:
+        shipped: dict[tuple[str, str], list[str]] = {}
+        for source, virtual in sources.items():
+            for path in sorted(tagged):
+                folder, _, name = path.partition("/")
+                if folder != virtual or not HOOK_DOCUMENT.fullmatch(name):
+                    continue
+                text = file_at(commit, path, repo=PACK_REPO)
+                if text is None:
+                    return False
+                text = text.replace(
+                    "${CLAUDE_PLUGIN_ROOT}/",
+                    f"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{virtual}/",
+                )
+                for event, entries in events(document(text)["hooks"]).items():
+                    shipped.setdefault((source, event), []).extend(canon(e) for e in entries)
+        pack, own = split(head)
+        return pack == shipped and own == split(base)[1]
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        return False
 
 
 def sha_tag(sha: str) -> str | None:
