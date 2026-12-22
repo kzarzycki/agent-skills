@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -606,3 +607,58 @@ def test_run_passes_when_the_remote_branch_is_ahead_and_never_pushes(
     git("push", "-q", "origin", "feature", cwd=other)  # the remote is ahead of the checkout's HEAD
     monkeypatch.setenv("FAKE_PROOF", "exit 0\n\nok")
     assert cc.run_command("true", path=str(root), **no_wait()) == 0
+
+
+def alive(pid: int) -> bool:
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_start_time_limit_stops_claude_and_its_children_and_exits_125_with_its_last_lines(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    git("push", "-q", "origin", "feature", cwd=root)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    pids = world.log / "pids"  # type: ignore[attr-defined]
+    (tmp_path / "bin/claude").write_text(
+        '#!/bin/sh\nsleep 600 &\necho "$$ $!" > "$FAKE_LOG/pids"\necho "waiting at the terminal"\nwait\n'
+    )
+    monkeypatch.setattr(cc, "START_LIMIT", 3)
+    began = time.monotonic()
+    assert cc.run_command("true", path=str(root), **no_wait()) == 125
+    assert time.monotonic() - began < 30
+    err = capfd.readouterr().err
+    assert "waiting at the terminal" in err and "still running after 0.05 minutes" in err
+    assert not [pid for pid in map(int, pids.read_text().split()) if alive(pid)]
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_start_time_limit_leaves_the_session_url_printed_while_claude_still_runs(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    pid = world.log / "pid"  # type: ignore[attr-defined]
+    (tmp_path / "bin/claude").write_text(
+        '#!/bin/sh\necho $$ > "$FAKE_LOG/pid"\necho "https://claude.ai/code/session_01Abc23"\nexec sleep 600\n'
+    )
+    monkeypatch.setattr(cc, "START_LIMIT", 3)
+    said: list[tuple[str, bool]] = []
+
+    class Say(cc.Out):
+        def __call__(self, line: str = "", err: bool = False) -> None:
+            said.append((line, alive(int(pid.read_text()))))
+
+    assert cc.start_session("x", root, "main", cc._run, Say(), push=False) == 125
+    assert ("url https://claude.ai/code/session_01Abc23", True) in said
+    assert [line for line, _ in said].count("session session_01Abc23") == 1
+    assert not alive(int(pid.read_text()))

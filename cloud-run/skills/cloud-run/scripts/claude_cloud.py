@@ -21,7 +21,9 @@ endpoint is undocumented and sits behind ``Secrets``; when it fails, ``setup`` s
 
 ``start`` is the route with no terminal: it pushes the branch, runs ``claude --cloud <task>`` under ``script`` (a
 pseudo-terminal, since ``claude --cloud`` exits 1 without one), prints the session id and URL from the recorded
-output and exits with claude's exit code. The session's results come back through the branch and its PR.
+output as soon as it appears and exits with claude's exit code. The session's results come back through the branch and
+its PR. A ``claude --cloud`` still running after ``START_LIMIT`` is stopped with everything it started, its last lines
+are printed and the exit is 125; ``run`` and ``setup``'s proof start the session the same way.
 
 ``run`` runs one command in a cloud session on the checkout's HEAD and exits with the command's own code (125 when the
 cloud route itself fails or is refused, as ``docker run``'s 125 is its own): the session checks the head out, runs the
@@ -37,14 +39,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import getpass
 import importlib.util
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -66,6 +71,7 @@ PROFILE = "claude-cloud"  # the fnox profile holding a project's registry tokens
 CREDENTIALS = "/v1/code/agent-proxy/environment-credentials"
 PROOF_WAIT = 600  # seconds setup waits for the proof branch
 PROOF_EVERY = 15
+START_LIMIT = 300  # seconds `claude --cloud` gets to start a session and exit
 SESSION = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
 MISSING = (
@@ -75,7 +81,59 @@ MISSING = (
 
 
 def _run(*cmd: str, check: bool = True, **kw: object) -> subprocess.CompletedProcess:
+    if "limit" in kw:
+        return _bounded(cmd, **kw)  # type: ignore[arg-type]
     return ENVS._run(*cmd, check=check, **kw)
+
+
+def _bounded(
+    cmd: tuple[str, ...], limit: float, on_output: Callable[[str], None], **kw: object
+) -> subprocess.CompletedProcess:
+    """``cmd`` with its output (stderr included) handed to ``on_output`` as it grows. After ``limit`` seconds it is
+    stopped with everything it started, and ``TimeoutExpired`` carries the output so far."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)  # type: ignore[call-overload]
+    seen = bytearray()
+
+    def read() -> None:
+        while chunk := proc.stdout.read1():
+            seen.extend(chunk)
+            on_output(seen.decode(errors="replace"))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    late = False
+    try:
+        proc.wait(limit)
+    except subprocess.TimeoutExpired:
+        late = True
+    finally:  # also an interrupt
+        if proc.returncode is None:
+            _stop_tree(proc.pid)
+            proc.wait()
+        reader.join(5)  # a survivor holding the pipe must not hang the caller
+    text = seen.decode(errors="replace")
+    if late:
+        raise subprocess.TimeoutExpired(cmd, limit, output=text)
+    return subprocess.CompletedProcess(cmd, proc.returncode, text, "")
+
+
+def _stop_tree(root: int) -> None:
+    """Kill ``root``, its descendants and their process groups: ``script`` starts ``claude`` in a session of its own,
+    so killing ``script`` alone can leave it running."""
+    listing = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=False
+    ).stdout
+    table = [tuple(map(int, line.split())) for line in listing.splitlines()]
+    tree = {root}
+    while more := {pid for pid, parent, _ in table if parent in tree} - tree:
+        tree |= more
+    # read the table first: once a parent dies its children are no longer found under it
+    for group in {group for pid, _, group in table if pid in tree} - {os.getpgrp()}:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
+    for pid in tree:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 class Out:
@@ -96,7 +154,8 @@ class Out:
         return text
 
     def __call__(self, line: str = "", err: bool = False) -> None:
-        print(self.clean(line), file=sys.stderr if err else (self.stream or sys.stdout))
+        stream = sys.stderr if err else (self.stream or sys.stdout)
+        print(self.clean(line), file=stream, flush=True)  # a log shows each line as it comes
 
 
 def token_of(
@@ -235,8 +294,8 @@ def start_session(
     platform: str = sys.platform,
     push: bool = True,
 ) -> int:
-    """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL, and
-    return claude's exit code."""
+    """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL as
+    soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT``."""
     if not pinned(root):
         try:
             hit = ENVS.pick(ENVS.environments(ENVS.headers(run)), "", repo_name(root))
@@ -251,16 +310,40 @@ def start_session(
         wrapped = ["script", "-q", "/dev/null", *cmd]
     else:
         wrapped = ["script", "-qec", shlex.join(cmd), "/dev/null"]
-    done = run(*wrapped, check=False, cwd=str(root), stdin=subprocess.DEVNULL)
-    seen = ANSI.sub("", done.stdout or "")
-    hit = SESSION.search(seen)
-    if hit:
-        say(f"session {hit.group(1)}")
-        say(f"url {hit.group(0)}")
-    else:
-        say("no session URL in claude's output; its last lines:", err=True)
-        say("\n".join(seen.strip().splitlines()[-5:]), err=True)
-    return done.returncode
+    found: list[str] = []
+
+    def show(output: str, ended: bool = False) -> None:
+        seen = ANSI.sub("", output)
+        hit = SESSION.search(seen)
+        # an id at the very end of a running process's output may still be arriving
+        if hit and not found and (ended or hit.end() < len(seen)):
+            found.append(hit.group(0))
+            say(f"session {hit.group(1)}")
+            say(f"url {hit.group(0)}")
+
+    late = False
+    try:
+        done = run(
+            *wrapped,
+            check=False,
+            cwd=str(root),
+            stdin=subprocess.DEVNULL,
+            limit=START_LIMIT,
+            on_output=show,
+        )
+        code, output = done.returncode, done.stdout or ""
+    except subprocess.TimeoutExpired as e:
+        late, code, output = True, RUN_FAILED, str(e.output or "")
+    show(output, ended=True)
+    if late or not found:
+        why = (
+            f"claude was still running after {START_LIMIT / 60:g} minutes and was stopped"
+            if late
+            else "no session URL in claude's output"
+        )
+        say(f"{why}; its last lines:", err=True)
+        say("\n".join(ANSI.sub("", output).strip().splitlines()[-5:]), err=True)
+    return code
 
 
 def prove(
@@ -316,7 +399,7 @@ def handoff(
         run(*origin, "push", "origin", "--delete", ref)
     code = start_session(task, root, branch, run, say, push=push)
     if code:
-        raise Refused(f"the cloud run did not start: claude exited {code}")
+        raise Refused(f"the cloud run did not start (exit {code})")
     end = clock() + wait
     while not remote_head():
         if clock() >= end:
