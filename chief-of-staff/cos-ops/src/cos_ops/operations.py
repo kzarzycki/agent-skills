@@ -5,7 +5,7 @@ Security invariants:
 - Every filesystem read/write is jailed under ``cos_home`` via resolved path containment.
 - ``cos_start_gate_check`` unconditionally denies ``role == "verifier"`` and ``role == "worker"``.
 - ``cos_board_update`` and ``cos_on_duty_set`` lock and check sha256 ``expected_etag`` atomically.
-- Registry tools only access allowlisted ``*.registry`` files in the real supervisor format,
+- Registry tools only access allowlisted ``*.registry`` files in their one line format,
   taking ``<registry>.lock`` via ``fcntl.flock``.
 - Optional ``cos_tracker_read`` / ``cos_tracker_issue`` only call allowlisted read and
   issue create/comment/label REST endpoints with POST redirects refused.
@@ -201,7 +201,7 @@ HttpJsonCallable = Callable[..., dict[str, Any] | list[Any]]
 
 
 def _parse_registry_line(line: str) -> dict[str, Any]:
-    """Parse one real supervisor registry line: ``<session>=<report>\\t<brief>...\\tfollow``."""
+    """Parse one registry line: ``<session>=<report>\\t<brief>...\\tfollow``."""
     parts = line.split("\t")
     head = parts[0]
     if "=" in head:
@@ -228,7 +228,7 @@ def _format_registry_line(session_id: str, report: str, brief: str) -> str:
     return "\t".join(fields)
 
 
-# what cos_registry_list returns of the supervisor's state file unless asked for its history
+# what cos_registry_list returns of portfolio.py's state file unless asked for its history
 _REGISTRY_STATE_LIVE = ("cards", "attention")
 
 

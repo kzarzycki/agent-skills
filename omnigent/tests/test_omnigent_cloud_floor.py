@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base  # the faked server
-from test_omnigent_agent import no_model, no_sleep, trusted_folders  # noqa: F401  (by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+    trusted_folders,
+)
 
 omnigent_agent = base.omnigent_agent
 

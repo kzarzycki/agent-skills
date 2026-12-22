@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 from test_omnigent_keep_pr_worker import og, worker  # noqa: F401  (a fixture, and the helper)
 
 oa = base.omnigent_agent
