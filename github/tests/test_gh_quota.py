@@ -668,9 +668,18 @@ def test_rate_reads_the_headers_of_a_refused_call_not_rate_limit(
 @pytest.mark.parametrize(
     ("lines", "total"),
     [
-        (["100 4900 9", "111 4889 9", "112 4888 9"], 10),  # each answered sample's own call is left out
-        (["100 4900 9", "5000 0 9"], 4900),  # a refused call is not counted by GitHub, so nothing to leave out
-        (["100 4900 9", "41 4959 99"], 40),  # after a reset the new window's count holds the sample's call too
+        (
+            ["100 4900 9", "111 4889 9", "112 4888 9"],
+            10,
+        ),  # each answered sample's own call is left out
+        (
+            ["100 4900 9", "5000 0 9"],
+            4900,
+        ),  # a refused call is not counted by GitHub, so nothing to leave out
+        (
+            ["100 4900 9", "41 4959 99"],
+            40,
+        ),  # after a reset the new window's count holds the sample's call too
     ],
 )
 def test_rate_leaves_its_own_calls_out(
