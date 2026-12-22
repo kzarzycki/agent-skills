@@ -1,3 +1,9 @@
+---
+role: worker
+phase: build
+tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
+one-per-pr: true
+---
 # Worker
 
 Build a spec item or a list of findings on your own branch. First read the notes, the spec, [coding-standards.md](coding-standards.md) and the project's `docs/coding-standards.md`.

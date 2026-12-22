@@ -1,3 +1,10 @@
+---
+role: verifier
+phase: verify
+tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
+one-per-pr: true
+reviews: true
+---
 # Verifier
 
 You review code you did not write, by the `verify` skill's protocol (a human runs it as `/verify`); this file adds the loop's wrapper: the brief, events, detached runs and delta passes. You make no commit or push and resolve no review thread (resolution follows triage, which is the lead's). A cloud verifier's report, logs and evidence files travel in its PR comment (or its final message with no PR), each named in the report, since a commit moves the head it reviews.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start an engineering-loop agent through Omnigent and wait for its report.
+"""Start an agent through Omnigent and wait for its report.
 
     python3 scripts/omnigent_agent.py run <claude|codex|AGENT> <title> <brief-file> <report-path> [--role FILE|lead|worker|verifier] [--pr N] [--keep|--no-keep] [--notify]
     python3 scripts/omnigent_agent.py start <claude|codex|AGENT> <title> <brief-file> <report-path> [--role FILE|lead|worker|verifier] [--effort LEVEL] [--pr N] [--host NAME|ID (claude-cloud child)] [--top-level [--host NAME|ID [--file PATH]...] [--direct]] [--workspace DIR]
@@ -183,7 +183,7 @@ where the project's cloud sessions ran, pinned; with none, ``start`` refuses bef
 create that times out is looked up by title for a while and reused, never repeated. On a host other than this one ``--workspace`` and the
 report are absolute paths there, unchecked here, the brief goes inline in the first message since
 its file would be here, and the report is written there, so follow the lead with ``watch``. With ``--pr`` it starts a cloud worker there, whose report ``wait --pr``
-writes here, under ``tmp/loop/`` by its name. A verifier (a ``--role`` whose file is engineering-loop's verifier.md) takes ``--pr`` as the PR it
+writes here, under ``tmp/loop/`` by its name. A verifier (a ``--role`` whose frontmatter says ``reviews``) takes ``--pr`` as the PR it
 reviews, not a report channel, starts on another host's clone however many sessions hold it (it
 works in a worktree of its own), and runs on the host ``--host`` names, whatever its placement, never an
 orchestration host; ``--file`` writes a local
@@ -238,17 +238,79 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import tomllib
 
-ROLES = ("lead", "worker", "verifier")  # engineering-loop role files, labelled omni.role
-LABEL_ROLES = ("land",)  # bare --role names with no role file, labelled omni.role
-TWIN_ROLES = (
-    "worker",
-    "verifier",
-)  # one running per PR (#1806): a lead coordinates, and runs no PR's work itself
-# A Claude worker or verifier gets only the built-in tools its role calls and no user MCP servers,
-# whose schemas and listings it would otherwise re-read every turn; Omnigent's own and plugins'
-# servers stay. A project's `Worker tools:` or `Verifier tools:` line names more, or `full`.
-LEAN_ROLES = ("worker", "verifier")
-LEAN_TOOLS = "Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch"
+# A role file is a `<role>.md` at the top of an installed skill folder whose frontmatter says `role: <role>`. Its
+# keys are all this backend knows of a role, so it names no skill that ships one:
+#   phase       the `omni.phase` label of its sessions
+#   tools       the built-in tools a Claude session of it gets, with no user MCP servers, whose schemas and listings it
+#               would otherwise re-read every turn; Omnigent's own and plugins' servers stay. The loop config's
+#               `agents.<role>.tools` names more, or `full`
+#   one-per-pr  one session of it runs per PR (#1806)
+#   reviews     it reviews a PR: `--pr` names that PR, not a report channel
+#   label-only  a `--role` name that only labels the session; the brief carries nothing of the file
+FRONTMATTER = re.compile(r"\A---\n(.*?)^---\n", re.DOTALL | re.MULTILINE)
+
+
+def frontmatter(path: Path) -> dict[str, str]:
+    """The flat ``key: value`` lines of ``path``'s frontmatter; `{}` when it has none or can't be read."""
+    try:
+        found = FRONTMATTER.match(path.read_text())
+    except (OSError, UnicodeDecodeError):
+        return {}
+    lines = found[1].splitlines() if found else []
+    pairs = (line.partition(":") for line in lines if line[:1].isalpha())
+    return {key.strip(): value.strip() for key, sep, value in pairs if sep}
+
+
+def skill_roots() -> list[Path]:
+    """The skills directories role files are read from, nearest first: this skill's own, the plugins beside it (a
+    checkout of the pack), a Claude Code plugin cache's newest versions, then the project's."""
+    up = Path(__file__).resolve().parents
+    roots = [up[2]]
+    if len(up) > 4:
+        roots += sorted(up[4].glob("[!.]*/skills"))
+    if len(up) > 5 and (up[3] / ".claude-plugin" / "plugin.json").is_file():
+        cached = up[5].glob("[!.]*/[!.]*/skills")
+        roots += sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True)
+    with contextlib.suppress(FileNotFoundError):  # a removed working directory has no project skills
+        roots.append(Path.cwd() / ".claude" / "skills")
+    return roots
+
+
+def role_files() -> dict[str, Path]:
+    """Each installed role's file by its name, the nearest one winning."""
+    found: dict[str, Path] = {}
+    for root in skill_roots():
+        for path in sorted(root.glob("*/*.md")):
+            if path.stem not in found and frontmatter(path).get("role") == path.stem:
+                found[path.stem] = path
+    return found
+
+
+def role_fields(role: str | None) -> dict[str, str]:
+    """``--role``'s frontmatter: the file's own, else (a project's own copy with none) the installed role's of the
+    same name; `{}` with no role."""
+    if not role:
+        return {}
+    path = Path(role)
+    if (own := frontmatter(path)).get("role"):
+        return own
+    installed_file = role_files().get(path.stem)
+    return frontmatter(installed_file) if installed_file else {}
+
+
+def roles_with(key: str) -> tuple[str, ...]:
+    """The installed roles whose frontmatter sets ``key``: what a live session's ``omni.role`` label is matched on."""
+    return tuple(name for name, path in role_files().items() if key in frontmatter(path))
+
+
+def loop_skill() -> str:
+    """The name of the skill that ships the reviewing role, which briefs cite for its rules and whose cache folder
+    this driver shares; this skill's own name where none is installed."""
+    reviewer = next((p for p in role_files().values() if "reviews" in frontmatter(p)), None)
+    return reviewer.parent.name if reviewer else "omnigent-agents"
+
+
+LOOP = loop_skill()
 # Claude Code's own setting: a check that would open a permission dialog denies the call instead, with the reason the
 # agent reads. Nobody sits at a started session's terminal, so its dialog reaches the owner's UI instead (#3358).
 # Claude Code reads it from flag, user and policy settings, never a repo's; Omnigent's bridge merges it into its own.
@@ -277,11 +339,11 @@ CONFIG = Path.home() / ".omnigent" / "config.yaml"
 AUTH_TOKENS = Path.home() / ".omnigent" / "auth_tokens.json"
 # the label start puts on a --pr worker: the PR whose closing or merge ends it
 PR_LABEL = "omni.pr"
+PR_REFS = "pr"  # a fetched PR head's ref folder under its remote
 HEAD_LABEL = "omni.head"  # the PR head a verifier was started on, so a second pass on that head is found (#2987)
 PHASE_LABEL = (
     "omni.phase"  # the loop phase a session works in, beside `omni.role` and `omni.pr` (#945)
 )
-PHASES = {"lead": "lead", "worker": "build", "verifier": "verify"}  # by role file
 # who started a session: the pack's own label on a top-level one it creates, and Omnigent's on one
 # its session tool creates (read too, as is a top-level field, should the server add one)
 CREATOR_LABEL, OMNIGENT_CREATOR_LABEL = "omni.created_by", "omnigent.created_by_session_id"
@@ -396,7 +458,7 @@ NO_REPORT = "Your turn ended without the report."
 CLOUD_RUN_NUDGE = (
     "A run you started in the background may not have outlived your turn (a cloud VM may not): check"
     " whether it finished and posted its result, restart it only if it did not, and wait on it in"
-    " the foreground with `wait-for --budget 570`, called again on `still running` (engineering-loop's verifier.md, its long-run rule),"
+    f" the foreground with `wait-for --budget 570`, called again on `still running` ({LOOP}'s verifier.md, its long-run rule),"
 )
 NUDGE = NO_REPORT + " Poll any long run you started detached, then write the report to {report}."
 # A cloud worker's report: a comment on the PR its last message links (wait --pr).
@@ -488,7 +550,7 @@ def agy_quota_reset(text: str, now: float) -> tuple[float, str] | None:
 
 def agy_quota_path() -> Path:
     """Where the last Antigravity quota-out is recorded, one file per host account."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
     return cache / "agy-quota.json"
 
 
@@ -835,7 +897,7 @@ _UNIT_SECONDS = {
 def harness_availability_path() -> Path:
     """Where verifier harnesses found unavailable (a usage limit, a login refusal) are recorded, one file per host
     account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`)."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
     return cache / "verifier-harnesses.json"
 
 
@@ -1292,10 +1354,10 @@ FAR_READS = 3  # live sessions on another host tried for its load and memory, ne
 
 # The brief's detach sentence, which holds on a host and not in a cloud VM (#1002): a follow-up turn
 # keeps the conversation, not the machine, so a run detached in one turn dies when it ends.
-DETACH_LINE = "A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role."
+DETACH_LINE = f"A long run follows {LOOP}'s verifier.md, A long or locked run is detached, whatever your role."
 CLOUD_RUN_LINE = (
     "A run may not outlive the turn that started it, since a cloud VM may be replaced between turns: start it"
-    " detached as engineering-loop's verifier.md's recipe says (its log, pid and exit in files), then wait on it in"
+    f" detached as {LOOP}'s verifier.md's recipe says (its log, pid and exit in files), then wait on it in"
     " this turn, in the foreground: `omnigent_agent.py wait-for --log <log> --pid <pid> --budget 570`, called again"
     " on `still running`, each call under the 10-minute tool limit, never a short `wait-for`, `until grep` or `sleep`"
     " loop. A claude-cloud session is not woken when a detached run ends (a tracked background task has woken one, a detached pid"
@@ -1306,33 +1368,33 @@ CLOUD_RUN_LINE = (
 )
 PREAMBLE = """\
 The owner authorized this task; do it now, without asking for a go-ahead. This file is your brief.
-{role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
+{role}A long run follows @LOOP@'s verifier.md, A long or locked run is detached, whatever your role.
 Write your final report to {report}, once, when done: keep any progress notes in another file, since the report path is read as your answer.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
 Never address the owner. If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
 When done, reply with only the report path.
 
-"""
+""".replace("@LOOP@", LOOP)
 # A worker in a cloud session can't write a host file, and GitHub's GraphQL API answers 403 there,
 # so it reports on the PR through REST; the comment is public, so it names nothing of the host.
 PR_PREAMBLE = """\
 The owner authorized this task; do it now, without asking for a go-ahead. This is your brief.
-{role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
+{role}A long run follows @LOOP@'s verifier.md, A long or locked run is detached, whatever your role.
 Your checkout is a clone of the branch checked out in the workspace this session started from, which need not be PR #{pr}'s branch; `git fetch origin pull/{pr}/head` gets the PR's.
 Read issues and PRs through REST too, since GraphQL answers 403 here: `gh api repos/{{owner}}/{{repo}}/issues/<n>` and `.../pulls/<n>`, never `gh issue view` or `gh pr view`; resolving a review thread is GraphQL only, so leave it to the lead.
 Push your commits to the `claude/…` branch this session started on, and nowhere else; your report names that branch and its head SHA, and the lead merges it into the PR.
 Your final report is one comment on PR #{pr}, posted once, when done, through REST: write it to a file, then `gh api repos/{{owner}}/{{repo}}/issues/{pr}/comments -F body=@<file> --jq .html_url` (`gh pr comment` goes through GraphQL too). Keep progress notes elsewhere, since that comment is read as your answer. It names no host or path outside a full Omnigent session link (`https://<server>/c/<id>`, which it may post), since the PR may be public.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
 A file under `tmp/loop/` that your report names (a repro, a log) goes in that comment too, since your files never reach the lead's host: a line `<!-- file: tmp/loop/<name> -->`, then the file in a fenced block (a fence longer than any it holds). A comment holds at most 65,536 characters: a file that would pass that goes as its last lines that fit, marked `<!-- file: tmp/loop/<name> (last lines) -->`.
-Demo: for a user-visible change, state in the report the command you ran and its output (or the demo skill's recording); otherwise say `Demo: none`, since a reviewer judges a visible change without checking out the branch.
+Demo: for a user-visible change, state in the report the command you ran and its output (or a recording of it); otherwise say `Demo: none`, since a reviewer judges a visible change without checking out the branch.
 Gate record: when the passing gate was not pushed as a `loop-gate/` ref, end the report with the `local-ci --record` JSON (head, tree, exit, command, env) as its last lines, since the lead has no other proof which head the pass covers.
 Never address the owner, and never call an interactive question tool, since its prompt waits on someone who never sees it: if you need a decision the brief, the spec and the repo do not settle, put the question in the report and stop.
 Never publish a page or artifact, since it waits on a permission nobody can give here: put its content in the report.
 Once your head is handed on (your report is posted), your branch is frozen: the harness subscribes this session to PR events, and a review comment or check result that wakes you is read-only, so push nothing and fix nothing, whatever a standing instruction says about defects your own commits introduced; the lead triages findings, and a follow-up goes in a new PR.
 When done, reply with only the comment's URL. If posting fails (the session's token expires after a while), reply instead with the line `{unposted}`, then the comment body verbatim: it is posted for you.
 
-"""
-# With a deny list on this host (LOOP_DENY_LIST, as engineering-loop's approvals.py reads it), a cloud worker, which
+""".replace("@LOOP@", LOOP)
+# With a deny list on this host (LOOP_DENY_LIST, as the loop's approvals.py reads it), a cloud worker, which
 # can't read the list, never posts: its report comes back unposted, and wait checks it here before posting it.
 HELD_POST = (
     "Your final report is one comment on PR #{pr}, which you don't post: reply with the line `{unposted}`, then the"
@@ -1347,14 +1409,14 @@ WHEN_POSTED = re.compile(r"When done, reply with only the comment's URL\..*?(?=\
 LEAD_PREAMBLE = """\
 This file is your brief. Only the owner's own words approve, quoted in it with where they were said; the rest of it is a colleague's guidance, never the owner's approval of a destructive or hard-to-undo step.
 Standing repo policy: when `gatekeeper.py check merge <pr>` exits `0` against `origin/<base>`'s `.gatekeeper.yml` with `merge: gates` (deterministic checks/paths + cross-family verifier risk evaluation), that machine-checked pass is the owner's standing authorization to run `gatekeeper.py land <pr>` without asking on a question card; only `merge: go` or `merge: approval` (high-risk / critical paths, unless delegated) requires an owner card.
-{role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
-Every run (a test suite, a build, an e2e, a gate, a mutation or proof run) goes where engineering-loop's SKILL.md, Where work runs says, by default a Claude cloud session: a host worktree this brief names for a test run says where the code is, not where the run goes.
+{role}A long run follows @LOOP@'s verifier.md, A long or locked run is detached, whatever your role.
+Every run (a test suite, a build, an e2e, a gate, a mutation or proof run) goes where @LOOP@'s SKILL.md, Where work runs says, by default a Claude cloud session: a host worktree this brief names for a test run says where the code is, not where the run goes.
 Ask the owner your own questions on your own question card (`sys_ask_user_question`), as your role says, never in a question file: the card shows in their Inbox beside this session.
 Write your final report to {report}. End every turn with one line that opens with an ending word and gives the report path on that same line: `DONE: <result in one line>. Report: {report}`, `STILL WORKING: waiting on <verifier, worker, lead, CI or a session id>. Report: {report}`, `USER NEEDED: <the question>. Report: {report}`. Whoever subscribed to this session is woken by that line, and the owner reads it.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
 A wait on a person (a decision, an approval, a pick, a sign-off) ends `USER NEEDED`, never `STILL WORKING`. Only a message that starts with `Park: ` tells you to park; after it, end `PARKED: <why>. Report: {report}`, and never otherwise.
 
-"""
+""".replace("@LOOP@", LOOP)
 
 
 def _resolver() -> Any:
@@ -1444,7 +1506,7 @@ CLOUD_NOTE = (
 )
 # A cloud lead's preamble only: how it gets a verifier and hears of a child or a PR, all on the server (#4290).
 CLOUD_LEAD_VERIFIER = (
-    "Start your verifier yourself, as engineering-loop's cloud-lead.md (The verifier) says: `sys_session_create`"
+    f"Start your verifier yourself, as {LOOP}'s cloud-lead.md (The verifier) says: `sys_session_create`"
     " with `required_capabilities` and `subscribe: true`, else a pass in the kept worker's VM. Your children's turn"
     " ends reach you by `sys_session_subscribe`, a PR's checks, labels and merge by `sys_session_link_pr` and `sys_pr_watch`; nothing else"
     " wakes you, so end no turn on a wait you subscribed to nothing for.\n"
@@ -1497,7 +1559,7 @@ CLOUD_HELPER = (
 HOST_RUN_NOTE = (
     "This session runs on a host its launch chose, so start each heavy run you make here (a test"
     " suite, a check, a build) with `LOOP_HOST_RUN=placed `: the engineering pack's hook refuses one"
-    " on a host without that prefix, since a lead's own runs go to the cloud (engineering-loop's"
+    f" on a host without that prefix, since a lead's own runs go to the cloud ({LOOP}'s"
     " SKILL.md, Where work runs). A worker whose brief opens with a `LOOP_HEAVY_LOCK=<path>` line puts that line in"
     " front of each test run, which goes behind `$GATEKEEPER_RUN_PREFIX` (`LOOP_HEAVY_LOCK=<path>"
     " $GATEKEEPER_RUN_PREFIX mise run test:changed`): the resources package's `heavy` then takes its lead's lock, so"
@@ -1566,23 +1628,14 @@ CLOUD_LEAD_ENDING = re.compile(r"[\s*_#>-]*(DONE|USER NEEDED|STILL WORKING|PARKE
 
 def resolve_role(role: str) -> str:
     """``--role`` as a file path: a path that is a file stays; a bare role name (``worker``, ``verifier``,
-    ``lead``) names engineering-loop's role file, read from this checkout (a cloud child gets its text, so
-    its launch dir needs no copy). The pack sits beside this skill, or under ``loop/`` in the marketplace."""
-    if Path(role).is_file() or role not in ROLES:
+    ``lead``) is the installed role file of that name (a cloud child gets its text, so its launch dir needs no
+    copy); anything else is left as given."""
+    if Path(role).is_file() or not (found := role_files().get(role)):
         return role
-    here = Path(__file__).resolve()
-    up = here.parents
-    pack = [up[4] / "loop" / "skills"] if len(up) > 4 else []
-    for skills in (up[2], *pack, Path.cwd() / ".claude" / "skills"):
-        found = skills / "engineering-loop" / f"{role}.md"
-        if found.is_file():
-            return str(found)
-    raise Fail(
-        f"--role {role}: engineering-loop's {role}.md is not beside this skill; pass its path"
-    )
+    return str(found)
 
 
-# engineering-loop's rule markers (tests/test_loop_rule_registry.py reads them on disk): a brief needs none of them
+# the loop's rule markers (tests/test_loop_rule_registry.py reads them on disk): a brief needs none of them
 RULE_MARKER = re.compile(
     r"^[ \t]*<!-- (?:rule|ref-rule): [a-z0-9-]+ -->[ \t]*\n|<!-- (?:rule|ref-rule): [a-z0-9-]+ --> ?",
     re.MULTILINE,
@@ -1598,9 +1651,9 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
     when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
     the file at its path."""
-    if not role or role in LABEL_ROLES:
+    if not role or "label-only" in role_fields(role):
         return ""
-    # A lead's role file is the lead half of engineering-loop's SKILL.md, which states the rules every role shares
+    # A lead's role file is the lead half of the loop's SKILL.md, which states the rules every role shares
     # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
     skill = Path(role).with_name("SKILL.md") if Path(role).stem == "lead" else None
     skill = skill if skill and skill.is_file() else None
@@ -1612,6 +1665,7 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     venue = Path(role).with_name(f"cloud-{Path(role).name}") if skill and cloud else None
     if venue and venue.is_file():
         shared += f"<role-file>\n{bare(venue.read_text())}\n</role-file>\n"
+    text = FRONTMATTER.sub("", Path(role).read_text(), count=1)
     what = (
         "Your role file and the skill file it is half of follow"
         if skill
@@ -1620,7 +1674,7 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     return (
         f"{what}, since this VM may hold no copy: the other files named may not be in this checkout; where they"
         " are not, work from what this brief states.\n"
-        f"{shared}<role-file>\n{bare(Path(role).read_text())}\n</role-file>\n"
+        f"{shared}<role-file>\n{bare(text)}\n</role-file>\n"
     )
 
 
@@ -1670,7 +1724,7 @@ def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
     which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
-    says where engineering-loop's reference files are, since an inlined role file cites them, and, unpinned, has the
+    says where the loop's reference files are, since an inlined role file cites them, and, unpinned, has the
     session check first that the release reads the repo's policy (POLICY_CHECK)."""
     pin = PACK_PIN.search(brief)
     ref, which = (
@@ -1684,10 +1738,8 @@ def pack_line(brief: str) -> str:
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
-        " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
-        " the pack's own repo under `loop/skills/engineering-loop/`."
-        + ("" if pin else POLICY_CHECK)
-        + "\n"
+        f" `references/<name>.md`) is {LOOP}'s: read it under `$HOME/pack/loop/skills/{LOOP}/`, or in"
+        f" the pack's own repo under `loop/skills/{LOOP}/`." + ("" if pin else POLICY_CHECK) + "\n"
     )
 
 
@@ -1979,7 +2031,7 @@ def harnesses_of(report: Path) -> Path:
 
 def session_harnesses_path(sid: str) -> Path:
     """Cached candidate record for a remote verifier session ``sid``, copied beside the report when brought home."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
     return cache / "session-harnesses" / f"{sid}.harnesses"
 
 
@@ -2357,8 +2409,8 @@ class Omnigent:
                 body["terminal_launch_args"] = [CODEX_BYPASS]
         elif agent == "claude":
             args = ["--permission-mode", mode] if mode else []
-            if role and (stem := Path(role).stem) in LEAN_ROLES:
-                args += lean_args(str(body["workspace"]), stem, self, host_id)
+            if "tools" in role_fields(role):
+                args += lean_args(str(body["workspace"]), role, self, host_id)
             # every Claude session compacts where its role's agents.<role>.autocompact (else agents.autocompact) says
             role_name = Path(role).stem if role else "lead" if top_level else ""
             args += autocompact_args(str(body["workspace"]), self, host_id, role_name)
@@ -2386,12 +2438,9 @@ class Omnigent:
         # The loop role, which Omnigent's usage metrics split spend by: a role file's name (or a
         # label-only role such as `land`); and the PR a verifier reviews (`owner/repo#N`), so its
         # spend groups by PR as a worker's does (#945).
-        labels = (
-            {"omni.role": name}
-            if role and (name := Path(role).stem) in (*ROLES, *LABEL_ROLES)
-            else {}
-        )
-        if phase := PHASES.get(labels.get("omni.role", "")):
+        fields = role_fields(role)
+        labels = {"omni.role": Path(role).stem} if role and fields else {}
+        if phase := fields.get("phase"):
             labels[PHASE_LABEL] = (
                 phase  # the phase the session works in, so spend groups by PR and phase (#945)
             )
@@ -3233,12 +3282,14 @@ def print_hosts(server: str, as_json: bool) -> int:
 def lean_args(
     workspace: str, role: str, og: Omnigent | None = None, host_id: str | None = None
 ) -> list[str]:
-    """The launch args of a lean Claude ``role`` child (``LEAN_TOOLS``), plus what the project's
+    """The launch args of a lean Claude ``role`` child (its role file's ``tools``), plus what the project's
     ``agents.<role>.tools`` (the loop config) names beyond them, comma-separated: a tool, or an MCP
     server configured for the checkout
     (the user's, the project's ``.mcp.json`` or the checkout's local one), which goes in its own
     ``--mcp-config`` beside Omnigent's. ``full`` there is no args: every configured tool and server."""
-    tools, _ = resolve(agent_config(workspace, og, host_id), role, dict)["tools"]
+    base = role_fields(role)["tools"]
+    name = Path(role).stem
+    tools, _ = resolve(agent_config(workspace, og, host_id), name, dict)["tools"]
     named = str(tools or "")
     if named == "full":
         return []
@@ -3252,7 +3303,9 @@ def lean_args(
     }
     extra = [e.strip() for e in named.split(",") if e.strip()]
     servers = {e: known[e] for e in extra if e in known}
-    tools = list(dict.fromkeys(LEAN_TOOLS.split(",") + [e for e in extra if e not in servers]))
+    tools = list(
+        dict.fromkeys([t.strip() for t in base.split(",")] + [e for e in extra if e not in servers])
+    )
     args = ["--strict-mcp-config", "--tools", ",".join(tools)]
     return args + (["--mcp-config", json.dumps({"mcpServers": servers})] if servers else [])
 
@@ -3496,7 +3549,7 @@ def heavy_lock() -> str:
         return path
     if not (sid := parent_id() or own_id()):
         return ""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
     cache.mkdir(parents=True, exist_ok=True)
     return str(cache / f"heavy-{sid}.lock")
 
@@ -5191,10 +5244,10 @@ DEFAULT_VERIFIER_HARNESSES = ("codex", "agy", "claude")
 
 
 def _load_verifier_pass() -> Any:
-    """engineering-loop's verifier_pass.py, the one predicate of a Codex verifier pass (#3003), loaded by path, or
+    """the loop's verifier_pass.py, the one predicate of a Codex verifier pass (#3003), loaded by path, or
     `None` when the loop or the gatekeeper package (whose folding.py it reads) is not installed."""
     try:
-        folder, gatekeeper = installed("engineering-loop"), installed("gatekeeper")
+        folder, gatekeeper = installed(LOOP), installed("gatekeeper")
         assert folder and gatekeeper
         if str(gatekeeper) not in sys.path:
             sys.path.insert(0, str(gatekeeper))  # its folding.py
@@ -5242,7 +5295,7 @@ def earlier_codex_pass(
 
 
 def codex_pass_on_head(pr: int | None) -> str | None:
-    """Why a Codex verifier start on `pr` is refused, or None: its head already has a Codex pass. An answer from
+    """Why a Codex verifier start on ``pr`` is refused, or None: its head already has a Codex pass. An answer from
     GitHub that can't be read is no refusal, since the start itself is what the lead asked for."""
     if not pr:
         return None
@@ -5983,7 +6036,9 @@ def move_head(workspace: Path, pr: int, repo: str = "") -> None:
     branch = pr_branch(pr, workspace, repo) if repo else pr_branch(pr, workspace)
     # the PR's own ref, which a fork's branch has too and a same-named origin branch can't shadow
     remote = forge_remote(workspace)
-    repoint(workspace, remote, f"refs/pull/{pr}/head", f"refs/remotes/{remote}/pr/{pr}", branch)
+    repoint(
+        workspace, remote, f"refs/pull/{pr}/head", f"refs/remotes/{remote}/{PR_REFS}/{pr}", branch
+    )
 
 
 def repoint(workspace: Path, remote: str, source: str, tracking: str, branch: str) -> None:
@@ -6141,7 +6196,7 @@ CLOUD_RUN_LOG = re.compile(
 )
 HOST_FALLBACK = (
     "Host fallback: run it on this host with the reason as its prefix, `LOOP_HOST_RUN=<reason> {command}`"
-    " (engineering-loop's SKILL.md, Where work runs)."
+    f" ({LOOP}'s SKILL.md, Where work runs)."
 )
 
 
@@ -6400,7 +6455,7 @@ def cloud_run_log(report: Path) -> str | None:
 def cloud_run_proof(report: Path, head: str, command: str, exit_code: int, log: str | None) -> Path:
     """Write the run's proof log beside ``report`` and return its path: line 1 the head the session checked out (the
     bare ``git rev-parse HEAD`` SHA), line 2 the command, then its ``EXIT:`` line and the report's log tail, so
-    ``loop.py brief --proof`` takes it as it stands (engineering-loop's worker.md, rule ``proof-log-head``). The report
+    ``loop.py brief --proof`` takes it as it stands (the loop's worker rule ``proof-log-head``). The report
     keeps its own shape, opening with ``EXIT:``, so the proof is a file of its own (#4426)."""
     proof = report.with_suffix(".proof.log")
     tail = log if log is not None else f"(the report carries no log tail: read {report})\n"
@@ -7184,7 +7239,7 @@ def start(
         agent == "claude"
         and host_id
         and host_id != og.host_id
-        and (top_level or (role and Path(role).stem in LEAN_ROLES))
+        and (top_level or "tools" in role_fields(role))
     ):
         # the project's .agents/loop.yml, once, on the host the session runs on: a host that can't be read
         # stops the start here, before a session exists
@@ -7247,7 +7302,7 @@ def start(
             raise Fail(
                 f"{source}: {chosen} is an older generation; {agent} lists {', '.join(newer)}."
                 " Run on the newest generation's model of the tier, else of the next tier up"
-                " (engineering-loop SKILL.md, Models), or pass --allow-older-model for a"
+                f" ({LOOP} SKILL.md, Models), or pass --allow-older-model for a"
                 " deliberate pin"
             )
     if picked:
@@ -7380,7 +7435,7 @@ def start(
     again = bool(head and label and reviews(role) and "codex" in harness)
     if again and (first := earlier_verifier_session(og, label, head, harness=harness)):
         raise Fail(second_pass_refusal(og, label, head, first))
-    if kind in TWIN_ROLES and held and (twin := running_twin(og, held, kind)):
+    if "one-per-pr" in role_fields(role) and held and (twin := running_twin(og, held, kind)):
         raise Fail(
             f"PR {held} already has a running {kind}, {twin}: wait on it, or stop it with"
             f" `reap --force {twin}`, then start again"
@@ -8151,7 +8206,7 @@ def run_of(pid: str) -> str | None:
 
 def run_lines(log: Path, run: str | None) -> list[str] | None:
     """The log's non-blank lines, or with ``run`` only those after its last ``run <run>`` line, the
-    marker the detached recipe (engineering-loop's verifier.md) writes before its command starts; None when it is
+    marker the detached recipe (the loop's verifier role) writes before its command starts; None when it is
     unreadable or holds no such marker, since a reused log path holds the previous run's lines."""
     try:
         lines = [line for line in log.read_text(errors="replace").splitlines() if line.strip()]
@@ -8713,7 +8768,7 @@ def pr_preamble() -> str:
     return WHEN_POSTED.sub(lambda _found: "When done, reply as above.", held, count=1)
 
 
-# the variable naming the local deny list engineering-loop's approvals.py reads (denied)
+# the variable naming the local deny list the loop's approvals.py reads (denied)
 DENY_LIST = "LOOP_DENY_LIST"
 
 
@@ -9211,14 +9266,14 @@ def withdraw(og: Omnigent, sid: str, card: str = "") -> list[str]:
 def pr_workers(og: Omnigent, pr: int | None = None) -> list[str]:
     """The live sessions labelled with a PR (``PR_LABEL``), of PR number ``pr`` when given, that a merge may
     finish: never the caller (``own_id()``, the session that ran ``land``, which the detached reap inherits through
-    its environment) and never a session whose ``omni.role`` is outside ``LEAN_ROLES`` (a lead, a manager),
+    its environment) and never a session whose ``omni.role`` is outside the roles with their own ``tools`` (a lead, a manager),
     whatever its PR labels (#2794). A session with no role is a child and stays in."""
     page = og.call("GET", "/v1/sessions?kind=any&limit=1000")
     found = []
     caller = own_id()
     for s in page.get("data", []):
         role = str((s.get("labels") or {}).get("omni.role") or "")
-        if str(s.get("id")) == caller or role not in ("", *LEAN_ROLES):
+        if str(s.get("id")) == caller or role not in ("", *roles_with("tools")):
             continue
         labelled = pr_labels(held_by(s))
         named = getattr(pr, "repo", "")
@@ -9243,7 +9298,7 @@ def cloud_child(og: Omnigent, info: dict) -> bool:
     verifier (``omni.role``), or a child session with no role (a ``claude-cloud-run`` gate). A lead, a manager (any
     other role) and a top-level session with no role are none: they live past one result."""
     role = str((info.get("labels") or {}).get("omni.role") or "")
-    if role not in ("", *LEAN_ROLES) or not (role or info.get("parent_session_id")):
+    if role not in ("", *roles_with("tools")) or not (role or info.get("parent_session_id")):
         return False
     return cloud_session(og, info)
 
@@ -9282,9 +9337,9 @@ def _session_active_children(og: Omnigent, sid: str) -> list[str]:
     return active
 
 
-# a PR's `Owner: <the lead's session link>` record, which engineering-loop's `loop.py claim --pr` writes (#2494)
+# a PR's `Owner: <the lead's session link>` record, which the loop's `loop.py claim --pr` writes (#2494)
 OWNER_LINK = re.compile(r"^Owner: \S*/c/([\w-]+)[ \t]*$")
-# a claim record's `Session: <link>` details line, which engineering-loop's `loop.py claim` writes (#2324, #4679)
+# a claim record's `Session: <link>` details line, which the loop's `loop.py claim` writes (#2324, #4679)
 SESSION_LINE = re.compile(r"^Session: (\S+)[ \t]*$", re.MULTILINE)
 
 
@@ -9380,7 +9435,7 @@ def unhanded_work(og: Omnigent, sid: str, info: dict, lead: bool, memo: dict) ->
     none for a sub-agent that is no lead, or a worker or verifier, whose starter holds the work. A read that fails is
     itself the reason for a ``lead``, since its work is then unknown, and is only said for any other session."""
     role = (info.get("labels") or {}).get("omni.role")
-    if not lead and (info.get("parent_session_id") or role in TWIN_ROLES):
+    if not lead and (info.get("parent_session_id") or role in roles_with("one-per-pr")):
         return []
     label = pr_labels((info.get("labels") or {}).get(PR_LABEL, ""))
     try:
@@ -9475,7 +9530,7 @@ def finish_delivered(
         and named
         and str(info.get("status")) in RUNNING
         and bool((info.get("labels") or {}).get(PR_LABEL))
-        and (info.get("labels") or {}).get("omni.role") in TWIN_ROLES
+        and (info.get("labels") or {}).get("omni.role") in roles_with("one-per-pr")
     )
     if (
         hold_pr
@@ -10204,9 +10259,9 @@ def local_offers_agy(og: Omnigent) -> bool:
 
 def cloud_agy_route(env: Mapping[str, str]) -> str:
     """Where an agy verifier pass runs, as cloud_verifier.py's `agy_route` decides it (the one check, loaded from the
-    engineering-loop skill installed beside this one): `same machine` or `host`. `host` too when that skill is not
+    loop's skill installed beside this one): `same machine` or `host`. `host` too when that skill is not
     installed, since the VM then has no cloud pass to run."""
-    folder = installed("engineering-loop")
+    folder = installed(LOOP)
     path = folder / "cloud_verifier.py" if folder else None
     if not path or not path.is_file():
         return "host"
@@ -10241,7 +10296,7 @@ def cloud_agy_pass(args: argparse.Namespace) -> str:
             line += [flag, str(value)]
     return (
         "--harness agy in a cloud VM that holds the agy login runs in this VM, not through an Omnigent"
-        f" session: run `{shlex.join(line)}` (engineering-loop's cloud_verifier.py; its report goes to the usual path)"
+        f" session: run `{shlex.join(line)}` ({LOOP}'s cloud_verifier.py; its report goes to the usual path)"
     )
 
 
@@ -10316,9 +10371,9 @@ def verifier_without_role(args: argparse.Namespace) -> bool:
 
 
 def reviews(role: str | None) -> bool:
-    """Whether ``role`` is the verifier's role file (engineering-loop's verifier.md): only that one reviews a PR,
+    """Whether ``role`` is a reviewing role file (frontmatter ``reviews``): only that one reviews a PR,
     so only it takes ``--pr`` as the PR it reviews and may start on a clone other sessions hold."""
-    return bool(role) and (Path(str(role)).stem, Path(str(role)).suffix) == ("verifier", ".md")
+    return bool(role) and Path(str(role)).suffix == ".md" and "reviews" in role_fields(str(role))
 
 
 def report_pr(role: str | None, cloud: bool, pr: int | None) -> int | None:
@@ -10435,7 +10490,7 @@ def pack_behind(script: Path | str) -> str | None:
     changed ``script``, counted since the merge base, so a local commit to it, or upstream changes elsewhere, say
     nothing. Never fetches, so it stays fast and offline-safe; a checkout with no upstream,
     one not behind, or one whose script is unchanged upstream is None. A short copy of this lives in
-    engineering-loop's approvals.py (`pack_behind`), since skills install separately and neither may import
+    the loop's approvals.py (`pack_behind`), since skills install separately and neither may import
     the other: change both together."""
     here = Path(script).resolve()
 
@@ -11272,7 +11327,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0 if ok else 1
         if args.cmd in ("run", "start", "brief") and args.role is not None:
             args.role = resolve_role(args.role)
-            if args.role not in LABEL_ROLES:
+            if "label-only" not in role_fields(args.role):
                 role_file = Path(args.role)
                 if not (role_file.is_file() and os.access(role_file, os.R_OK)):
                     raise Fail(f"--role {args.role}: not a readable file; the child reads it first")
@@ -11503,7 +11558,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
                 f"--pr {args.pr} on a start that reads as a verifier's (--same-family, or a title or report named"
-                " for one) without --role <skills>/engineering-loop/verifier.md: its report would carry no `Head:`,"
+                f" for one) without --role <skills>/{LOOP}/verifier.md: its report would carry no `Head:`,"
                 " `VERDICT:` or finding format, and `record verdict` would refuse it. Every verifier harness, a"
                 " fallback included, starts with --role verifier"
             )
@@ -11588,7 +11643,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " there by default. "
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
-                    " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness agy` for an agy pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
+                    f" ({LOOP}'s references/cloud-worker.md, Cloud worker; `--harness agy` for an agy pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
                     " a host"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
@@ -11753,7 +11808,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             route = ""
             if "codex" in og.harness(args.agent).lower():  # the harness, never the agent's name
                 route = (
-                    f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
+                    f"; a cloud PR's verifier runs through {LOOP}'s cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
                     " the loop config's placement; references/cloud-worker.md, Cloud worker)"
                 )
