@@ -264,3 +264,25 @@ def test_a_submodule_resolves_environment_without_its_superprojects_pin(
 def test_this_repos_definition_resolves_environment_agent_skills_dev() -> None:
     text = (Path(__file__).resolve().parents[2] / DEFINITION).read_text()
     assert cc.ENVS.definition_of(text)["name"] == "agent-skills-dev"
+
+
+def test_a_pin_that_is_no_id_resolves_environment_by_name(
+    tree: Path,
+    tmp_path: Path,
+    world: World,  # noqa: F811
+) -> None:
+    world.envs["env_dev"] = env("widget-dev")
+    for value in (None, 5):
+        (tree / PIN).write_text(json.dumps({"remote": {"defaultEnvironmentId": value}}))
+        assert cc.resolve(tree, Runner(), cc.Out())[0] == "env_dev"
+
+
+def test_run_that_resolves_environment_with_no_name_to_look_up_asks_the_account_nothing(
+    tmp_path: Path,
+    world: World,  # noqa: F811
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    root = make_repo(tmp_path, None)
+    git("remote", "remove", "origin", cwd=root)
+    assert "no origin remote" in refused(root, capfd)
+    assert world.requests == []
