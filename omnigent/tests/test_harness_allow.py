@@ -432,6 +432,33 @@ def test_a_far_git_folder_that_no_read_gives_is_no_worktree_and_another_file_sti
         omnigent_agent.agent_config("/far/other", og, "far")
 
 
+def test_claude_cloud_run_is_judged_by_the_calling_checkouts_list(
+    og, tmp_path, monkeypatch
+) -> None:
+    _, tree = checkout(tmp_path)
+    write(tree / ".agents/loop.local.yml", "harnesses: [codex]\n")  # no launch dir gets this one
+    launches: list[list[str]] = []
+    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: pytest.fail("a launch dir"))
+    with pytest.raises(omnigent_agent.Fail, match="acp:claude-cloud is not allowed") as refused:
+        omnigent_agent.cloud_run_route(
+            tree, "w", "origin", "w", "a" * 40, "true", 1.0, launches.append, "", "", {}
+        )
+    assert str(tree / ".agents/loop.local.yml") in str(refused.value)
+    assert launches == [] and og.made == []
+
+
+def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
+    def down(agent: str) -> str:
+        raise omnigent_agent.Fail("registry timeout")
+
+    monkeypatch.setattr(og, "harness", down)
+    with pytest.raises(omnigent_agent.Fail, match="claude-cloud-run: registry timeout"):
+        omnigent_agent.cloud_run_route(
+            tmp_path, "w", "origin", "w", "a" * 40, "true", 1.0, lambda a: 0, "", "", {}
+        )
+    assert og.made == []
+
+
 # --- the invariant ---
 
 

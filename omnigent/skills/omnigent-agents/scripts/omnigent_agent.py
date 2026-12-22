@@ -7373,13 +7373,22 @@ def cloud_run_route(
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
     On a host without the cloud harness the session starts on the host ``cloud_placement`` finds,
     from its launch dir there, and its report still lands here."""
-    placed = cloud_placement(Omnigent(server) if server else Omnigent())
+    og = Omnigent(server) if server else Omnigent()
+    config = agent_config(str(root))
+    worker, _ = config.value("cloud", "worker")
+    agent = worker or "claude-cloud"
+    # `harnesses:` of this checkout too: `run` reads the launch dir's, a copy of the main checkout's made once
+    try:
+        refused = LOOP_CONFIG.harness_refusal(config, og.harness(agent))
+    except Fail as e:
+        raise cloud_run_failed(f"claude-cloud-run: {e}", command) from e
+    if refused:
+        raise cloud_run_failed(f"claude-cloud-run: {refused}", command)
+    placed = cloud_placement(og)
     try:
         place = root / "tmp" / "loop" if placed else cloud_run_dir(root, branch, remote, merge)
     except Fail as e:
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
-    worker, _ = agent_config(str(root)).value("cloud", "worker")
-    agent = worker or "claude-cloud"
     named = cloud_env or configured_env(root)[0]  # --env beats the config
     if not named:
         raise cloud_run_failed(f"claude-cloud-run: {unpinned_refusal(root)}", command)
