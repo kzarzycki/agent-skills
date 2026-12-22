@@ -217,6 +217,19 @@ def test_a_failed_launch_exits_with_its_own_code_and_prints_the_host_fallback(
     assert "LOOP_HOST_RUN=<reason> mise run check" in err
 
 
+def test_cloud_run_capacity_message_names_the_retry_and_no_host_fallback(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *a, **k: (False, "pressure"))
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    assert cloud_run(checkout, "mise run check") == FAILED
+    err = capsys.readouterr().err
+    assert "wait a few minutes and run the same claude-cloud-run again" in err
+    assert "LOOP_HOST_RUN" not in err
+    assert og.sessions == {}
+
+
 def test_the_repos_loop_yml_names_another_helper_model(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

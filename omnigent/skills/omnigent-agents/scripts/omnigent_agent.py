@@ -1868,6 +1868,12 @@ class Fail(Exception):
     status: int | None = None
 
 
+class OverCapacity(Fail):
+    """A start refused because the host stayed over capacity: retrying later can pass."""
+
+    code = 75  # EX_TEMPFAIL, which ``claude-cloud-run`` reads from its own ``run``
+
+
 class Asked(Fail):
     code = ASKED
 
@@ -4580,7 +4586,9 @@ MAC_PROBE = (
 )
 MAX_SWAP_MB = 4096  # macOS swap in use, when it counts (mac_memory_judgment)
 MAC_PRESSURE = {1: "normal", 2: "warn", 4: "critical"}
-MAC_PRESSURE_REFUSED = 2  # warn and above refuse
+MAC_PRESSURE_REFUSED = 2  # warn and above refuse a local start
+# a cloud start adds only its bridge here, and refusing it sends the suite to this same Mac (#4985)
+MAC_PRESSURE_REFUSED_CLOUD = 4
 
 
 def parse_mac_probe(out: str) -> dict[str, float] | None:
@@ -4614,9 +4622,12 @@ def parse_mac_probe(out: str) -> dict[str, float] | None:
     return sample if "available_mb" in sample else None
 
 
-def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, str]:
+def mac_memory_judgment(
+    sample: dict[str, float], min_mb: float, cloud: bool = False
+) -> tuple[bool, str]:
     """Whether a macOS ``sample`` has memory room, and the line saying what it measured: available
-    memory over ``min_mb``, memory pressure below warn. Swap in use only counts (under
+    memory over ``min_mb``, memory pressure below warn
+    (below critical for a ``cloud`` start). Swap in use only counts (under
     ``OMNIGENT_MAX_SWAP_MB``, else ``MAX_SWAP_MB``) when that variable is set or pressure is
     unread: macOS leaves pages in swap long after the pressure that put them there."""
     mb, room = sample["available_mb"], sample["available_mb"] >= min_mb
@@ -4632,7 +4643,7 @@ def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, 
     if "pressure" in sample:
         level = int(sample["pressure"])
         parts.append(f"memory pressure {MAC_PRESSURE.get(level, level)} ({level})")
-        room = room and level < MAC_PRESSURE_REFUSED
+        room = room and level < (MAC_PRESSURE_REFUSED_CLOUD if cloud else MAC_PRESSURE_REFUSED)
     return room, ", ".join(parts)
 
 
@@ -4676,7 +4687,7 @@ def capacity(
     adds only its bridge here, and its work runs in the VM (#868)."""
     min_mb = min_available_mb("", cloud=not cpu) if min_mb is None else min_mb
     mac = None if MEMINFO.exists() else local_mac_sample()
-    mac_room, mac_line = mac_memory_judgment(mac, min_mb) if mac else (True, "")
+    mac_room, mac_line = mac_memory_judgment(mac, min_mb, not cpu) if mac else (True, "")
     mb = mac["available_mb"] if mac else available_mb()
     if not cpu:
         if mac:
@@ -4855,7 +4866,7 @@ def far_mac_judgment(
     """``far_capacity``'s verdict and line for a macOS host's ``mac`` sample: load by ``max_load``
     else per core, memory, swap and pressure as ``mac_memory_judgment``; ``cpu=False`` (a cloud
     start) judges memory alone."""
-    room, memory = mac_memory_judgment(mac, min_mb)
+    room, memory = mac_memory_judgment(mac, min_mb, not cpu)
     load = mac.get("load")
     if not cpu or load is None:
         return room, ("cloud start, cpu not judged, " if not cpu else "load not read, ") + memory
@@ -4980,7 +4991,7 @@ def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
             return
         if not ok:
             if time.monotonic() >= deadline:
-                raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
+                raise OverCapacity(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
             state = "over capacity" if ok is False else "not readable since it was over capacity"
             print(f"{name} {state}, waiting: {line}", file=sys.stderr)
             waited = True
@@ -6791,6 +6802,11 @@ def cloud_run_route(
         str(timeout),
     ]
     code = with_heartbeat(launch, argv)
+    if code == OverCapacity.code:  # no host fallback: the host is what is full (#4985)
+        raise cloud_run_failed(
+            "claude-cloud-run: this host stayed over capacity (its reading is above): wait a few minutes and run"
+            " the same claude-cloud-run again, not the command on this host"
+        )
     if code != 0:
         raise cloud_run_failed(
             f"claude-cloud-run: the cloud session gave no result (run exited {code}; its reason is above)",
@@ -7393,7 +7409,9 @@ def start(
             try:
                 wait_for_room(og, target, where, cloud)
             except Fail as e:
-                raise failed("start failed: " + "; ".join([*reasons, str(e)])) from e
+                failure = failed("start failed: " + "; ".join([*reasons, str(e)]))
+                failure.code = e.code
+                raise failure from e
         # ponytail: whole seconds of the server's clock against this host's; a skewed server
         # misses the match and fails as before. Upgrade: an idempotency key, once Omnigent has one.
         began, found = int(time.time()), None
