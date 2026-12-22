@@ -328,6 +328,8 @@ TRANSIENT = (
     socket.gaierror,  # name resolution on an overloaded host
 )
 TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right now
+# A 503 revive waits these out: a cold-starting runner answers it until its session is initialized (#5052)
+REVIVE_BACKOFF = (15.0, 30.0)
 # Writes Omnigent holds for the owner's approval when made as a tool call: the client refuses
 # them without `owner=True`, so an agent whose call waits on the owner can't make it over REST.
 APPROVAL_GATED = re.compile(r"/v1/(scheduled-tasks|policies|sessions/[^/]+/policies)(/|\?|$)")
@@ -3871,11 +3873,23 @@ def delivered(
 
 def revive(og: Omnigent, sid: str, seconds: float = 120.0) -> None:
     """Relaunch a reaped session's runner in place (the web UI's "Resume session"); it keeps the
-    whole conversation. Gone when the revive fails or the runner is not online within ``seconds``."""
-    try:
-        reply = og.retry(sid)
-    except Fail as e:
-        raise Gone(f"session {sid} has no live runner and the revive failed: {e}") from e
+    whole conversation. A 503 revive is retried after each ``REVIVE_BACKOFF`` pause, unless the
+    runner came online meanwhile. Gone when the revive fails or the runner is not online within
+    ``seconds``."""
+    pauses = list(REVIVE_BACKOFF)
+    while True:
+        try:
+            reply = og.retry(sid)
+            break
+        except Fail as e:
+            if e.status != 503 or not pauses:
+                raise Gone(f"session {sid} has no live runner and the revive failed: {e}") from e
+            pause = pauses.pop(0)
+            print(f"{e}; retrying the revive in {pause:.0f}s", file=sys.stderr)
+        time.sleep(pause)
+        if og.info(sid).get("runner_online", True):
+            print(f"session {sid}: runner came online, so no further revive", file=sys.stderr)
+            return
     print(f"session {sid} had no live runner; revive: {json.dumps(reply)}", file=sys.stderr)
     if not reply.get("recovered") and reply.get("recovery") != "already_connected":
         raise Gone(f"session {sid} has no live runner and the revive failed: {json.dumps(reply)}")
