@@ -142,7 +142,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     # the dispatchers alone are registered (#4288), and apm deployed every guard they run beside them
     assert sorted(
-        re.search(r"([\w-]+)/hooks/dispatch\.py\" (.*)", c).groups() for c in commands
+        re.search(r"([\w-]+)/hooks/dispatch\.py\" (PreToolUse \w+)$", c).groups() for c in commands
     ) == [
         ("cloud-run-hooks", "PreToolUse Bash"),
         ("guards-hooks", "PreToolUse Bash"),
