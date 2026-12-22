@@ -23,7 +23,9 @@ endpoint is undocumented and sits behind ``Secrets``; when it fails, ``setup`` s
 pseudo-terminal, since ``claude --cloud`` exits 1 without one), prints the session id and URL from the recorded
 output as soon as it appears and exits with claude's exit code. The session's results come back through the branch and
 its PR. A ``claude --cloud`` still running after ``START_LIMIT`` is stopped with everything it started, its last lines
-are printed and the exit is 125; ``run`` and ``setup``'s proof start the session the same way.
+are printed and the exit is 125. In a repository Claude Code does not trust, ``claude`` asks "Trust this repository?",
+which nobody can answer here: it is stopped as soon as the dialog shows, naming the repository, the exit is 125, and no
+trust setting is written. ``run`` and ``setup``'s proof start the session the same way.
 
 ``run`` runs one command in a cloud session on the checkout's HEAD and exits with the command's own code (125 when the
 cloud route itself fails or is refused, as ``docker run``'s 125 is its own): the session checks the head out, runs the
@@ -76,6 +78,11 @@ PROOF_EVERY = 15
 START_LIMIT = 300  # seconds `claude --cloud` gets to start a session and exit
 SESSION = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
+# claude's trust dialog, read with all whitespace removed (it places words with cursor moves): its question and its
+# "yes" option, both, so a task's own words quoting one are not taken for the dialog
+TRUST = tuple(
+    re.compile(p) for p in (r"Trustthis(folder|repository)\?", r"Yes,Itrustthis(folder|repository)")
+)
 DEFAULT = "Default"  # the account's own environment, which holds none of a project's tools
 MISSING = (
     "no cloud environment for this project: run `mise run claude-cloud:setup` (claude_cloud.py setup),"
@@ -90,17 +97,19 @@ def _run(*cmd: str, check: bool = True, **kw: object) -> subprocess.CompletedPro
 
 
 def _bounded(
-    cmd: tuple[str, ...], limit: float, on_output: Callable[[str], None], **kw: object
+    cmd: tuple[str, ...], limit: float, on_output: Callable[[str], object], **kw: object
 ) -> subprocess.CompletedProcess:
-    """``cmd`` with its output (stderr included) handed to ``on_output`` as it grows. After ``limit`` seconds it is
-    stopped with everything it started, and ``TimeoutExpired`` carries the output so far."""
+    """``cmd`` with its output (stderr included) handed to ``on_output`` as it grows. It is stopped with everything it
+    started when ``on_output`` returns true, and after ``limit`` seconds, when ``TimeoutExpired`` carries the output so
+    far."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)  # type: ignore[call-overload]
     seen = bytearray()
 
     def read() -> None:
         while chunk := proc.stdout.read1():
             seen.extend(chunk)
-            on_output(seen.decode(errors="replace"))
+            if on_output(seen.decode(errors="replace")):
+                _stop_tree(proc.pid)
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -365,7 +374,8 @@ def start_session(
     push: bool = True,
 ) -> int:
     """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL as
-    soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT``."""
+    soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT`` or shows its
+    trust dialog, which nobody can answer here."""
     try:
         ensure_pin(root, run, say)
     except NoEnvironment as e:
@@ -379,8 +389,10 @@ def start_session(
     else:
         wrapped = ["script", "-qec", shlex.join(cmd), "/dev/null"]
     found: list[str] = []
+    untrusted = False
 
-    def show(output: str, ended: bool = False) -> None:
+    def show(output: str, ended: bool = False) -> bool:
+        nonlocal untrusted
         seen = ANSI.sub("", output)
         hit = SESSION.search(seen)
         # an id at the very end of a running process's output may still be arriving
@@ -388,6 +400,9 @@ def start_session(
             found.append(hit.group(0))
             say(f"session {hit.group(1)}")
             say(f"url {hit.group(0)}")
+        squeezed = "".join(seen.split())
+        untrusted = untrusted or not hit and all(p.search(squeezed) for p in TRUST)
+        return untrusted
 
     late = False
     try:
@@ -403,6 +418,15 @@ def start_session(
     except subprocess.TimeoutExpired as e:
         late, code, output = True, RUN_FAILED, str(e.output or "")
     show(output, ended=True)
+    if untrusted:
+        repo = main_checkout(root) or root  # trust is kept for the repository, not the worktree
+        say(
+            f"claude stopped at its trust dialog (\"Trust this repository?\"): {repo} is not trusted in Claude Code,"
+            f" and this script never accepts it for you. Run `claude` once in {repo}, answer the dialog, then run"
+            " again",
+            err=True,
+        )
+        return RUN_FAILED
     if late or not found:
         why = (
             f"claude was still running after {START_LIMIT / 60:g} minutes and was stopped"
