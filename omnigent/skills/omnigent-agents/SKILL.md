@@ -139,6 +139,9 @@ worktree whose own file has none uses its main checkout's. The committed `<repo>
 commit can't know whose login sits behind a colleague's harness. With no list only the invoking harness is allowed
 (`$CODEX_THREAD_ID`, `$CLAUDECODE`; `invoker.py`), and a caller with neither is refused. `start` and `run` judge the
 harness the agent is registered on, never its name, and refuse naming the harness, the setting and the file to edit.
+A start on another host must be allowed by that
+host's checkout and by the calling one (the directory it runs in), so a project's list isn't lost there; a far checkout
+with none of its own follows the calling one.
 `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
 list, `export` carries it to a cloud VM, and engineering-loop's `cloud_verifier.py` applies it there.
 

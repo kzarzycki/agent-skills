@@ -273,6 +273,7 @@ import contextlib
 import copy
 import errno
 import fcntl
+import functools
 import hashlib
 import http.client
 import importlib.util
@@ -3788,6 +3789,23 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
         except LOOP_CONFIG.ConfigError as e:
             raise Fail(f"loop config: {e}") from None
     return _CONFIGS[key]
+
+
+def harness_configs(workspace: str, og: Omnigent, host_id: str | None) -> list[Any]:
+    """The configs whose `harnesses:` must each allow a session of ``workspace`` on ``host_id``, the first giving the
+    verifier candidates' order. On another host the calling checkout's (this directory's) must allow it too, so a
+    project's list isn't lost there; a far checkout with none of its own follows the calling one alone."""
+    config = agent_config(workspace, og, host_id)
+    if not host_id or host_id == og.host_id:
+        return [config]
+    here = agent_config(os.getcwd())
+    return [config, here] if LOOP_CONFIG.has_project_list(config) else [here]
+
+
+def harness_refusal(configs: list[Any], harness: str) -> str:
+    """The first of ``harness_configs``' refusals of ``harness``, naming the file that refused; '' when all allow it."""
+    refusals = (LOOP_CONFIG.harness_refusal(config, harness) for config in configs)
+    return str(next(filter(None, refusals), ""))
 
 
 def resolve(
@@ -7756,8 +7774,8 @@ def start(
     harness = agent if agent in AGENTS else og.harness(agent)
     # `harnesses:`, on the harness the session will run on, before anything else is asked of it: a native alias
     # whose record names none runs its own name's; a lookup that fails ends the start
-    refused = LOOP_CONFIG.harness_refusal(
-        agent_config(workspace or os.getcwd(), og, host_id),
+    refused = harness_refusal(
+        harness_configs(workspace or os.getcwd(), og, host_id),
         (og.harness(agent) or agent) if agent in AGENTS else harness,
     )
     if refused:
@@ -19984,10 +20002,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
             positional = harness_for(args.agent) if args.agent != "auto" else ""
             requested = args.harness or (positional if positional not in ("", "codex") else None)
-            allowed, _ = LOOP_CONFIG.allowed_harnesses(loop_cfg)
-
-            def refusal(harness: str, config: Any = loop_cfg) -> str:
-                return str(LOOP_CONFIG.harness_refusal(config, harness))
+            configs = harness_configs(workspace_here, og, host_here)
+            allowed, _ = LOOP_CONFIG.allowed_harnesses(configs[0])
+            refusal = functools.partial(harness_refusal, configs)
 
             if not allowed:  # no list and no known invoker: nothing may be chosen
                 raise Fail(refusal(requested or got["harness"][0] or "claude"))

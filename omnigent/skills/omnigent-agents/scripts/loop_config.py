@@ -1258,6 +1258,11 @@ def allowed_harnesses(config: Config, env: Any = None) -> tuple[list[str], str]:
     return ([own], "the invoking harness") if own else ([], "")
 
 
+def has_project_list(config: Config) -> bool:
+    """Whether the checkout sets `harnesses:` itself (its file, or a linked worktree's main checkout's)."""
+    return any(layer.name == "checkout" and "harnesses" in layer.data for layer in config.layers)
+
+
 def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
     """Why no session may run on `harness` (a `harnesses:` name or an Omnigent harness id), naming the harness, the
     setting and the file to edit; '' when it may."""

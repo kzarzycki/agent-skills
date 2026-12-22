@@ -383,6 +383,104 @@ def test_a_far_hosts_checkout_is_read_on_that_host_through_its_worktree(og, tmp_
     assert LC.allowed_harnesses(config, {}) == (["codex"], "/far/main/.agents/loop.local.yml")
 
 
+def far_start(
+    og, tmp_path: Path, monkeypatch, calling: str, far: str, *extra: str, agent: str = "codex"
+) -> int:
+    """A start from the checkout `tmp_path/calling` on host `far`, whose checkout `/far/repo` lists `far`."""
+    here = tmp_path / "calling"
+    subprocess.run(["git", "init", "-q", str(here)], check=True)
+    if calling:
+        write(here / ".agents/loop.local.yml", f"harnesses: {calling}\n")
+    write(here / "b.md", "do X\n- Budget: 40 tool calls\n")
+    monkeypatch.chdir(here)
+    files = {".agents/loop.local.yml": f"harnesses: {far}\n"} if far else {}
+    og.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")
+    argv = ["start", agent, "t", "b.md", "/far/repo/r.md", "--top-level", "--host", "far"]
+    argv += ["--workspace", "/far/repo", "--confirm-seconds", "0", "--effort", "high"]
+    return omnigent_agent.main([*argv, *extra])
+
+
+@pytest.mark.parametrize("verifies", [False, True])
+def test_a_far_checkout_with_no_list_follows_the_calling_checkout(
+    og, tmp_path, monkeypatch, capsys, role_file, verifies
+) -> None:
+    home_list("harnesses: [claude, codex]\n")
+    role = ["--role", role_file("verifier.md"), "--harness", "codex"] if verifies else []
+    assert far_start(og, tmp_path, monkeypatch, "[claude]", "", *role) != 0
+    err = capsys.readouterr().err
+    assert "not allowed" in err and str(tmp_path / "calling/.agents/loop.local.yml") in err
+    assert og.made == []
+
+
+@pytest.mark.parametrize(
+    "calling, far, refused_by",
+    [("[claude]", "[codex]", "calling"), ("[codex]", "[claude]", "/far/repo")],
+)
+def test_a_far_start_needs_both_checkouts_and_names_the_one_that_refused(
+    og, tmp_path, monkeypatch, capsys, calling, far, refused_by
+) -> None:
+    assert far_start(og, tmp_path, monkeypatch, calling, far) != 0
+    err = capsys.readouterr().err
+    assert f"{refused_by}/.agents/loop.local.yml lists claude" in err
+    assert og.made == []
+
+
+@pytest.mark.parametrize("calling, far", [("[codex]", ""), ("[codex]", "[codex]"), ("", "")])
+def test_a_far_start_both_allow_is_made(og, tmp_path, monkeypatch, calling, far) -> None:
+    home_list("harnesses: [codex]\n")
+    assert far_start(og, tmp_path, monkeypatch, calling, far) == 0
+    assert og.made == ["codex"]
+
+
+def test_a_calling_project_list_wider_than_home_holds_for_a_far_checkout_with_none(
+    og, tmp_path, monkeypatch
+) -> None:
+    home_list("harnesses: [claude]\n")
+    assert far_start(og, tmp_path, monkeypatch, "[codex]", "") == 0
+    assert og.made == ["codex"]
+
+
+@pytest.mark.parametrize(
+    "calling, far, made",
+    [
+        ("[claude]", "", "claude"),
+        ("[codex, claude]", "", "codex"),
+        ("[claude, codex]", "[codex, claude]", "codex"),  # the far list's order
+        ("[claude]", "[codex, claude]", "claude"),  # filtered by the calling list
+    ],
+)
+def test_far_verifier_candidates_are_filtered_by_both_lists(
+    og, tmp_path, monkeypatch, role_file, calling, far, made
+) -> None:
+    role = ["--role", role_file("verifier.md")]
+    monkeypatch.setattr(omnigent_agent, "pr_head", lambda *a: "c" * 40)
+    assert far_start(og, tmp_path, monkeypatch, calling, far, *role) == 0
+    assert og.made == [made]
+
+
+@pytest.mark.parametrize("host", [None, "h"])
+def test_a_start_on_this_host_is_judged_by_its_workspace_alone(
+    og, tmp_path, monkeypatch, host
+) -> None:
+    listed_tree, elsewhere = tmp_path / "w", tmp_path / "elsewhere"
+    for root, names in ((listed_tree, "[codex]"), (elsewhere, "[claude]")):
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        write(root / ".agents/loop.local.yml", f"harnesses: {names}\n")
+    monkeypatch.chdir(elsewhere)
+    omnigent_agent.start(
+        og,
+        "codex",
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        workspace=str(listed_tree),
+        host_id=host,
+    )
+    assert og.made == ["codex"]
+
+
 def test_the_harnesses_command_prints_the_resolved_list(tmp_path, monkeypatch, capsys) -> None:
     invoke_from(monkeypatch, "codex")
     assert LC.main(["harnesses", "--repo", str(tmp_path)]) == 0
