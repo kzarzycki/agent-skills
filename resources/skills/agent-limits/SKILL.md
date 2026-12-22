@@ -40,7 +40,7 @@ host that does not use it behaves as before.
   macOS watchdog of agent-limits writes. Any other failure, or a host whose
   `memory.events` is unreadable, is never rerun. A caller wraps a gate run in it; the gatekeeper
   takes no part. `OOM_RERUN_MEMORY_EVENTS` names another `memory.events` file.
-- [scripts/heavy.py](scripts/heavy.py): `heavy [--plan] [--] <command...>`, the host queue, off
+- [scripts/heavy.py](scripts/heavy.py): `heavy [--plan] [--needs-mb N] [--] <command...>`, the host queue, off
   unless `~/.agents/resources.yml` sets `queue`, each part on by itself:
 
   ```yaml
@@ -69,6 +69,9 @@ host that does not use it behaves as before.
     cgroup up to the first whose `memory.max` is not `max`: `agents.slice`, where agent-limits puts
     the cap), else the host's, so a run is never admitted into room the slice would kill it in. A run
     with nothing else running starts at once. Without `slots` it takes no slot.
+  - `--needs-mb N` says how much free memory this run needs, such as `heavy --needs-mb 6000 --
+    <command>` for a large build: it replaces `min_available_mb` for that run, on a queue with
+    `slots` or `memory` set. A run with nothing else running still starts at once.
   - It takes a host child's `LOOP_HEAVY_LOCK` first, runs a command nested in an admitted run at
     once, and becomes the command, so the queue stays held until everything the command started exits.
   - `--plan` prints what the queue would do. The machine keys it replaced (`host.heavy_wrapper`,
