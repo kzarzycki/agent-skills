@@ -261,19 +261,28 @@ def frontmatter(path: Path) -> dict[str, str]:
     return {key.strip(): value.strip() for key, sep, value in pairs if sep}
 
 
+def modified(path: Path) -> float:
+    """``path``'s mtime, 0 when it has gone."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def skill_roots() -> list[Path]:
     """The skills directories role files are read from, nearest first: this skill's own, the plugins beside it (a
     checkout of the pack), a Claude Code plugin cache's newest versions, then the project's."""
     up = Path(__file__).resolve().parents
     roots = [up[2]]
-    if len(up) > 4:
+    if len(up) > 4 and (up[4] / ".claude-plugin" / "marketplace.json").is_file():
         roots += sorted(up[4].glob("[!.]*/skills"))
-    if len(up) > 5 and (up[3] / ".claude-plugin" / "plugin.json").is_file():
+    # a plugin version with no marketplace at its root is a cache entry, as `_installed.in_tree` tells it apart: a
+    # checkout's plugin has a plugin.json too, and the folder above a checkout holds other repositories
+    elif len(up) > 5 and (up[3] / ".claude-plugin" / "plugin.json").is_file():
         cached = up[5].glob("[!.]*/[!.]*/skills")
-        roots += sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True)
-    with contextlib.suppress(
-        FileNotFoundError
-    ):  # a removed working directory has no project skills
+        live = [path for path in cached if not (path.parent / ".orphaned_at").exists()]
+        roots += sorted(live, key=modified, reverse=True)
+    with contextlib.suppress(FileNotFoundError):  # a removed working directory has no skills
         roots.append(Path.cwd() / ".claude" / "skills")
     return roots
 
@@ -300,15 +309,20 @@ def role_fields(role: str | None) -> dict[str, str]:
     return frontmatter(installed_file) if installed_file else {}
 
 
+def declares(fields: Mapping[str, str], key: str) -> bool:
+    """Whether a role's frontmatter sets ``key`` to anything but ``false``."""
+    return fields.get(key, "false").lower() != "false"
+
+
 def roles_with(key: str) -> tuple[str, ...]:
     """The installed roles whose frontmatter sets ``key``: what a live session's ``omni.role`` label is matched on."""
-    return tuple(name for name, path in role_files().items() if key in frontmatter(path))
+    return tuple(name for name, path in role_files().items() if declares(frontmatter(path), key))
 
 
 def loop_skill() -> str:
     """The name of the skill that ships the reviewing role, which briefs cite for its rules and whose cache folder
     this driver shares; this skill's own name where none is installed."""
-    reviewer = next((p for p in role_files().values() if "reviews" in frontmatter(p)), None)
+    reviewer = next((p for p in role_files().values() if declares(frontmatter(p), "reviews")), None)
     return reviewer.parent.name if reviewer else "omnigent-agents"
 
 
@@ -1653,7 +1667,7 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
     when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
     the file at its path."""
-    if not role or "label-only" in role_fields(role):
+    if not role or declares(role_fields(role), "label-only"):
         return ""
     # A lead's role file is the lead half of the loop's SKILL.md, which states the rules every role shares
     # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
@@ -7437,7 +7451,11 @@ def start(
     again = bool(head and label and reviews(role) and "codex" in harness)
     if again and (first := earlier_verifier_session(og, label, head, harness=harness)):
         raise Fail(second_pass_refusal(og, label, head, first))
-    if "one-per-pr" in role_fields(role) and held and (twin := running_twin(og, held, kind)):
+    if (
+        declares(role_fields(role), "one-per-pr")
+        and held
+        and (twin := running_twin(og, held, kind))
+    ):
         raise Fail(
             f"PR {held} already has a running {kind}, {twin}: wait on it, or stop it with"
             f" `reap --force {twin}`, then start again"
@@ -10375,7 +10393,11 @@ def verifier_without_role(args: argparse.Namespace) -> bool:
 def reviews(role: str | None) -> bool:
     """Whether ``role`` is a reviewing role file (frontmatter ``reviews``): only that one reviews a PR,
     so only it takes ``--pr`` as the PR it reviews and may start on a clone other sessions hold."""
-    return bool(role) and Path(str(role)).suffix == ".md" and "reviews" in role_fields(str(role))
+    return (
+        bool(role)
+        and Path(str(role)).suffix == ".md"
+        and declares(role_fields(str(role)), "reviews")
+    )
 
 
 def report_pr(role: str | None, cloud: bool, pr: int | None) -> int | None:
@@ -11329,7 +11351,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0 if ok else 1
         if args.cmd in ("run", "start", "brief") and args.role is not None:
             args.role = resolve_role(args.role)
-            if "label-only" not in role_fields(args.role):
+            if not declares(role_fields(args.role), "label-only"):
                 role_file = Path(args.role)
                 if not (role_file.is_file() and os.access(role_file, os.R_OK)):
                     raise Fail(f"--role {args.role}: not a readable file; the child reads it first")

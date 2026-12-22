@@ -63,3 +63,45 @@ def test_a_label_only_role_adds_nothing_to_the_brief() -> None:
 
 def test_an_unknown_bare_role_is_left_for_the_file_check() -> None:
     assert omnigent_agent.resolve_role("nosuchrole") == "nosuchrole"
+
+
+def test_a_key_set_to_false_is_off(tmp_path: Path) -> None:
+    role = tmp_path / "auditor.md"
+    role.write_text("---\nrole: auditor\nreviews: false\nlabel-only: False\n---\nAudit it.\n")
+    assert not omnigent_agent.reviews(str(role))
+    assert "Audit it." in omnigent_agent.role_line(str(role), inline=True)
+
+
+def install(root: Path, *files: str) -> None:
+    for name in files:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("{}")
+
+
+def roots_from(script: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    install(script.parent, script.name)
+    monkeypatch.setattr(omnigent_agent, "__file__", str(script))
+    return omnigent_agent.skill_roots()
+
+
+def test_a_checkout_never_reads_the_repositories_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "work" / "pack"
+    install(repo, ".claude-plugin/marketplace.json", "omnigent/.claude-plugin/plugin.json")
+    install(repo, "loop/skills/x/SKILL.md")
+    install(tmp_path / "work", "other/plugin/skills/y/SKILL.md")
+    roots = roots_from(repo / "omnigent/skills/omnigent-agents/scripts/a.py", monkeypatch)
+    assert repo / "loop/skills" in roots
+    assert tmp_path / "work/other/plugin/skills" not in roots
+
+
+def test_a_cache_entry_reads_the_live_plugins_of_its_marketplace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    market = tmp_path / "market"
+    install(market, "omnigent/1/.claude-plugin/plugin.json", "loop/1/skills/x/SKILL.md")
+    install(market, "loop/0/skills/x/SKILL.md", "loop/0/.orphaned_at")
+    roots = roots_from(market / "omnigent/1/skills/omnigent-agents/scripts/a.py", monkeypatch)
+    assert market / "loop/1/skills" in roots and market / "loop/0/skills" not in roots
+    assert omnigent_agent.modified(market / "gone") == 0.0
