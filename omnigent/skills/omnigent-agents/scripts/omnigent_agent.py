@@ -3761,10 +3761,9 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
+    # a linked worktree's `harnesses:` may be its main checkout's
     if root and not far and (main := LOOP_CONFIG.main_checkout(Path(root))):
-        paths.append(
-            main / LOOP_CONFIG.LOCAL_FILE
-        )  # a linked worktree's `harnesses:` may be its main checkout's
+        paths.append(main / LOOP_CONFIG.LOCAL_FILE)
     stamps = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
     key = (workspace, host_id if far else "", setup, stamps)
     if key not in _CONFIGS:
