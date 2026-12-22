@@ -205,3 +205,12 @@ is the same route without Omnigent: it refuses a dirty or unpushed checkout inst
 | Since | Was | Is now | What to change |
 |---|---|---|---|
 | #4683 | a host whose capabilities only Omnigent declared (`GET /v1/hosts`), in a repo that sets `land.needs` | `land` reads `~/.agents/loop.local.yml` `host.capabilities` on that host | Copy the host's capabilities into `host.capabilities` of its `~/.agents/loop.local.yml`; keep them in Omnigent too, which placement still reads. |
+
+## Hooks: one dispatcher command per matcher (#4288, Part D of #611)
+
+| Since | Was | Now | What refuses the old one |
+|---|---|---|---|
+| #4288 | one `.claude/settings.json` entry per guard, `.claude/hooks/guards-hooks/hooks/<guard>.py` and `.claude/hooks/cloud-run-hooks/hooks/cloud_run_guard.py` | one per matcher, each package's `hooks/dispatch.py PreToolUse <Bash or Read>`, which runs the guards beside it | none: `apm install` replaces the package's entries, `hook_sync.py` drops a stale one the dispatcher runs, and the guard files stay |
+
+A session started before the upgrade keeps its old entries, which still run, until it restarts; from then on a guard's
+update acts without a restart.

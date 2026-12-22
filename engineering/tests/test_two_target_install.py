@@ -134,28 +134,25 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
 
     expected = _expected_skills()
     assert _installed_skills(consumer, ".agents") == expected  # Codex gets every skill
-    # Claude gets each one loose, or, on an apm that deploys a package as a native plugin, through that plugin
-    loose = _installed_skills(consumer, ".claude")
+    # Claude gets each one loose too, never through a native plugin, which a live session caches (#4288)
+    assert _installed_skills(consumer, ".claude") == expected
     settings = json.loads((consumer / ".claude" / "settings.json").read_text())
-    native = {name.split("@")[0] for name in settings.get("enabledPlugins", {})}
-    through_plugins = {
-        path.parent.name for name in native for path in (source / name).glob("skills/*/SKILL.md")
-    }
-    assert loose | through_plugins == expected
-    assert (
-        not {"guards-hooks", "cloud-run-hooks"} & native
-    )  # a native plugin would skip the settings.json hooks
+    assert not settings.get("enabledPlugins")
+    assert not (consumer / ".agents" / "plugins").exists()
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
-        "approve_guard.py",
-        "cloud_run_guard.py",
-        "hold_guard.py",
-        "leak_guard.py",
-        "mega_file_guard.py",
-        "poll_loop_guard.py",
-        "push_merge_guard.py",
-        "secret_env_guard.py",
+    # the dispatchers alone are registered (#4288), and apm deployed every guard they run beside them
+    assert sorted(
+        re.search(r"([\w-]+)/hooks/dispatch\.py\" (PreToolUse \w+)$", c).groups() for c in commands
+    ) == [
+        ("cloud-run-hooks", "PreToolUse Bash"),
+        ("guards-hooks", "PreToolUse Bash"),
+        ("guards-hooks", "PreToolUse Read"),
     ]
+    for package in (HOOKS_PACKAGE, CLOUD_HOOKS_PACKAGE):
+        deployed = consumer / ".claude" / "hooks" / package.name / "hooks"
+        assert {p.name for p in (package / "hooks").glob("*.py")} <= {
+            p.name for p in deployed.iterdir()
+        }
     assert all(
         "/.claude/hooks/guards-hooks/" in c or "/.claude/hooks/cloud-run-hooks/" in c
         for c in commands

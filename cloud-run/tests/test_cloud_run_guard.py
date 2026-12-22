@@ -254,11 +254,12 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     (entry,) = group["hooks"]
     # the command warns about and skips a missing script and runs the script otherwise (#2773, #3885), in the shape
     # apm 0.39.3 still deploys: a brace group or an assignment is refused as unverifiable (#3395)
-    script = '"${CLAUDE_PLUGIN_ROOT}/hooks/cloud_run_guard.py"'
-    warn = 'echo "cloud-run-hooks: hooks/cloud_run_guard.py is missing, so its guard is off" >&2'
+    # that script is the dispatcher, which runs the guard from disk on each call (#4288)
+    script = '"${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.py"'
+    warn = 'echo "cloud-run-hooks: hooks/dispatch.py is missing, so its guard is off" >&2'
     assert (
         entry["command"]
-        == f"[ -f {script} ] || {warn}; [ -f {script} ] || exit 0; python3 {script}"
+        == f"[ -f {script} ] || {warn}; [ -f {script} ] || exit 0; python3 {script} PreToolUse Bash"
     )
     # no plugin.json "hooks" field: APM would then deploy the hook to every target, Codex too
     plugin = json.loads(
