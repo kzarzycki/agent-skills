@@ -45,7 +45,7 @@ Add the `engineering` package (`apm.yml` or native Claude plugin). Its skills li
 Add `loop` and `github`, commit `.agents/loop.yml` (operational config: backend, harnesses, cloud/host placement) and `.agents/loop.md` (project-specific proof/worktree notes), and add the loop line at the top of `AGENTS.md`:
 
 ```markdown
-> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill. In a linked worktree, read the main checkout's too; the worktree's own win.
 ```
 
 Policy in `.gatekeeper.yml` scales enforcement smoothly per branch and risk level:

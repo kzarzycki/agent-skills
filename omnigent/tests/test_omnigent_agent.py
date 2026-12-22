@@ -171,6 +171,9 @@ class FakeOmnigent:
     ) -> str:  # no file on another host
         return ""
 
+    def main_local(self, workspace: str, host_id: str) -> tuple[str, str | None]:
+        return "", None  # no linked worktree there
+
     def host(self, name: str) -> str:
         return name
 

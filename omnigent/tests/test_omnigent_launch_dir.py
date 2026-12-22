@@ -380,7 +380,26 @@ def test_launch_dir_takes_the_environment_the_main_checkouts_config_names(
     assert omnigent_agent.environment_pin(omnigent_agent.own_settings(dest)) == "env_main"
     assert (
         omnigent_agent.configured_env(dest)[0] == "env_main"
-    )  # its copy of the checkout's local config
+    )  # the main checkout's local config, read there
+    assert not (
+        dest / ".agents" / "loop.local.yml"
+    ).exists()  # so a later change reaches it (#4991)
+    (main / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_later\n")
+    assert omnigent_agent.configured_env(dest)[0] == "env_later"
+
+
+def test_worktree_local_layer_a_launch_dir_of_a_worktree_keeps_that_worktrees_own_file(
+    tmp_path: Path, bare: Path, real_trust: Path
+) -> None:
+    main = checkout(bare, tmp_path / "main")
+    tree = tmp_path / "tree"
+    git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=main)
+    for root, env in ((main, "env_main"), (tree, "env_tree")):
+        (root / ".agents").mkdir(exist_ok=True)
+        (root / ".agents" / "loop.local.yml").write_text(f"cloud:\n  env: {env}\n")
+    dest = tmp_path / "dest"
+    omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=tree)
+    assert omnigent_agent.configured_env(dest)[0] == "env_tree"
 
 
 def test_repoint_writes_branch_remote_on_launch_branch(tmp_path: Path, bare: Path) -> None:

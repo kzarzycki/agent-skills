@@ -136,7 +136,7 @@ def test_an_unpinned_worktree_is_left_alone_by_guard_off_ignore_branches_and_the
     assert verdict(defined)[0] == 2
 
 
-def test_an_unpinned_worktree_reads_its_main_checkouts_local_settings_below_its_own(
+def test_worktree_local_layer_the_main_checkouts_settings_apply_below_the_worktrees_own(
     defined: Path, tmp_path: Path
 ) -> None:
     write(tmp_path / "main" / ".agents" / "cloud-run.local.yml", "guard: off\n")

@@ -280,7 +280,7 @@ skill's policy.md has every key):
 
 The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
 the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup and this machine,
-`<repo>/.agents/` for the repo and this checkout), which omnigent-agents' `loop_config.py` resolves
+`<repo>/.agents/` for the repo and this checkout, whose local file its linked worktrees read too), which omnigent-agents' `loop_config.py` resolves
 layer first; its `workflow.stage_skills` names the skill for each loop stage (#4681). Where a step may run is no file's list of hosts: a repo declares what a step needs
 (`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
 `GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it

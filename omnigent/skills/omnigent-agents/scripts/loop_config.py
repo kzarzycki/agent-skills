@@ -10,7 +10,8 @@
     uv run loop_config.py export [--repo DIR] [--setup FILE]
 
 Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` (the setup), `~/.agents/loop.local.yml`
-(this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout), then flags.
+(this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout; a linked worktree
+reads its main checkout's below its own, key by key), then flags.
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too,
 and where `workflow.stage_skills.test` names a property-based testing skill, that the repo's PR CI workflows keep its
@@ -44,7 +45,9 @@ SIZES = ("XS", "S", "M", "L", "XL")
 RISKS = ("low", "medium", "high", "critical")
 ATTRS = ("harness", "model", "effort", "autocompact", "tools", "session", "fallback")
 # the layers, lowest first; `defaults` names no model, so with nothing set the harness's own config decides
-LAYERS = ("defaults", "setup", "machine", "repo", "checkout", "flag")
+# `main checkout` is there only in a linked worktree, which has no copy of the gitignored local file (#4991)
+MAIN = "main checkout"
+LAYERS = ("defaults", "setup", "machine", "repo", MAIN, "checkout", "flag")
 DEFAULTS: dict[str, Any] = {}
 SETUP_FILE = Path(".agents") / "loop.yml"
 # the variable a cloud environment carries the setup's export in (base64), which the VM writes to ~/.agents/loop.yml
@@ -392,7 +395,7 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
             errors.append(
                 f"{where}: {key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
             )
-        elif key == "setup" and layer != "checkout":
+        elif key == "setup" and layer not in ("checkout", MAIN):
             errors.append(
                 f"{where}: setup: is read only from <repo>/{LOCAL_FILE} (one checkout's escape hatch), never chained"
             )
@@ -1085,6 +1088,26 @@ def _read_file(path: Path) -> str | None:
         raise ConfigError(f"{path}: not readable: {e}") from None
 
 
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the linked worktree at `root`, read from its `.git` file (`gitdir: <main>/.git/worktrees/<name>`);
+    None for a main checkout, a submodule and a worktree of a bare repository."""
+    try:
+        text = (root / ".git").read_text() if (root / ".git").is_file() else ""
+    except OSError:
+        return None
+    return main_of_gitdir(root, text)
+
+
+def main_of_gitdir(root: Path, text: str) -> Path | None:
+    """`main_checkout` for the worktree at `root` whose `.git` file holds `text` (another host's, read there)."""
+    found = re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip())
+    if not found:
+        return None
+    gitdir = Path(os.path.normpath(root / found[1]))
+    linked = gitdir.parent.name == "worktrees" and gitdir.parents[1].name == ".git"
+    return gitdir.parents[2] if linked else None
+
+
 def load_config(
     repo: str | Path | None = None,
     setup: str | Path | None = None,
@@ -1092,11 +1115,13 @@ def load_config(
     read: Callable[[Path], str | None] | None = None,
     home: Path | None = None,
     strict: bool = False,
+    main: tuple[str, str | None] | None = None,
 ) -> Config:
     """Every layer, read and validated: a file that is not there is no layer, one that does not parse or validate is
     a `ConfigError`; an unknown key is skipped with a line on stderr unless `strict` (`check`), which refuses it.
-    `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under the root (another host's checkout), else the files are read here. `setup` (the `--setup` flag) beats the checkout's
-    `setup:`, and both replace `~/.agents/loop.yml`. `flags` (`model`, `effort`, `harness`, `env`) are the top layer."""
+    `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under the root (another host's checkout), else the files are read here. `main` is the main
+    checkout's local file as (path, text), given with another host's checkout, else found from `repo`. `setup` (the `--setup` flag) beats the checkout's
+    `setup:`, its own before its main checkout's, and each replaces `~/.agents/loop.yml`. `flags` (`model`, `effort`, `harness`, `env`) are the top layer."""
     home = home_dir(home)
     root = Path(repo) if repo else None
 
@@ -1107,6 +1132,9 @@ def load_config(
 
     found: dict[str, tuple[str, str | None]] = {}
     found["checkout"] = (str(root / LOCAL_FILE) if root else "", repo_text(LOCAL_FILE))
+    if main is None and root is not None and (base := main_checkout(root)):
+        main = (str(base / LOCAL_FILE), _read_file(base / LOCAL_FILE))
+    found[MAIN] = main or ("", None)
     found["repo"] = (str(root / SETUP_FILE) if root else "", repo_text(SETUP_FILE))
     found["machine"] = (str(home / LOCAL_FILE), _read_file(home / LOCAL_FILE))
     data = {
@@ -1114,14 +1142,15 @@ def load_config(
         for name, (where, text) in found.items()
         if text is not None
     }
-    chosen = setup or (data.get("checkout") or {}).get("setup")
+    named = next((n for n in ("checkout", MAIN) if data.get(n, {}).get("setup")), None)
+    chosen = setup or (data[named]["setup"] if named else None)
     if chosen:
         path = Path(str(chosen)).expanduser()
-        if not path.is_absolute() and root is not None and not setup:
-            path = root / path
+        if not path.is_absolute() and named and not setup:
+            path = Path(found[named][0]).parents[1] / path  # from the checkout whose file names it
         text = _read_file(path)
         if text is None:
-            source = "--setup" if setup else found["checkout"][0]
+            source = "--setup" if setup or not named else found[named][0]
             raise ConfigError(f"{source}: the setup file {path} is not there")
         found["setup"] = (str(path), text)
     else:
@@ -1131,11 +1160,11 @@ def load_config(
             parse(found["setup"][1], found["setup"][0]), found["setup"][0], "setup", strict
         )
     layers = [Layer("defaults", "defaults", DEFAULTS)]
-    layers += [Layer(n, found[n][0], data[n]) for n in LAYERS[1:5] if n in data]
+    layers += [Layer(n, found[n][0], data[n]) for n in LAYERS[1:-1] if n in data]
     flag = {k: v for k, v in (flags or {}).items() if v}
     if flag:
         layers.append(Layer("flag", "flag", _flag_tree(flag)))
-    files = [found[n][0] for n in LAYERS[1:5] if found[n][0]]
+    files = [found[n][0] for n in LAYERS[1:-1] if found[n][0]]
     return Config(layers, files)
 
 
@@ -1668,18 +1697,8 @@ RETIRED_LINE_GONE = (
 def retired_line_files(root: Path) -> list[Path]:
     """The developer's local instructions at ``root`` (and at its main checkout, for a linked worktree) that still hold
     the retired prose line."""
-    bases = [root]
-    try:
-        text = (root / ".git").read_text() if (root / ".git").is_file() else ""
-    except OSError:
-        text = ""
-    if found := re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip()):
-        gitdir = Path(found[1])
-        gitdir = gitdir if gitdir.is_absolute() else Path(os.path.normpath(root / gitdir))
-        if gitdir.parent.name == "worktrees" and len(gitdir.parents) > 2:
-            bases.append(gitdir.parents[2])
     hits = []
-    for base in dict.fromkeys(bases):
+    for base in filter(None, (root, main_checkout(root))):
         for name in ("AGENTS.local.md", "CLAUDE.local.md"):
             try:
                 if RETIRED_LINE.search((base / name).read_text(errors="replace")):
