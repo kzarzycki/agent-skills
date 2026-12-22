@@ -1,4 +1,4 @@
-"""omnigent_agent.py: a claude-cloud start is judged against its own memory floor (#1671)."""
+"""omnigent_agent.py: a claude-cloud start needs its own, small, amount of memory (#1671, #4985)."""
 
 import importlib.util
 from pathlib import Path
@@ -17,15 +17,16 @@ def test_at_1300_mb_a_cloud_start_is_admitted_and_a_host_start_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 90.0)
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1300.0)
     assert omnigent_agent.capacity(cpu=False) == (
         True,
-        "cloud start, cpu not judged, 1300 MB available (min 1200)",
+        "cloud start, cpu not judged, needs 250 MB, 1300 MB available",
     )
     assert omnigent_agent.capacity() == (
         False,
-        "cpu 90% idle (min 10), 1300 MB available (min 1536)",
+        "cpu 90% idle (min 10), needs 1536 MB, 1300 MB available",
     )
 
 
@@ -33,11 +34,11 @@ def test_a_host_s_row_and_its_override_set_the_host_floor_not_the_cloud_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert omnigent_agent.min_available_mb("cc-experiments") == 2500
-    assert omnigent_agent.min_available_mb("cc-experiments", cloud=True) == 1200
-    assert omnigent_agent.host_limits("cc-experiments", cloud=True) == (1200, 40)
+    assert omnigent_agent.min_available_mb("cc-experiments", cloud=True) == 250
+    assert omnigent_agent.host_limits("cc-experiments", cloud=True) == (250, 40)
     monkeypatch.setenv("OMNIGENT_MIN_AVAILABLE_MB_CC_EXPERIMENTS", "3000")
     assert omnigent_agent.min_available_mb("cc-experiments") == 3000
-    assert omnigent_agent.min_available_mb("cc-experiments", cloud=True) == 1200
+    assert omnigent_agent.min_available_mb("cc-experiments", cloud=True) == 250
     assert omnigent_agent.min_available_mb("other") == omnigent_agent.MIN_AVAILABLE_MB
 
 
@@ -49,6 +50,7 @@ def test_the_variable_overrides_the_cloud_floor(monkeypatch: pytest.MonkeyPatch)
     spec.loader.exec_module(fresh)  # the floors are read at import, as the other knobs are
     assert fresh.min_available_mb("cc-experiments", cloud=True) == 1400
     monkeypatch.setattr(fresh, "available_mb", lambda: 1300.0)
+    monkeypatch.setattr(fresh, "local_mac_sample", lambda: None)
     assert fresh.capacity(cpu=False)[0] is False
     assert fresh.min_available_mb("other") == 1536  # the host floor is untouched
 
@@ -66,20 +68,11 @@ def test_a_cloud_start_on_a_host_whose_row_says_2500_starts_at_1300_mb(
     assert omnigent_agent.main(host) == 1  # a host start there: 1300 under its row's 2500
 
 
-def test_a_bridge_host_s_row_sets_its_cloud_floor_and_others_keep_1200() -> None:
-    assert omnigent_agent.min_available_mb("bridge-kzarzycki", cloud=True) == 250
-    assert omnigent_agent.host_limits("bridge-kzarzycki", cloud=True)[0] == 250
-    assert omnigent_agent.min_available_mb("ip-172-26-1-174", cloud=True) == 1200
-    assert omnigent_agent.min_available_mb("bridge-kzarzycki") == omnigent_agent.MIN_AVAILABLE_MB
-
-
-def test_541_mb_passes_a_bridge_host_and_fails_another(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.undo()  # the real capacity check
-    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 541.0)
-    for host, ok in (("bridge-kzarzycki", True), ("laptop", False)):
-        floor = omnigent_agent.min_available_mb(host, cloud=True)
-        assert (541.0 >= floor) is ok
-        assert omnigent_agent.capacity(min_mb=floor, cpu=False)[0] is ok
+def test_a_row_s_cloud_min_mb_replaces_the_cloud_need(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(omnigent_agent.HOST_LIMITS, "box", {"cloud_min_mb": 600})
+    assert omnigent_agent.min_available_mb("box", cloud=True) == 600
+    assert omnigent_agent.min_available_mb("other", cloud=True) == 250
+    assert omnigent_agent.min_available_mb("box") == omnigent_agent.MIN_AVAILABLE_MB
 
 
 def test_the_variable_beats_a_host_row_s_cloud_floor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,8 +89,24 @@ def test_capacity_cloud_judges_by_the_cloud_floor(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 90.0)
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1300.0)
     assert omnigent_agent.main(["capacity", "--cloud"]) == 0
-    assert capsys.readouterr().out == "cloud start, cpu not judged, 1300 MB available (min 1200)\n"
+    assert (
+        capsys.readouterr().out == "cloud start, cpu not judged, needs 250 MB, 1300 MB available\n"
+    )
     assert omnigent_agent.main(["capacity"]) == 1
+
+
+def test_needs_mb_flag_replaces_the_need_and_the_refusal_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = base.far_host(
+        monkeypatch, tmp_path, "cc-experiments", meminfo=base.mem(1300), loadavg="3.00 2 1"
+    )
+    host = [*base.far_start("claude", "cc-experiments"), "--workspace", "/there/repo"]
+    assert omnigent_agent.main([*host, "--needs-mb", "5000"]) == 1
+    assert "needs 5000 MB, 1300 MB available" in capsys.readouterr().err
+    assert og.sessions == {}
+    assert omnigent_agent.main([*host, "--needs-mb", "1000"]) == 0  # in place of the row's 2500

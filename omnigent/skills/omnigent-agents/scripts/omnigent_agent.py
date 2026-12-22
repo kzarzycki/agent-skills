@@ -1257,12 +1257,12 @@ BROADCAST_WORKERS = 8  # sessions a broadcast relays to at once
 # since what a host carries depends on its hardware and what else runs on it.
 MIN_CPU_IDLE = float(os.environ.get("OMNIGENT_MIN_CPU_IDLE") or 10)  # percent
 MAX_LOAD_PER_CORE = float(os.environ.get("OMNIGENT_MAX_LOAD_PER_CORE") or 4)  # idle not measured
+# What a start needs free on its host, in MB: a local agent builds and tests there.
 MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_MIN_AVAILABLE_MB") or 1536)
-# A cloud start's floor, whatever the host's row says: it adds only its bridge runner (~150 MB)
-# on the host, its work runs in the VM (#1671)
-# A host row's ``cloud_min_mb`` replaces it for that host (a 909 MB bridge host, #3413), unless the
-# variable is set, which is the operator's word on every host.
-CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 1200)
+# A cloud start adds only its bridge runner (~150 MB), its work runs in the VM (#1671, #4985).
+# A host row's ``cloud_min_mb`` replaces it for that host, unless the variable is set, which is the
+# operator's word on every host.
+CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 250)
 CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
 # start waits this long for room, then fails; a queue runner sets it longer
 CAPACITY_WAIT_SECONDS = float(os.environ.get("OMNIGENT_CAPACITY_WAIT_SECONDS") or 600)
@@ -1273,7 +1273,7 @@ MEMINFO = Path("/proc/meminfo")
 PROC_STAT = Path("/proc/stat")
 # Each host's limits where its hardware or its job sets its own line, keyed by Omnigent host name:
 # ``min_mb`` available memory and ``max_load`` the 1-minute load average, absolute, not per core.
-# ``cloud_min_mb`` is the floor of a claude-cloud start there. A missing field takes the default above; OMNIGENT_MIN_AVAILABLE_MB_<HOST> and
+# ``cloud_min_mb`` is what a claude-cloud start needs there. A missing field takes the default above; OMNIGENT_MIN_AVAILABLE_MB_<HOST> and
 # OMNIGENT_MAX_LOAD_<HOST> (the name upper-cased, ``-`` as ``_``) override one row.
 HOST_LIMITS: dict[str, dict[str, float]] = {
     "cc-experiments": {"min_mb": 2500, "max_load": 40},  # it serves Omnigent and the managers
@@ -1285,8 +1285,6 @@ HOST_LIMITS: dict[str, dict[str, float]] = {
 # on I/O (about 350 MB each) and min_mb and max_load guard the box, so 12 running sessions fit (#3081).
 HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
     "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 12},
-    # Lightsail micro_3_0, 909 MB: one bridged session costs about 175 MB (#3413)
-    "bridge-": {"cloud_min_mb": 250},
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
@@ -1870,8 +1868,6 @@ class Fail(Exception):
 
 class OverCapacity(Fail):
     """A start refused because the host stayed over capacity: retrying later can pass."""
-
-    code = 75  # EX_TEMPFAIL, which ``claude-cloud-run`` reads from its own ``run``
 
 
 class Asked(Fail):
@@ -4586,9 +4582,10 @@ MAC_PROBE = (
 )
 MAX_SWAP_MB = 4096  # macOS swap in use, when it counts (mac_memory_judgment)
 MAC_PRESSURE = {1: "normal", 2: "warn", 4: "critical"}
-MAC_PRESSURE_REFUSED = 2  # warn and above refuse a local start
+MAC_PRESSURE_REFUSED = 2  # warn and above refuse a start needing more than MAC_WARN_MAX_NEED_MB
 # a cloud start adds only its bridge here, and refusing it sends the suite to this same Mac (#4985)
-MAC_PRESSURE_REFUSED_CLOUD = 4
+MAC_PRESSURE_CRITICAL = 4  # refuses every start
+MAC_WARN_MAX_NEED_MB = 512
 
 
 def parse_mac_probe(out: str) -> dict[str, float] | None:
@@ -4622,16 +4619,19 @@ def parse_mac_probe(out: str) -> dict[str, float] | None:
     return sample if "available_mb" in sample else None
 
 
-def mac_memory_judgment(
-    sample: dict[str, float], min_mb: float, cloud: bool = False
-) -> tuple[bool, str]:
+def memory_line(need_mb: float, mb: float | None) -> str:
+    have = "memory not measured" if mb is None else f"{mb:.0f} MB available"
+    return f"needs {need_mb:g} MB, {have}"
+
+
+def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, str]:
     """Whether a macOS ``sample`` has memory room, and the line saying what it measured: available
-    memory over ``min_mb``, memory pressure below warn
-    (below critical for a ``cloud`` start). Swap in use only counts (under
+    memory over the start's need ``min_mb``, memory pressure below warn
+    (below critical for a need up to ``MAC_WARN_MAX_NEED_MB``). Swap in use only counts (under
     ``OMNIGENT_MAX_SWAP_MB``, else ``MAX_SWAP_MB``) when that variable is set or pressure is
     unread: macOS leaves pages in swap long after the pressure that put them there."""
     mb, room = sample["available_mb"], sample["available_mb"] >= min_mb
-    parts = [f"{mb:.0f} MB available (min {min_mb:g})"]
+    parts = [memory_line(min_mb, mb)]
     if "swap_mb" in sample:
         limit = os.environ.get("OMNIGENT_MAX_SWAP_MB")
         if limit or "pressure" not in sample:
@@ -4643,7 +4643,8 @@ def mac_memory_judgment(
     if "pressure" in sample:
         level = int(sample["pressure"])
         parts.append(f"memory pressure {MAC_PRESSURE.get(level, level)} ({level})")
-        room = room and level < (MAC_PRESSURE_REFUSED_CLOUD if cloud else MAC_PRESSURE_REFUSED)
+        refused = MAC_PRESSURE_CRITICAL if min_mb <= MAC_WARN_MAX_NEED_MB else MAC_PRESSURE_REFUSED
+        room = room and level < refused
     return room, ", ".join(parts)
 
 
@@ -4687,13 +4688,12 @@ def capacity(
     adds only its bridge here, and its work runs in the VM (#868)."""
     min_mb = min_available_mb("", cloud=not cpu) if min_mb is None else min_mb
     mac = None if MEMINFO.exists() else local_mac_sample()
-    mac_room, mac_line = mac_memory_judgment(mac, min_mb, not cpu) if mac else (True, "")
+    mac_room, mac_line = mac_memory_judgment(mac, min_mb) if mac else (True, "")
     mb = mac["available_mb"] if mac else available_mb()
     if not cpu:
         if mac:
             return mac_room, f"cloud start, cpu not judged, {mac_line}"
-        memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
-        return mb is None or mb >= min_mb, f"cloud start, cpu not judged, {memory} (min {min_mb:g})"
+        return mb is None or mb >= min_mb, f"cloud start, cpu not judged, {memory_line(min_mb, mb)}"
     idle = cpu_idle()
     parts, room = [], True
     if idle is not None:
@@ -4711,8 +4711,7 @@ def capacity(
         room = load <= MAX_LOAD_PER_CORE
     if mac:
         return room and mac_room, f"{', '.join(parts)}, {mac_line}"
-    memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
-    line = f"{', '.join(parts)}, {memory} (min {min_mb:g})"
+    line = f"{', '.join(parts)}, {memory_line(min_mb, mb)}"
     return room and (mb is None or mb >= min_mb), line
 
 
@@ -4724,7 +4723,7 @@ def host_row(name: str) -> dict[str, float]:
 
 
 def min_available_mb(name: str, cloud: bool = False) -> float:
-    """The available memory a start on host ``name`` needs, the one place that decides it: a cloud
+    """The memory a start on host ``name`` needs free, the one place that decides it (``--needs-mb`` aside): a cloud
     start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else its row's ``cloud_min_mb``, else
     ``CLOUD_MIN_AVAILABLE_MB`` (#1671, #3413); a host start's is its row's
     ``min_mb`` under its OMNIGENT_MIN_AVAILABLE_MB_<HOST> override, else ``MIN_AVAILABLE_MB``."""
@@ -4866,7 +4865,7 @@ def far_mac_judgment(
     """``far_capacity``'s verdict and line for a macOS host's ``mac`` sample: load by ``max_load``
     else per core, memory, swap and pressure as ``mac_memory_judgment``; ``cpu=False`` (a cloud
     start) judges memory alone."""
-    room, memory = mac_memory_judgment(mac, min_mb, not cpu)
+    room, memory = mac_memory_judgment(mac, min_mb)
     load = mac.get("load")
     if not cpu or load is None:
         return room, ("cloud start, cpu not judged, " if not cpu else "load not read, ") + memory
@@ -4922,8 +4921,7 @@ def far_capacity(
             judged = f"load {per:.1f} per core (max {MAX_LOAD_PER_CORE:g})"
             room = per <= MAX_LOAD_PER_CORE
         mb = int(found.group(1)) / 1024 if found else None
-        memory = "memory not measured" if mb is None else f"{mb:.0f} MB available"
-        return room and (mb is None or mb >= min_mb), f"{judged}, {memory} (min {min_mb:g})"
+        return room and (mb is None or mb >= min_mb), f"{judged}, {memory_line(min_mb, mb)}"
     if why == NO_LIVE_SESSION:  # a cold host: no session to find /proc missing through, so ask ssh
         if (mac := far_mac_sample(host_name(og, host_id))) is not None:
             return far_mac_judgment(mac, min_mb, max_load, cpu)
@@ -4940,13 +4938,14 @@ def host_name(og: Omnigent, host_id: str) -> str:
 
 
 def host_capacity(
-    og: Omnigent, host_id: str, name: str, cpu: bool = True
+    og: Omnigent, host_id: str, name: str, cpu: bool = True, needs_mb: float | None = None
 ) -> tuple[bool | None, str]:
     """``capacity`` for host ``host_id`` under its limits: measured here on this host, read
     through a session on another (``far_capacity``, None when unreadable); ``cpu=False`` for a
-    cloud start, judged on memory (its own floor) alone: a bridged cloud session only relays, so it
+    cloud start, judged on memory (its own need) alone (``needs_mb`` replaces either need): a bridged cloud session only relays, so it
     is neither refused by the host's ``max_sessions`` nor counted toward it (#1950). Only a session with a turn running or queued (status in RUNNING) counts toward it (#3048)."""
     min_mb, max_load = host_limits(name, cloud=not cpu, record=omnigent_host(og, host_id))
+    min_mb = min_mb if needs_mb is None else needs_mb
     if host_id == og.host_id:
         ok, line = capacity(min_mb=min_mb, max_load=max_load, cpu=cpu)
     else:
@@ -4972,7 +4971,9 @@ def unchecked(name: str, why: str) -> str:
     return f"{name}: load and memory not readable ({why}); starting unchecked"
 
 
-def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
+def wait_for_room(
+    og: Omnigent, host_id: str, name: str, cloud: bool, needs_mb: float | None = None
+) -> None:
     """Return once host ``host_id`` (``name``) has room for a start (``host_capacity``; a cloud start judged on memory
     alone), else a ``Fail`` after ``CAPACITY_WAIT_SECONDS`` over capacity. A host that had to wait has room only on
     two readings in a row, since one short CPU sample on a saturated host can show room it hasn't, and the start it
@@ -4980,7 +4981,7 @@ def wait_for_room(og: Omnigent, host_id: str, name: str, cloud: bool) -> None:
     over capacity first: then an unread reading is no room, so losing the reading never releases a waiting start."""
     deadline, waited, held = time.monotonic() + CAPACITY_WAIT_SECONDS, False, 0
     while True:
-        ok, line = host_capacity(og, host_id, name, cpu=not cloud)
+        ok, line = host_capacity(og, host_id, name, cpu=not cloud, needs_mb=needs_mb)
         if ok is None and not waited:
             print(unchecked(name, line), file=sys.stderr)
             return
@@ -6432,6 +6433,7 @@ def cloud_run(
     model: str | None = None,
     effort: str | None = None,
     cloud_env: str = "",
+    needs_mb: float | None = None,
 ) -> int:
     """Run ``command`` in a Claude cloud session on ``checkout``'s HEAD and return its exit code,
     else ``CLOUD_RUN_FAILED`` with the reason and the host fallback. ``launch`` runs the launcher's
@@ -6467,7 +6469,18 @@ def cloud_run(
         )
     try:
         return cloud_run_route(
-            root, branch, remote, merge, head, command, timeout, launch, server, cloud_env, helper
+            root,
+            branch,
+            remote,
+            merge,
+            head,
+            command,
+            timeout,
+            launch,
+            server,
+            cloud_env,
+            helper,
+            needs_mb,
         )
     except Interrupted:
         raise  # the caller stopped it: no route failure
@@ -6758,6 +6771,7 @@ def cloud_run_route(
     server: str,
     cloud_env: str,
     helper: dict[str, tuple[Any, str]],
+    needs_mb: float | None = None,
 ) -> int:
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
     On a host without the cloud harness the session starts on the host ``cloud_placement`` finds,
@@ -6800,13 +6814,15 @@ def cloud_run_route(
         BYPASS,
         "--timeout",
         str(timeout),
+        *([] if needs_mb is None else ["--needs-mb", f"{needs_mb:g}"]),
     ]
-    code = with_heartbeat(launch, argv)
-    if code == OverCapacity.code:  # no host fallback: the host is what is full (#4985)
+    try:
+        code = with_heartbeat(launch, argv)
+    except OverCapacity as e:  # no host fallback: the host is what is full (#4985)
         raise cloud_run_failed(
             "claude-cloud-run: this host stayed over capacity (its reading is above): wait a few minutes and run"
             " the same claude-cloud-run again, not the command on this host"
-        )
+        ) from e
     if code != 0:
         raise cloud_run_failed(
             f"claude-cloud-run: the cloud session gave no result (run exited {code}; its reason is above)",
@@ -7121,6 +7137,7 @@ def start(
     mcp_registry_services: Iterable[str] | None = None,
     direct: bool = False,
     cloud_body: dict[str, str] | None = None,
+    needs_mb: float | None = None,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session unless ``subscribe`` is false (a
@@ -7299,7 +7316,7 @@ def start(
     target = host_id or og.host_id
     where = host_name(og, target)  # its limits' key; ``name`` below is the session's title
     refuse_orchestration_host(og, where, agy, role, manager=manager)
-    wait_for_room(og, target, where, cloud)
+    wait_for_room(og, target, where, cloud, needs_mb)
     # blanking preserves newlines, so the line number below stays exact
     if span := EMPTY_SPAN.search(_blank_code_spans(brief)):
         line = brief[: span.start()].count("\n") + 1
@@ -7407,11 +7424,12 @@ def start(
     for attempt in range(attempts):
         if attempt:  # the host that just missed a brief takes no second session while it is over capacity (#4778)
             try:
-                wait_for_room(og, target, where, cloud)
+                wait_for_room(og, target, where, cloud, needs_mb)
             except Fail as e:
                 failure = failed("start failed: " + "; ".join([*reasons, str(e)]))
-                failure.code = e.code
-                raise failure from e
+                raise (
+                    OverCapacity(str(failure)) if isinstance(e, OverCapacity) else failure
+                ) from e
         # ponytail: whole seconds of the server's clock against this host's; a skewed server
         # misses the match and fails as before. Upgrade: an idempotency key, once Omnigent has one.
         began, found = int(time.time()), None
@@ -10690,6 +10708,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="a claude-cloud start's branch or ref; default the workspace's current branch",
         )
         p.add_argument(
+            "--needs-mb",
+            type=float,
+            metavar="MB",
+            help="the memory this start needs free on its host, in place of the default (a local agent 1536, a cloud"
+            " start 250)",
+        )
+        p.add_argument(
             "--needs",
             nargs="+",
             action="append",
@@ -10844,6 +10869,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         f" with its code ({CLOUD_RUN_FAILED} when the cloud route itself fails)",
     )
     p.add_argument(
+        "--needs-mb",
+        type=float,
+        metavar="MB",
+        help="the memory the cloud start needs free on this host (default 250)",
+    )
+    p.add_argument(
         "--checkout",
         type=Path,
         default=Path("."),
@@ -10891,7 +10922,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument(
         "--cloud",
         action="store_true",
-        help="judge a claude-cloud start: memory alone, against OMNIGENT_CLOUD_MIN_AVAILABLE_MB",
+        help="judge a claude-cloud start: memory alone, against what a cloud start needs",
     )
     p = sub.add_parser(
         "gate-host",
@@ -11267,16 +11298,25 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 raise usage
             # one word is a shell command as written; several are joined as argv
             line = words[0] if len(words) == 1 else shlex.join(words)
+
+            def run_child(argv: list[str]) -> int:
+                ran: dict[str, str] = {}
+                code = command(argv, ran)
+                if ran.get("over_capacity"):
+                    raise OverCapacity(ran["failure"])
+                return code
+
             return cloud_run(
                 args.checkout,
                 line,
                 args.timeout,
-                lambda argv: command(argv, {}),
+                run_child,
                 args.server,
                 args.pr,
                 args.model,
                 args.effort,
                 args.cloud_env,
+                args.needs_mb,
             )
         if args.cmd == "launch-dir":
             launch_dir(args.remote, args.branch, args.env, args.path, args.trust, clone=args.clone)
@@ -11916,6 +11956,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     args.confirm_seconds,
                     model=args.model,
                     allow_older_model=args.allow_older_model,
+                    needs_mb=args.needs_mb,
                     chosen=getattr(args, "verifier_pick", None),
                     effort=args.effort,
                     permission_mode=args.permission_mode,
@@ -11992,6 +12033,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 except Fail:
                     pass  # the failure is what the caller reads
         print(e, file=sys.stderr)
+        if isinstance(e, OverCapacity):
+            ended["over_capacity"] = "1"
         ended["failure"] = (str(e).splitlines() or [""])[0]
         return e.code
     finally:

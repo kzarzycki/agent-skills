@@ -230,6 +230,18 @@ def test_cloud_run_capacity_message_names_the_retry_and_no_host_fallback(
     assert og.sessions == {}
 
 
+def test_needs_mb_flag_reaches_the_cloud_run_start(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 100.0)
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    launched = launched_argv(monkeypatch)
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--needs-mb", "9000", "--", "pytest"]
+    assert omnigent_agent.main(argv) == 0 or "needs 9000 MB" in capsys.readouterr().err
+    assert launched[-1][launched[-1].index("--needs-mb") + 1] == "9000"
+
+
 def test_the_repos_loop_yml_names_another_helper_model(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

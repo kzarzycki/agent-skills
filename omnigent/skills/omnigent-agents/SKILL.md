@@ -481,9 +481,11 @@ cannot be measured. `start` and `run` wait while the host the new session's load
 none: the host `--host` names, else this one. A `claude-cloud` start is judged there on memory
 alone (no `max_sessions` cap, and it isn't counted toward one), since its bridge is all that runs on the host and its work runs
 in the VM: its line reads `cloud start, cpu not judged, …`, and on another host only
-`/proc/meminfo` is read. Its memory floor is its own, `OMNIGENT_CLOUD_MIN_AVAILABLE_MB` (default
-1200), since the bridge adds about 150 MB, unless a host's row sets `cloud_min_mb` (a `bridge-` host, 909 MB, has 250) and the variable is unset: no row's `min_mb` and no
-`OMNIGENT_MIN_AVAILABLE_MB[_<HOST>]` applies to it. On macOS a cloud start is refused under memory pressure only at critical, a local one from warn. `capacity --cloud` judges a cloud start. They print `<host> over capacity, waiting: …` and fail after
+`/proc/meminfo` is read. A start is admitted when the memory it needs is free on that host: 250 MB for a cloud start (the bridge adds about
+150 MB), 1536 MB for a local agent, and the line reads `needs 250 MB, 7900 MB available`. `--needs-mb N` on `start`, `run` and
+`claude-cloud-run` replaces the need for a task that knows better. `OMNIGENT_CLOUD_MIN_AVAILABLE_MB` or a host row's `cloud_min_mb`
+overrides a cloud start's need, `OMNIGENT_MIN_AVAILABLE_MB[_<HOST>]` or `min_mb` a local one's. On macOS, memory pressure warn refuses
+a start that needs more than 512 MB, critical refuses every start. `capacity --cloud` judges a cloud start. They print `<host> over capacity, waiting: …` and fail after
 `OMNIGENT_CAPACITY_WAIT_SECONDS` (default 600), since sessions on an overloaded host time out and
 fail; a queue that would rather wait sets it longer. A host that had to wait has room only on two readings in a row,
 printed as `<host> has room again: …`, and `start`'s retry after a brief that missed its confirm window waits the same
@@ -495,7 +497,7 @@ failed), newest first, up to 3; a host that can't be read (no live session, fail
 (<why>); starting unchecked`. `capacity --host NAME|ID` judges another host the same way.
 The limits are knobs set for the hardware: `OMNIGENT_MIN_CPU_IDLE` (percent, default 10),
 `OMNIGENT_MAX_LOAD_PER_CORE` (default 4, the fallback) and `OMNIGENT_MIN_AVAILABLE_MB` (default
-1536, a host start's). On a Mac, swap in use is only printed, marked `(not counted)`, and memory
+1536, a local start's need). On a Mac, swap in use is only printed, marked `(not counted)`, and memory
 pressure and available memory decide; swap counts (max 4096 MB) when the pressure level can't be read, or when
 `OMNIGENT_MAX_SWAP_MB` is set, which also sets the maximum. Per-host limits are in the script's `HOST_LIMITS` table, keyed by Omnigent host name, whose row
 gives `min_mb` and `max_load` (the 1-minute load average, absolute, not per core; a missing
