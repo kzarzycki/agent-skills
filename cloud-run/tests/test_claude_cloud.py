@@ -628,7 +628,8 @@ def test_start_time_limit_stops_claude_and_its_children_and_exits_125_with_its_l
     )
     pids = world.log / "pids"  # type: ignore[attr-defined]
     (tmp_path / "bin/claude").write_text(
-        '#!/bin/sh\nsleep 600 &\necho "$$ $!" > "$FAKE_LOG/pids"\necho "waiting at the terminal"\nwait\n'
+        '#!/bin/sh\ntrap "" HUP\n(sleep 600 & echo $! > "$FAKE_LOG/pids")\nsleep 600 &\necho "$$ $!" >> "$FAKE_LOG/pids"\n'
+        'echo "waiting at the terminal"\nwait\n'
     )
     monkeypatch.setattr(cc, "START_LIMIT", 3)
     began = time.monotonic()
@@ -649,7 +650,7 @@ def test_start_time_limit_leaves_the_session_url_printed_while_claude_still_runs
     )
     pid = world.log / "pid"  # type: ignore[attr-defined]
     (tmp_path / "bin/claude").write_text(
-        '#!/bin/sh\necho $$ > "$FAKE_LOG/pid"\necho "https://claude.ai/code/session_01Abc23"\nexec sleep 600\n'
+        '#!/bin/sh\necho $$ > "$FAKE_LOG/pid"\nprintf "https://claude.ai/code/session_01A"\nsleep 1\necho bc23\nexec sleep 600\n'
     )
     monkeypatch.setattr(cc, "START_LIMIT", 3)
     said: list[tuple[str, bool]] = []

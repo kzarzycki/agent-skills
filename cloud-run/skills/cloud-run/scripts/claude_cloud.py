@@ -131,9 +131,8 @@ def _stop_tree(root: int) -> None:
     for group in {group for pid, _, group in table if pid in tree} - {os.getpgrp()}:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(group, signal.SIGKILL)
-    for pid in tree:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(root, signal.SIGKILL)  # ``script`` itself, in this process's own group
 
 
 class Out:
