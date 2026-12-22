@@ -55,7 +55,7 @@ def test_a_host_that_is_not_darwin_or_has_no_memory_reading_is_none() -> None:
         (
             {"available_mb": 4000, "swap_mb": 100, "pressure": 1},
             True,
-            "4000 MB available (min 1536), swap 100 MB (not counted), memory pressure normal (1)",
+            "needs 1536 MB, 4000 MB available, swap 100 MB (not counted), memory pressure normal (1)",
         ),
         ({"available_mb": 1000, "swap_mb": 100, "pressure": 1}, False, "1000 MB available"),
         ({"available_mb": 4000, "swap_mb": 9000}, False, "swap 9000 MB (max 4096)"),
@@ -107,11 +107,11 @@ def test_a_far_mac_is_judged_on_load_and_memory() -> None:
     assert ok is True
     assert line.startswith("load 0.2 per core (max 4), ")
     assert omnigent_agent.far_mac_judgment(sample, 1536, 1.0, True)[0] is False  # load 1.5
-    pressured = {**sample, "pressure": 2}
+    pressured = {**sample, "pressure": 4}
     ok, line = omnigent_agent.far_mac_judgment(pressured, 1536, None, False)
     assert ok is False
     assert line.startswith("cloud start, cpu not judged, ")
-    assert "memory pressure warn (2)" in line
+    assert "memory pressure critical (4)" in line
 
 
 def test_far_capacity_reads_a_mac_with_no_proc_over_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -147,14 +147,12 @@ def test_local_capacity_on_a_mac_refuses_under_memory_pressure(
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 80.0)
     sample = omnigent_agent.parse_mac_probe(probe(pressure="2"))
     monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: sample)
-    ok, line = omnigent_agent.capacity(min_mb=100)
+    ok, line = omnigent_agent.capacity(min_mb=1000)
     assert ok is False
     assert "memory pressure warn (2)" in line
     assert "cpu 80% idle" in line
-    ok, _ = omnigent_agent.capacity(min_mb=100, cpu=False)
-    assert ok is False
     sample = omnigent_agent.parse_mac_probe(probe(pressure="1"))
-    assert omnigent_agent.capacity(min_mb=100)[0] is True
+    assert omnigent_agent.capacity(min_mb=500)[0] is True
 
 
 def test_a_cold_far_host_is_probed_over_ssh_and_names_a_failed_probe(
@@ -180,3 +178,21 @@ def test_a_cold_far_host_is_probed_over_ssh_and_names_a_failed_probe(
         None,
         "no live session there; macOS ssh probe unread",
     )
+
+
+@pytest.mark.parametrize(("pressure", "cloud_ok"), [("2", True), ("4", False)])
+def test_start_memory_need_admits_a_cloud_start_at_warn_and_refuses_it_at_critical(
+    pressure: str, cloud_ok: bool, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setattr(omnigent_agent, "MEMINFO", tmp_path / "none")
+    monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 80.0)
+    sample = {**omnigent_agent.parse_mac_probe(probe(pressure=pressure)), "available_mb": 1000}
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: sample)
+    ok, line = omnigent_agent.capacity(cpu=False)
+    assert ok is cloud_ok
+    assert "needs 250 MB, 1000 MB available" in line
+    assert omnigent_agent.far_mac_judgment(sample, 250, None, False)[0] is cloud_ok
+    assert omnigent_agent.capacity()[0] is False  # a local start: under 1536 MB, and pressured
+    assert omnigent_agent.mac_memory_judgment(sample, 512)[0] is cloud_ok
+    assert omnigent_agent.mac_memory_judgment(sample, 513)[0] is False
