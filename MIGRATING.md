@@ -60,6 +60,9 @@ example; no template in this repository sets these keys.
 `.gatekeeper.yml` holds merge rules only, in sections named by what they decide. The loop's own workflow settings move to
 `.agents/loop.yml` under `workflow:`, which the gatekeeper never reads.
 
+The base branch's copy is read with the old keys under their new names (an `ignored:` line each), so the PR that bumps the
+pack and renames them passes its own gate (#4948). The working tree's copy is refused until it is renamed.
+
 | Refused key | Replacement |
 |---|---|
 | `checks.gate` | `checks.full` |
