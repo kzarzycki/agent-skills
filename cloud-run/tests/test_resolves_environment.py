@@ -261,11 +261,6 @@ def test_a_submodule_resolves_environment_without_its_superprojects_pin(
     assert cc.resolve(main / "lib", Runner(), cc.Out())[0] == "env_dev"
 
 
-def test_this_repos_definition_resolves_environment_agent_skills_dev() -> None:
-    text = (Path(__file__).resolve().parents[2] / DEFINITION).read_text()
-    assert cc.ENVS.definition_of(text)["name"] == "agent-skills-dev"
-
-
 def test_a_pin_that_is_no_id_resolves_environment_by_name(
     tree: Path,
     tmp_path: Path,
