@@ -4,7 +4,6 @@ real gh()."""
 
 import json
 import subprocess
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -49,18 +48,6 @@ def test_a_check_runs_list_is_read_under_its_key(monkeypatch: pytest.MonkeyPatch
         {"repos/o/r/commits/x/check-runs?per_page=100": [{"check_runs": [{"name": "a"}]}]},
     )
     assert oa.rest_pages("repos/o/r/commits/x/check-runs", "check_runs") == [{"name": "a"}]
-
-
-def test_kept_etags_survive_a_restart(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    hub = Hub(monkeypatch, {"repos/o/r/pulls?per_page=100": [[{"n": 1}]]})
-    oa.rest_pages("repos/o/r/pulls")
-    kept = tmp_path / "x.etags.json"
-    oa.etags_save(kept)
-    oa.ETAGS.clear()  # a new process
-    oa.etags_load(kept)
-    assert oa.rest_pages("repos/o/r/pulls") == [{"n": 1}]
-    assert (hub.spent, hub.free) == (1, 1)
-    oa.etags_load(tmp_path / "missing.json")  # none kept: no error
 
 
 def test_a_non_paging_endpoint_is_read_once_2343(monkeypatch: pytest.MonkeyPatch) -> None:

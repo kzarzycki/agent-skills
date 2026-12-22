@@ -15,8 +15,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "guards/tests", "guards-hooks/tests", "cloud-run/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "resources/tests", "content/skills/demo-video/tests"]
-pythonpath = ["."]
+testpaths = ["tests", "engineering/tests", "gatekeeper/tests", "guards/tests", "guards-hooks/tests", "cloud-run/tests", "cloud-run-hooks/tests", "github/tests", "loop/tests", "chief-of-staff/tests", "omnigent/tests", "resources/tests", "content/skills/demo-video/tests"]
+pythonpath = [".", "vendoring/skills/vendoring/scripts"]
 # tools/test_map_plugin.py: a nested pytest never inherits this run's PYTEST_ADDOPTS, and a subprocess runs under its test's context
 # -n auto --dist loadfile: every run is parallel by default, so a bare `pytest` costs what `mise run test` does (#1610);
 # the gate's worker count is tools/gate_workers.py (`-p`), and a serial run (the coverage nightly) passes `-n 0`.
@@ -39,17 +39,20 @@ relative_files = true
 parallel = true
 # The one list of what the nightly measures (its bare `--cov` reads it; tests/test_packages.py holds it to the repo's layout): every
 # package that has tests, plus `tools` and the top-level `tests`, so a test's own lines give it a context in the map (#1400).
-source = ["engineering", "gatekeeper", "guards", "guards-hooks", "cloud-run", "loop", "github", "chief-of-staff", "omnigent", "resources", "tools", "tests"]
+source = ["engineering", "gatekeeper", "guards", "guards-hooks", "cloud-run", "cloud-run-hooks", "loop", "github", "chief-of-staff", "omnigent", "resources", "vendoring", "tools", "tests"]
 patch = ["subprocess"]
 
 [tool.ruff]
 target-version = "py314"
 line-length = 100
+# the vendoring tool's package is first-party, as pytest's pythonpath imports it
+src = [".", "vendoring/skills/vendoring/scripts"]
 # apm's installed copies of the packages: generated from the sources ruff lints, and a native plugin under
 # .agents/plugins/ carries its package's tests, which the per-file ignores below never reach.
 extend-exclude = [".agents", ".claude"]
 # Shipped scripts run on a consumer's own `python3`; macOS ships 3.9.
-per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "cloud-run-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
+# The vendoring tool runs in this repo's uv environment, not on a consumer's `python3`.
+per-file-target-version = { "vendoring/skills/vendoring/scripts/capability_pack/*.py" = "py314", "*/skills/*/scripts/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "cloud-run-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
 
 [tool.ruff.lint.per-file-ignores]
 # A module of approvals tests imports a non-autouse fixture it takes from the harness by name (with

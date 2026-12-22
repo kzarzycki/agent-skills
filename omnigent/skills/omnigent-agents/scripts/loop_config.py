@@ -11,11 +11,12 @@
     uv run loop_config.py harnesses [--repo DIR] [--setup FILE]
 
 Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` (the setup), `~/.agents/loop.local.yml`
-(this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout), then flags.
+(this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout; a linked worktree
+reads its main checkout's below its own, key by key), then flags.
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too,
 and where `workflow.stage_skills.test` names a property-based testing skill, that the repo's PR CI workflows keep its
-deterministic `pr` profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
+deterministic 'pr' profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
 one stderr line (#4790); `export` prints the setup file without its `host:` block or secret-looking values, with the
 resolved `harnesses:` list, for a cloud VM's `~/.agents/loop.yml`; `harnesses` prints that list. omnigent-agents' SKILL.md has the schema; the Python API is `load_config`, `resolve`,
 `for_harness`, `cloud_env`, `stage_skills`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
@@ -56,7 +57,9 @@ SIZES = ("XS", "S", "M", "L", "XL")
 RISKS = ("low", "medium", "high", "critical")
 ATTRS = ("harness", "model", "effort", "autocompact", "tools", "session", "fallback")
 # the layers, lowest first; `defaults` names no model, so with nothing set the harness's own config decides
-LAYERS = ("defaults", "setup", "machine", "repo", "checkout", "flag")
+# `main checkout` is there only in a linked worktree, which has no copy of the gitignored local file (#4991)
+MAIN = "main checkout"
+LAYERS = ("defaults", "setup", "machine", "repo", MAIN, "checkout", "flag")
 DEFAULTS: dict[str, Any] = {}
 SETUP_FILE = Path(".agents") / "loop.yml"
 # the variable a cloud environment carries the setup's export in (base64), which the VM writes to ~/.agents/loop.yml
@@ -282,7 +285,7 @@ SCHEMA: dict[str, Any] = {
     # a loop.yml's `loop:` holds no key: every `loop.` key is the repo policy's (.gatekeeper.yml), and the one it held,
     # `ignore_branches`, moved to the guards' own file (MOVED_LOOP_KEYS)
     "loop": {},
-    # the loop's workflow (#4681): `stage_skills` names the skill that fills a stage (engineering-loop's SKILL.md,
+    # the loop's workflow (#4681): `stage_skills` names the skill that fills a stage (the loop's SKILL.md,
     # Practice), a skill name each, `test` a name or a list of names; an unnamed stage runs the loop's default
     "workflow": {"stage_skills": STAGE_SKILLS},
 }
@@ -416,7 +419,7 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
             errors.append(
                 f"{where}: {key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
             )
-        elif key == "setup" and layer != "checkout":
+        elif key == "setup" and layer not in ("checkout", MAIN):
             errors.append(
                 f"{where}: setup: is read only from <repo>/{LOCAL_FILE} (one checkout's escape hatch), never chained"
             )
@@ -740,6 +743,13 @@ def current_keys(data: dict[str, Any], where: str) -> dict[str, Any]:
         else:
             data[new] = data.pop(old)
         print(f"ignored: {where}: {said}: is renamed (#4755): read as {now}", file=sys.stderr)
+    # nothing here reads the risk table, so the section it replaced is only dropped: a `branches:` entry may not set it
+    if "levels" in data:
+        del data["levels"]
+        print(
+            f"ignored: {where}: levels: is replaced by risk.levels (#4753): not read",
+            file=sys.stderr,
+        )
     for section, key in (
         ("verifier", "max_passes"),
         ("loop", "cap"),
@@ -1114,6 +1124,26 @@ def _read_file(path: Path) -> str | None:
         raise ConfigError(f"{path}: not readable: {e}") from None
 
 
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the linked worktree at `root`, read from its `.git` file (`gitdir: <main>/.git/worktrees/<name>`);
+    None for a main checkout, a submodule and a worktree of a bare repository."""
+    try:
+        text = (root / ".git").read_text() if (root / ".git").is_file() else ""
+    except OSError:
+        return None
+    return main_of_gitdir(root, text)
+
+
+def main_of_gitdir(root: Path, text: str) -> Path | None:
+    """`main_checkout` for the worktree at `root` whose `.git` file holds `text` (another host's, read there)."""
+    found = re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip())
+    if not found:
+        return None
+    gitdir = Path(os.path.normpath(root / found[1]))
+    linked = gitdir.parent.name == "worktrees" and gitdir.parents[1].name == ".git"
+    return gitdir.parents[2] if linked else None
+
+
 def load_config(
     repo: str | Path | None = None,
     setup: str | Path | None = None,
@@ -1121,11 +1151,13 @@ def load_config(
     read: Callable[[Path], str | None] | None = None,
     home: Path | None = None,
     strict: bool = False,
+    main: tuple[str, str | None] | None = None,
 ) -> Config:
     """Every layer, read and validated: a file that is not there is no layer, one that does not parse or validate is
     a `ConfigError`; an unknown key is skipped with a line on stderr unless `strict` (`check`), which refuses it.
-    `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under the root (another host's checkout), else the files are read here. `setup` (the `--setup` flag) beats the checkout's
-    `setup:`, and both replace `~/.agents/loop.yml`. `flags` (`model`, `effort`, `harness`, `env`) are the top layer."""
+    `repo` is the checkout's root (None: no repo layers); `read` reads a repo file by its path under the root (another host's checkout), else the files are read here. `main` is the main
+    checkout's local file as (path, text), given with another host's checkout, else found from `repo`. `setup` (the `--setup` flag) beats the checkout's
+    `setup:`, its own before its main checkout's, and each replaces `~/.agents/loop.yml`. `flags` (`model`, `effort`, `harness`, `env`) are the top layer."""
     home = home_dir(home)
     root = Path(repo) if repo else None
 
@@ -1136,6 +1168,9 @@ def load_config(
 
     found: dict[str, tuple[str, str | None]] = {}
     found["checkout"] = (str(root / LOCAL_FILE) if root else "", repo_text(LOCAL_FILE))
+    if main is None and root is not None and (base := main_checkout(root)):
+        main = (str(base / LOCAL_FILE), _read_file(base / LOCAL_FILE))
+    found[MAIN] = main or ("", None)
     found["repo"] = (str(root / SETUP_FILE) if root else "", repo_text(SETUP_FILE))
     found["machine"] = (str(home / LOCAL_FILE), _read_file(home / LOCAL_FILE))
     data = {
@@ -1143,24 +1178,15 @@ def load_config(
         for name, (where, text) in found.items()
         if text is not None
     }
-    inherited: list[Layer] = []
-    if root is not None and "harnesses" not in (data.get("checkout") or {}):
-        # a linked worktree with no list uses its main checkout's (the list alone): the loop works in worktrees
-        dotgit = read(Path(".git")) if read else _dotgit(root)
-        if main := main_checkout(root, dotgit or ""):
-            path = main / LOCAL_FILE
-            text = repo_text(path)
-            theirs = validate(parse(text, str(path)), str(path), "checkout", strict) if text else {}
-            if "harnesses" in theirs:
-                inherited = [Layer("checkout", str(path), {"harnesses": theirs["harnesses"]})]
-    chosen = setup or (data.get("checkout") or {}).get("setup")
+    named = next((n for n in ("checkout", MAIN) if data.get(n, {}).get("setup")), None)
+    chosen = setup or (data[named]["setup"] if named else None)
     if chosen:
         path = Path(str(chosen)).expanduser()
-        if not path.is_absolute() and root is not None and not setup:
-            path = root / path
+        if not path.is_absolute() and named and not setup:
+            path = Path(found[named][0]).parents[1] / path  # from the checkout whose file names it
         text = _read_file(path)
         if text is None:
-            source = "--setup" if setup else found["checkout"][0]
+            source = "--setup" if setup or not named else found[named][0]
             raise ConfigError(f"{source}: the setup file {path} is not there")
         found["setup"] = (str(path), text)
     else:
@@ -1170,15 +1196,11 @@ def load_config(
             parse(found["setup"][1], found["setup"][0]), found["setup"][0], "setup", strict
         )
     layers = [Layer("defaults", "defaults", DEFAULTS)]
-    layers += [Layer(n, found[n][0], data[n]) for n in LAYERS[1:4] if n in data]
-    layers += inherited
-    layers += (
-        [Layer("checkout", found["checkout"][0], data["checkout"])] if "checkout" in data else []
-    )
+    layers += [Layer(n, found[n][0], data[n]) for n in LAYERS[1:-1] if n in data]
     flag = {k: v for k, v in (flags or {}).items() if v}
     if flag:
         layers.append(Layer("flag", "flag", _flag_tree(flag)))
-    files = [found[n][0] for n in LAYERS[1:5] if found[n][0]]
+    files = [found[n][0] for n in LAYERS[1:-1] if found[n][0]]
     return Config(layers, files)
 
 
@@ -1260,7 +1282,9 @@ def allowed_harnesses(config: Config, env: Any = None) -> tuple[list[str], str]:
 
 def has_project_list(config: Config) -> bool:
     """Whether the checkout sets `harnesses:` itself (its file, or a linked worktree's main checkout's)."""
-    return any(layer.name == "checkout" and "harnesses" in layer.data for layer in config.layers)
+    return any(
+        layer.name in (MAIN, "checkout") and "harnesses" in layer.data for layer in config.layers
+    )
 
 
 def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
@@ -1551,7 +1575,7 @@ def _if_runs_for_event(cond: str, event: str, matrix: dict[str, list[Any]] | Non
 def _non_pr_profile_values(
     val: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return a non-``pr`` profile literal that `val` can evaluate to on `event`, else None."""
+    """Return a non-'pr' profile literal that `val` can evaluate to on `event`, else None."""
     cleaned = val.strip()
     if cleaned.startswith("${{") and cleaned.endswith("}}"):
         for candidate in _gha_eval_expr(cleaned, event, matrix):
@@ -1569,7 +1593,7 @@ def _non_pr_profile_values(
 def _non_pr_profile_override(
     env: Any, run: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return the offending profile/seed override text if `env` or `run` selects a non-``pr`` PBT profile for `event`."""
+    """Return the offending profile/seed override text if `env` or `run` selects a non-'pr' PBT profile for `event`."""
     if isinstance(env, dict):
         for var in PBT_ENV_VARS:
             if var in env and (bad := _non_pr_profile_values(str(env[var]), event, matrix)):
@@ -1608,14 +1632,14 @@ def _merged_env(*layers: Any) -> dict[str, Any]:
 
 def _pbt_finding(rel: Path, scope: str, bad: str) -> str:
     return (
-        f"{rel}: {scope} sets `{bad}`, overriding the deterministic ``pr`` PBT profile (R1/R5): "
-        "keep PR CI on ``pr`` and run non-deterministic profiles in the nightly workflow"
+        f"{rel}: {scope} sets `{bad}`, overriding the deterministic 'pr' PBT profile (R1/R5): "
+        "keep PR CI on 'pr' and run non-deterministic profiles in the nightly workflow"
     )
 
 
 def pbt_pr_ci_problems(root: Path, skills: dict[str, Any]) -> list[str]:
     """`check`'s light PBT contract check (#4225): when `workflow.stage_skills.test` (`skills`, stage_skills()) enables
-    a PBT skill, PR CI workflows must keep the deterministic ``pr`` profile rather than overriding it with a
+    a PBT skill, PR CI workflows must keep the deterministic 'pr' profile rather than overriding it with a
     nightly/unseeded profile (R1/R5)."""
     if not _test_skill_uses_pbt(skills):
         return []
@@ -1762,34 +1786,11 @@ RETIRED_LINE_GONE = (
 )
 
 
-def _dotgit(root: Path) -> str:
-    """A linked worktree's `.git` file, else '' (a main checkout's `.git` is a folder)."""
-    try:
-        return (root / ".git").read_text() if (root / ".git").is_file() else ""
-    except OSError:
-        return ""
-
-
-def main_checkout(root: Path, dotgit: str | None = None) -> Path | None:
-    """The main checkout of the linked worktree at `root` (`dotgit`: its `.git` file's text, read here by default),
-    else None: a main checkout, a submodule, a bare repository's worktree or no checkout."""
-    text = _dotgit(root) if dotgit is None else dotgit
-    if not (found := re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip())):
-        return None
-    gitdir = Path(found[1])
-    gitdir = gitdir if gitdir.is_absolute() else Path(os.path.normpath(root / gitdir))
-    if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
-        return None
-    return gitdir.parents[2]
-
-
 def retired_line_files(root: Path) -> list[Path]:
     """The developer's local instructions at ``root`` (and at its main checkout, for a linked worktree) that still hold
     the retired prose line."""
-    main = main_checkout(root)
-    bases = [root, *([main] if main else [])]
     hits = []
-    for base in dict.fromkeys(bases):
+    for base in filter(None, (root, main_checkout(root))):
         for name in ("AGENTS.local.md", "CLAUDE.local.md"):
             try:
                 if RETIRED_LINE.search((base / name).read_text(errors="replace")):

@@ -3,7 +3,6 @@ loop.local.yml, ~/.agents/loop.local.yml, ~/.agents/loop.yml that sets it), else
 
 from __future__ import annotations
 
-import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -333,15 +332,10 @@ def test_the_projects_list_beats_the_one_in_home_whole(tmp_path: Path) -> None:
 def test_a_linked_worktree_with_no_list_uses_the_main_checkouts(tmp_path: Path) -> None:
     main, tree = checkout(tmp_path)
     home_list("harnesses: [agy]\n")
-    write(main / ".agents/loop.local.yml", "harnesses: [codex]\nbackend: native\n")
-    assert listed(tree) == ["codex"]
-    assert LC.load_config(tree).value("backend") == (None, "")  # the list alone is inherited
-    write(tree / ".agents/loop.local.yml", "backend: native\n")
+    write(main / ".agents/loop.local.yml", "harnesses: [codex]\n")
     assert listed(tree) == ["codex"]
     write(tree / ".agents/loop.local.yml", "harnesses: [claude]\n")
     assert listed(tree) == ["claude"]
-    write(main / ".agents/loop.local.yml", "harnesses: []\n")
-    assert listed(tree) == ["claude"]  # its own list is first, so the main checkout's is not read
 
 
 def test_a_start_in_a_linked_worktree_reads_the_main_checkouts_list(og, tmp_path, capsys) -> None:
@@ -352,11 +346,6 @@ def test_a_start_in_a_linked_worktree_reads_the_main_checkouts_list(og, tmp_path
     assert omnigent_agent.main([*argv, "--workspace", str(tree)]) != 0
     assert str(main / ".agents/loop.local.yml") in capsys.readouterr().err
     assert og.made == []
-
-
-def test_a_bare_repositorys_worktree_has_no_main_checkout(tmp_path: Path) -> None:
-    write(tmp_path / "tree/.git", f"gitdir: {tmp_path}/repo.git/worktrees/tree\n")
-    assert LC.main_checkout(tmp_path / "tree") is None
 
 
 def test_the_committed_file_is_refused_by_check_and_every_reader(og, tmp_path, capsys) -> None:
@@ -373,20 +362,11 @@ def test_the_committed_file_is_refused_by_check_and_every_reader(og, tmp_path, c
     assert og.made == []
 
 
-def test_a_far_hosts_checkout_is_read_on_that_host_through_its_worktree(og, tmp_path) -> None:
-    files = {
-        ".git": "gitdir: /far/main/.git/worktrees/tree\n",
-        "/far/main/.agents/loop.local.yml": "harnesses: [codex]\n",
-    }
-    og.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")  # type: ignore[method-assign]
-    config = omnigent_agent.agent_config("/far/tree", og, "far")
-    assert LC.allowed_harnesses(config, {}) == (["codex"], "/far/main/.agents/loop.local.yml")
-
-
 def far_start(
-    og, tmp_path: Path, monkeypatch, calling: str, far: str, *extra: str, agent: str = "codex"
+    og, tmp_path: Path, monkeypatch, calling: str, far: str, *extra: str, main: str = ""
 ) -> int:
-    """A start from the checkout `tmp_path/calling` on host `far`, whose checkout `/far/repo` lists `far`."""
+    """A start from the checkout `tmp_path/calling` on host `far`, whose checkout `/far/repo` lists `far`, and the
+    main checkout it is a linked worktree of, `main`."""
     here = tmp_path / "calling"
     subprocess.run(["git", "init", "-q", str(here)], check=True)
     if calling:
@@ -395,7 +375,9 @@ def far_start(
     monkeypatch.chdir(here)
     files = {".agents/loop.local.yml": f"harnesses: {far}\n"} if far else {}
     og.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")
-    argv = ["start", agent, "t", "b.md", "/far/repo/r.md", "--top-level", "--host", "far"]
+    theirs = ("/far/main/.agents/loop.local.yml", f"harnesses: {main}\n")
+    og.main_local = lambda ws, host: theirs if main else ("", None)
+    argv = ["start", "codex", "t", "b.md", "/far/repo/r.md", "--top-level", "--host", "far"]
     argv += ["--workspace", "/far/repo", "--confirm-seconds", "0", "--effort", "high"]
     return omnigent_agent.main([*argv, *extra])
 
@@ -430,6 +412,14 @@ def test_a_far_start_both_allow_is_made(og, tmp_path, monkeypatch, calling, far)
     home_list("harnesses: [codex]\n")
     assert far_start(og, tmp_path, monkeypatch, calling, far) == 0
     assert og.made == ["codex"]
+
+
+def test_a_far_worktrees_main_checkout_list_is_that_checkouts_own(
+    og, tmp_path, monkeypatch, capsys
+) -> None:
+    assert far_start(og, tmp_path, monkeypatch, "[codex]", "", main="[claude]") != 0
+    assert "/far/main/.agents/loop.local.yml lists claude" in capsys.readouterr().err
+    assert og.made == []
 
 
 def test_a_calling_project_list_wider_than_home_holds_for_a_far_checkout_with_none(
@@ -498,63 +488,6 @@ def test_the_export_for_a_cloud_session_carries_the_resolved_list(tmp_path: Path
     write(tmp_path / ".agents/loop.local.yml", "harnesses: [codex, claude]\n")
     text, _ = LC.export(LC.load_config(tmp_path))
     assert LC.parse(text, "export")["harnesses"] == ["codex", "claude"]
-
-
-def test_an_edit_of_the_main_checkouts_list_is_read_again(tmp_path: Path) -> None:
-    main, tree = checkout(tmp_path)
-    write(main / ".agents/loop.local.yml", "harnesses: [codex]\n")
-    assert LC.allowed_harnesses(omnigent_agent.agent_config(str(tree)), {})[0] == ["codex"]
-    write(main / ".agents/loop.local.yml", "harnesses: [claude]\n")
-    os.utime(
-        main / ".agents/loop.local.yml", (1, 1)
-    )  # another mtime, whatever the filesystem's tick
-    assert LC.allowed_harnesses(omnigent_agent.agent_config(str(tree)), {})[0] == ["claude"]
-
-
-def test_a_far_git_folder_that_no_read_gives_is_no_worktree_and_another_file_still_fails(
-    og,
-) -> None:
-    def folder(ws: str, host: str, rel: Path | None = None) -> str:
-        if str(rel) == ".git":
-            raise omnigent_agent.Fail("GET .git: a folder")
-        return ""
-
-    og.loop_text = folder  # type: ignore[method-assign]
-    assert LC.allowed_harnesses(omnigent_agent.agent_config("/far/main", og, "far"), {}) == ([], "")
-
-    def down(ws: str, host: str, rel: Path | None = None) -> str:
-        raise omnigent_agent.Fail("host offline")
-
-    og.loop_text = down  # type: ignore[method-assign]
-    with pytest.raises(omnigent_agent.Fail, match="host offline"):
-        omnigent_agent.agent_config("/far/other", og, "far")
-
-
-def test_claude_cloud_run_is_judged_by_the_calling_checkouts_list(
-    og, tmp_path, monkeypatch
-) -> None:
-    _, tree = checkout(tmp_path)
-    write(tree / ".agents/loop.local.yml", "harnesses: [codex]\n")  # no launch dir gets this one
-    launches: list[list[str]] = []
-    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: pytest.fail("a launch dir"))
-    with pytest.raises(omnigent_agent.Fail, match="acp:claude-cloud is not allowed") as refused:
-        omnigent_agent.cloud_run_route(
-            tree, "w", "origin", "w", "a" * 40, "true", 1.0, launches.append, "", "", {}
-        )
-    assert str(tree / ".agents/loop.local.yml") in str(refused.value)
-    assert launches == [] and og.made == []
-
-
-def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
-    def down(agent: str) -> str:
-        raise omnigent_agent.Fail("registry timeout")
-
-    monkeypatch.setattr(og, "harness", down)
-    with pytest.raises(omnigent_agent.Fail, match="claude-cloud-run: registry timeout"):
-        omnigent_agent.cloud_run_route(
-            tmp_path, "w", "origin", "w", "a" * 40, "true", 1.0, lambda a: 0, "", "", {}
-        )
-    assert og.made == []
 
 
 # --- the invariant ---

@@ -32,6 +32,8 @@ NOT_PART_D = {
         "MOVED_TO_HOSTS",  # #4040
         "MOVED",  # verbs, #4680
         "SAID_AS",
+        "OLD_RISK_TYPES",  # what the old risk keys held, checked where the base's are read (#5005)
+        "OLD_LEVEL_TYPES",
     },
     "loop_config": {"HOSTS_GONE", "HOST_QUEUE_GONE"},  # #4040; the text GATEKEEPER_GONE reuses
 }

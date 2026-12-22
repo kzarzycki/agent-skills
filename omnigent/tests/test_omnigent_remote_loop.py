@@ -112,10 +112,7 @@ def test_a_lead_on_another_host_gets_the_autocompact_its_loop_yml_there_names() 
     assert (
         og.bodies[1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     )  # `agents.worker.tools: full`: no lean flags
-    reads = [
-        c for c in og.calls if c[0] == "READ" and not c[1].endswith("/.git")
-    ]  # `.git`: worktree or not
-    assert reads == [("READ", LOOP)]  # one read, not one per key
+    assert [c for c in og.calls if c[0] == "READ"] == [("READ", LOOP)]  # one read, not one per key
 
 
 @pytest.mark.parametrize(

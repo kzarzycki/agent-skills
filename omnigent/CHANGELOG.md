@@ -5,6 +5,89 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- `omnigent-agents` holds no role list of its own: a role is a skill folder's `<role>.md` whose frontmatter says
+  `role: <role>`, and its `tools`, `phase`, `one-per-pr`, `reviews` and `label-only` keys are what the driver does
+  with it. The layer exceptions from `omnigent-agents` to `engineering-loop`, `demo` and `pr` are gone (#1069, #631).
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- **A revive waits out a transient 503 (#5052).** `send` and `relay` to a reaped session, and `wait` resuming a crashed child, retry the revive after 15 s and 30 s when the server answers HTTP 503 (a cold-starting runner not yet initialized), and stop early once the runner is online. Any other error still fails at once.
+
+## 0.37.147 - 2026-12-22
+
+- `operating-omnigent`: a `sudo`, login or 2FA prompt goes to a session terminal where the owner types
+  only the secret, instead of a command handed over to copy-paste (#5060).
+
+## 0.37.146 - 2026-12-22
+
+- **A lead starts and is heard with no supervisor (#4290).** `omnigent_agent.py` no longer holds the polling supervisor: `supervise`, `wait-on`, `end-on`, `handback` and `direct`, the `--registry`, `--after`, `--leads <file>` and `--no-heartbeat-check` flags, `OMNIGENT_SUPERVISE_REGISTRY` and the brief's `OMNIGENT_SESSION_LINK=` line are gone. `start --top-level` always subscribes the root of the caller's session tree on Omnigent's server, `--direct` (a lead the owner drives) subscribes nobody, and SKILL.md's *Waiting on a PR or a time* names `sys_pr_watch` and `sys_reminder_set`. `broadcast --leads` reaches the live sessions labelled `omni.role=lead`, `report` takes its path, and an archived session is resumed with `send --unarchive`. The silent-stall watch #5039 added to `supervise --console` ends with it; its archive guard stays.
+- **Adopt:** needs an Omnigent server with `sys_session_subscribe` on cloud sessions, `sys_pr_watch` and `required_capabilities` on `sys_session_create`. Before you update a host that runs the supervisor as a service, stop and remove it with the version you have (`supervise --registry <file> --uninstall`): the new script has no such command, so a unit left behind restarts and fails (agent-hygiene names it; `systemctl --user disable --now 'omnigent-supervise-*'` ends it). Leads that already run were subscribed by nobody: subscribe to each once.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- `supervise --console` nudges a lead that has sat idle on a `STILL WORKING` for 2 hours with no progress, once, and
+  escalates it to its manager when it is still idle on the same wait 10 minutes later. An open PR no longer hides the
+  stall. `--silent-stall-seconds` or `$OMNIGENT_SUPERVISE_SILENT_STALL_SECONDS` sets the time, 0 turns it off (#5039).
+- `reap`, `sweep` and every other finish keep a session that still holds an issue claim or a draft PR, naming each, until
+  it is handed off or released; `reap --force <session>` archives it anyway, a lead with an open labelled PR included (#5039).
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- `loop_config.py` and every start read the main checkout's gitignored `.agents/loop.local.yml` in a linked worktree,
+  below the worktree's own file, key by key, on this host or another; `show` names the file each value came from. A
+  launch dir made from the main checkout reads that file instead of getting a copy (#4991).
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- A `loop.yml` still holding `loop.cap` or `loop.ignore_branches` no longer stops `omnigent_agent.py start`: an ordinary
+  read skips it with an `ignored:` line naming its new place; `loop_config.py check` still refuses it (#4964).
+
 ## 0.37.135 - 2026-12-22
 
 - A lead's start reads `land.needs` from a base branch's `.gatekeeper.yml` that still holds the pre-#4755 keys, instead of refusing it (#4948).

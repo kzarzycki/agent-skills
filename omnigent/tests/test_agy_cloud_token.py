@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 from test_claude_cloud import World, git, make_repo
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/agy_cloud_token.py"
@@ -461,9 +462,12 @@ def test_the_environment_is_the_one_claude_cloud_env_resolves_from_the_loop_conf
     assert "gamma (env_g): agy secrets set" in capfd.readouterr().out
 
 
-def test_this_repositorys_definition_names_no_environment_of_its_own() -> None:
-    text = (Path(__file__).resolve().parents[2] / act.ENVS.DEFINITION).read_text()
-    assert "name" not in json.loads(text)
+def test_this_repositorys_definition_names_the_environment_its_loop_config_names() -> None:
+    """`claude_cloud.py` reads no loop config, so the definition carries the name too (#4986): the two never differ."""
+    root = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((root / ".agents" / "loop.yml").read_text())
+    name = json.loads((root / act.ENVS.DEFINITION).read_text())["name"]
+    assert name == config["cloud"]["env"] == "agent-skills-dev"
 
 
 @pytest.mark.parametrize("opted", [True, False])

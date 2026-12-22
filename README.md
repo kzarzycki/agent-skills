@@ -21,6 +21,7 @@ and [Planes, packages and contracts](docs/layers.md).
 | **github** | The GitHub tracker and forge conventions the loop and the gatekeeper run on, with label sync and board moves. Pulls in `gatekeeper`. |
 | **chief-of-staff** | One person's view over many leads and repos. Pulls in `loop` and `omnigent`. |
 | **omnigent** | Running agents through Omnigent: the backend, operating an install, and its telemetry. |
+| **vendoring** | Pulling skills from an upstream repo into a pack by a vendir lock, keeping your own overlays, and releasing it; plus a pre-install audit of a software update. |
 | **content** | Understanding and reproducing a person's writing voice for outreach, content, and proposals. |
 | **experimental** | Skills under active iteration. **Contract:** anything here may change, break, or be removed at any time — not held to the stability of the other plugins. |
 
@@ -78,7 +79,7 @@ git clone https://github.com/kzarzycki/agent-skills ~/dev/agent-skills
 
 To pull in changes from a local edit without pushing first, see `.claude/CLAUDE.md` for the `git remote add local` + fast-forward merge pattern.
 
-`AGENTS.md` tells every agent here to load the `engineering-loop` skill. To opt out, put `workflow.enabled: false` in your own `.agents/loop.local.yml` (and `push_merge: off` and `poll_loop: off` in `.agents/guards.local.yml` to turn those guards off), and the agent no longer loads the skill; a PR here still needs the loop's trail to merge, since this repo keeps `land.require_trail` on.
+`AGENTS.md` tells every agent here to load the `engineering-loop` skill. To opt out, put `workflow.enabled: false` in your main checkout's `.agents/loop.local.yml`, which its worktrees read too (and `push_merge: off` and `poll_loop: off` in `.agents/guards.local.yml` to turn those guards off), and the agent no longer loads the skill; a PR here still needs the loop's trail to merge, since this repo keeps `land.require_trail` on.
 
 
 ## Conventions

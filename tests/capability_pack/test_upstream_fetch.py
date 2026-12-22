@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.capability_pack import qualify
-from tools.capability_pack.qualify import ConfigurationError, QualificationError
+from capability_pack import qualify
+from capability_pack.qualify import ConfigurationError, QualificationError
 
 FIXTURE_UPSTREAM = Path(__file__).parents[1] / "fixtures" / "upstreams" / "mattpocock-skills"
 
@@ -299,7 +299,9 @@ def test_reconcile_inventory_ignores_hook_git_dir(
     monkeypatch.setenv("GIT_DIR", str(worktree_git_dir))
     monkeypatch.setenv("GIT_COMMON_DIR", str(worktree_git_dir.parents[1]))
 
-    updated, _ = qualify._reconcile_inventory(stage, config, owned=())
+    updated, _ = qualify._reconcile_inventory(
+        stage, config, owned=(), skills_path="skills/engineering"
+    )
 
     paths = {directory["path"] for directory in updated["directories"]}
     assert "skills/alpha" in paths

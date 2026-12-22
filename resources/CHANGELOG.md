@@ -5,6 +5,78 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- `heavy --needs-mb N` says how much free memory a run needs, in place of `queue.memory.min_available_mb` for that run; `--plan` and the wait line name it (#4990).
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

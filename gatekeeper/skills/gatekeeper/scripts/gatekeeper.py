@@ -58,7 +58,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -429,6 +429,9 @@ SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
+# the types the last release that read the old risk keys held them to (risk_rows)
+OLD_RISK_TYPES = {key: bool if key in ("always", "verifier") else list for key in OLD_RISK_KEYS}
+OLD_LEVEL_TYPES = {"spec": Choice(SPEC_ACTIONS), "merge": Choice(MERGE_ACTIONS), "rerun": bool}
 # what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
 # the head (person_approval), either one, or no review proof at all
 REVIEWERS = ("verifier", "person", "either", "none")
@@ -736,6 +739,108 @@ def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
     return None
 
 
+def base_said(text: str) -> None:
+    """One `ignored:` line about the base's policy per run."""
+    if text not in DEPRECATED:
+        DEPRECATED.add(text)
+        print(f"ignored: {text}", file=sys.stderr)
+
+
+def policy_scopes(parsed: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
+    """The top level, as (None, it), then each `branches.<pattern>` entry, as (pattern, it)."""
+    branches = parsed.get("branches")
+    entries = branches.items() if isinstance(branches, dict) else ()
+    return [(None, parsed), *((p, e) for p, e in entries if isinstance(e, dict))]
+
+
+def old_risk_keys(scope: dict[str, Any]) -> list[str]:
+    """The keys the risk table replaced (#4753) that one scope of the policy sets, as `levels.<level>.<key>` and
+    `risk.<key>`; a blank `levels` is `levels`."""
+    found = []
+    if "levels" in scope:
+        levels = scope["levels"] if isinstance(scope["levels"], dict) else {}
+        for name, actions in levels.items():
+            keys = actions if isinstance(actions, dict) else ()
+            found += [f"levels.{name}.{key}" for key in keys]
+        found = found or ["levels"]
+    risk = scope.get("risk")
+    return found + [
+        f"risk.{key}" for key in OLD_RISK_KEYS if isinstance(risk, dict) and key in risk
+    ]
+
+
+def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
+    """The `risk.levels` rows that rate a change as the last release that read the old keys (0.37.110-dev) did with this
+    scope's `spec`, `levels` and `risk`, as MIGRATING.md gives them. What that release refused is refused here."""
+
+    def section(value: Any, name: str) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise Refused(f"{file}'s `{name}` must be a section")
+        return value
+
+    rows = {row["name"]: dict(row) for row in DEFAULT_LEVELS}
+    _, high, critical = rows
+    risk = section(scope.get("risk"), "risk")
+    old = {key: value for key, value in risk.items() if key in OLD_RISK_KEYS}
+    typed(old, OLD_RISK_TYPES, "risk", file)
+    if section(scope.get("spec"), "spec").get("auto") is True:
+        rows[high] |= {"spec": "approval", "merge": "gates"}
+    for name, actions in section(scope.get("levels"), "levels").items():
+        if name not in rows or not isinstance(actions, dict) or set(actions) - set(OLD_LEVEL_TYPES):
+            raise Refused(f"{file}'s `levels.{name}` is no level with `spec`, `merge` and `rerun`")
+        # `owner` was `approval`'s older name (#3181), which that release still read
+        actions = {k: "approval" if v == "owner" else v for k, v in actions.items()}
+        rows[name] |= typed(actions, OLD_LEVEL_TYPES, f"levels.{name}", file)
+    if "critical_paths" in risk and "merge_paths" in risk:
+        raise Refused(f"{file} sets both `risk.critical_paths` and `risk.merge_paths`: keep one")
+    # an unset, empty or false term raised nothing
+    when = {k: risk[k] for k in ("always", "labels", "paths", "verifier") if risk.get(k)}
+    if when:
+        rows[high]["when"] = when
+    if paths := risk.get("critical_paths") or risk.get("merge_paths"):
+        rows[critical]["when"] = {"paths": paths}
+    return list(rows.values())
+
+
+def current_risk(parsed: dict[str, Any], file: str) -> dict[str, Any]:
+    """`parsed`, the base's policy, with the keys the risk table replaced (#4753) read as `risk.levels`, one `ignored:`
+    line each. A `branches.<pattern>` entry gets its own rows, from its keys laid over the top level's as the release
+    that read them did, since a list of rows replaces the top level's whole. A base that also sets `risk.levels` is
+    refused, since either choice could drop a rule."""
+    scopes = policy_scopes(parsed)
+    old = [(pattern, key) for pattern, scope in scopes for key in old_risk_keys(scope)]
+    if not old:
+        return parsed
+    if any(isinstance(s.get("risk"), dict) and "levels" in s["risk"] for _, s in scopes):
+        raise Refused(
+            f"{file} sets both `{old[0][1]}` and `risk.levels`: keep `risk.levels` (MIGRATING.md, #4753)"
+        )
+    top = {name: parsed.get(name) for name in ("spec", "levels", "risk")}
+    converted = []
+    for pattern, scope in scopes:
+        where = file if pattern is None else f"{file}'s `branches.{pattern}`"
+        # each scope as written first: an override replaces the list it covers, so one of a wrong type, dropped below
+        # as empty, would take the rule with it
+        risk_rows(scope, where)
+        data = {k: v for k, v in scope.items() if k != "levels"}
+        if pattern is None or {"spec", "levels", "risk"} & set(scope):
+            merged = deep_merged(top, {name: scope.get(name) for name in top})
+            rows = risk_rows(merged, where)
+            kept = scope.get("risk") or {}
+            data["risk"] = {k: v for k, v in kept.items() if k not in OLD_RISK_KEYS}
+            data["risk"]["levels"] = rows
+        converted.append((pattern, data))
+    for pattern, key in old:
+        where = file if pattern is None else f"{file}'s `branches.{pattern}`"
+        base_said(f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`")
+    result = converted[0][1]
+    if len(converted) > 1:
+        result["branches"] = {**parsed["branches"], **dict(converted[1:])}
+    return result
+
+
 def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     """`parsed`, the base's policy, with each old key old_spelling refuses read under its current name (RENAMED), or
     dropped where it is no merge rule (TO_WORKFLOW, the pass budget), one `ignored:` line each. A key set under both its
@@ -743,9 +848,7 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     data = dict(parsed)
 
     def said(text: str) -> None:
-        if (line := f"{file}'s {text}") not in DEPRECATED:
-            DEPRECATED.add(line)
-            print(f"ignored: {line}", file=sys.stderr)
+        base_said(f"{file}'s {text}")
 
     def taken(section: str, key: str) -> Any:
         held = dict(data[section])
@@ -795,10 +898,16 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
 
 
 def base_copy(text: str | None) -> str | None:
-    """The base's policy text, which a PR that bumps the pack across a rename can't change: read under the current key names (current_keys). As written where it sets no old key."""
-    if text is None or not old_spelling(parsed := block(text), str(POLICY)):
+    """The base's policy text, which a PR that bumps the pack across a rename can't change: read under the current key
+    names (current_keys) and risk table (current_risk). As written where it sets no old key."""
+    if text is None:
+        return None
+    parsed = block(text)
+    if not old_spelling(parsed, str(POLICY)) and not any(
+        old_risk_keys(scope) for _, scope in policy_scopes(parsed)
+    ):
         return text
-    converted = current_keys(parsed, str(POLICY))
+    converted = current_risk(current_keys(parsed, str(POLICY)), str(POLICY))
     return yaml.safe_dump(converted, sort_keys=False, allow_unicode=True)
 
 
@@ -1013,6 +1122,11 @@ def removals(loop: str | None) -> list[str]:
                 values(value, kind, path)
 
     def walk(parsed: dict[str, Any], prefix: str) -> None:
+        for key in old_risk_keys(parsed):
+            name, _, rest = key.partition(".")
+            said, why = ("levels", OLD_LEVELS) if name == "levels" else (key, OLD_RISK_KEYS[rest])
+            if (line := f"{file}'s `{prefix}{said}` is gone: {why}") not in found:
+                found.append(line)
         for name, section in parsed.items():
             if name == "branches" and not prefix and isinstance(section, dict):
                 for pattern, entry in section.items():
@@ -4218,6 +4332,11 @@ VENDORED = re.compile(r"\.[^/]+/skills/(.+)")
 # a file apm deploys under a harness root namespaced by its package (`.claude/hooks/<virtual_path>/hooks/x.py`), from
 # the pack's `<virtual_path>/`: a package with no skill, such as a hooks-only one (#4419); tag_source() reads it
 PACKAGED = re.compile(r"\.[^/]+/[^/]+/([^/]+)/(.+)")
+# the two files apm merges a package's hooks into for Claude Code; a project commits them with its own permissions and
+# hooks beside the pack's, so merged_hooks_are_tag() proves them by content, never by path (#5015)
+MERGED_HOOKS = (".claude/settings.json", ".claude/apm-hooks.json")
+# the hook files of a package folder that apm merges
+HOOK_DOCUMENT = re.compile(r"(?:\.apm/)?hooks/[^/]+\.json")
 
 
 def tag_source(virtual: str, deployed: str) -> str | None:
@@ -4317,13 +4436,15 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     dependency's `resolved_ref`, whose `resolved_commit` must be the tag's commit, with apm.yml pinning that ref; a
     `resolved_ref` that is a full commit SHA names the release tag at that commit (sha_tag); a
     vendored file is one either side's lock lists among the pack's `deployed_files`. The tag is read from the pack's
-    repository, never from the PR's tree, which its author controls. Any read that fails, or a file list past the
-    one REST gives: None, so main's rule judges, as before."""
+    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
+    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
+    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
     shaped = touched(pull)
     if shaped is not None and (
         not shaped
         or any(
-            path not in PIN_FILES and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
+            path not in PIN_FILES + MERGED_HOOKS
+            and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
             for path in shaped
         )
     ):
@@ -4359,6 +4480,20 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     files = released[1]
     if not deployed_is_tag(deployed, packages, files, placed):
         return None
+    merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
+    if merged:
+        # a package main's lock lists still counts: a release that retires one may take its hooks out, and a head
+        # can't drop hooks the tag still ships by dropping their package from its lock
+        shipping = dict.fromkeys([*packages, *(base[2] if base else ())])
+        # a removed or renamed one, or a symlink, is no merge apm made
+        if any(
+            change.get("status") not in ("added", "modified")
+            or placed.get(change["filename"], ("",))[0] != "100644"
+            for change in merged
+        ) or not merged_hooks_are_tag(
+            pull["baseRefOid"], pull["headRefOid"], list(shipping), released[0], files
+        ):
+            return None
     owned = {
         path: v for v, path in (base[3] if base else ())
     }  # main's lock alone controls what a PR may remove
@@ -4375,7 +4510,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         old = change.get("previous_filename")
         if old and status == "renamed" and ((was := source(old, True)) is None or was in files):
             return None
-        if path in PIN_FILES:
+        if path in PIN_FILES + MERGED_HOOKS:
             continue
         if (want := source(path, status == "removed")) is None:
             return None
@@ -4448,6 +4583,84 @@ def deployed_is_tag(
                 if path not in placed or not covered:
                     return False
     return True
+
+
+def merged_hooks_are_tag(
+    base: str, head: str, packages: list[str], commit: str, tagged: dict[str, tuple[str, str]]
+) -> bool:
+    """Whether the head's MERGED_HOOKS hold exactly what the tag's hooks produce: the entries apm-hooks.json marks as
+    one of `packages`' equal the hook files the tag ships for it (HOOK_DOCUMENT), rendered as apm renders them for
+    Claude Code (`${CLAUDE_PLUGIN_ROOT}/` to the package's folder under `.claude/hooks/`), with settings.json holding
+    each; and everything else in both files equals the base's (a file the base lacks is an empty one). False on a
+    file that can't be read or parsed, on a duplicated key, and on any rendering this doesn't reproduce.
+    ponytail: the one rewrite the pack's hooks need; a hook apm renders another way fails here, closed."""
+
+    def strict(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        found = dict(pairs)
+        if len(found) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return found
+
+    def document(text: str | None) -> Any:
+        return {} if text is None else json.loads(text, object_pairs_hook=strict)
+
+    def canon(value: Any) -> str:
+        return json.dumps(value, sort_keys=True)  # type-strict: `true` is not `1`
+
+    def events(found: Any) -> dict[str, list[Any]]:
+        if not isinstance(found, dict) or not all(isinstance(e, list) for e in found.values()):
+            raise TypeError("not a mapping of events to entries")
+        return found
+
+    sources = {f"{PACK_REPO}/{virtual}": virtual for virtual in packages}
+
+    def split(at: str) -> tuple[dict[tuple[str, str], list[str]], tuple[str, ...]]:
+        """(the pack's entries by (source, event), the project's part of both files) at commit `at`."""
+        settings, sidecar = (document(file_at(at, path)) for path in MERGED_HOOKS)
+        left = {
+            event: [canon(entry) for entry in entries]
+            for event, entries in events(settings.pop("hooks", {})).items()
+        }
+        pack: dict[tuple[str, str], list[str]] = {}
+        own: dict[str, list[str]] = {}
+        for event, entries in events(sidecar).items():
+            for entry in entries:
+                source = entry.get("_apm_source")
+                if source not in sources:
+                    own.setdefault(event, []).append(canon(entry))
+                    continue
+                bare = canon({k: v for k, v in entry.items() if k != "_apm_source"})
+                left[event].remove(bare)  # settings.json must hold each entry the sidecar claims
+                pack.setdefault((source, event), []).append(bare)
+        return pack, (canon(settings), canon({e: f for e, f in left.items() if f}), canon(own))
+
+    try:
+        shipped: dict[tuple[str, str], list[str]] = {}
+        for source, virtual in sources.items():
+            for path in sorted(tagged):
+                folder, _, name = path.partition("/")
+                if folder != virtual or not HOOK_DOCUMENT.fullmatch(name):
+                    continue
+                text = file_at(commit, path, repo=PACK_REPO)
+                if text is None:
+                    return False
+                text = text.replace(
+                    "${CLAUDE_PLUGIN_ROOT}/",
+                    f"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{virtual}/",
+                )
+                for event, entries in events(document(text)["hooks"]).items():
+                    shipped.setdefault((source, event), []).extend(canon(e) for e in entries)
+        pack, own = split(head)
+        return pack == shipped and own == split(base)[1]
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        return False
 
 
 def sha_tag(sha: str) -> str | None:
@@ -5225,12 +5438,24 @@ def pipeline_down(run: int) -> bool:
     )
 
 
+def superseded(run: dict[str, Any], runs: Iterable[dict[str, Any]]) -> bool:
+    """Whether a newer run of the same workflow as `run` is still going or ended not red."""
+    return any(
+        other["workflow_id"] == run["workflow_id"]
+        and other["run_number"] > run["run_number"]
+        and (other["status"] != "completed" or (other["conclusion"] or "").upper() not in RED)
+        for other in runs
+    )
+
+
 def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). Every
     failing required check (or any failing check when `base` requires none) is advice, with the run's link — including
     when its jobs show the pipeline down (cancelled, timed out, startup failure or no steps) — because hard merge
-    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Runs of
-    any event but `push`, and cancelled ones, are ignored (#4861). A forge read that fails is one advice line saying so, never silence."""
+    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Actions
+    runs of any event but `push` are ignored (#4861); a cancelled push run is ignored only when superseded(), and a
+    cancelled check outside Actions always (#5050). The tip's runs are listed once, and only when an Actions check is
+    red. A forge read that fails is one advice line saying so, never silence."""
     advice: list[str] = []
     try:
         checks = commit_checks(base)
@@ -5239,21 +5464,34 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
         return [
             f"{base}'s latest push run could not be read from the forge ({err}): check it before landing"
         ], []
-    for name, run in sorted(checks.items()):
-        # a cancelled run (a superseded one) says nothing of the base's health (#4861)
-        if (
-            run["conclusion"] not in RED - {"CANCELLED"}
-            or name in OWN
-            or (wanted and name not in wanted)
-        ):
+    runs: dict[int, dict[str, Any]] | None = None
+    unlisted: Exception | None = None
+    for name, check in sorted(checks.items()):
+        if check["conclusion"] not in RED or name in OWN or (wanted and name not in wanted):
             continue
-        where = f"{base} is red: its latest push run failed `{name}`: {run_link(run['url'])}"
-        number = re.search(r"/actions/runs/(\d+)", run["url"])
+        where = f"{base} is red: its latest push run failed `{name}`: {run_link(check['url'])}"
+        number = re.search(r"/actions/runs/(\d+)", check["url"])
+        cancelled = check["conclusion"] == "CANCELLED"
+        if number is None:
+            # outside Actions a cancelled check says nothing of the base's health (#4861)
+            if not cancelled:
+                advice.append(f"{where}; fix it or stop before landing more onto it")
+            continue
+        if runs is None and unlisted is None:
+            try:
+                runs = {run["id"]: run for run in commit_runs(check["head_sha"])}
+            except (Refused, subprocess.CalledProcessError, OSError, ValueError) as err:
+                unlisted = err
+        run = (runs or {}).get(int(number[1]))
+        if runs is None or run is None:
+            why = unlisted or "not among the commit's runs"
+            advice.append(f"{where}; its workflow run could not be read ({why})")
+            continue
+        # only a push run speaks for the base: an `issues` or `schedule` run on its tip is no push (#4861)
+        if run["event"] != "push" or (cancelled and superseded(run, runs.values())):
+            continue
         try:
-            # only a push run speaks for the base: an `issues` or `pull_request` run on its tip is no push (#4861)
-            if number is not None and run_info(int(number[1])).get("event") != "push":
-                continue
-            down = number is not None and pipeline_down(int(number[1]))
+            down = pipeline_down(int(number[1]))
         except (Refused, subprocess.CalledProcessError, OSError, ValueError) as err:
             advice.append(f"{where}; its jobs could not be read ({err})")
             continue
@@ -6406,7 +6644,7 @@ def head_checks(
     )
     # A rerun, or a run cancelled by a newer one in its concurrency group, leaves several runs of one check on the
     # head; only the newest says whether it is green. One job name in two workflows is two checks.
-    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
     drafts: set[tuple[str, str]] = set()
 
     def skipped(node: dict[str, Any]) -> bool:
@@ -6430,9 +6668,11 @@ def head_checks(
         if skipped(node):
             drafts.add((workflow(node), name))
             continue
-        key = (workflow(node), name)
-        if key not in newest or started(node) >= started(newest[key]):
-            newest[key] = node
+        runs.setdefault((workflow(node), name), []).append(node)
+    newest = {
+        key: github.newest_of(each, started, lambda node: node.get("databaseId"))
+        for key, each in runs.items()
+    }
     checks = [
         (name, node.get("conclusion") or node.get("state") or node.get("status"))
         for (_, name), node in newest.items()
@@ -6587,6 +6827,7 @@ PORTS = {
         "enqueue_pull",  # (pr, node, head, method) -> puts the PR in its base's merge queue pinned to head; its position, or None
         "dequeue_pull",  # (pr, node) -> takes the PR out of the merge queue
         "run_info",  # (run) -> an Actions run: repository, workflow_id, head_sha, conclusion, completed times
+        "commit_runs",  # (sha) -> every Actions run on the commit: id, event, workflow_id, run_number, status, conclusion
         "run_jobs",  # (run) -> its jobs, each with name, conclusion and steps
         "workflow_runs",  # (workflow, branch=None, head=None) -> the newest completed runs of a workflow
         "run_artifact",  # (run, name) -> the JSON in the run's artifact, or None
@@ -6722,6 +6963,7 @@ github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_r
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
 enqueue_pull, dequeue_pull = through("forge", "enqueue_pull"), through("forge", "dequeue_pull")
 commit_checks, job_log = through("forge", "commit_checks"), through("forge", "job_log")
+commit_runs = through("forge", "commit_runs")
 flaky_issue_ids = through("forge", "flaky_issue_ids")
 pusher = through("forge", "pusher")
 run_info, run_jobs = through("forge", "run_info"), through("forge", "run_jobs")
@@ -8807,9 +9049,9 @@ def ci_state(head: str, required: set[str]) -> tuple[tuple[str, str], ...]:
     states: dict[str, str] = {}
     for status in combined.get("statuses") or []:  # newest first
         states.setdefault(status["context"], status["state"])
-    for run in runs.get("check_runs") or []:
+    for name, run in github.newest_runs(runs.get("check_runs") or []).items():
         done = run.get("status") == "completed"
-        states[run["name"]] = (run.get("conclusion") or "pending") if done else "pending"
+        states[name] = (run.get("conclusion") or "pending") if done else "pending"
     names = required or set(states) - OWN
     return tuple(sorted((name, states.get(name, "missing")) for name in names))
 
@@ -12508,6 +12750,16 @@ def parse_report(
         satisfied[-1] = "SATISFIED: no"
     elif not not_run:
         satisfied[-1] = "SATISFIED: yes"
+    # a pass spent with no blocker or major is often a suite this host can't run, listed as `Not run:`: say so, and
+    # leave the verdict and the exit code as they are
+    if not (tally[0] or tally[1]) and satisfied[-1].lower().split()[1:2] != ["yes"]:
+        cause = "from `" + "`, `".join(not_run) + "`" if not_run else "with no `Not run:` line"
+        print(
+            f"warning: {report}: `SATISFIED: no` with 0 blocker, 0 major, {cause}: a check this host can't run that "
+            "the PR's gate or posted proof already covers goes under `Out of scope: <step>, <why>`; a run with no "
+            "proof stays `Not run:`",
+            file=sys.stderr,
+        )
     # an unsatisfied pass with nothing found spends a pass on a run the verifier couldn't make: that ends in a question
     if (
         not any(tally)
@@ -13006,8 +13258,11 @@ def checks_policy() -> str:
 
 
 def narrowing(text: str | None = None) -> str | None:
-    """`checks.changed`, the narrowed command (of the policy `text`, else checks_policy), or None without one."""
-    return check_setting(checks_policy() if text is None else text, "affected_tests")
+    """`checks.changed`, the narrowed command (of the policy `text`, else checks_policy), or None without one. A
+    given `text` is read as base_copy reads it: a project's CI passes the base's file as git holds it."""
+    return check_setting(
+        checks_policy() if text is None else Policy(base_copy(text)), "affected_tests"
+    )
 
 
 @contextlib.contextmanager

@@ -5,6 +5,81 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- The project manager role is now an agent file, `agents/pm.md`, so a session can start as one; its rules stay in the skill's `roles/pm.md` (#1068).
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- A project manager and a live lead no longer both post an owner card for one PR: `roles/pm.md` says the lead posts its own, and the manager only when it owns the step or the lead cannot post cards (#5071).
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- **The chief of staff follows leads by subscription (#4290).** The supervisor left `omnigent_agent.py`, and with it the `Supervisor [act]` posts, the automatic nudges and revives and the repo-wide stall and nightly alarms. The skill now reads Omnigent's own notices (`quiet_seconds` keeps them few) and sends the one nudge or revive itself. `intake_dispatcher.py` still finds approved specs, bugs and dequeued or red PRs from GitHub.
+- **`portfolio.py`, optional.** It keeps the `<registry stem>.state.json` and `.events.jsonl` that the page, the cos-console mod and `cos_registry_list` read, and only reads sessions. The small-model triage and the standing-decision reader moved here from `omnigent_agent.py`.
+- **`queue_trends.py`** keeps the merge queue's flake and rejection trends, as a one-shot report for a daily scheduled task. `portfolio.py` flags a lead that sat idle 2 hours on one wait.
+- **Adopt:** run `portfolio.py --registry <file> --adopt` where `supervise --console` ran. `direct_idle_minutes` and `verifier_local_checkout` in `cos.yml` still load and are read by nothing.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- `hygiene.py --wip` closes its blind spots: it reads up to 10 pages of PRs, issues and board items before it reports a repo as truncated; reports a partly done epic whose every open sub-issue is stalled; reports at once a claim or `In progress` item whose session is archived or gone (looked up at the setup's `server`, or by `--session-status-cmd`); and links a PR to an issue only by a closing keyword, so `Refs #n` no longer hides an orphaned claim. New opt-in watchdog checks report an earlier hygiene report over 36 hours old (`--report-file`) and a paused or missing standing scheduled task (`--require-task`). The skill and the project manager role now say to fix the system behind each bug, drop or inefficiency too (#5035).
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- The `chief-of-staff` skill and its project manager role carry five coordinator rules every setup had to copy by hand: look for the goal under an ask and prefer a general redesign to a patch; leave a lead alone until it lands or asks; break a design discussion out to a `--direct` lead; place work at the narrowest layer that reaches its readers and merge new rules into the ones they touch; and weigh a design's per-call overhead (#4995).
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

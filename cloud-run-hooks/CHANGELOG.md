@@ -5,6 +5,80 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- The registered command is `hooks/dispatch.py`, which runs `cloud_run_guard.py` from disk on every call, so an update acts in a running Claude Code session with no `/reload-plugins` (#4288).
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- `cloud_run_guard` also refuses a heavy run in a checkout that holds `.claude/claude-cloud-environment.json`, and in a
+  linked worktree whose main checkout is pinned, so a new worktree needs no setup step. A worktree also reads its main
+  checkout's `.agents/cloud-run.local.yml`, so `guard: off` there holds in its worktrees (#4986).
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

@@ -1466,8 +1466,10 @@ def test_dead_terminals(tmp_path, monkeypatch):
     script = tmp_path / "omnigent/terminals/program_status.py"
     script.parent.mkdir(parents=True)
     script.write_text(
-        "import signal, subprocess, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)  # as the real wrapper\n"
-        'subprocess.Popen(["sleep", "60"])  # its claude\ntime.sleep(60)\n'
+        "import os, pathlib, signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)  # as the real wrapper\n"
+        'subprocess.Popen(["sleep", "60"])  # its claude\n'
+        'pathlib.Path(__file__).with_name(f"ready-{os.getpid()}").touch()\ntime.sleep(60)\n'
     )
     alive_dir, gone = tmp_path / "claude-native/cafe01", tmp_path / "claude-native/dead01"
     alive_dir.mkdir(parents=True)
@@ -1540,7 +1542,12 @@ def test_dead_terminals(tmp_path, monkeypatch):
     monkeypatch.setattr(hygiene, "listing", fake)
     monkeypatch.setattr(hygiene, "pty_state", lambda: (50, 100))
     try:
-        time.sleep(0.5)  # let the wrappers install their handler and start their child
+        # each wrapper says when it ignores SIGTERM and has its child: under load that takes more than any fixed sleep
+        ready = [script.with_name(f"ready-{p.pid}") for p in kids.values() if p.args[1] == script]
+        deadline = time.monotonic() + 30
+        while not all(mark.exists() for mark in ready):
+            assert time.monotonic() < deadline, "a wrapper never got ready"
+            time.sleep(0.05)
         dry = hygiene.Run(True, tmp_path / "dry.log")
         hygiene.dead_terminals(dry)
         out = (tmp_path / "dry.log").read_text()

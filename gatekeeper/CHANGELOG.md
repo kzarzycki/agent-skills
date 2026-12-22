@@ -5,6 +5,80 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- `land` reads the run of a check that started last on a head, not the oldest: an older red run no longer refuses a green head, and an older green one no longer hides a newer red one (#4994).
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- `report` and `record verdict` warn on stderr when a verifier report has `SATISFIED: no` with 0 blocker and 0 major, naming its `Not run:` lines; exit codes and `Not run:` blocking are unchanged (#5076).
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.145 - 2026-12-22
+
+- `check merge` and `land` list the base tip's Actions runs once, and only when one of its checks is red, instead of
+  reading each red check's run. A cancelled push run is now reported unless a newer run of its workflow is still going or
+  ended not red; before, every cancelled run was ignored (#5050).
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- `hook_sync.py` drops a stale guard entry when the installed package's `dispatch.py` already runs that guard, rather than rewriting it into a second run of the same guard (#4288).
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- A pack bump that changes `.claude/settings.json` and `.claude/apm-hooks.json` counts as a pin bump, needing no issue, when the pack's hooks there are exactly the release's and everything else is the base's (#5015).
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - A pack bump across the #4755 key rename passes its own gate: a base branch's `.gatekeeper.yml` that still holds the old keys is read under the new names, with one `ignored:` line per key. The working tree's copy still refuses them (#4948).

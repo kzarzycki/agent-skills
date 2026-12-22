@@ -112,6 +112,7 @@ def at(test: str) -> str:
     home = {
         "test_omnigent_agent.py": "omnigent",
         "test_approvals.py": "gatekeeper",
+        "test_approvals_land_batch.py": "gatekeeper",
         "test_board.py": "github",
     }
     return f"{home.get(test.split('::')[0], 'engineering')}/tests/{test}"
@@ -135,7 +136,7 @@ NEEDING = [
     # through the `signing` fixture
     (
         "ssh-keygen",
-        "test_approvals.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
+        "test_approvals_land_batch.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
     ),
     # through the `cloud_land` fixture
     ("ssh-keygen", "test_approvals.py::test_a_cloud_land_refuses_a_section_naming_no_key_variable"),
@@ -180,7 +181,7 @@ def test_deselecting_the_tests_that_need_a_tool_runs_the_rest(tmp_path: Path) ->
     """`-m "not needs_tool"` leaves out a test that needs a tool through a fixture, too."""
     run = run_tests(
         path_without(tmp_path, "ssh-keygen"),
-        "gatekeeper/tests/test_approvals.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
+        "gatekeeper/tests/test_approvals_land_batch.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
         "gatekeeper/tests/test_approvals.py::test_the_label_rule_is_the_loops_fixed_set_plus_the_tracker_files_sections",
         "-m",
         "not needs_tool",

@@ -5,6 +5,81 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- The `lead`, `worker`, `verifier` and `land` role files carry the frontmatter the Omnigent driver reads for a
+  session's tools, phase label and one-per-PR rule; `land.md` is new and only labels a session (#1069).
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- The verifier role lists a check its host cannot run, and the PR's gate or posted proof already covers, under `Out of scope:` instead of `Not run:`, so it no longer turns a clean pass into `SATISFIED: no` (#5076).
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- **A lead arms its own wake (#4290).** `lead.md` and `cloud-lead.md` replace the `Waits:`, `Handback:` and `READY FOR VERIFIER:` lines, which only a supervisor daemon read, with `sys_session_subscribe` (or `subscribe: true` at the create), `sys_pr_watch` (checks, reviews, merge, and `loop:dequeued`) and `sys_reminder_set`. A cloud lead starts its own verifier with `sys_session_create(required_capabilities=...)` from two lines of its brief, `Verifier workspace:` and `Verifier needs:`, else in its worker's VM. The claim reads the session link from the runner's `OMNIGENT_SESSION_URL`, so no command carries an `OMNIGENT_SESSION_LINK=` prefix. After the merge the lead runs `reap --merged --pr <n>` itself, and nothing watches a `Waiting on:` record's deadline but the lead that wrote it.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- In a linked worktree `loop.py` reads the main checkout's gitignored `.agents/loop.local.yml` below the worktree's own,
+  key by key, and the loop line tells an agent to read the main checkout's `CLAUDE.local.md`, `AGENTS.local.md` and
+  `.agents/loop.local.yml` too. Copy the new line from `SKILL.md` to your `AGENTS.md` (#4991).
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

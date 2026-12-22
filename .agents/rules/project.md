@@ -3,7 +3,7 @@ trigger: glob
 globs: "**"
 ---
 
-> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill. In a linked worktree, read the main checkout's too; the worktree's own win.
 
 # kzarzycki-agent-skills
 
@@ -11,7 +11,7 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
 
 ## Layout
 
-- **Local plugins** — `research`, `engineering`, `gatekeeper`, `loop`, `github`, `chief-of-staff`, `omnigent`, `content`, `playwright`, `experimental`, `utilities`. Each holds `skills/`; `docs/layers.md` maps the engineering packages and their planes. `cos-console` (under `chief-of-staff/`) is a mod (a hooks module, no skills): see its README.
+- **Local plugins** — `research`, `engineering`, `gatekeeper`, `loop`, `github`, `chief-of-staff`, `omnigent`, `vendoring`, `content`, `experimental`, `utilities`. Each holds `skills/`; `docs/layers.md` maps the engineering packages and their planes. `cos-console` (under `chief-of-staff/`) is a mod (a hooks module, no skills): see its README.
 - **Upstream plugins** — tracked from GitHub with no local copy, registered in `marketplace.json` via a `source` ref: `google-workspace`, `dagu`, `goal-creator`, `project-templates`.
 - **Imported engineering skills** — generated leaves under `engineering/skills/`, declared by `engineering/vendir.yml` and reproduced from the lock, the overlays in `engineering/overlays/skills/` and `engineering/provenance.yml`. Edit a tuned skill at its overlay and run `mise run vendor-engineering`; never edit a generated leaf. `engineering/AGENTS.md` has the package rules.
 - `docs/` — design notes.

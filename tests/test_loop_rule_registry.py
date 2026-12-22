@@ -156,7 +156,10 @@ RULES: dict[str, tuple[Any, ...]] = {
     "land-only": ({"lead"}, ("approvals.py land <pr> --wait", "gh pr merge")),
     "hold-label": ({"lead"}, ("`loop:hold`",)),
     "revert-first": ({"lead"}, ("git revert", "Reverts #<pr>")),
-    "waits-line": ({"lead"}, ("Waits:", "end-on")),
+    "waits-line": (
+        {"lead"},
+        ("sys_session_subscribe", "sys_pr_watch", "loop:dequeued", "sys_reminder_set"),
+    ),
     # The check rule, stated once with its exceptions (#2174, #2301).
     "check-rule-exceptions": (
         {"lead"},
@@ -339,7 +342,7 @@ def test_a_brief_inlines_each_file_a_role_loads(
         cloud, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), "", inline_role=True
     )
     for name in loads:
-        assert oa.bare(files()[name]) in brief, name
+        assert oa.bare(oa.FRONTMATTER.sub("", files()[name], count=1)) in brief, name
     assert not MARKER.search(brief)
     if not cloud:
         assert "# Cloud lead" not in brief

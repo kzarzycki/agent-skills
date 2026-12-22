@@ -680,6 +680,73 @@ def test_start_time_limit_leaves_the_session_url_printed_while_claude_still_runs
         reap(pid)
 
 
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+@pytest.mark.parametrize(
+    "question,yes",
+    [
+        ("folder", "I\\033[11Gtrust\\033[17Gthis\\033[22Gfolder"),  # as claude 2.1.355 draws it
+        ("repository", "I trust this repository and my home folder"),
+    ],
+)
+def test_start_stops_at_the_trust_dialog_naming_it_and_the_repository_and_writes_no_trust(
+    question: str,
+    yes: str,
+    tmp_path: Path,
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    root = make_repo(tmp_path)
+    git("checkout", "-q", "-b", "feature", cwd=root)
+    git("worktree", "add", "-q", "-b", "wt", str(tmp_path / "wt"), cwd=root)
+    tree = tmp_path / "wt"
+    (tree / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    task = tmp_path / "task.md"
+    task.write_text("run the suite\n")
+    pid = world.log / "pid"  # type: ignore[attr-defined]
+    (tmp_path / "bin/claude").write_text(
+        '#!/bin/sh\necho $$ > "$FAKE_LOG/pid"\n'
+        f"printf '\\033[2GTrust\\033[8Gthis\\033[13G{question}?\\r\\n> No,\\033[8Gexit\\r\\n  Yes,\\033[9G{yes}\\r\\n'\n"
+        "exec sleep 600\n"
+    )
+    monkeypatch.setattr(cc, "START_LIMIT", 40)
+    began = time.monotonic()
+    try:
+        assert cc.start(str(task), path=str(tree)) == 125
+        assert time.monotonic() - began < 30  # before the time limit
+        err = capfd.readouterr().err
+        assert "trust dialog" in err and f"{root.resolve()} is not trusted" in err
+        assert not alive(int(pid.read_text()))
+        assert not (home / ".claude.json").exists() and not (home / ".claude").exists()
+    finally:
+        reap(pid)
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "echo 'Task: report Trust this repository?'\nsleep 1\necho https://claude.ai/code/session_01Abc23\n",
+        # the whole dialog, quoted once the session exists
+        "echo https://claude.ai/code/session_01Abc23\necho 'Trust this folder? Yes, I trust this folder'\nsleep 1\n",
+    ],
+)
+def test_output_that_only_quotes_the_trust_dialog_does_not_stop_claude(
+    printed: str, tmp_path: Path, world: World
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    (tmp_path / "bin/claude").write_text(f"#!/bin/sh\n{printed}")
+    assert cc.start_session("x", root, "main", cc._run, cc.Out(), push=False) == 0
+
+
 def test_start_time_limit_kills_the_started_process_in_the_callers_own_group() -> None:
     proc = subprocess.Popen(["sleep", "600"])  # as `script` is: no group of its own to kill
     try:

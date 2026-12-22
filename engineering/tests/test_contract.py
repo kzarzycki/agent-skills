@@ -31,6 +31,7 @@ def test_inventory_is_derived_from_provenance_and_policy() -> None:
         "tracked_ref",
         "stable_tag_pattern",
         "removal_policy",
+        "skills_path",
         "substitutions",
         "exclusions",
         "aliases",
@@ -190,5 +191,18 @@ def test_the_board_setup_issue_template_holds_both_acceptance_lists() -> None:
     if stage_root is not None:
         assert Path(stage_root).resolve() == PACKAGE.resolve()
         pytest.skip("the board-setup template is outside the explicit package stage")
-    board = PACKAGE.parent / "utilities/skills/github-project-board-setup/references/templates.md"
+    board = PACKAGE.parent / "github/skills/github-project-board-setup/references/templates.md"
     assert _acceptance(board.read_text()) == ["### Before merge", "### After merge"]
+
+
+def test_upstream_policy_names_the_folder_every_vendir_leaf_comes_from() -> None:
+    # `update` reads skills_path to find upstream's skills; `check` never does, so only this catches its loss (#616).
+    policy = yaml.safe_load((PACKAGE / "upstream.yml").read_text())
+    config = yaml.safe_load((PACKAGE / "vendir.yml").read_text())
+    roots = {
+        content["newRootPath"]
+        for directory in config["directories"]
+        if directory["path"].startswith("skills/")
+        for content in directory["contents"]
+    }
+    assert any(root.startswith(policy["skills_path"] + "/") for root in roots)

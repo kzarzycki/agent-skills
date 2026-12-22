@@ -35,7 +35,13 @@ heavy = load("heavy")
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup, meminfo or macOS memory pressure of the host's."""
+    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup, meminfo or memory pressure of the
+    host's: macOS's `sysctl` reads as normal pressure, so a loaded Mac doesn't change what a run waits for."""
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    (probes / "sysctl").write_text("#!/bin/sh\necho 1\n")
+    (probes / "sysctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{probes}{os.pathsep}{os.environ['PATH']}")
     (tmp_path / ".agents").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -50,11 +56,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     meminfo(tmp_path, available_mb=64000)
-    # a Mac under memory pressure would hold every run, in this process and in the ones started here
-    (tmp_path / "mac-bin").mkdir()
-    (tmp_path / "mac-bin" / "sysctl").write_text("#!/bin/sh\necho 1\n")  # 1: normal pressure
-    (tmp_path / "mac-bin" / "sysctl").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path / 'mac-bin'}{os.pathsep}{os.environ['PATH']}")
     return tmp_path
 
 
@@ -75,7 +76,7 @@ def run(*args: str, **kw) -> subprocess.CompletedProcess:
     )
 
 
-def start(home: Path, name: str) -> subprocess.Popen:
+def start(home: Path, name: str, *options: str) -> subprocess.Popen:
     """A heavy run that writes `<name>.started` with its queue variables, then holds until `<name>.go` exists."""
     body = (
         f'env | grep -E "^(LOOP_GATE_SLOT_HELD|GATE_JOBS|LOOP_HEAVY_ADMITTED)=" > {home}/{name}.started;'
@@ -83,7 +84,7 @@ def start(home: Path, name: str) -> subprocess.Popen:
         f" i=0; while [ ! -f {home}/{name}.go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done"
     )
     proc = subprocess.Popen(
-        [sys.executable, str(HEAVY), "sh", "-c", body],
+        [sys.executable, str(HEAVY), *options, "sh", "-c", body],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -207,6 +208,63 @@ def test_queue_memory_waits_on_swap_while_another_run_runs(home: Path) -> None:
     assert wait_for(home / "b.started"), "the wait ends once the run ahead finishes"
     _, err = finish(home, "b", second)
     assert "waiting for memory: swap used 500 MiB > 100 MiB" in err
+
+
+@pytest.mark.parametrize(
+    "memory",
+    ["", "  memory:\n    min_available_mb: 100\n", "  memory:\n    min_available_mb: 8000\n"],
+)
+def test_heavy_needs_mb_replaces_the_floor_while_another_run_holds_the_queue(
+    home: Path, memory: str
+) -> None:
+    configure(home, f"queue:\n  slots: 3\n{memory}")
+    meminfo(home, available_mb=1000)
+    first = start(home, "a")
+    assert wait_for(home / "a.started")
+    small = start(home, "small", "--needs-mb", "300")
+    assert wait_for(home / "small.started"), "300 MB fits in 1,000 MB free"
+    assert finish(home, "small", small)[0] == 0
+    big = start(home, "big", "--needs-mb", "6000", "--")
+    try:
+        time.sleep(1.0)
+        assert not (home / "big.started").exists(), "6,000 MB does not fit in 1,000 MB free"
+    finally:
+        finish(home, "a", first)
+    assert wait_for(home / "big.started"), "the wait ends once the run ahead finishes"
+    code, err = finish(home, "big", big)
+    assert code == 0
+    assert "heavy: waiting for memory: free memory 1000 MiB < 6000 MiB (--needs-mb)" in err
+
+
+def test_heavy_needs_mb_plan_names_the_need(home: Path) -> None:
+    configure(home, "queue:\n  memory:\n    min_available_mb: 4096\n    max_swap_used_mb: 100\n")
+    said = run("--needs-mb", "6000", "--plan").stdout
+    assert "min_available_mb 6000 (--needs-mb)" in said and "max_swap_used_mb 100" in said
+    assert "4096" not in said
+    assert run("--plan", "--needs-mb", "6000").stdout == said
+
+
+def test_heavy_needs_mb_leaves_a_queue_that_is_off_off(home: Path) -> None:
+    meminfo(home, available_mb=1)
+    done = run("--needs-mb", "6000", "--", "sh", "-c", "exit 7")
+    assert done.returncode == 7 and done.stderr == ""
+    assert not (home / "cache" / "gatekeeper").exists()
+    said = run("--needs-mb", "6000", "--plan").stdout
+    assert "queue off" in said and "--needs-mb 6000" in said
+
+
+def test_heavy_needs_mb_after_the_command_is_the_commands(home: Path) -> None:
+    done = run("echo", "--needs-mb", "5")
+    assert done.stdout.strip() == "--needs-mb 5"
+
+
+@pytest.mark.parametrize(
+    "args", [["--needs-mb"], ["--needs-mb", "0", "true"], ["--needs-mb", "lots", "true"]]
+)
+def test_heavy_needs_mb_off_its_form_is_refused(home: Path, args: list[str]) -> None:
+    done = run(*args)
+    assert done.returncode == 2
+    assert "--needs-mb" in done.stderr and len(done.stderr.strip().splitlines()) == 1
 
 
 def cgroup_tree(home: Path, slice_max: str, slice_current: int, scope_max: str = "max") -> None:

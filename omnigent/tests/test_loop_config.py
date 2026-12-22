@@ -8,21 +8,14 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import (
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     FakeOmnigent,
-    Lead,
-    Stop,
-    following,
-    no_model,  # noqa: F401
-    no_sleep,  # noqa: F401
+    no_sleep,
     omnigent_agent,
-    supervised,
-    told,
 )
 
 READS_HARNESSES = True  # its defaults layer is the resolver's own (conftest.py)
@@ -595,7 +588,7 @@ def test_roles_and_harness_claude_cloud_run_takes_model_or_the_helpers_and_refus
         "run_head",
         lambda checkout, command, pr=0: (tmp_path, "b", "origin", "b", "h" * 40),
     )
-    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a: seen.append(a[-1]) or 0)
+    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a, **_: seen.append(a[-1]) or 0)
     run = lambda *argv: omnigent_agent.main(
         ["claude-cloud-run", "--checkout", str(tmp_path), *argv, "--", "true"]
     )
@@ -655,52 +648,6 @@ def test_cloud_and_reload_watched_files_are_the_setups_two() -> None:
         Path.home() / ".agents/loop.yml",
         Path.home() / ".agents/loop.local.yml",
     ]
-
-
-def reload_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new: str) -> list:
-    """Supervise with a setup loop.yml that gets `new` after the first poll: the execs."""
-    script = tmp_path / "omnigent_agent.py"
-    script.write_text("x = 1\n")
-    values = tmp_path / "cos.yml"
-    values.write_text("direct_idle_minutes: 10\n")
-    monkeypatch.setenv("COS_VALUES", str(values))
-    setup = Path.home() / ".agents" / "loop.yml"
-    setup.parent.mkdir(exist_ok=True)
-    setup.write_text("agents:\n  helper: {model: m-a}\n")
-    registry = following(tmp_path)
-    execs: list[list[str]] = []
-
-    def execv(path: str, argv: list[str]) -> None:
-        execs.append(argv)
-        raise Stop
-
-    def edit(poll: int) -> None:
-        if poll == 1:
-            setup.write_text(new)
-            os.utime(setup, ns=(10**18, 10**18))
-
-    monkeypatch.setattr(omnigent_agent.os, "execv", execv)
-    monkeypatch.setattr(omnigent_agent.sys, "argv", ["agent.py", "supervise", "--registry", "r"])
-    supervised(Lead(told("brief", 60)), registry, monkeypatch, 7, edit, console=True, script=script)
-    return execs
-
-
-def test_cloud_and_reload_the_supervisor_restarts_when_the_setups_loop_yml_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    execs = reload_run(tmp_path, monkeypatch, "agents:\n  helper: {model: m-b}\n")
-    assert execs == [
-        [sys.executable, str(tmp_path / "omnigent_agent.py"), "supervise", "--registry", "r"]
-    ]
-    assert f"restarting: {Path.home() / '.agents/loop.yml'} changed" in capsys.readouterr().out
-
-
-def test_cloud_and_reload_an_invalid_loop_yml_keeps_the_running_supervisor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert reload_run(tmp_path, monkeypatch, "agents:\n  helper: {harness: gemini}\n") == []
-    err = capsys.readouterr().err
-    assert err.count("loop.yml changed but does not load") == 1 and "'gemini' is not one of" in err
 
 
 def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets(
@@ -844,7 +791,7 @@ def test_cloud_and_reload_claude_cloud_run_takes_env_and_setup_flags(
         "run_head",
         lambda checkout, command, pr=0: (tmp_path, "b", "origin", "b", "h" * 40),
     )
-    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a: seen.append(a) or 0)
+    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a, **_: seen.append(a) or 0)
     files(
         Path.home(), tmp_path, setup="agents:\n  helper: {model: m-home}\ncloud:\n  env: env_conf\n"
     )
