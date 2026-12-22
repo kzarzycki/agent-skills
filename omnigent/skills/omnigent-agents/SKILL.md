@@ -496,7 +496,9 @@ failed), newest first, up to 3; a host that can't be read (no live session, fail
 (<why>); starting unchecked`. `capacity --host NAME|ID` judges another host the same way.
 The limits are knobs set for the hardware: `OMNIGENT_MIN_CPU_IDLE` (percent, default 10),
 `OMNIGENT_MAX_LOAD_PER_CORE` (default 4, the fallback) and `OMNIGENT_MIN_AVAILABLE_MB` (default
-1536, a host start's), and per host the `HOST_LIMITS` table in the script, keyed by Omnigent host name, whose row
+1536, a host start's). On a Mac, swap in use is only printed, marked `(not counted)`, and memory
+pressure and available memory decide; swap counts (max 4096 MB) when the pressure level can't be read, or when
+`OMNIGENT_MAX_SWAP_MB` is set, which also sets the maximum. Per-host limits are in the script's `HOST_LIMITS` table, keyed by Omnigent host name, whose row
 gives `min_mb` and `max_load` (the 1-minute load average, absolute, not per core; a missing
 field takes the default): `cc-experiments` 2500 MB and load 40, `oz` load 10. Any host named `epic-*` (a burst box, 4 vCPU and 8 GB) has the `HOST_PREFIX_LIMITS` row
 1500 MB, load 6 and `max_sessions` 12: a start is refused once the box has that many live sessions with a turn running or queued (idle and archived ones hold no slot),

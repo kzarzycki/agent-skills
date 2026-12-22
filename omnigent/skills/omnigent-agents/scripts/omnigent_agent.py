@@ -5151,7 +5151,7 @@ MAC_PROBE = (
     "sysctl -n vm.swapusage; echo ---; sysctl -n kern.memorystatus_vm_pressure_level; "
     "echo ---; sysctl -n hw.ncpu"
 )
-MAX_SWAP_MB = float(os.environ.get("OMNIGENT_MAX_SWAP_MB") or 4096)  # macOS swap in use
+MAX_SWAP_MB = 4096  # macOS swap in use, when it counts (mac_memory_judgment)
 MAC_PRESSURE = {1: "normal", 2: "warn", 4: "critical"}
 MAC_PRESSURE_REFUSED = 2  # warn and above refuse
 
@@ -5189,12 +5189,19 @@ def parse_mac_probe(out: str) -> dict[str, float] | None:
 
 def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, str]:
     """Whether a macOS ``sample`` has memory room, and the line saying what it measured: available
-    memory over ``min_mb``, swap in use under ``MAX_SWAP_MB``, memory pressure below warn."""
+    memory over ``min_mb``, memory pressure below warn. Swap in use only counts (under
+    ``OMNIGENT_MAX_SWAP_MB``, else ``MAX_SWAP_MB``) when that variable is set or pressure is
+    unread: macOS leaves pages in swap long after the pressure that put them there."""
     mb, room = sample["available_mb"], sample["available_mb"] >= min_mb
     parts = [f"{mb:.0f} MB available (min {min_mb:g})"]
     if "swap_mb" in sample:
-        parts.append(f"swap {sample['swap_mb']:.0f} MB (max {MAX_SWAP_MB:g})")
-        room = room and sample["swap_mb"] <= MAX_SWAP_MB
+        limit = os.environ.get("OMNIGENT_MAX_SWAP_MB")
+        if limit or "pressure" not in sample:
+            max_mb = float(limit or MAX_SWAP_MB)
+            parts.append(f"swap {sample['swap_mb']:.0f} MB (max {max_mb:g})")
+            room = room and sample["swap_mb"] <= max_mb
+        else:
+            parts.append(f"swap {sample['swap_mb']:.0f} MB (not counted)")
     if "pressure" in sample:
         level = int(sample["pressure"])
         parts.append(f"memory pressure {MAC_PRESSURE.get(level, level)} ({level})")
