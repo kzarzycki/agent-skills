@@ -1224,11 +1224,13 @@ def harness_family(harness: str, model: str | None = None) -> str:
     return "unknown"
 
 
-def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, Any]]:
+def verifier_candidates(
+    resolved: dict[str, tuple[Any, str]], allowed: list[str] | None = None
+) -> list[dict[str, Any]]:
     """The loop config's verifier candidates in order, each `{harness, model, effort, source}`: `agents.verifier`'s
     harness with its model and effort, then each `fallback` entry with its own, so a model only ever runs on the
-    harness its entry names. With no harness set, DEFAULT_VERIFIER_HARNESSES in order, the first taking any model and
-    effort the config sets and the others their harness's own."""
+    harness its entry names. With no harness set, the `allowed` harnesses (`loop_config.allowed_harnesses`) in order,
+    the first taking any model and effort the config sets and the others their harness's own."""
     harness, source = resolved["harness"]
     model, effort = resolved["model"][0], resolved["effort"][0]
     found: list[dict[str, Any]] = []
@@ -1245,7 +1247,7 @@ def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, 
                     }
                 )
     else:
-        for n, name in enumerate(DEFAULT_VERIFIER_HARNESSES):
+        for n, name in enumerate(allowed or []):
             first = n == 0
             found.append(
                 {
@@ -1272,6 +1274,7 @@ def select_verifier_harness(
     can_run: Callable[[str], str] | None = None,
     model: str | None = None,
     cross_family: bool = False,
+    refusal: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
     """Pick the verifier candidate for this start, and each candidate's state at it.
 
@@ -1288,6 +1291,8 @@ def select_verifier_harness(
       `can_run(harness)` says can't run here (e.g. no agy on this host: recorded `available (skipped: <why>)`, since
       another host could run it, so the gate's `when_unavailable` is never weakened). None left is a `Fail` naming
       every candidate's reason.
+    A candidate `refusal(harness)` names a reason against (outside `harnesses:`) is skipped with one line, and a
+    `requested` one refused with that reason.
     A candidate's model is only ever its own entry's: never another harness's."""
     now = time.time() if now is None else now
     asked: int | None = None
@@ -1302,9 +1307,14 @@ def select_verifier_harness(
         if model:
             candidates = [*candidates]
             candidates[asked] = {**candidates[asked], "model": model}
+    if requested and refusal is not None and (why := refusal(requested)):
+        raise Fail(why)
     states: list[tuple[dict[str, Any], str, str]] = []
     for c in candidates:
-        if (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
+        if refusal is not None and refusal(c["harness"]):
+            print(f"verifier harness {c['harness']} skipped: not in `harnesses:`", file=sys.stderr)
+            states.append((c, "unavailable", "not in harnesses"))
+        elif (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
             states.append((c, "unavailable", format_unavailable(unavail)))
         else:
             states.append((c, "available", ""))
@@ -3751,11 +3761,23 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
+    if root and not far and (main := LOOP_CONFIG.main_checkout(Path(root))):
+        paths.append(
+            main / LOOP_CONFIG.LOCAL_FILE
+        )  # a linked worktree's `harnesses:` may be its main checkout's
     stamps = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
     key = (workspace, host_id if far else "", setup, stamps)
     if key not in _CONFIGS:
         if far and og:
-            read = lambda rel: og.loop_text(workspace, host_id, rel) or None
+
+            def read(rel: Path) -> str | None:
+                try:
+                    return og.loop_text(workspace, host_id, rel) or None
+                except (Fail, Gone):
+                    if rel.name != ".git":
+                        raise
+                    return None  # a main checkout's `.git` is a folder, which no file read gives
+
         else:  # the file, else its committed text (a launch dir has no working files), as each config file is read
             read = lambda rel: (
                 (Path(root) / rel).read_text()
@@ -5759,9 +5781,6 @@ EFFORTS = {
     "codex-native": None,
 }
 AGY_HARNESS, AGY_BYPASS = "antigravity-native", "--dangerously-skip-permissions"
-# the verifier's candidate harnesses where the loop config's `agents.verifier` names none: Codex first, the other two
-# its fallback when it refuses, each on its harness's own model
-DEFAULT_VERIFIER_HARNESSES = ("codex", "agy", "claude")
 
 
 def _load_verifier_pass() -> Any:
@@ -7727,6 +7746,14 @@ def start(
     ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
     agent = alias(agent)
     harness = agent if agent in AGENTS else og.harness(agent)
+    # `harnesses:`, on the harness the session will run on, before anything else is asked of it: a native alias
+    # whose record names none runs its own name's; a lookup that fails ends the start
+    refused = LOOP_CONFIG.harness_refusal(
+        agent_config(workspace or os.getcwd(), og, host_id),
+        (og.harness(agent) or agent) if agent in AGENTS else harness,
+    )
+    if refused:
+        raise Fail(refused)
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
     # a session has its parent's runner, so a cloud one placed on another host (run --host) has none
@@ -19949,9 +19976,17 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
             positional = harness_for(args.agent) if args.agent != "auto" else ""
             requested = args.harness or (positional if positional not in ("", "codex") else None)
+            allowed, _ = LOOP_CONFIG.allowed_harnesses(loop_cfg)
+
+            def refusal(harness: str, config: Any = loop_cfg) -> str:
+                return str(LOOP_CONFIG.harness_refusal(config, harness))
+
+            if not allowed:  # no list and no known invoker: nothing may be chosen
+                raise Fail(refusal(requested or got["harness"][0] or "claude"))
             pick, states = select_verifier_harness(
-                verifier_candidates(got),
+                verifier_candidates(got, allowed),
                 requested,
+                refusal=refusal,
                 author=args.author,
                 model=args.model,
                 cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),

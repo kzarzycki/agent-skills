@@ -2141,6 +2141,20 @@ def pr_risk(pr: int | None) -> str | None:
     return found[1] if found else None
 
 
+def refuse_unlisted(harness: str, config_module=None, config=None) -> None:
+    """Refuse a harness outside the loop config's `harnesses:` (`loop_config.harness_refusal`), as omnigent_agent.py
+    does for the sessions it creates."""
+    if config is None:
+        config_module = loop_config()
+        root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
+        try:
+            config = config_module.load_config(root)
+        except config_module.ConfigError as e:
+            raise Refused(f"loop config: {e}") from None
+    if why := config_module.harness_refusal(config, harness):
+        raise Refused(why)
+
+
 def configured(args: argparse.Namespace) -> None:
     """Fill the model and effort a pass was not given from the loop config's `agents.verifier` (`loop_config.py`: the
     layers over each other, `by_risk` by the PR's rating), on the pass's harness: the entry's own where it runs that
@@ -2157,6 +2171,7 @@ def configured(args: argparse.Namespace) -> None:
         config = config_module.load_config(root)
     except config_module.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
+    refuse_unlisted(harness, config_module, config)
     if args.model and (args.effort or harness != "codex"):
         return
     got = config_module.resolve(config, "verifier", lambda: {"risk": pr_risk(args.pr)})
@@ -2315,6 +2330,7 @@ def command(argv: list[str] | None) -> int:
                 landed_incomplete=args.landed_incomplete,
             )
         if args.command == "thread-exec":
+            refuse_unlisted("codex")
             code, said = thread_exec(
                 Rpc(host_token()),
                 args.thread,

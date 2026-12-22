@@ -1,0 +1,384 @@
+"""#5009 acceptance: a session is started only on a harness `harnesses:` allows (the first of the checkout's
+loop.local.yml, ~/.agents/loop.local.yml, ~/.agents/loop.yml that sets it), else only on the invoking harness."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from test_omnigent_agent import PINNED, FakeOmnigent, omnigent_agent
+
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+READS_HARNESSES = True  # no list but the ones a test writes (conftest.py)
+
+LC = omnigent_agent.LOOP_CONFIG
+NAMES = ("claude", "codex", "agy")
+# every way the driver names a session's harness: the two aliases and agents registered on each
+REGISTERED = {
+    "antigravity-native-ui": "antigravity-native",
+    "claude-cloud": "acp:claude-cloud",
+    "claude-reviewer": "codex-native",
+    "codex-reviewer": "antigravity-native",
+    "agy-cloud": "acp:agy-cloud",
+    "writer": "claude-native",
+    "other": "pi",
+    "blank": "",
+}
+RUNS = {
+    "claude": "claude",
+    "codex": "codex",
+    "antigravity-native-ui": "agy",
+    "claude-cloud": "claude",
+    "claude-reviewer": "codex",
+    "codex-reviewer": "agy",
+    "agy-cloud": "agy",
+    "writer": "claude",
+    "other": "",
+    "blank": "",
+}
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def home_list(text: str, name: str = "loop.local.yml") -> Path:
+    write(Path.home() / ".agents" / name, text)
+    return Path.home() / ".agents" / name
+
+
+def invoke_from(monkeypatch: pytest.MonkeyPatch, invoker: str) -> None:
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    if invoker:
+        monkeypatch.setenv(
+            *{"claude": ("CLAUDECODE", "1"), "codex": ("CODEX_THREAD_ID", "t")}[invoker]
+        )
+
+
+def fake_server(monkeypatch: pytest.MonkeyPatch, cwd: Path) -> FakeOmnigent:
+    og = FakeOmnigent()
+    og.harnesses = dict(REGISTERED)
+    og.made = []  # type: ignore[attr-defined]
+    create = og.create
+
+    def track(agent: str, *a: object, **k: object) -> str:
+        sid = create(agent, *a, **k)
+        og.made.append(agent)  # type: ignore[attr-defined]
+        return sid
+
+    og.create = track  # type: ignore[method-assign]
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.delenv("COS_VALUES", raising=False)
+    monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+    monkeypatch.chdir(cwd)
+    (cwd / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
+    write(cwd / ".claude/settings.local.json", PINNED)
+    return og
+
+
+@pytest.fixture
+def og(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeOmnigent:
+    invoke_from(monkeypatch, "claude")
+    return fake_server(monkeypatch, tmp_path)
+
+
+def start(agent: str, *extra: str) -> int:
+    return omnigent_agent.main(
+        ["start", agent, "t", "b.md", "r.md", "--confirm-seconds", "0", *extra]
+    )
+
+
+# --- with a list ---
+
+
+@pytest.mark.parametrize("agent", ["antigravity-native-ui", "agy"])
+def test_a_start_on_agy_outside_the_list_names_the_setting_and_the_file(og, capsys, agent) -> None:
+    listed = home_list("harnesses: [codex, claude]\n")
+    og.harnesses["agy"] = "antigravity-native"
+    assert start(agent) != 0
+    err = capsys.readouterr().err
+    assert "antigravity-native is not allowed" in err and "`harnesses:`" in err
+    assert str(listed) in err and "`agy`" in err
+    assert og.made == []
+
+
+def test_a_claude_cloud_start_is_judged_as_claude(og) -> None:
+    home_list("harnesses: [codex, claude]\n")
+    assert start("claude-cloud") == 0
+    assert og.made == ["claude-cloud"]
+
+
+def test_a_claude_cloud_start_is_refused_by_a_list_without_claude(og, capsys) -> None:
+    home_list("harnesses: [codex]\n")
+    assert start("claude-cloud") != 0
+    assert "acp:claude-cloud is not allowed" in capsys.readouterr().err
+    assert og.made == []
+
+
+@pytest.mark.parametrize(
+    "value", ["[]", "", "codex", "[claude-cloud]", "[claude, gemini]", "{agy: off}"]
+)
+def test_an_empty_or_malformed_list_is_a_config_error(og, capsys, value) -> None:
+    home_list(f"harnesses: {value}\n")
+    assert start("claude") != 0
+    assert "not a non-empty list of claude, codex, agy" in capsys.readouterr().err
+    assert og.made == []
+
+
+# --- with no list ---
+
+
+def test_with_no_list_a_claude_session_starts_claude_agents(og) -> None:
+    assert start("claude") == 0
+    assert og.made == ["claude"]
+
+
+@pytest.mark.parametrize("agent", ["codex", "antigravity-native-ui", "agy-cloud"])
+def test_with_no_list_a_claude_session_is_refused_codex_and_agy(og, capsys, agent) -> None:
+    assert start(agent) != 0
+    assert "only the invoking harness (claude) is" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_with_no_list_a_codex_session_starts_codex_only(og, monkeypatch) -> None:
+    invoke_from(monkeypatch, "codex")
+    assert start("claude") != 0 and og.made == []
+    assert start("codex") == 0 and og.made == ["codex"]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "claude-cloud"])
+def test_with_no_list_an_unknown_invoker_is_refused(og, monkeypatch, capsys, agent) -> None:
+    invoke_from(monkeypatch, "")
+    assert start(agent) != 0
+    assert "invoking harness can't be determined" in capsys.readouterr().err
+    assert og.made == []
+
+
+# --- a registered agent is judged by the harness it runs on ---
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+@pytest.mark.parametrize("agent", ["claude-reviewer", "codex-reviewer", "other", "blank"])
+def test_a_registered_agent_is_judged_by_its_harness_not_its_name(og, capsys, cmd, agent) -> None:
+    home_list("harnesses: [claude]\n")
+    assert omnigent_agent.main([cmd, agent, "t", "b.md", "r.md", "--confirm-seconds", "0"]) != 0
+    assert "is not allowed" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_a_top_level_start_is_checked_too(og) -> None:
+    home_list("harnesses: [claude]\n")
+    assert start("claude-reviewer", "--top-level") != 0
+    assert og.made == []
+
+
+def test_a_failed_registry_lookup_refuses(og, monkeypatch) -> None:
+    home_list("harnesses: [claude, codex, agy]\n")
+
+    def down(agent: str) -> str:
+        raise omnigent_agent.Fail("registry timeout")
+
+    monkeypatch.setattr(og, "harness", down)
+    for agent in ("claude", "writer"):
+        assert start(agent) != 0
+    assert og.made == []
+
+
+def test_an_alias_is_judged_by_its_native_agents_registered_harness(og) -> None:
+    home_list("harnesses: [claude]\n")
+    og.harnesses["claude"] = "codex-native"  # what a user's own agent of that name could run
+    assert start("claude") != 0
+    assert og.made == []
+
+
+# --- the verifier's choice ---
+
+
+def verifier(role_file: Callable[[str], str], *extra: str) -> int:
+    return start("codex", "--role", role_file("verifier.md"), *extra)
+
+
+def candidates(text: str) -> None:
+    home_list(text, "loop.yml")
+
+
+def test_verifier_choice_skips_a_candidate_outside_the_list_with_one_line(
+    og, role_file, capsys
+) -> None:
+    home_list("harnesses: [claude]\n")
+    candidates("agents:\n  verifier: {harness: codex, fallback: [{harness: claude}]}\n")
+    assert verifier(role_file) == 0
+    assert og.made == ["claude"]
+    assert capsys.readouterr().err.count("verifier harness codex skipped: not in `harnesses:`") == 1
+    assert (
+        "codex=unavailable (not in harnesses); claude=selected"
+        in Path("r.md.harnesses").read_text()
+    )
+
+
+@pytest.mark.parametrize(
+    "listed, made", [("[claude, codex]", "claude"), ("[codex, claude]", "codex")]
+)
+def test_verifier_choice_follows_the_lists_order_with_none_configured(
+    og, role_file, listed, made
+) -> None:
+    home_list(f"harnesses: {listed}\n")
+    assert verifier(role_file) == 0
+    assert og.made == [made]
+
+
+def test_verifier_choice_with_no_candidate_left_refuses(og, role_file, capsys) -> None:
+    home_list("harnesses: [agy]\n")
+    candidates("agents:\n  verifier: {harness: codex, fallback: [{harness: claude}]}\n")
+    assert verifier(role_file) != 0
+    assert "no verifier harness is available" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_a_requested_verifier_harness_outside_the_list_refuses(og, role_file, capsys) -> None:
+    home_list("harnesses: [claude]\n")
+    assert verifier(role_file, "--harness", "codex") != 0
+    assert "harness codex is not allowed" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_a_verifier_with_no_list_and_no_known_invoker_refuses(
+    og, role_file, monkeypatch, capsys
+) -> None:
+    invoke_from(monkeypatch, "")
+    assert verifier(role_file) != 0
+    assert "invoking harness can't be determined" in capsys.readouterr().err
+    assert og.made == []
+
+
+# --- where the list is read ---
+
+
+def checkout(tmp_path: Path) -> tuple[Path, Path]:
+    """A main checkout and a linked worktree of it."""
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(main)]
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "-b", "w", str(tree)], check=True)
+    return main, tree
+
+
+def listed(root: Path) -> list[str]:
+    return LC.allowed_harnesses(LC.load_config(root), {})[0]
+
+
+def test_the_projects_list_beats_the_one_in_home_whole(tmp_path: Path) -> None:
+    home_list("harnesses: [agy]\n", "loop.yml")
+    assert listed(tmp_path) == ["agy"]
+    home_list("harnesses: [codex, agy]\n")
+    assert listed(tmp_path) == ["codex", "agy"]
+    write(tmp_path / ".agents/loop.local.yml", "harnesses: [claude]\n")
+    assert listed(tmp_path) == ["claude"]  # whole, never merged
+
+
+def test_a_linked_worktree_with_no_list_uses_the_main_checkouts(tmp_path: Path) -> None:
+    main, tree = checkout(tmp_path)
+    home_list("harnesses: [agy]\n")
+    write(main / ".agents/loop.local.yml", "harnesses: [codex]\nbackend: native\n")
+    assert listed(tree) == ["codex"]
+    assert LC.load_config(tree).value("backend") == (None, "")  # the list alone is inherited
+    write(tree / ".agents/loop.local.yml", "backend: native\n")
+    assert listed(tree) == ["codex"]
+    write(tree / ".agents/loop.local.yml", "harnesses: [claude]\n")
+    assert listed(tree) == ["claude"]
+
+
+def test_a_start_in_a_linked_worktree_reads_the_main_checkouts_list(og, tmp_path, capsys) -> None:
+    main, tree = checkout(tmp_path)
+    write(main / ".agents/loop.local.yml", "harnesses: [codex]\n")
+    (tree / "b.md").write_text("do X\n")
+    argv = ["start", "claude", "t", str(tmp_path / "b.md"), str(tree / "r.md")]
+    assert omnigent_agent.main([*argv, "--workspace", str(tree)]) != 0
+    assert str(main / ".agents/loop.local.yml") in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_a_bare_repositorys_worktree_has_no_main_checkout(tmp_path: Path) -> None:
+    write(tmp_path / "tree/.git", f"gitdir: {tmp_path}/repo.git/worktrees/tree\n")
+    assert LC.main_checkout(tmp_path / "tree") is None
+
+
+def test_the_committed_file_is_refused_by_check_and_every_reader(og, tmp_path, capsys) -> None:
+    subprocess.run(
+        ["git", "init", "-q", str(tmp_path)], check=True
+    )  # a start reads a checkout's files
+    write(tmp_path / ".agents/loop.yml", "harnesses: [claude]\n")
+    assert LC.main(["check", "--repo", str(tmp_path)]) == 1
+    assert LC.main(["harnesses", "--repo", str(tmp_path)]) == 2
+    with pytest.raises(LC.ConfigError, match="commit can't know whose login"):
+        LC.load_config(tmp_path)
+    assert start("claude") != 0
+    assert "commit can't know whose login" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_a_far_hosts_checkout_is_read_on_that_host_through_its_worktree(og, tmp_path) -> None:
+    files = {
+        ".git": "gitdir: /far/main/.git/worktrees/tree\n",
+        "/far/main/.agents/loop.local.yml": "harnesses: [codex]\n",
+    }
+    og.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")  # type: ignore[method-assign]
+    config = omnigent_agent.agent_config("/far/tree", og, "far")
+    assert LC.allowed_harnesses(config, {}) == (["codex"], "/far/main/.agents/loop.local.yml")
+
+
+def test_the_harnesses_command_prints_the_resolved_list(tmp_path, monkeypatch, capsys) -> None:
+    invoke_from(monkeypatch, "codex")
+    assert LC.main(["harnesses", "--repo", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.startswith("harnesses: [codex]  # ")
+    home_list("harnesses: [agy, claude]\n")
+    assert LC.main(["harnesses", "--repo", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.startswith("harnesses: [agy, claude]  # ")
+    invoke_from(monkeypatch, "")
+    (Path.home() / ".agents/loop.local.yml").unlink()
+    assert LC.main(["harnesses", "--repo", str(tmp_path)]) == 1
+
+
+def test_the_export_for_a_cloud_session_carries_the_resolved_list(tmp_path: Path) -> None:
+    home_list("harnesses: [agy]\n", "loop.yml")
+    write(tmp_path / ".agents/loop.local.yml", "harnesses: [codex, claude]\n")
+    text, _ = LC.export(LC.load_config(tmp_path))
+    assert LC.parse(text, "export")["harnesses"] == ["codex", "claude"]
+
+
+# --- the invariant ---
+
+
+@settings(
+    deadline=None, max_examples=60, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    allowed=st.none() | st.lists(st.sampled_from(NAMES), min_size=1, unique=True),
+    invoker=st.sampled_from(["", "claude", "codex"]),
+    agent=st.sampled_from(sorted(RUNS)),
+    verifies=st.booleans(),
+)
+def test_no_session_is_created_outside_the_resolved_list(
+    tmp_path_factory, allowed, invoker, agent, verifies
+) -> None:
+    cwd = tmp_path_factory.mktemp("p")
+    with pytest.MonkeyPatch.context() as mp:
+        og = fake_server(mp, cwd)
+        invoke_from(mp, invoker)
+        if allowed:
+            subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+            write(cwd / ".agents/loop.local.yml", f"harnesses: [{', '.join(allowed)}]\n")
+        role = []
+        if verifies:
+            write(cwd / "verifier.md", "role")
+            role = ["--role", str(cwd / "verifier.md"), "--permission-mode", "bypassPermissions"]
+        omnigent_agent.main(["start", agent, "t", "b.md", "r.md", "--confirm-seconds", "0", *role])
+        resolved = allowed or ([invoker] if invoker else [])
+        assert all(RUNS[made] in resolved for made in og.made)  # type: ignore[attr-defined]

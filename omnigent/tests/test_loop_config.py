@@ -25,6 +25,8 @@ from test_omnigent_agent import (
     told,
 )
 
+READS_HARNESSES = True  # its defaults layer is the resolver's own (conftest.py)
+
 WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
 LC = omnigent_agent.LOOP_CONFIG
@@ -801,12 +803,16 @@ def test_roles_and_harness_a_verifiers_harness_flag_is_the_candidate_it_runs(
     role_file: Callable[[str], str],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    files(Path.home(), tmp_path, setup="agents:\n  verifier: {harness: codex}\n")
+    files(
+        Path.home(),
+        tmp_path,
+        setup="agents:\n  verifier: {harness: codex}\nharnesses: [codex, claude]\n",
+    )
     role = ["--role", role_file("verifier.md")]
     assert launch("start", "codex", *role)["agent"] == "codex"  # the config's harness
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
-    # no verifier entry: the default candidates, Codex first
-    files(Path.home(), tmp_path, setup="cloud: {env: e}\n")
+    # no verifier entry: the candidates are `harnesses:`, in its order (#5009)
+    files(Path.home(), tmp_path, setup="cloud: {env: e}\nharnesses: [codex, claude]\n")
     assert launch("start", "codex", *role)["agent"] == "codex"
     capsys.readouterr()
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
