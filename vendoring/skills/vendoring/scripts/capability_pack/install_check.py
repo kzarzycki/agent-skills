@@ -16,8 +16,8 @@ from pathlib import Path
 
 import yaml
 
-from tools.capability_pack.qualify import ConfigurationError, QualificationError
-from tools.capability_pack.release import OWNER_REPO
+from capability_pack.qualify import ConfigurationError, QualificationError
+from capability_pack.release import OWNER_REPO
 
 APM_TOOL = "github:microsoft/apm"  # the key under mise.toml's [tools] that pins the apm a release is checked with
 INSTALL_TIMEOUT = 600

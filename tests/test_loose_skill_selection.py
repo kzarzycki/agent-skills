@@ -80,7 +80,7 @@ def test_a_wildcard_or_a_missing_skill_fails(tmp_path: Path) -> None:
     )
     assert unselected(repository) == [
         "loop/apm.yml: gatekeeper needs skills: ['gatekeeper']",
-        "loop/apm.yml: github needs skills: ['gh-quota', 'github-tracker']",
+        "loop/apm.yml: github needs skills: ['gh-quota', 'github-project-board-setup', 'github-tracker']",
     ]
 
 

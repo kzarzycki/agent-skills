@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.capability_pack import release_lines as lines
-from tools.capability_pack.release_lines import HOLD_FILE, Decision, release_hold
+from capability_pack import release_lines as lines
+from capability_pack.release_lines import HOLD_FILE, Decision, release_hold
 
 ROOT = Path(__file__).parents[2]
 REPO = "o/r"
@@ -89,7 +89,7 @@ def _decide(
     env = {
         **os.environ,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "PYTHONPATH": str(ROOT),
+        "PYTHONPATH": str(ROOT / "vendoring/skills/vendoring/scripts"),
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "GH_LOG": str(tmp_path / "gh.log"),

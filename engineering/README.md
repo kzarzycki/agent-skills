@@ -209,7 +209,7 @@ mise run test-engineering-package
 ## Maintenance routine
 
 [ROUTINE.md](ROUTINE.md) keeps the package current when an agent host runs it on a
-schedule. Each run:
+schedule: the `vendoring` skill's routine with this repository's values. Each run:
 
 - It pulls upstream `main`, ports or declines each change to a tuned skill, and
   tunes any new upstream skill.

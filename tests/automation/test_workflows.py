@@ -172,8 +172,8 @@ def test_the_tag_job_installs_each_pushed_tag_alone_after_the_push(tmp_path: Pat
     }
     subprocess.run(["bash", "-c", steps[install]["run"]], env=env, check=True, capture_output=True)
     assert calls.read_text().splitlines() == [
-        "uv run python -m tools.capability_pack.cli release-check alpha alpha-v1.2.3-dev",
-        "uv run python -m tools.capability_pack.cli release-check beta beta-v1.2.3-dev",
+        "uv run python -m capability_pack.cli release-check alpha alpha-v1.2.3-dev",
+        "uv run python -m capability_pack.cli release-check beta beta-v1.2.3-dev",
     ]
 
 
@@ -201,7 +201,7 @@ def test_a_package_that_does_not_install_alone_fails_the_install_step_at_once(
     run = subprocess.run(["bash", "-c", step["run"]], env=env, check=False, capture_output=True)
     assert run.returncode != 0
     assert calls.read_text().splitlines() == [
-        "uv run python -m tools.capability_pack.cli release-check alpha alpha-v1.2.3-dev",
+        "uv run python -m capability_pack.cli release-check alpha alpha-v1.2.3-dev",
     ]
 
 
@@ -268,7 +268,12 @@ def test_consumer_sync_is_exact_app_authenticated_and_opens_a_ready_pr() -> None
     assert "git add --all" in commands
     assert "assert-engineering-codex-inventory" in commands
     assert all("${{" not in step.get("run", "") for step in _steps(workflow))
-    assert "resolved_tag" in (ROOT / "tools" / "capability_pack" / "consumer.py").read_text()
+    assert (
+        "resolved_tag"
+        in (
+            ROOT / "vendoring/skills/vendoring/scripts" / "capability_pack" / "consumer.py"
+        ).read_text()
+    )
     assert "reconcile-pr" in proposal["run"]
     assert "reconcile-draft-pr" not in proposal["run"]
     assert "--draft" not in proposal["run"]
