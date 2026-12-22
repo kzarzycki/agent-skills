@@ -28,9 +28,11 @@ are printed and the exit is 125; ``run`` and ``setup``'s proof start the session
 ``run`` runs one command in a cloud session on the checkout's HEAD and exits with the command's own code (125 when the
 cloud route itself fails or is refused, as ``docker run``'s 125 is its own): the session checks the head out, runs the
 command and pushes one empty commit whose message is ``exit <code>`` and the output's last lines to a branch this script
-polls, prints the lines and deletes the branch. It refuses a checkout with no pinned environment (an unpinned
-``claude --cloud`` would start in another project's), tracked changes, a detached HEAD and a HEAD its branch's remote
-does not hold, never pushing for the user. ``check`` reports whether ``run`` can run in the checkout.
+polls, prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
+remote does not hold, never pushing for the user. ``check`` reports whether ``run`` can run, and changes nothing.
+
+``start``, ``run`` and ``check`` find the environment with ``resolve``; ``start`` and ``run`` pin the checkout to it. With
+none they refuse, since an unpinned ``claude --cloud`` would start in another project's.
 
 Standard library only, plus ``git``, ``gh``, ``claude``, ``script`` and, optionally, ``fnox``.
 """
@@ -74,6 +76,7 @@ PROOF_EVERY = 15
 START_LIMIT = 300  # seconds `claude --cloud` gets to start a session and exit
 SESSION = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
+DEFAULT = "Default"  # the account's own environment, which holds none of a project's tools
 MISSING = (
     "no cloud environment for this project: run `mise run claude-cloud:setup` (claude_cloud.py setup),"
     " or run the step locally"
@@ -247,9 +250,17 @@ def repo_name(root: Path) -> str:
 
 
 def write_pin(root: Path, env_id: str) -> None:
-    """``remote.defaultEnvironmentId`` in the untracked ``.claude/settings.local.json``, its other keys kept."""
+    """``remote.defaultEnvironmentId`` in the untracked ``.claude/settings.local.json``, its other keys kept; a file
+    that holds no JSON object is refused, never overwritten."""
     path = root / SETTINGS
-    own = json.loads(path.read_text()) if path.exists() else {}
+    try:
+        own = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError as e:
+        raise Refused(
+            f"{path} is not JSON, so the environment can't be pinned there: {e}"
+        ) from None
+    if not isinstance(own, dict):
+        raise Refused(f"{path} holds no JSON object, so the environment can't be pinned there")
     remote = own.get("remote") if isinstance(own.get("remote"), dict) else {}
     own["remote"] = {**remote, "defaultEnvironmentId": env_id}
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -258,9 +269,69 @@ def write_pin(root: Path, env_id: str) -> None:
 
 def pinned(root: Path) -> str:
     try:
-        return str(json.loads((root / SETTINGS).read_text())["remote"]["defaultEnvironmentId"])
+        found = json.loads((root / SETTINGS).read_text())["remote"]["defaultEnvironmentId"]
     except (OSError, ValueError, KeyError, TypeError):
         return ""
+    return found if isinstance(found, str) else ""
+
+
+class NoEnvironment(Refused):
+    """The account holds no environment for the project: ``setup`` makes it."""
+
+
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the linked worktree at ``root``; None for a main checkout, a submodule and a worktree of a
+    bare repository, which has none."""
+    done = _run("git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir")
+    own, common = (Path(os.path.realpath(root / line)) for line in done.stdout.splitlines())
+    return common.parent if own != common and common.name == ".git" else None
+
+
+def resolve(
+    root: Path, run: Callable[..., subprocess.CompletedProcess], say: Out
+) -> tuple[str, str]:
+    """The id of the cloud environment ``root``'s sessions run in, and where it was found: ``root``'s pin, its main
+    checkout's (a new worktree has no copy of the untracked pin), then the account's environment with the committed
+    definition's ``name``, else the repository's name. It writes nothing. ``NoEnvironment`` when the account has none of
+    that name; any other ``Refused`` names its own cause. The account's ``Default`` is never looked up."""
+    if env := pinned(root):
+        return env, "pinned here"
+    main = main_checkout(root)
+    if main and (env := pinned(main)):
+        return env, "pinned in the main checkout"
+    text = ENVS.committed(root, ENVS.DEFINITION)
+    definition = ENVS.definition_of(text) if text is not None else {}
+    name, named_from = ENVS.environment_name(definition, ("", ""), repo_name(root))
+    if not name:
+        raise NoEnvironment(f"{MISSING} (no `name` in {ENVS.DEFINITION} and no origin remote)")
+    if name == DEFAULT:
+        raise Refused(
+            f"{named_from} is {DEFAULT!r}, the account's own environment, which holds none of the project's"
+            f" tools: set another `name` in {ENVS.DEFINITION}, then run claude_cloud.py setup"
+        )
+    try:
+        hit = ENVS.named(ENVS.environments(ENVS.headers(run, say.hide)), name)
+        env = str(hit["environment_id"]) if hit else ""
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as e:  # a login or an answer of another shape
+        raise Refused(
+            f"can't look up the cloud environment {name!r}: the Claude Code login or the API's answer could not"
+            f" be read ({type(e).__name__}); run `claude auth login`"
+        ) from None
+    if not env:
+        raise NoEnvironment(f"{MISSING} (none is named {name!r} on this host's claude login)")
+    return env, f"named {name!r} on the account"
+
+
+def ensure_pin(root: Path, run: Callable[..., subprocess.CompletedProcess], say: Out) -> None:
+    """Pin ``root`` to the environment ``resolve`` finds: ``claude --cloud`` reads the pin of the checkout it starts in."""
+    env, _ = resolve(root, run, say)
+    if pinned(root) != env:
+        write_pin(root, env)
 
 
 def task_text(task: str, branch: str, push_to: str = "") -> str:
@@ -295,13 +366,11 @@ def start_session(
 ) -> int:
     """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL as
     soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT``."""
-    if not pinned(root):
-        try:
-            hit = ENVS.pick(ENVS.environments(ENVS.headers(run)), "", repo_name(root))
-        except Refused:
-            say(MISSING, err=True)
-            return 2
-        write_pin(root, str(hit["environment_id"]))
+    try:
+        ensure_pin(root, run, say)
+    except NoEnvironment as e:
+        say(str(e), err=True)
+        return 2
     if push:
         run("git", "-C", str(root), "push", "-u", "origin", branch)
     cmd = ["claude", "--cloud", task]
@@ -462,16 +531,13 @@ def run_command(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Run ``command`` in a cloud session on the checkout's HEAD, which must be pushed and clean, in the checkout's
-    pinned environment; print its output tail and return its exit code, ``RUN_FAILED`` when the cloud route fails or
+    """Run ``command`` in a cloud session on the checkout's HEAD, which must be pushed and clean, in the project's
+    environment (``resolve``); print its output tail and return its exit code, ``RUN_FAILED`` when the cloud route fails or
     is refused."""
     say = say or Out()
     try:
         root = checkout(path)
-        if not pinned(root):
-            raise Refused(
-                MISSING
-            )  # an unpinned `claude --cloud` starts in another project's environment
+        ensure_pin(root, run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch == "HEAD":
             raise Refused("a detached HEAD has no branch to push: check one out")
@@ -507,13 +573,12 @@ def run_command(
 
 
 def check(path: str = ".", say: Out | None = None) -> int:
-    """Whether ``run`` can run here: a pinned cloud environment, a clean pushed HEAD. One line per finding; 0 when it can."""
+    """Whether ``run`` can run here: a cloud environment (``resolve``), a clean pushed HEAD. One line per finding; 0 when
+    it can. It pins nothing."""
     say = say or Out()
     try:
         root = checkout(path)
-        if not pinned(root):
-            say(f"claude-cloud check: {MISSING}", err=True)
-            return 1
+        env, found = resolve(root, _run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
         if branch == "HEAD":
@@ -522,7 +587,7 @@ def check(path: str = ".", say: Out | None = None) -> int:
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         say(f"claude-cloud check: {e}", err=True)
         return 1
-    say(f"claude-cloud check: ok, environment {pinned(root)}, {branch} at {head[:12]}")
+    say(f"claude-cloud check: ok, environment {env} ({found}), {branch} at {head[:12]}")
     return 0
 
 
