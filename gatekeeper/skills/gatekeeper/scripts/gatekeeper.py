@@ -7581,6 +7581,8 @@ def setup() -> int:
         policy_lines.append(str(refusal))
     # a tree only off its schema adds nothing, since the steps read the base's
     for refusal in tree_removals(root):
+        if refusal in problems:
+            continue  # project() read this very copy, with no base to read
         problems.append(refusal)
         policy_lines.append(refusal)
     others = setup_problems(root)
@@ -8337,10 +8339,14 @@ def tree_policy(root: Path) -> str | None:
 
 
 def tree_removals(root: Path) -> list[str]:
-    """Every removed key, section and value the working tree's .gatekeeper.yml sets (removals), whatever else is off
+    """The first old key (old_spelling), else every removed key, section and value, the working tree's .gatekeeper.yml sets (removals), whatever else is off
     its schema there; none where it has none or it is no YAML."""
     try:
-        return removals(Policy(read(root / POLICY)) if (root / POLICY).exists() else None)
+        text = read(root / POLICY) if (root / POLICY).exists() else None
+        # an old key first: the base's copy is read across a rename (base_copy), so only this stops a PR that writes one
+        if text is not None and (said := old_spelling(block(text), str(POLICY))):
+            return [said]
+        return removals(None if text is None else Policy(text))
     except Refused:
         return []  # no YAML: the loop steps read the base's, whose refusal setup lists
 

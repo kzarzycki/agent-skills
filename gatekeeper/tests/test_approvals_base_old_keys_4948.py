@@ -81,7 +81,8 @@ def test_check_setup_passes_on_a_base_in_the_old_spellings(
     read = approvals.settings(approvals.project()[1])
     assert read["gate"] == "true" and read["affected_tests"] == "true"
     assert read["bot"] == [{"login": "dependabot[bot]", "paths": ["uv.lock"]}]
-    dev = approvals.settings(approvals.targeted(approvals.project()[1], "dev"))
+    # project() already applied main's entry, so the `dev` one is read from the whole base copy
+    dev = approvals.settings(approvals.targeted(approvals.Policy(approvals.base_copy(OLD)), "dev"))
     assert dev["required"] is False and dev["spec_required"] is False
 
 
