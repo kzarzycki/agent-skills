@@ -34,9 +34,8 @@ The queue is personal and off by default: `~/.agents/resources.yml` turns each p
   agent-limits' `agents.slice`), else the host's (`MemAvailable` in /proc/meminfo, else macOS's
   `vm_stat`), so a run is never admitted into room the slice cap would then kill it in. Without
   `queue.slots` it takes no slot: a `heavy.<pid>.lock` beside the slots marks it as running.
-- `--needs-mb N` says how much free memory this run needs: it replaces `min_available_mb` for this
-  run alone, and applies where the queue has `slots` or `memory` set. The other rules stand, so a run
-  with nothing else running still starts at once. Where the queue is off it changes nothing.
+- `--needs-mb N` replaces `min_available_mb` for this run alone, where the queue is on; the other
+  rules stand (SKILL.md).
 - A host child's `LOOP_HEAVY_LOCK=<path>` (one lock per lead) is taken first, so a lead's
   parallel workers run one heavy command at a time.
 - A command under an admitted run (`LOOP_HEAVY_ADMITTED=1`) runs at once, since it would wait on
