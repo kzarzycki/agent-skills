@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.135 - 2026-12-22
+
+- A lead's start reads `land.needs` from a base branch's `.gatekeeper.yml` that still holds the pre-#4755 keys, instead of refusing it (#4948).
+
 ## 0.37.134 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

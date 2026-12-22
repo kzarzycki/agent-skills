@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.135 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.134 - 2026-12-22
 
 - `claude_cloud.py` no longer waits for ever on a `claude --cloud` that starts no session: after 5 minutes it stops
