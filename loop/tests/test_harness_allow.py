@@ -128,7 +128,7 @@ def test_a_listed_harness_runs(
 
 
 def test_only_the_vms_pass_writes_the_exported_setup(
-    checkout,  # noqa: F811
+    checkout,
     home,
     monkeypatch,
 ) -> None:
