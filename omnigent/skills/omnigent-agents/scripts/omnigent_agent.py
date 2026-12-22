@@ -1735,6 +1735,12 @@ def pack_latest() -> str:
     )
 
 
+# the line `CLOUD_RUN_BRIEF` carries on purpose, as a `Pack:` line is; the brief's wording never decides (#5085)
+NO_POLICY_CHECK = re.compile(
+    r"^Policy check: none, this session runs one command and never lands\.$", re.MULTILINE
+)
+
+
 def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
@@ -1756,7 +1762,7 @@ def pack_line(brief: str) -> str:
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         f" `references/<name>.md`) is {LOOP}'s: read it under `$HOME/pack/loop/skills/{LOOP}/`, or in"
         f" the pack's own repo under `loop/skills/{LOOP}/`."
-        + ("" if pin or brief.startswith(CLOUD_RUN_BRIEF.partition("{")[0]) else POLICY_CHECK)
+        + ("" if pin or NO_POLICY_CHECK.search(brief) else POLICY_CHECK)
         + "\n"
     )
 
@@ -6217,6 +6223,7 @@ CLOUD_RUN_FAILED = 125
 CLOUD_RUN_EXIT = re.compile(r"^[\s*_`>#-]*EXIT:[\s*_`]*(\d+)\b", re.MULTILINE)
 CLOUD_RUN_BRIEF = """\
 Run one command on commit {head} of branch `{branch}` and report its result. {pushes}
+Policy check: none, this session runs one command and never lands.
 
 1. Check out that exact commit: `git fetch origin {branch} && git checkout --detach {head}`. If it is missing, report that instead of running anything.
 2. From the checkout's root, run this command exactly as written, detached as your preamble says, and wait on it in this turn:

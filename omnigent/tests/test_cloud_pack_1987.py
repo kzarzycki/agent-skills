@@ -72,9 +72,13 @@ def test_the_latest_tag_resolves_by_version_not_by_name(
     assert described.stdout.strip() == "engineering-v0.35.2"
 
 
-def test_an_unpinned_brief_checks_first_that_the_release_reads_the_repo_s_policy() -> None:
+@pytest.mark.parametrize(
+    "brief",
+    ["Fix the bug.", "Run one command on commit de7ef97 to reproduce the failure. Then fix it."],
+)
+def test_pack_line_of_an_unpinned_worker_brief_asks_for_the_policy_check(brief: str) -> None:
     """#4364: a newest release that can't read the repo's policy stops the session before a build, not at land."""
-    text = cloud_brief("Fix the bug.")
+    text = cloud_brief(brief)
     assert oa.POLICY_CHECK in text
     assert 'gatekeeper.py" check policy`' in text and "end `USER NEEDED`" in text
     assert "`Pack: engineering-vX.Y.Z`" in text
