@@ -586,7 +586,7 @@ def test_roles_and_harness_claude_cloud_run_takes_model_or_the_helpers_and_refus
         "run_head",
         lambda checkout, command, pr=0: (tmp_path, "b", "origin", "b", "h" * 40),
     )
-    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a: seen.append(a[-1]) or 0)
+    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a, **_: seen.append(a[-1]) or 0)
     run = lambda *argv: omnigent_agent.main(
         ["claude-cloud-run", "--checkout", str(tmp_path), *argv, "--", "true"]
     )
@@ -785,7 +785,7 @@ def test_cloud_and_reload_claude_cloud_run_takes_env_and_setup_flags(
         "run_head",
         lambda checkout, command, pr=0: (tmp_path, "b", "origin", "b", "h" * 40),
     )
-    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a: seen.append(a) or 0)
+    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a, **_: seen.append(a) or 0)
     files(
         Path.home(), tmp_path, setup="agents:\n  helper: {model: m-home}\ncloud:\n  env: env_conf\n"
     )
