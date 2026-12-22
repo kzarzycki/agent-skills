@@ -78,6 +78,7 @@ A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by defa
 |---|---|---|
 | Intent | open questions settled, or asked in the issue | `grilling` |
 | Spec | the spec in the issue, with Before merge and After merge examples and each one's reference | `to-spec` |
+| Split, only for an epic | a split manifest the lead applies as sub-issues with their dependencies; the skill writes no tracker state | `to-tickets` |
 | Plan, only when one is named | ordered slices with checks, as a `## Plan` comment | none |
 | Build | commits on the branch, its affected tests green | the worker role |
 | Test, only when one is named | tests per `workflow.stage_skills.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |

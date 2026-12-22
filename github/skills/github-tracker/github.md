@@ -216,6 +216,26 @@ Every set of issues an engineering skill produces is one publication batch. It i
 fingerprinted and resumable so that an interrupted run neither duplicates nor loses an
 issue.
 
+### Input: the split manifest
+
+A split stage's skill writes a split manifest: a JSON file with `version` 1 and `items`, each a
+`title`, a `spec` and `blocked_by` titles. It is the batch, and the apply step never edits it. Run
+`uv run <this skill's folder>/scripts/issue_batch.py github <manifest> [--label <name>]...` from
+the checkout: it refuses a bad file before anything is rendered (unreadable, another `version`, a
+missing or non-string field, a duplicate title, a blocker that names no item, a cycle) and
+otherwise prints the canonical batch below as JSON, with `batch_sha256` and each issue's marker and
+marked body, so don't derive the hash or the order by hand. Each item becomes one issue:
+
+- `title` is the issue's title and identity; `spec` is its body byte-for-byte; `blocked_by` is its
+  blockers.
+- `labels` come from the caller, one list for every issue (the project's label map, the loop's
+  issues conventions), since the manifest holds none: each `--label` is one. With none, every
+  issue is labelled `ready-for-agent`.
+- The caller also names the parent issue (the epic), which each issue joins as a sub-issue in the
+  relationships phase.
+
+A flow engine applies the same file with its own checks instead.
+
 ### Canonical batch
 
 - Titles are the issues' identities inside the batch. Stop on a duplicate title, an

@@ -140,7 +140,7 @@ exceptions:
 | `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `cloud-run-hooks` | `adapters` | no skill: the Claude Code hook of `cloud-run` (`cloud_run_guard`, sending a heavy test run to a cloud session); an APM-only package (`target: claude`) depending on `cloud-run` and `guards` (#4758) |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
-| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` |
+| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`; `local.md` and `issue_batch.py` apply a split manifest to GitHub or to local ticket files), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` |
 | `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |
 | `vendoring` | `tooling` | `vendoring` (the capability-pack tool and `ROUTINE.md`), `update-delta-audit` |
 | `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`) | unchanged |
@@ -297,3 +297,22 @@ A split stage turns one spec into child items. Its manifest lists each child ite
 - a title;
 - its spec;
 - what blocks it (the other items it waits for).
+
+The manifest is a JSON file, by default `.scratch/<feature-slug>/split-manifest.json`. Titles are
+the items' identities, so `blocked_by` names titles, and a title is unique within the manifest.
+The manifest holds no labels, parent or tracker state: whoever applies it adds those.
+
+```json
+{
+  "version": 1,
+  "items": [
+    {"title": "Expose account status", "spec": "Return the current account status from the API.", "blocked_by": []},
+    {"title": "Render account status", "spec": "Show the account status in the dashboard.", "blocked_by": ["Expose account status"]}
+  ]
+}
+```
+
+The skill that splits only writes this file, so the same file works under the lead, which applies it
+through the tracker (github-tracker's github.md, Publish an issue batch), and under a flow engine,
+which applies it with its own ceiling and cycle checks. A practice skill decides how to split; it
+never writes tracker state, since two writers of one state drift apart.
