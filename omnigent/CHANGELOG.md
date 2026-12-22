@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.141 - 2026-12-22
+
+- `loop_config.py` and every start read the main checkout's gitignored `.agents/loop.local.yml` in a linked worktree,
+  below the worktree's own file, key by key, on this host or another; `show` names the file each value came from. A
+  launch dir made from the main checkout reads that file instead of getting a copy (#4991).
+
 ## 0.37.140 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
