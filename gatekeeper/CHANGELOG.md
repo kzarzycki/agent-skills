@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.155 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.154 - 2026-12-22
 
 - A base `.gatekeeper.yml` that still holds the risk keys `risk.levels` replaced (`levels`, `risk.paths`,

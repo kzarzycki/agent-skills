@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.155 - 2026-12-22
+
+- engineering!: `to-tickets` writes a split manifest (`.scratch/<feature-slug>/split-manifest.json`: titles, specs, `blocked_by` titles) and no longer publishes to the tracker or writes local ticket files; apply the manifest with `github-tracker`'s `issue_batch.py` (#617).
+
 ## 0.37.154 - 2026-12-22
 
 - engineering: the capability-pack tool that `mise run vendor-engineering` runs and the maintenance routine's method move to the `vendoring` package; `engineering/ROUTINE.md` stays as this repository's values for that routine, so a scheduled run's prompt is unchanged. `upstream.yml` gains `skills_path: skills/engineering`, which the tool used to hard-code (#616).
