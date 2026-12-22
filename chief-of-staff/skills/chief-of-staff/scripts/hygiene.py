@@ -39,7 +39,9 @@ report and no host or repo went unreached.
   partly done epics whose every open sub-issue is stalled. Only a closing keyword (``Closes #n``)
   links a PR to an issue. A claim whose session is archived or gone (looked up at the setup's
   ``server``, or by ``--session-status-cmd``) is reported at once, whatever its age; a lookup that
-  fails leaves the claim to the age check and is named under ``not reached``.
+  fails leaves the claim to the age check and is named under ``not reached``. Also an open epic idle
+  for 30 days that is on no project board, not parked and not ``needs-owner``, and each ``#N`` on a
+  coordinator's board (``board``, each manager's) that is no longer open.
 * ``watchdog`` (opt-in): ``--report-file``, an earlier scan's report, is missing or over 36 hours
   old, and each ``--require-task`` (a standing scheduled task) that is paused or absent at the
   setup's ``server`` or in ``--tasks-json``. Run it from another schedule than the one it watches,
@@ -72,6 +74,7 @@ import omnigent_hosts
 RETENTION_DAYS = 14
 BOARD_MAX_KB = 4
 STALE_DAYS = 3
+EPIC_IDLE_DAYS = 30  # an open epic on no project board
 WIP_MAX_PAGES = 10  # per connection, 100 nodes a page
 REPORT_MAX_HOURS = 36  # a nightly report plus half a day's grace
 LOOKUP_MAX_ERRORS = 3  # failed session lookups in a row before the server counts as down
@@ -90,6 +93,14 @@ SESSION_LINK_RE = re.compile(r"/c/([A-Za-z0-9_-]+)")
 CLAIM_RECORD_RE = re.compile(r"[\s*_>]*(assigned|handover|released|claim(?:ed)?):", re.IGNORECASE)
 SESSION_LINE_RE = re.compile(r"^\s*Session:[ \t]*(\S+)", re.MULTILINE)
 CLAIM_LINK_RE = re.compile(r"\S*/c/[A-Za-z0-9_-]+")
+BOARD_REF_RE = re.compile(
+    r"github\.com/(?P<url>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<url_n>\d+)"
+    r"|(?<![\w&/.-])(?P<repo>[\w.-]+(?:/[\w.-]+)?)?#(?P<n>\d+)\b"
+)
+CHECKED_ITEM_RE = re.compile(r"^\s*[-*]\s+\[[xX]\].*$", re.MULTILINE)
+STANDING_DECISIONS_RE = re.compile(
+    r"^## Standing decisions[^\n]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL
+)
 BOARD_ITEMS_FRAGMENT = """
 fragment items on ProjectV2ItemConnection {
   pageInfo { hasNextPage endCursor }
@@ -389,22 +400,19 @@ def standing_decisions(board: Path) -> str:
     """The text under the board's ``## Standing decisions`` heading, up to the next ``## ``."""
     if not board.is_file():
         return ""
-    m = re.search(
-        r"^## Standing decisions[^\n]*\n(.*?)(?=^## |\Z)",
-        board.read_text(),
-        re.MULTILINE | re.DOTALL,
-    )
+    m = STANDING_DECISIONS_RE.search(board.read_text())
     return m[1] if m else ""
+
+
+def manager_boards(values: cos_values.Values) -> list[tuple[Path, list[str]]]:
+    """Each manager's (board, scope)."""
+    root = values.path("board").parent
+    return [(root / Path(m["board"]).expanduser(), m["scope"]) for m in values.get("managers")]
 
 
 def manager_nodes(values: cos_values.Values) -> list[Path]:
     """The folder of each manager's board: a node of the tree of coordinators."""
-    root = values.path("board")
-    nodes = []
-    for m in values.get("managers"):
-        b = Path(m["board"]).expanduser()
-        nodes.append((b if b.is_absolute() else root.parent / b).parent)
-    return nodes
+    return [board.parent for board, _ in manager_boards(values)]
 
 
 def check_nodes(nodes: list[Path], pack: Path | None) -> list[str]:
@@ -798,6 +806,62 @@ def _dead_claim(links: list[str], lookup: SessionLookup) -> str:
     return ", ".join(f"session {sid} {state}" for sid, state in states.items())
 
 
+def _parked(values: cos_values.Values, repo: str) -> set[int]:
+    """The issues of ``repo`` that a ``parked`` entry names (a bare ``#N`` counts for every repo)."""
+    text = "\n".join(str(p.get("item") if isinstance(p, dict) else p) for p in values.get("parked"))
+    return {n for ref, n in _board_refs(text) if ref is None or _same_repo(ref, repo)}
+
+
+def _same_repo(ref: str, repo: str) -> bool:
+    """Whether ``ref`` (``owner/repo`` or the bare repo name) names ``repo``."""
+    full, ref = repo.lower(), ref.lower()
+    return ref in (full, full.rsplit("/", 1)[-1])
+
+
+def _board_refs(text: str) -> list[tuple[str | None, int]]:
+    """Each issue or PR reference of ``text`` as (repo as written or None, number)."""
+    return [(m["url"] or m["repo"], int(m["url_n"] or m["n"])) for m in BOARD_REF_RE.finditer(text)]
+
+
+def _open_numbers(snapshot: dict) -> set[int] | None:
+    """The open issues and PRs of a snapshot, or None when it does not hold them all."""
+    if {"issues", "pullRequests"} & set(snapshot.get("truncated") or []):
+        return None
+    if "issues" not in snapshot or "pull_requests" not in snapshot:
+        return None
+    return {
+        x["number"]
+        for x in (*snapshot["issues"], *snapshot["pull_requests"])
+        if isinstance(x, dict) and str(x.get("state") or "OPEN").upper() == "OPEN"
+    }
+
+
+def check_board_refs(
+    boards: list[tuple[Path, list[str]]], open_numbers: dict[str, set[int] | None]
+) -> list[str]:
+    """Per board and repo, the references whose issue or PR is no longer open.
+
+    A bare ``#N`` is read only where ``boards`` gives the board one repo. Checked items and the
+    standing decisions name finished work on purpose, so they are not read."""
+    found = []
+    for board, scope in boards:
+        if not board.is_file():
+            continue
+        text = CHECKED_ITEM_RE.sub("", STANDING_DECISIONS_RE.sub("", board.read_text()))
+        refs = _board_refs(text)
+        for repo, still_open in open_numbers.items():
+            if still_open is None:
+                continue
+            bare = len(scope) == 1 and _same_repo(scope[0], repo)
+            named = {n for ref, n in refs if (_same_repo(ref, repo) if ref else bare)}
+            if gone := sorted(named - still_open):
+                found.append(
+                    f"{board.name} names what is no longer open in {repo}: "
+                    + ", ".join(f"#{n}" for n in gone)
+                )
+    return found
+
+
 def _eval_repo_wip(
     repo: str,
     snapshot: dict,
@@ -806,6 +870,7 @@ def _eval_repo_wip(
     sessions: set[str],
     live_text: str,
     lookup: SessionLookup,
+    parked: set[int],
 ) -> list[str]:
     found: list[str] = []
     prs = snapshot.get("pull_requests") or []
@@ -849,14 +914,24 @@ def _eval_repo_wip(
                 for c in issue.get("claim_comments") or []
             ]
 
-    def stalled(sub: dict) -> bool:
-        """An open sub-issue idle for ``stale_days`` with no closing PR and no active lead."""
+    issues_cut = "issues" in (snapshot.get("truncated") or [])
+    board_whole = "board_items" in snapshot and not (
+        {"board_items", "projectsV2"} & set(snapshot.get("truncated") or [])
+    )
+    on_board = {
+        i.get("number")
+        for i in board_items
+        if isinstance(i, dict) and (i.get("repo") or repo).lower() == repo.lower()
+    }
+
+    def stalled(sub: dict, days: int = stale_days) -> bool:
+        """An open (sub-)issue idle for ``days`` with no closing PR and no active lead."""
         num, here = sub.get("number"), (sub.get("repo") or repo).lower() == repo.lower()
         age = _iso_age_days(sub.get("updated_at"), today)
         # ponytail: another repo's PRs are not in this snapshot, so its sub-issue is judged by age and lead
         return (
             age is not None
-            and age >= stale_days
+            and age >= days
             and not (here and num in linked_issues)
             and not _has_active_lead(
                 sessions,
@@ -919,7 +994,8 @@ def _eval_repo_wip(
                 open_subs = [
                     {"number": int(n), "updated_at": updated_at.get(int(n))}
                     for box, n in checks
-                    if box == " "
+                    # an unchecked issue the whole list of open ones lacks is closed
+                    if box == " " and (int(n) in updated_at or issues_cut)
                 ]
         if total > 0 and completed >= total:
             found.append(
@@ -934,6 +1010,20 @@ def _eval_repo_wip(
             found.append(
                 f"{repo} epic #{num} ({completed} of {total} sub-issues closed, every open one idle"
                 f" {stale_days}d or more with no open PR or active lead: {names}): {title}"
+            )
+        elif (
+            (total > completed or "epic" in labels)
+            and board_whole
+            and num not in on_board | parked
+            and not {"needs-owner", "parked"} & set(labels)
+            and all(
+                stalled(o, EPIC_IDLE_DAYS)
+                for o in ({"number": num, "updated_at": updated_at[num]}, *open_subs)
+            )
+        ):
+            found.append(
+                f"{repo} epic #{num} (untracked: on no project board, idle {age}d,"
+                f" {completed} of {total} sub-issues closed): {title}"
             )
 
     # 3. Stale or closed In-Progress board items
@@ -1017,6 +1107,7 @@ def check_wip(
 
     lookup = SessionLookup(values.get("server"), session_status_cmd)
     found, missed = [], []
+    open_numbers: dict[str, set[int] | None] = {}
     for repo in repos:
         try:
             if preloaded is not None:
@@ -1030,7 +1121,10 @@ def check_wip(
                 snap = _fetch_wip_cmd(repo, wip_cmd)
             else:
                 snap = _fetch_wip_gh(repo)
-            found += _eval_repo_wip(repo, snap, today, stale_days, sessions, live_text, lookup)
+            found += _eval_repo_wip(
+                repo, snap, today, stale_days, sessions, live_text, lookup, _parked(values, repo)
+            )
+            open_numbers[repo] = _open_numbers(snap)
             truncated = snap.get("truncated") or []
             if truncated:
                 missed.append(
@@ -1039,7 +1133,8 @@ def check_wip(
         except (ValueError, TypeError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             missed.append(f"{repo} ({e})")
             continue
-    return found, missed + lookup.errors
+    boards = [(values.path("board"), repos), *manager_boards(values)]
+    return found + check_board_refs(boards, open_numbers), missed + lookup.errors
 
 
 # watchdog --------------------------------------------------------------------------------------

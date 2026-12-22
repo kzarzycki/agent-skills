@@ -1075,3 +1075,127 @@ def test_watchdog_reads_the_tasks_from_the_server_or_says_it_could_not(home, ser
     routes["/v1/scheduled-tasks"] = (401, {"error": "no"})
     rep = scan(home, *need)[1]
     assert (rep["watchdog"], rep["not reached"]) == ([], ["scheduled tasks (HTTP 401)"])
+
+
+# untracked epics and closed board references (#5045) --------------------------------------------
+
+IDLE_30, IDLE_29 = "2026-10-26T00:00:00Z", "2026-10-27T00:00:00Z"
+
+
+def idle_epic(**over: object) -> dict:
+    subs = {"total": 1, "completed": 0, "open": [{"number": 11, "updated_at": IDLE_30}]}
+    return {"number": 50, "title": "Epic", "updated_at": IDLE_30, "sub_issues": subs, **over}
+
+
+def test_untracked_epic_idle_for_30_days_is_reported(home, tmp_path):
+    snap = {"issues": [idle_epic()], "board_items": [board_item(repo="org/other", number=50)]}
+    line = "org/app epic #50 (untracked: on no project board, idle 30d, {} sub-issues closed): Epic"
+    assert wip(home, tmp_path, snap)["wip"] == [line.format("0 of 1")]
+    # the label alone makes an epic, and an unchecked item whose issue is closed holds nothing back
+    for body, count in (("", "0 of 0"), ("- [ ] #12", "0 of 1")):
+        snap["issues"] = [idle_epic(sub_issues={}, labels=["epic"], body=body)]
+        assert wip(home, tmp_path, snap)["wip"] == [line.format(count)]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"updated_at": IDLE_29},
+        {"sub_issues": {"total": 1, "open": [{"number": 11, "updated_at": IDLE_29}]}},
+        {"labels": ["needs-owner"]},
+        {"labels": ["Parked"]},
+        {"sub_issues": {}},
+    ],
+    ids=["29 days", "moving sub-issue", "needs-owner", "parked label", "no epic"],
+)
+def test_untracked_epic_exemptions_on_the_issue(home, tmp_path, over):
+    snap = {"issues": [idle_epic(**over)], "board_items": []}
+    assert wip(home, tmp_path, snap)["wip"] == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"board_items": [board_item(number=50, status="Backlog")]},
+        {"truncated": ["board_items"]},
+        {"truncated": ["projectsV2"]},
+        {"pull_requests": [{"number": 1, "body": "Closes #50"}]},
+    ],
+    ids=["on the board", "board cut short", "projects cut short", "closing PR"],
+)
+def test_untracked_epic_exemptions_around_the_issue(home, tmp_path, extra):
+    assert wip(home, tmp_path, {"issues": [idle_epic()], "board_items": [], **extra})["wip"] == []
+
+
+def test_untracked_epic_needs_a_snapshot_that_holds_the_board(home, tmp_path):
+    assert wip(home, tmp_path, {"issues": [idle_epic()]})["wip"] == []
+
+
+def test_untracked_epic_that_is_partly_done_gets_only_the_stalled_line(home, tmp_path):
+    subs = {"total": 2, "completed": 1, "open": [{"number": 11, "updated_at": IDLE_30}]}
+    (line,) = wip(home, tmp_path, {"issues": [idle_epic(sub_issues=subs)], "board_items": []})[
+        "wip"
+    ]
+    assert "every open one idle" in line
+
+
+def scan_values(home: Path, tmp_path: Path, text: str, snapshots: dict) -> list[str]:
+    """The ``wip`` findings of a scan with ``text`` as the values file."""
+    pack, co = _setup_wip_repo(home, tmp_path, *snapshots)
+    values(home, text)
+    f = tmp_path / "wip.json"
+    f.write_text(json.dumps(snapshots))
+    return scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(f))[1]["wip"]
+
+
+@pytest.mark.parametrize(
+    ("item", "parked"),
+    [("epic #50", True), ("org/app#50", True), ("org/other#50", False), ("epic #5", False)],
+)
+def test_untracked_epic_a_parked_entry_names_is_exempt(home, tmp_path, item, parked):
+    text = f"hygiene: {{repos: [org/app]}}\nparked: [{{item: '{item}', until: 2027-01-01}}]\n"
+    snap = {"org/app": {"issues": [idle_epic()], "board_items": []}}
+    assert (scan_values(home, tmp_path, text, snap) == []) is parked
+
+
+OPEN_ONE = {"issues": [{"number": 1, "title": "Open", "updated_at": FRESH}]}
+OPEN_ONE["pull_requests"] = [{"number": 2, "title": "Open PR"}]
+
+
+def test_board_ref_to_what_is_no_longer_open_is_reported(home, tmp_path):
+    (home / "tmp/loop/chief-of-staff.md").write_text(
+        "# Board\nDoing #1, (#2), #9 and #9 again, org/app#8, app#7, org/other#6, sub/app-x#5\n"
+        "- [ ] https://github.com/org/app/pull/4\n- [x] #3\n"
+        "## Standing decisions\nAs #10 says\n## Next\n#11\n"
+    )
+    assert wip(home, tmp_path, OPEN_ONE)["wip"] == [
+        "chief-of-staff.md names what is no longer open in org/app: #4, #7, #8, #9, #11"
+    ]
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        {**OPEN_ONE, "truncated": ["issues"]},
+        {**OPEN_ONE, "truncated": ["pullRequests"]},
+        {"issues": []},
+        {"pull_requests": []},
+    ],
+    ids=["issues cut", "PRs cut", "no PRs", "no issues"],
+)
+def test_board_ref_is_not_judged_on_part_of_a_repo(home, tmp_path, snapshot):
+    (home / "tmp/loop/chief-of-staff.md").write_text("#9\n")
+    assert wip(home, tmp_path, snapshot)["wip"] == []
+
+
+def test_board_ref_with_no_repo_counts_only_where_one_repo_is_possible(home, tmp_path):
+    (home / "tmp/loop/chief-of-staff.md").write_text("#9 and lib#8\n")
+    (home / "app.md").write_text("#7\n")
+    text = (
+        "hygiene: {repos: [org/app, org/lib]}\n"
+        f"managers: [{{scope: [org/app], registry: a.registry, board: {home / 'app.md'}}}]\n"
+    )
+    assert scan_values(home, tmp_path, text, {"org/app": OPEN_ONE, "org/lib": OPEN_ONE}) == [
+        "chief-of-staff.md names what is no longer open in org/lib: #8",
+        "app.md names what is no longer open in org/app: #7",
+    ]
