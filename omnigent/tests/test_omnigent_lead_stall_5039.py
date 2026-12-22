@@ -76,8 +76,11 @@ def test_a_lead_idle_on_an_open_pr_is_nudged_once_then_escalated(
     watch(og, tmp_path, monkeypatch, 3)  # a restarted supervisor keeps the chain
     assert len(nudges(og)) == 1 and len(escalations(og)) == 1
     assert "[act]" in escalations(og)[0]
+    read: list[object] = []
+    monkeypatch.setattr(omnigent_agent, "required_pending", lambda *a: read.append(a) or False)
     clock.at += 5 * HOUR
     watch(og, tmp_path, monkeypatch, 3)
+    assert read == []  # told: nothing is read for it any more
     assert len(nudges(og)) == 1 and len(escalations(og)) == 1
 
 
