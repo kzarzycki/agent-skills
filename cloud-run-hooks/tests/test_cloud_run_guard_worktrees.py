@@ -55,7 +55,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def make_repo(path: Path, files: dict[str, str]) -> Path:
     path.mkdir()
-    git("init", "-q", "-b", "main", cwd=path)
+    # the hook reads the branch from the HEAD file, which a reftable repository (the suite's default under git 2.45+)
+    # fills with a placeholder; an older git ignores this setting
+    git("-c", "init.defaultRefFormat=files", "init", "-q", "-b", "main", cwd=path)
     for name, text in {"README.md": "x\n", "sub/a.txt": "x\n", **files}.items():
         write(path / name, text)
     git("add", "-A", cwd=path)
