@@ -94,6 +94,7 @@ class Memory:
             "dequeue_pull": lambda number, node: None,
             "commit_checks": lambda ref: {},
             "run_info": lambda run: {},
+            "commit_runs": lambda sha: [],
             "run_jobs": lambda run: [],
             "workflow_runs": lambda workflow, branch=None, head=None: [],
             "run_artifact": lambda run, name: None,

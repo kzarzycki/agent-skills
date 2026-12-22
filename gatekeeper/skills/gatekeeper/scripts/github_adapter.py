@@ -1868,6 +1868,11 @@ def run_info(run: int) -> dict[str, Any]:
     return found
 
 
+def commit_runs(sha: str) -> list[dict[str, Any]]:
+    """Every Actions run on commit `sha`, whatever its event, from one paged read."""
+    return rest_pages(f"actions/runs?head_sha={sha}&per_page=100", ".workflow_runs[]")
+
+
 def run_jobs(run: int) -> list[dict[str, Any]]:
     """The jobs of Actions run `run`, each with its name, conclusion and steps."""
     return rest_pages(f"actions/runs/{run}/jobs?per_page=100", ".jobs[]")
@@ -2004,6 +2009,7 @@ def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
         run["name"]: {
             "conclusion": (run.get("conclusion") or "").upper(),
             "url": run.get("html_url") or "",
+            "head_sha": run.get("head_sha") or "",
             "id": run.get("id"),
             "title": (run.get("output") or {}).get("title") or "",
             "summary": (run.get("output") or {}).get("summary") or "",
@@ -2144,6 +2150,7 @@ forge = Port(
     "dequeue_pull",
     "commit_checks",
     "run_info",
+    "commit_runs",
     "run_jobs",
     "workflow_runs",
     "run_artifact",
