@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.133 - 2026-12-22
+
+- On macOS, leftover swap no longer refuses a start while memory pressure is normal: swap in use counts only when the pressure level cannot be read or `OMNIGENT_MAX_SWAP_MB` is set (#4973).
+
 ## 0.37.132 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
