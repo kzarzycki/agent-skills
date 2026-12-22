@@ -6639,10 +6639,16 @@ tag_tree, file_at = through("forge", "tag_tree"), through("forge", "file_at")
 repo_tags = through("forge", "repo_tags")
 merge_base, diff_lines = through("forge", "merge_base"), through("forge", "diff_lines")
 tree, head_pushed = through("forge", "tree"), through("forge", "head_pushed")
-required_checks, default_branch = (
-    through("forge", "required_checks"),
-    through("forge", "default_branch"),
-)
+required_checks = through("forge", "required_checks")
+forge_default_branch = through("forge", "default_branch")
+
+
+def default_branch() -> str:
+    """The default branch: what git says of the forge's remote (loop_events.default_branch, asked once per run), else
+    what the forge says, so the per-step and per-path readers spend no API call (#4949)."""
+    return loop_events.default_branch(None, forge(), git) or forge_default_branch()
+
+
 repo_settings = through("forge", "repo_settings")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
 throttle = through("forge", "throttle")

@@ -418,11 +418,12 @@ quota_left: dict[str, tuple[float, int, int, int]] = {}
 
 
 def forget() -> None:
-    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed`, `throttled_reads` and the guard's last quota readings; and end any wait
-    (wait_until), so no guard runs."""
+    """Drop every answer this run kept: viewer's login, `default_branches`, `kept`, `reads`, `files_read`, `failed`,
+    `throttled_reads` and the guard's last quota readings; and end any wait (wait_until), so no guard runs."""
     global wait_until
     wait_until = None
     viewer_login.clear()
+    default_branches.clear()
     kept.clear()
     etags.clear()
     quota_left.clear()
@@ -1723,15 +1724,22 @@ def issues(numbers: list[int]) -> list[dict[str, Any]]:
     return [issue for issue in found if issue]
 
 
+# each checkout's default branch as GitHub named it, asked once per run: the gate reads it per step and per tracked path,
+# and `reads` keeps an answer only for READ_TTL (#4949)
+default_branches: dict[str, str] = {}
+
+
 def default_branch() -> str:
     """The repository's default branch."""
-    found: str = fast(
-        lambda: gh(
-            "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"
-        ).strip(),
-        lambda: rest("repos/{owner}/{repo}")["default_branch"],
-    )
-    return found
+    checkout = os.getcwd()
+    if checkout not in default_branches:
+        default_branches[checkout] = fast(
+            lambda: gh(
+                "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"
+            ).strip(),
+            lambda: rest("repos/{owner}/{repo}")["default_branch"],
+        )
+    return default_branches[checkout]
 
 
 def repo_settings() -> dict[str, Any]:
