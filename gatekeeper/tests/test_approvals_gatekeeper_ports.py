@@ -347,6 +347,7 @@ def test_the_default_branch_is_read_over_graphql_or_rest(
 ) -> None:
     """`land` with no PR named lands into the repository's default branch, read over REST where GraphQL is refused."""
     monkeypatch.setattr(approvals.github, "_rest_only", refused)
+    monkeypatch.setattr(approvals.loop_events, "default_branch", lambda *_a: None)
     answers = {
         ("repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"): "trunk\n",
         ("api", "repos/{owner}/{repo}"): json.dumps({"default_branch": "trunk"}),
