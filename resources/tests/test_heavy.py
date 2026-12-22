@@ -35,7 +35,7 @@ heavy = load("heavy")
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup or meminfo of the host's."""
+    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup, meminfo or macOS memory pressure of the host's."""
     (tmp_path / ".agents").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -50,6 +50,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     meminfo(tmp_path, available_mb=64000)
+    # a Mac under memory pressure would hold every run, in this process and in the ones started here
+    (tmp_path / "mac-bin").mkdir()
+    (tmp_path / "mac-bin" / "sysctl").write_text("#!/bin/sh\necho 1\n")  # 1: normal pressure
+    (tmp_path / "mac-bin" / "sysctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'mac-bin'}{os.pathsep}{os.environ['PATH']}")
     return tmp_path
 
 

@@ -15,6 +15,7 @@ def test_at_1300_mb_a_cloud_start_is_admitted_and_a_host_start_refused(
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 90.0)
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)  # not a Mac's own
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1300.0)
     assert omnigent_agent.capacity(cpu=False) == (
         True,
@@ -45,6 +46,7 @@ def test_the_variable_overrides_the_cloud_floor(monkeypatch: pytest.MonkeyPatch)
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)  # the floors are read at import, as the other knobs are
     assert fresh.min_available_mb("cc-experiments", cloud=True) == 1400
+    monkeypatch.setattr(fresh, "local_mac_sample", lambda: None)  # not a Mac's own
     monkeypatch.setattr(fresh, "available_mb", lambda: 1300.0)
     assert fresh.capacity(cpu=False)[0] is False
     assert fresh.min_available_mb("other") == 1536  # the host floor is untouched
@@ -72,6 +74,7 @@ def test_a_bridge_host_s_row_sets_its_cloud_floor_and_others_keep_1200() -> None
 
 def test_541_mb_passes_a_bridge_host_and_fails_another(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.undo()  # the real capacity check
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)  # not a Mac's own
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 541.0)
     for host, ok in (("bridge-kzarzycki", True), ("laptop", False)):
         floor = omnigent_agent.min_available_mb(host, cloud=True)
@@ -94,6 +97,7 @@ def test_capacity_cloud_judges_by_the_cloud_floor(
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 90.0)
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)  # not a Mac's own
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1300.0)
     assert omnigent_agent.main(["capacity", "--cloud"]) == 0
     assert capsys.readouterr().out == "cloud start, cpu not judged, 1300 MB available (min 1200)\n"
