@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.142 - 2026-12-22
+
+- `hooks/dispatch.py` is the one command registered per matcher; it runs the guards on disk on every call, so a guard `apm install` adds, fixes or removes acts in a running Claude Code session with no `/reload-plugins`. Each guard still runs in its own process with its own time limit, and blocks and reports as before (#4288).
+
 ## 0.37.141 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
