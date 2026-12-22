@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.148 - 2026-12-22
 
 - **A revive waits out a transient 503 (#5052).** `send` and `relay` to a reaped session, and `wait` resuming a crashed child, retry the revive after 15 s and 30 s when the server answers HTTP 503 (a cold-starting runner not yet initialized), and stop early once the runner is online. Any other error still fails at once.
