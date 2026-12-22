@@ -18,6 +18,8 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
       tests the check sets `READS_CLOUD_REF_REMOTE = True`.
     - `login_watch` runs the real `omnigent login-status` CLI against a supervised fleet's `base`, which is slow and
       reads the host's logins: it does nothing. A module that tests the watch sets `WATCHES_LOGIN = True`.
+    - `unhanded_work`, the archive guard, lists a repository's comments and PRs (#5039): a session holds nothing. A
+      module that tests the guard sets `READS_OPEN_WORK = True`.
     It lives here, not in test_omnigent_agent.py, because an autouse fixture applies only to the module that defines
     or imports it."""
     agent = sys.modules.get("omnigent_agent")
@@ -29,6 +31,8 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     if not getattr(request.module, "WRITES_LEAD_EVENTS", False):
         # `wait-on` and the `end-on` lines write the lead's event on its branch: a real `ls-remote` and push (#1386)
         monkeypatch.setattr(agent, "lead_emit", lambda *_, **__: None)
+    if not getattr(request.module, "READS_OPEN_WORK", False):
+        monkeypatch.setattr(agent, "unhanded_work", lambda *_: [])
     if not getattr(request.module, "WATCHES_LOGIN", False):
         monkeypatch.setattr(agent, "login_watch", lambda *_, **__: None)
     if not getattr(request.module, "READS_CLOUD_REF_REMOTE", False):
