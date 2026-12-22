@@ -3,7 +3,7 @@ trigger: glob
 globs: "**"
 ---
 
-> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `workflow.enabled: false` is set in `.agents/loop.local.yml`, load the `engineering-loop` skill. In a linked worktree, read the main checkout's copies of these gitignored files too; the worktree's own win.
 
 # kzarzycki-agent-skills
 

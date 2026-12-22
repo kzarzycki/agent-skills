@@ -90,9 +90,10 @@ time to compare.
 `scripts/loop_config.py` is the one resolver, read it before changing what a start runs or where a value comes from.
 It reads up to four YAML files of one format, lowest first: the setup's `~/.agents/loop.yml` (the person's setup repo
 links it into every host, or Omnigent or dotfiles deliver it), this machine's `~/.agents/loop.local.yml`, the repo's
-committed `.agents/loop.yml` and the checkout's gitignored `.agents/loop.local.yml`; then the flags (`--model`,
+committed `.agents/loop.yml` and the checkout's gitignored `.agents/loop.local.yml` (a linked worktree reads its main
+checkout's too, below its own, key by key; `show` names the file each value came from); then the flags (`--model`,
 `--effort`, `--harness`, `--env` alias `--cloud-env`, `--setup`, on `start` and `run`; `claude-cloud-run` takes all but
-`--harness`). `setup: <file>` in the checkout's file (or `--setup <file>`) replaces
+`--harness`). `setup: <file>` in the checkout's local file (or `--setup <file>`) replaces
 `~/.agents/loop.yml` for that checkout, one level, never a chain. With nothing set, the harness's own config decides
 (Codex's `~/.codex/config.toml`, Claude Code's settings): `start` passes no model or effort, and the built-in defaults
 name no model. No environment variable is read. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.

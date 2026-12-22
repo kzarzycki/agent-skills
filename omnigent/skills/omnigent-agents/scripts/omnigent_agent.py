@@ -3011,6 +3011,19 @@ class Omnigent:
             why = str(e)
         raise Fail(f"{rel}: host {host} can't read {target}: {why}")
 
+    def main_local(self, workspace: str, host_id: str) -> tuple[str, str | None]:
+        """The local loop config of the main checkout ``workspace``'s linked worktree on host ``host_id`` belongs to, as
+        (path, text); ``("", None)`` where it is no linked worktree. The ``.git`` file is read through the host's file
+        route alone, which answers a main checkout's ``.git`` folder with nothing."""
+        # ponytail: a host without the file route reads as a main checkout; read through a session if one is still in use
+        root = far_checkout_root(self, host_id, workspace, str(LOOP_CONFIG.LOCAL_FILE))
+        text = host_file(self, host_id, str(root / ".git")) if root else None
+        main = LOOP_CONFIG.main_of_gitdir(root, text) if root and text else None
+        if main is None:
+            return "", None
+        found = self.loop_text(str(main), host_id, LOOP_CONFIG.LOCAL_FILE)
+        return str(main / LOOP_CONFIG.LOCAL_FILE), found or None
+
     def interrupt(self, sid: str) -> None:
         """Stop ``sid``'s running turn, as the owner's stop does. A session whose runner has gone
         away stays running after the interrupt: it then gets the server's ``stop_session`` event, which moves a runnerless session to idle (#2808)."""
@@ -3743,7 +3756,8 @@ SETUP_FLAG: list[str] = [""]
 def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None = None) -> Any:
     """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here (``--setup``'s
     file, ``SETUP_FLAG``, in place of ~/.agents/loop.yml), the repo's
-    ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as each config file is read). A file
+    ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as each config file is read), a
+    linked worktree's main checkout's ``.agents/loop.local.yml`` below its own (#4991). A file
     that does not parse or validate is a ``Fail`` naming it, never no setting."""
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
@@ -3751,6 +3765,8 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
+    main = LOOP_CONFIG.main_checkout(Path(root)) if root and not far else None
+    paths += [main / LOOP_CONFIG.LOCAL_FILE] if main else []
     stamps = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
     key = (workspace, host_id if far else "", setup, stamps)
     if key not in _CONFIGS:
@@ -3763,7 +3779,12 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
                 else committed(Path(root), "HEAD", rel)
             )
         try:
-            _CONFIGS[key] = LOOP_CONFIG.load_config(root or None, setup=setup or None, read=read)
+            _CONFIGS[key] = LOOP_CONFIG.load_config(
+                root or None,
+                setup=setup or None,
+                read=read,
+                main=og.main_local(workspace, host_id) if far and og and host_id else None,
+            )
         except LOOP_CONFIG.ConfigError as e:
             raise Fail(f"loop config: {e}") from None
     return _CONFIGS[key]
@@ -6386,7 +6407,8 @@ def launch_dir(
     else the one named after the repository, never the account's ``Default``,
     resolved on this host's claude login; a name with no environment there removes what was made and
     fails, naming ``cloud-env``. The environment goes into SETTINGS, the claude CLI's pin, which no start reads back;
-    a worktree launch dir gets a copy of its checkout's ``.agents/loop.local.yml``. It prints whether the folder is
+    a worktree launch dir reads its main checkout's ``.agents/loop.local.yml``, and gets a copy only where ``here`` is
+    itself a linked worktree with one of its own. It prints whether the folder is
     trusted."""
     if path.exists() and any(path.iterdir()):
         raise Fail(f"{path} is not empty")
@@ -6427,8 +6449,13 @@ def launch_dir(
     if not env:
         try:
             main = listed_main(source[0]) if source else None
-            if source and (local := Path(source[0]) / LOOP_CONFIG.LOCAL_FILE).is_file():
-                # a launch dir of a checkout keeps that checkout's own overrides
+            read_there = LOOP_CONFIG.main_checkout(path)  # the file it reads with no copy (#4991)
+            if (
+                source
+                and (local := Path(source[0]) / LOOP_CONFIG.LOCAL_FILE).is_file()
+                and not (read_there and read_there.resolve() == Path(source[0]).resolve())
+            ):
+                # a launch dir of a linked worktree keeps that worktree's own overrides
                 (path / LOOP_CONFIG.LOCAL_FILE).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(local, path / LOOP_CONFIG.LOCAL_FILE)
             wanted, _ = configured_env(path)
