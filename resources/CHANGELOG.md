@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.138 - 2026-12-22
+
+- `heavy --needs-mb N` says how much free memory a run needs, in place of `queue.memory.min_available_mb` for that run; `--plan` and the wait line name it (#4990).
+
 ## 0.37.137 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
