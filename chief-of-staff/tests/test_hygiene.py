@@ -698,6 +698,9 @@ def claim(sid: str) -> str:
 FAKE_GH = """\
 import json, os, sys
 args = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+typed = {a.split("=", 1)[0] for flag, a in zip(sys.argv, sys.argv[1:]) if flag == "-F"}
+if any(args.get(k, "false") != "false" or (k in args and k not in typed) for k in ("prs", "issues", "boards")):
+    sys.exit("a Boolean variable needs -F and a JSON value")
 with open(os.environ["GH_LOG"], "a") as log:
     log.write(json.dumps({k: v for k, v in args.items() if k != "query"}) + "\\n")
 last, fail = int(os.environ["GH_PAGES"]), os.environ.get("GH_FAIL_AFTER")
@@ -759,6 +762,7 @@ def test_wip_reads_every_page_of_every_connection(home, tmp_path, monkeypatch):
     assert [n for n in (101, 102, 103) if f"PR #{n} " not in joined] == []
     assert [n for n in (301, 302, 303) if f"board item #{n} " not in joined] == []
     assert "orphaned claim" not in joined  # each issue is closed by the PR on its page
+    assert [c["issues"] for c in calls if "prAfter" in c] == ["false", "false"]
     assert len(calls) == 1 + 2 * 3  # one first page for all, then two more per connection
 
 
@@ -868,7 +872,7 @@ def test_wip_a_claim_of_a_dead_session_is_reported_at_once(home, tmp_path, state
             {"live": "idle"},
         ),
         ([claim("dead"), f"Resumed.\nSession: {LINK}live"], {"live": "idle"}),
-        ([claim("dead"), "Released: @dev"], {}),
+        ([claim("dead"), f"Released: @dev\n\nSession: {LINK}dead"], {}),
         ([claim("dead"), f"I read {LINK}dead"], {"dead": "idle"}),
         ([f"I read {LINK}dead"], {}),
     ],
