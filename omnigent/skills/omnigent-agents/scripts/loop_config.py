@@ -26,6 +26,7 @@ GATEKEEPER_SCHEMA, with `target_policy` resolving its `branches:` for a base bra
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import difflib
 import fnmatch
@@ -62,8 +63,10 @@ MAIN = "main checkout"
 LAYERS = ("defaults", "setup", "machine", "repo", MAIN, "checkout", "flag")
 DEFAULTS: dict[str, Any] = {}
 SETUP_FILE = Path(".agents") / "loop.yml"
-# the variable a cloud environment carries the setup's export in (base64), which the VM writes to ~/.agents/loop.yml
+# the variable a cloud environment carries the setup's export in (base64), which `show`, `harnesses`, `export` and a
+# cloud_verifier.py pass write to ~/.agents/loop.yml (materialize_snapshot), and the export's first line
 SNAPSHOT_VAR = "AGENTS_LOOP_YML"
+SNAPSHOT_HEAD = "# loop_config.py export"
 LOCAL_FILE = Path(".agents") / "loop.local.yml"
 # repo policy keys: they belong in the repo policy file, never in an operational loop.yml (`loop:` there holds only the
 # operational keys SCHEMA's `loop` names, LOOP_OPERATIONAL)
@@ -1144,6 +1147,48 @@ def main_of_gitdir(root: Path, text: str) -> Path | None:
     return gitdir.parents[2] if linked else None
 
 
+def _from_env() -> Any:
+    """`from_env.py` beside this file, loaded by path as this file is."""
+    path = Path(__file__).resolve().with_name("from_env.py")
+    spec = importlib.util.spec_from_file_location(f"{__name__}_from_env", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def materialize_snapshot(home: Path | None = None) -> None:
+    """Write the cloud environment's export (`$AGENTS_LOOP_YML`) to ~/.agents/loop.yml, which every reader of the
+    config then reads. A loop.yml that is no earlier export is this machine's own and wins; a
+    value that is no export in base64, or does not validate, is a `ConfigError`."""
+    if not (seeded := _from_env().seeded_setup()):
+        return
+    where = f"${SNAPSHOT_VAR}"
+    try:
+        text = base64.b64decode(seeded, validate=True).decode()
+    except ValueError:
+        text = ""
+    if not text.startswith(SNAPSHOT_HEAD):
+        raise ConfigError(f"{where} is not a base64 loop.yml export: seed again on the host")
+    validate(parse(text, where), where, "setup", False)
+    target = home_dir(home) / SETUP_FILE
+    held = _read_file(target)
+    if held == text:
+        return
+    if held is not None and not held.startswith(SNAPSHOT_HEAD):
+        said = f"{target} is this machine's own, so {where} is not written"
+    else:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        except OSError as e:
+            raise ConfigError(f"{target}: {where} can't be written: {e}") from None
+        said = f"wrote {where} to {target}"
+    if said not in _SKIPPED:
+        _SKIPPED.add(said)
+        print(f"loop_config: {said}", file=sys.stderr)
+
+
 def load_config(
     repo: str | Path | None = None,
     setup: str | Path | None = None,
@@ -1261,13 +1306,8 @@ def resolve(
 
 
 def invoking_harness(env: Any = None) -> str:
-    """The harness running this process (`invoker.py` beside this file), else ''."""
-    path = Path(__file__).resolve().with_name("invoker.py")
-    spec = importlib.util.spec_from_file_location(f"{__name__}_invoker", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return str(module.invoking_harness(env))
+    """The harness running this process (`from_env.py`), else ''."""
+    return str(_from_env().invoking_harness(env))
 
 
 def allowed_harnesses(config: Config, env: Any = None) -> tuple[list[str], str]:
@@ -1742,7 +1782,9 @@ def export(config: Config) -> tuple[str, list[str]]:
     # the resolved list travels whichever file set it: the VM has none of this machine's or checkout's files
     if listed := config.value("harnesses")[0]:
         data["harnesses"] = list(listed)
-    head = f"# loop_config.py export of {setup.path if setup else 'no setup file'}: the setup for a cloud VM\n"
+    head = (
+        f"{SNAPSHOT_HEAD} of {setup.path if setup else 'no setup file'}: the setup for a cloud VM\n"
+    )
     try:
         import yaml
 
@@ -1847,6 +1889,8 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.repo) if args.repo else repo_root(None)
     flags = {k: getattr(args, k, None) for k in ("model", "effort", "harness", "env")}
     try:
+        if args.command != "check":  # a cloud VM's first read, before the files are read
+            materialize_snapshot()
         config = load_config(root, args.setup, flags, strict=args.command == "check")
     except ConfigError as e:
         print(f"loop_config: {e}", file=sys.stderr)

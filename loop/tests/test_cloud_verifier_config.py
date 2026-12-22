@@ -142,7 +142,7 @@ def test_seed_puts_the_setups_secret_free_export_in_the_environment(
     )
     monkeypatch.chdir(tmp_path)
     text = cv.snapshot_text()
-    assert text.startswith(cv.SNAPSHOT_HEAD) and "m-v" in text
+    assert text.startswith(cv.loop_config().SNAPSHOT_HEAD) and "m-v" in text
     for absent in (token, "this-host", "m-this-machine"):
         assert absent not in text
     calls: list[tuple] = []

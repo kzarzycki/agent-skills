@@ -97,7 +97,8 @@ checkout's too, below its own, key by key; `show` names the file each value came
 `--harness`). `setup: <file>` in the checkout's local file (or `--setup <file>`) replaces
 `~/.agents/loop.yml` for that checkout, one level, never a chain. With nothing set, the harness's own config decides
 (Codex's `~/.codex/config.toml`, Claude Code's settings): `start` passes no model or effort, and the built-in defaults
-name no model. No setting is read from an environment variable. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
+name no model. No setting is read from an environment variable, but a cloud VM's `$AGENTS_LOOP_YML` (below) is written to
+`~/.agents/loop.yml`, never over a file of the machine's own. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
 
 ```yaml
 harnesses: [codex, claude]         # what a session may be started on (below); never in the committed file
@@ -139,7 +140,7 @@ too, on the same login), `codex` and `agy`. The first of `<repo>/.agents/loop.lo
 and `~/.agents/loop.yml` (or the setup file standing in for it) that sets it wins, whole, never merged, with a linked
 worktree's main checkout's file read right after its own. The committed `<repo>/.agents/loop.yml` refuses it, since a
 commit can't know whose login sits behind a colleague's harness. With no list only the invoking harness is allowed
-(`$CODEX_THREAD_ID`, `$CLAUDECODE`; `invoker.py`), and a caller with neither is refused. `start` and `run` judge the
+(`$CODEX_THREAD_ID`, `$CLAUDECODE`; `from_env.py`), and a caller with neither is refused. `start` and `run` judge the
 harness the agent is registered on, never its name, and refuse naming the harness, the setting and the file to edit.
 A start on another host must be allowed by that host's checkout and by the calling one (the directory it runs in), so
 a project's list isn't lost there; a far checkout with none of its own follows the calling one. `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
@@ -380,7 +381,7 @@ that environment (the config's `cloud.env`, else the repository's name) with the
 `.agents/scripts/cloud-setup.sh` (or the script `cloud.setup_script` names) as its setup script and the committed
 `.claude/claude-cloud-environment.json`'s network and variables, or, when it exists, replaces only those (the cloud-run skill's `claude_cloud.py setup` is the same step with secrets and a proof)
 (`POST /v1/environment_providers/<id>` with the config it read and `config.init_script` changed,
-no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which a pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
+no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which `loop_config.py show`, `harnesses` or `export` or a `cloud_verifier.py` pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
 and the login's token goes into request headers only, never an argument list, a log or the
 output, which masks the environment's variables in a refusal the server echoes. Run it once on a
 host whose login has no environment for the project, and again after the setup script changes.

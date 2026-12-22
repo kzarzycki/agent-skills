@@ -3,7 +3,9 @@ loop.local.yml, ~/.agents/loop.local.yml, ~/.agents/loop.yml that sets it), else
 
 from __future__ import annotations
 
+import base64
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -488,6 +490,103 @@ def test_the_export_for_a_cloud_session_carries_the_resolved_list(tmp_path: Path
     write(tmp_path / ".agents/loop.local.yml", "harnesses: [codex, claude]\n")
     text, _ = LC.export(LC.load_config(tmp_path))
     assert LC.parse(text, "export")["harnesses"] == ["codex", "claude"]
+
+
+# --- a cloud VM's exported setup ---
+
+
+EXPORT = "# loop_config.py export of a setup\nharnesses: [codex, claude]\nagents:\n  verifier: {model: m-seed}\n"
+
+
+def seeded(monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
+    monkeypatch.setenv(LC.SNAPSHOT_VAR, base64.b64encode(text.encode()).decode())
+    return Path.home() / ".agents/loop.yml"
+
+
+def cli(*argv: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """The command as a VM runs it, a process of its own that reads the environment."""
+    return subprocess.run(
+        [sys.executable, LC.__file__, *argv, "--repo", str(cwd)],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("command", [["harnesses"], ["show", "--role", "verifier"]])
+def test_a_first_read_in_a_vm_uses_the_exported_setup_and_names_where_it_came_from(
+    tmp_path: Path, monkeypatch, command
+) -> None:
+    target = seeded(monkeypatch, EXPORT)
+    done = cli(*command, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    said = {"harnesses": "harnesses: [codex, claude]", "show": "verifier.model: m-seed"}[command[0]]
+    assert f"{said}  # {target}" in done.stdout
+    assert f"wrote $AGENTS_LOOP_YML to {target}" in done.stderr
+    assert target.read_text() == EXPORT
+    assert "wrote" not in cli(*command, cwd=tmp_path).stderr  # written once
+
+
+def test_a_later_export_replaces_an_earlier_one(tmp_path: Path, monkeypatch) -> None:
+    target = seeded(monkeypatch, EXPORT)
+    LC.materialize_snapshot()
+    seeded(monkeypatch, EXPORT.replace("[codex, claude]", "[claude]"))
+    LC.materialize_snapshot()
+    assert listed(tmp_path) == ["claude"]
+    assert "[claude]" in target.read_text()
+
+
+def test_a_machines_own_loop_yml_wins_over_the_variable(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    target = home_list("harnesses: [agy]\n", "loop.yml")
+    seeded(monkeypatch, EXPORT)
+    LC.materialize_snapshot()
+    LC.materialize_snapshot()
+    assert listed(tmp_path) == ["agy"]
+    assert target.read_text() == "harnesses: [agy]\n"
+    assert capsys.readouterr().err.count("is this machine's own") == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not base64!",
+        base64.b64encode(b"\xff\xfe").decode(),
+        base64.b64encode(b"harnesses: [codex]\n").decode(),  # no export's first line
+        base64.b64encode(b"# loop_config.py export\nharnesses: []\n").decode(),
+    ],
+)
+def test_a_malformed_variable_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch, value
+) -> None:
+    monkeypatch.setenv(LC.SNAPSHOT_VAR, value)
+    with pytest.raises(LC.ConfigError, match=r"\$AGENTS_LOOP_YML"):
+        LC.materialize_snapshot()
+    assert not (Path.home() / ".agents/loop.yml").exists()
+
+
+def test_a_setup_file_that_cannot_be_written_is_a_config_error(monkeypatch) -> None:
+    target = seeded(monkeypatch, EXPORT)
+    target.parent.mkdir(exist_ok=True)
+    target.symlink_to(Path.home() / "gone/loop.yml")  # reads as absent, and no write reaches it
+    with pytest.raises(LC.ConfigError, match=r"\$AGENTS_LOOP_YML can't be written"):
+        LC.materialize_snapshot()
+
+
+def test_check_judges_the_files_alone_and_writes_none(tmp_path: Path, monkeypatch) -> None:
+    target = seeded(monkeypatch, EXPORT)
+    done = cli("check", cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("command", ["harnesses", "show"])
+def test_a_command_refuses_a_malformed_variable(tmp_path: Path, monkeypatch, command) -> None:
+    monkeypatch.setenv(LC.SNAPSHOT_VAR, "not base64!")
+    done = cli(command, cwd=tmp_path)
+    assert done.returncode == 2 and "$AGENTS_LOOP_YML" in done.stderr
 
 
 # --- the invariant ---

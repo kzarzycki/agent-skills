@@ -508,7 +508,7 @@ def seed(
 
 def store(env: str, auth: dict, headers: dict, snapshot: str = "") -> None:
     """Put the login's reader copy, OpenAI's hosts and the setup's loop config (`snapshot`, base64 of
-    `loop_config.py export`, which a pass in the VM writes to ~/.agents/loop.yml) into one cloud environment."""
+    `loop_config.py export`, which the VM writes to ~/.agents/loop.yml) into one cloud environment."""
     url = f"{environments_client().base()}/v1/environment_providers/{env}"
     current = post_json(url, None, headers)
     config = current["config"]
@@ -2071,10 +2071,9 @@ def loop_config():
     return module
 
 
-# the setup's loop.yml for a cloud VM (`loop_config.py export`, base64), which `seed` puts in the environment and a
-# pass in the VM writes to ~/.agents/loop.yml: the file is what the resolver reads, never this variable
+# the setup's loop.yml for a cloud VM (`loop_config.py export`, base64), which `seed` puts in the environment and
+# loop_config.py's materialize_snapshot writes to ~/.agents/loop.yml in the VM
 SNAPSHOT_VAR = "AGENTS_LOOP_YML"
-SNAPSHOT_HEAD = "# loop_config.py export"
 
 
 def snapshot_text() -> str:
@@ -2091,27 +2090,6 @@ def snapshot_text() -> str:
             f"cloud_verifier: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr
         )
     return text
-
-
-def materialize_snapshot(home: Path | None = None) -> Path | None:
-    """Write `$AGENTS_LOOP_YML` (what `seed` stored) to ~/.agents/loop.yml in this VM, unless a loop.yml there is not
-    an earlier snapshot (a host's own setup is never overwritten). The path written, else None."""
-    if not (seeded := os.environ.get(SNAPSHOT_VAR)):
-        return None
-    try:
-        text = base64.b64decode(seeded, validate=True).decode()
-    except (ValueError, UnicodeDecodeError):
-        raise Refused(f"${SNAPSHOT_VAR} is not a base64 loop.yml: seed again on the host") from None
-    target = (home or Path.home()) / ".agents" / "loop.yml"
-    if target.is_file() and not target.read_text().startswith(SNAPSHOT_HEAD):
-        print(
-            f"cloud_verifier: {target} is this machine's own, so ${SNAPSHOT_VAR} is not written",
-            file=sys.stderr,
-        )
-        return None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text)
-    return target
 
 
 def pr_risk(pr: int | None) -> str | None:
@@ -2161,13 +2139,13 @@ def configured(args: argparse.Namespace) -> None:
     harness, else its `fallback` entry on it. A config that does not parse or validate is refused (exit 2), never
     passed over; a `verify` (the VM's pass) on which no model resolves is refused too, since the CLI's own default
     would spend the quota on a model nobody chose."""
-    if args.command == "verify":
-        materialize_snapshot()
     harness = getattr(args, "harness", None) or "codex"
     config_module = loop_config()
     here = os.getcwd()
     root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
     try:  # read even when the flags name everything: a malformed config fails closed whatever the flags
+        if args.command == "verify":
+            config_module.materialize_snapshot()
         config = config_module.load_config(root)
     except config_module.ConfigError as e:
         raise Refused(f"loop config: {e}") from None

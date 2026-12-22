@@ -6063,7 +6063,7 @@ def cloud_env(checkout: Path) -> str:
             f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
         )
     refuse_other_pin(Path(root), name, source)
-    # the setup's loop.yml for the VM, which a pass there writes to ~/.agents/loop.yml (loop_config.py export)
+    # the setup's loop.yml for the VM, which is written there to ~/.agents/loop.yml (loop_config.py's export)
     snapshot, dropped = LOOP_CONFIG.export(config)
     if dropped:
         print(f"cloud-env: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr)

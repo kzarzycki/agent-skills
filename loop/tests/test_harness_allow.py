@@ -125,3 +125,18 @@ def test_a_listed_harness_runs(
     listed(home, "harnesses: [codex]\n")
     verify(brief, "codex")
     assert "codex" in launched and "cmd" in seen
+
+
+def test_only_the_vms_pass_writes_the_exported_setup(
+    checkout,  # noqa: F811
+    home,
+    monkeypatch,
+) -> None:
+    _, _, brief, _, _ = checkout
+    monkeypatch.setenv("CODEX_THREAD_ID", "t")
+    monkeypatch.setattr(cv, "thread_verify", lambda *a: 0)  # `thread` is the host's route
+    snapshot = "# loop_config.py export of a setup\nharnesses: [codex]\n"
+    monkeypatch.setenv(cv.SNAPSHOT_VAR, cv.base64.b64encode(snapshot.encode()).decode())
+    argv = ["thread", "--pr", "7", "--brief", str(brief), "--env", "e", "--model", "m"]
+    assert cv.command([*argv, "--effort", "low"]) == 0
+    assert not (home / ".agents" / "loop.yml").exists()
