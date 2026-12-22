@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.137 - 2026-12-22
 
 - The `chief-of-staff` skill and its project manager role carry five coordinator rules every setup had to copy by hand: look for the goal under an ask and prefer a general redesign to a patch; leave a lead alone until it lands or asks; break a design discussion out to a `--direct` lead; place work at the narrowest layer that reaches its readers and merge new rules into the ones they touch; and weigh a design's per-call overhead (#4995).
