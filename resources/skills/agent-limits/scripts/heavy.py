@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """heavy: run one command through this host's optional queue.
 
-    heavy [--plan] [--] <command> [args...]
+    heavy [--plan] [--needs-mb N] [--] <command> [args...]
 
 The queue is personal and off by default: `~/.agents/resources.yml` turns each part on by itself.
 
@@ -34,6 +34,9 @@ The queue is personal and off by default: `~/.agents/resources.yml` turns each p
   agent-limits' `agents.slice`), else the host's (`MemAvailable` in /proc/meminfo, else macOS's
   `vm_stat`), so a run is never admitted into room the slice cap would then kill it in. Without
   `queue.slots` it takes no slot: a `heavy.<pid>.lock` beside the slots marks it as running.
+- `--needs-mb N` says how much free memory this run needs: it replaces `min_available_mb` for this
+  run alone, and applies where the queue has `slots` or `memory` set. The other rules stand, so a run
+  with nothing else running still starts at once. Where the queue is off it changes nothing.
 - A host child's `LOOP_HEAVY_LOCK=<path>` (one lock per lead) is taken first, so a lead's
   parallel workers run one heavy command at a time.
 - A command under an admitted run (`LOOP_HEAVY_ADMITTED=1`) runs at once, since it would wait on
@@ -88,6 +91,8 @@ OLD_KEYS = {
     "load_wait_seconds": "nothing: a memory wait ends once the runs ahead finish, so remove it",
 }
 MEMORY_KEYS = ("min_available_mb", "max_swap_used_mb")
+NEEDED = "needs_mb"  # set in a run's memory limits when --needs-mb gave its floor
+USAGE = "usage: heavy [--plan] [--needs-mb N] [--] <command> [args...]"
 QUEUE_KEYS = ("slots", "memory", "lock_dir")
 PRESSURE_NAMES = {1: "normal", 2: "warn", 4: "critical"}
 PRESSURE_WAIT = 2  # macOS memory pressure from this level (warn) holds a run
@@ -395,7 +400,8 @@ def memory_wait_reason(memory: dict[str, float]) -> str | None:
     if (floor := memory.get("min_available_mb")) is not None:
         free = available_mb()
         if free is not None and free < floor:
-            return f"free memory {free} MiB < {floor:g} MiB"
+            own = " (--needs-mb)" if memory.get(NEEDED) else ""
+            return f"free memory {free} MiB < {floor:g} MiB{own}"
     if (ceiling := memory.get("max_swap_used_mb")) is not None:
         swap = swap_used_mb()
         if swap is not None and swap > ceiling:
@@ -608,14 +614,36 @@ def wait_for_memory(memory: dict[str, float], mine: Path, sayer: Sayer) -> None:
         time.sleep(POLL_SECONDS)
 
 
-def plan(queue: dict[str, Any]) -> str:
-    if not (queue.get("slots") or queue.get("memory")):
-        return f"heavy: queue off ({config_path()} sets no `queue`): every run starts at once"
+def queue_is_on(queue: dict[str, Any]) -> bool:
+    return bool(queue.get("slots") or queue.get("memory"))
+
+
+def with_need(queue: dict[str, Any], needs_mb: float | None) -> dict[str, Any]:
+    """`queue` for a run that says it needs `needs_mb`: its memory floor replaced; a queue that is off stays off."""
+    if needs_mb is None or not queue_is_on(queue):
+        return queue
+    memory = {**queue.get("memory", {}), "min_available_mb": needs_mb, NEEDED: True}
+    return {**queue, "memory": memory}
+
+
+def plan(queue: dict[str, Any], needs_mb: float | None = None) -> str:
+    if not queue_is_on(queue):
+        unused = "" if needs_mb is None else f" (--needs-mb {needs_mb:g} has no effect)"
+        return (
+            f"heavy: queue off ({config_path()} sets no `queue`): every run starts at once{unused}"
+        )
+    queue = with_need(queue, needs_mb)
     parts = [f"slots {queue['slots']}" if "slots" in queue else "no slots"]
     if "lock_dir" in queue:
         parts.append(f"lock_dir {queue['lock_dir']}")
     if memory := queue.get("memory"):
-        parts.append("memory " + ", ".join(f"{k} {v:g}" for k, v in memory.items()))
+        limits = [
+            f"{k} {memory[k]:g}"
+            + (" (--needs-mb)" if k == "min_available_mb" and memory.get(NEEDED) else "")
+            for k in MEMORY_KEYS
+            if k in memory
+        ]
+        parts.append("memory " + ", ".join(limits))
     return f"heavy: {'; '.join(parts)}"
 
 
@@ -648,28 +676,43 @@ def admit(queue: dict[str, Any], env: dict[str, str]) -> list[int]:
     return fds
 
 
+def parse_args(args: list[str]) -> tuple[bool, float | None, list[str]]:
+    """heavy's own options, which come before the command: --plan, --needs-mb N and the closing `--`."""
+    show, needs_mb = False, None
+    while args[:1] in (["--plan"], ["--needs-mb"]):
+        option, args = args[0], args[1:]
+        if option == "--plan":
+            show = True
+            continue
+        if not args:
+            raise ConfigError(f"--needs-mb takes a number of MB; {USAGE}")
+        needs_mb, args = number(scalar(args[0]), "--needs-mb", True), args[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    return show, needs_mb, args
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
     try:
+        show, needs_mb, args = parse_args(list(sys.argv[1:] if argv is None else argv))
         refuse_old_keys()
         queue = queue_config()
     except ConfigError as exc:
         print(f"heavy: {exc}", file=sys.stderr)
         return 2
-    if args[:1] == ["--plan"]:
-        if args[1:]:
+    if show:
+        if args:
             print(
                 "heavy: --plan takes no command: it prints the queue and runs nothing",
                 file=sys.stderr,
             )
             return 2
-        print(plan(queue))
+        print(plan(queue, needs_mb))
         return 0
-    if args[:1] == ["--"]:
-        args = args[1:]
     if not args:
-        print("usage: heavy [--plan] [--] <command> [args...]", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
+    queue = with_need(queue, needs_mb)
     env = dict(os.environ)
     fds = [] if env.get(ADMITTED) == "1" else admit(queue, env)
     for fd in fds:
