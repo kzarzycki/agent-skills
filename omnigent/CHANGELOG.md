@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.155 - 2026-12-22
+
+- `claude-cloud-run` no longer asks its session to check the repo's policy against the newest pack release, so a
+  command runs on a repo whose policy that release can't read. Building sessions still check. (#5085)
+
 ## 0.37.154 - 2026-12-22
 
 - A verifier start with `--harness` of the family `--author` names is refused unless `--same-family` is given, as
