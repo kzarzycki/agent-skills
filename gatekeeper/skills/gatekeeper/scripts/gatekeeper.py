@@ -736,6 +736,103 @@ def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
     return None
 
 
+def base_said(text: str) -> None:
+    """One `ignored:` line about the base's policy per run."""
+    if text not in DEPRECATED:
+        DEPRECATED.add(text)
+        print(f"ignored: {text}", file=sys.stderr)
+
+
+def policy_scopes(parsed: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
+    """The top level, as (None, it), then each `branches.<pattern>` entry, as (pattern, it)."""
+    branches = parsed.get("branches")
+    entries = branches.items() if isinstance(branches, dict) else ()
+    return [(None, parsed), *((p, e) for p, e in entries if isinstance(e, dict))]
+
+
+def old_risk_keys(scope: dict[str, Any]) -> list[str]:
+    """The keys the risk table replaced (#4753) that one scope of the policy sets, as `levels.<level>.<key>` and
+    `risk.<key>`; a blank `levels` is `levels`."""
+    found = []
+    if "levels" in scope:
+        levels = scope["levels"] if isinstance(scope["levels"], dict) else {}
+        for name, actions in levels.items():
+            keys = actions if isinstance(actions, dict) else ()
+            found += [f"levels.{name}.{key}" for key in keys]
+        found = found or ["levels"]
+    risk = scope.get("risk")
+    return found + [
+        f"risk.{key}" for key in OLD_RISK_KEYS if isinstance(risk, dict) and key in risk
+    ]
+
+
+def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
+    """The `risk.levels` rows that rate a change as the last release that read the old keys (0.37.110-dev) did with this
+    scope's `spec`, `levels` and `risk`, as MIGRATING.md gives them. What that release refused is refused here."""
+
+    def section(value: Any, name: str) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise Refused(f"{file}'s `{name}` must be a section")
+        return value
+
+    rows = {row["name"]: dict(row) for row in DEFAULT_LEVELS}
+    _, high, critical = rows
+    if section(scope.get("spec"), "spec").get("auto") is True:
+        rows[high] |= {"spec": "approval", "merge": "gates"}
+    for name, actions in section(scope.get("levels"), "levels").items():
+        actions = section(actions, f"levels.{name}")
+        if name not in rows or set(actions) - {"spec", "merge", "rerun"}:
+            raise Refused(f"{file}'s `levels.{name}` is no level with `spec`, `merge` and `rerun`")
+        # `owner` was `approval`'s older name (#3181), which that release still read
+        rows[name] |= {k: "approval" if v == "owner" else v for k, v in actions.items()}
+    risk = section(scope.get("risk"), "risk")
+    if "critical_paths" in risk and "merge_paths" in risk:
+        raise Refused(f"{file} sets both `risk.critical_paths` and `risk.merge_paths`: keep one")
+    # an unset, empty or false term raised nothing
+    when = {k: risk[k] for k in ("always", "labels", "paths", "verifier") if risk.get(k)}
+    if when:
+        rows[high]["when"] = when
+    if paths := risk.get("critical_paths") or risk.get("merge_paths"):
+        rows[critical]["when"] = {"paths": paths}
+    return list(rows.values())
+
+
+def current_risk(parsed: dict[str, Any], file: str) -> dict[str, Any]:
+    """`parsed`, the base's policy, with the keys the risk table replaced (#4753) read as `risk.levels`, one `ignored:`
+    line each. A `branches.<pattern>` entry gets its own rows, from its keys laid over the top level's as the release
+    that read them did, since a list of rows replaces the top level's whole. A base that also sets `risk.levels` is
+    refused, since either choice could drop a rule."""
+    scopes = policy_scopes(parsed)
+    old = [(pattern, key) for pattern, scope in scopes for key in old_risk_keys(scope)]
+    if not old:
+        return parsed
+    if any(isinstance(s.get("risk"), dict) and "levels" in s["risk"] for _, s in scopes):
+        raise Refused(
+            f"{file} sets both `{old[0][1]}` and `risk.levels`: keep `risk.levels` (MIGRATING.md, #4753)"
+        )
+    top = {name: parsed.get(name) for name in ("spec", "levels", "risk")}
+    converted = []
+    for pattern, scope in scopes:
+        where = file if pattern is None else f"{file}'s `branches.{pattern}`"
+        data = {k: v for k, v in scope.items() if k != "levels"}
+        if pattern is None or {"spec", "levels", "risk"} & set(scope):
+            merged = deep_merged(top, {name: scope.get(name) for name in top})
+            rows = risk_rows(merged, where)
+            kept = scope.get("risk") or {}
+            data["risk"] = {k: v for k, v in kept.items() if k not in OLD_RISK_KEYS}
+            data["risk"]["levels"] = rows
+        converted.append((pattern, data))
+    for pattern, key in old:
+        where = file if pattern is None else f"{file}'s `branches.{pattern}`"
+        base_said(f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`")
+    result = converted[0][1]
+    if len(converted) > 1:
+        result["branches"] = {**parsed["branches"], **dict(converted[1:])}
+    return result
+
+
 def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     """`parsed`, the base's policy, with each old key old_spelling refuses read under its current name (RENAMED), or
     dropped where it is no merge rule (TO_WORKFLOW, the pass budget), one `ignored:` line each. A key set under both its
@@ -743,9 +840,7 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     data = dict(parsed)
 
     def said(text: str) -> None:
-        if (line := f"{file}'s {text}") not in DEPRECATED:
-            DEPRECATED.add(line)
-            print(f"ignored: {line}", file=sys.stderr)
+        base_said(f"{file}'s {text}")
 
     def taken(section: str, key: str) -> Any:
         held = dict(data[section])
@@ -795,10 +890,16 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
 
 
 def base_copy(text: str | None) -> str | None:
-    """The base's policy text, which a PR that bumps the pack across a rename can't change: read under the current key names (current_keys). As written where it sets no old key."""
-    if text is None or not old_spelling(parsed := block(text), str(POLICY)):
+    """The base's policy text, which a PR that bumps the pack across a rename can't change: read under the current key
+    names (current_keys) and risk table (current_risk). As written where it sets no old key."""
+    if text is None:
+        return None
+    parsed = block(text)
+    if not old_spelling(parsed, str(POLICY)) and not any(
+        old_risk_keys(scope) for _, scope in policy_scopes(parsed)
+    ):
         return text
-    converted = current_keys(parsed, str(POLICY))
+    converted = current_risk(current_keys(parsed, str(POLICY)), str(POLICY))
     return yaml.safe_dump(converted, sort_keys=False, allow_unicode=True)
 
 
@@ -1013,6 +1114,11 @@ def removals(loop: str | None) -> list[str]:
                 values(value, kind, path)
 
     def walk(parsed: dict[str, Any], prefix: str) -> None:
+        for key in old_risk_keys(parsed):
+            name, _, rest = key.partition(".")
+            said, why = ("levels", OLD_LEVELS) if name == "levels" else (key, OLD_RISK_KEYS[rest])
+            if (line := f"{file}'s `{prefix}{said}` is gone: {why}") not in found:
+                found.append(line)
         for name, section in parsed.items():
             if name == "branches" and not prefix and isinstance(section, dict):
                 for pattern, entry in section.items():

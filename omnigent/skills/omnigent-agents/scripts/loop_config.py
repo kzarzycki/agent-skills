@@ -714,6 +714,13 @@ def current_keys(data: dict[str, Any], where: str) -> dict[str, Any]:
         else:
             data[new] = data.pop(old)
         print(f"ignored: {where}: {said}: is renamed (#4755): read as {now}", file=sys.stderr)
+    # nothing here reads the risk table, so the section it replaced is only dropped: a `branches:` entry may not set it
+    if "levels" in data:
+        del data["levels"]
+        print(
+            f"ignored: {where}: levels: is replaced by risk.levels (#4753): not read",
+            file=sys.stderr,
+        )
     for section, key in (
         ("verifier", "max_passes"),
         ("loop", "cap"),

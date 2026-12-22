@@ -47,6 +47,22 @@ def test_the_old_base_is_read_under_the_new_names(
         LC.load_gatekeeper(tmp_path, working_tree=True)
 
 
+def test_old_risk_keys_on_the_base_do_not_stop_a_lead(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5005: a `branches:` entry may set no `levels`, so the base's is dropped, and the risk keys are let through."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / ".gatekeeper.yml").write_text(
+        "levels: {high: {rerun: true}}\nrisk: {paths: [a]}\nbranches:\n  dev:\n    levels: {high: {rerun: false}}\n"
+    )
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    data, _ = LC.load_gatekeeper(tmp_path, "main")
+    assert data["branches"] == {"dev": {}}
+    assert "branches.dev: levels: is replaced by risk.levels" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "both",
     ["checks: {gate: a, full: b}", "bot: {}\nbot_lanes:", "targets: {main: {}}\nbranches:"],
