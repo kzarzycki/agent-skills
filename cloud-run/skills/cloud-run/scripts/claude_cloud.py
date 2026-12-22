@@ -421,7 +421,7 @@ def start_session(
     if untrusted:
         repo = main_checkout(root) or root  # trust is kept for the repository, not the worktree
         say(
-            f"claude stopped at its trust dialog (\"Trust this repository?\"): {repo} is not trusted in Claude Code,"
+            f'claude stopped at its trust dialog ("Trust this repository?"): {repo} is not trusted in Claude Code,'
             f" and this script never accepts it for you. Run `claude` once in {repo}, answer the dialog, then run"
             " again",
             err=True,
