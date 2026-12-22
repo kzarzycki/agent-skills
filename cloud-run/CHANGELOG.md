@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.134 - 2026-12-22
+
+- `claude_cloud.py` no longer waits for ever on a `claude --cloud` that starts no session: after 5 minutes it stops
+  it and everything it started, prints its last lines and fails (`run` exits 125). The session URL now prints as soon
+  as it appears (#4972).
+
 ## 0.37.133 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
