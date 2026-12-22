@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.150 - 2026-12-22
+
+- The verifier role lists a check its host cannot run, and the PR's gate or posted proof already covers, under `Out of scope:` instead of `Not run:`, so it no longer turns a clean pass into `SATISFIED: no` (#5076).
+
 ## 0.37.149 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

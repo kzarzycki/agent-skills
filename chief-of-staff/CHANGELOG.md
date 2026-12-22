@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.149 - 2026-12-22
 
 - A project manager and a live lead no longer both post an owner card for one PR: `roles/pm.md` says the lead posts its own, and the manager only when it owns the step or the lead cannot post cards (#5071).
