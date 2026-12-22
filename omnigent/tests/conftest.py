@@ -12,12 +12,16 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     network and makes a test's result depend on the checkout it runs in (#2384):
     - `remote_holds_branch` is a claude-cloud start's real `ls-remote` (#4511): every branch is held. A module that
       tests the check sets `READS_CLOUD_REF_REMOTE = True`.
+    - `unhanded_work`, the archive guard, lists a repository's comments and PRs (#5039): a session holds nothing. A
+      module that tests the guard sets `READS_OPEN_WORK = True`.
     It lives here, not in test_omnigent_agent.py, because an autouse fixture applies only to the module that defines
     or imports it."""
     agent = sys.modules.get("omnigent_agent")
     if agent is None:
         return
     monkeypatch.setattr(agent, "far_mac_sample", lambda name: None)  # never a real ssh (#4857)
+    if not getattr(request.module, "READS_OPEN_WORK", False):
+        monkeypatch.setattr(agent, "unhanded_work", lambda *_: [])
     if not getattr(request.module, "READS_CLOUD_REF_REMOTE", False):
         # a claude-cloud start's ref check is a real `ls-remote` of the checkout's origin (#4511): the tests'
         # origins are unreachable URLs, so the remote holds every branch. A module that tests it sets the flag.

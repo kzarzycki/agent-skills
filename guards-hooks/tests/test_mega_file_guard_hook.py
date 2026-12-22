@@ -134,7 +134,8 @@ def test_without_the_guards_skill_it_allows_and_says_so(repo, tmp_path_factory):
 def test_the_hook_is_registered_for_reads():
     config = json.loads((HOOKS / "hooks-claude.json").read_text())
     entry = next(e for e in config["hooks"]["PreToolUse"] if e["matcher"] == "Read|read_file")
-    assert "mega_file_guard.py" in entry["hooks"][0]["command"]
+    assert entry["hooks"][0]["command"].endswith('/hooks/dispatch.py" PreToolUse Read')
+    assert '("PreToolUse", "Read"): (("mega_file_guard.py", ' in (HOOKS / "dispatch.py").read_text()
 
 
 def test_it_suggests_symbol_reads_for_what_smart_read_reads():

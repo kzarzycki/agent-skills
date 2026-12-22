@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- `hook_sync.py` drops a stale guard entry when the installed package's `dispatch.py` already runs that guard, rather than rewriting it into a second run of the same guard (#4288).
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.140 - 2026-12-22
 
 - A pack bump that changes `.claude/settings.json` and `.claude/apm-hooks.json` counts as a pin bump, needing no issue, when the pack's hooks there are exactly the release's and everything else is the base's (#5015).

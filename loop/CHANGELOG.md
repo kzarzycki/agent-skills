@@ -5,6 +5,20 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- In a linked worktree `loop.py` reads the main checkout's gitignored `.agents/loop.local.yml` below the worktree's own,
+  key by key, and the loop line tells an agent to read the main checkout's `CLAUDE.local.md`, `AGENTS.local.md` and
+  `.agents/loop.local.yml` too. Copy the new line from `SKILL.md` to your `AGENTS.md` (#4991).
+
 ## 0.37.140 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

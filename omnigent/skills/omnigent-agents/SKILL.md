@@ -823,6 +823,8 @@ transcript. A verifier session carries `omni.head=<sha>`, the PR head it was sta
 since a twin repeats the first's whole run on the same head; `reap --force <that session>` stops and finishes the running
 one, its open PR included, and the start then goes on. An idle kept `--pr` worker is no twin: `start --pr` replaces it.
 
+Archiving also refuses a session that would orphan work (#5039): `kept (open work with no handover: draft PR <owner>/<name>#<n>, claim on <owner>/<name>#<m>; …)`. It holds a draft PR whose `Owner:` record names it (with no record: whose body links it or its `omni.pr` label lists it) and an open issue whose standing `Assigned:` or `Handover:` record names it, read from the repositories of its label and its workspace. Hand each over (`loop.py claim <issue> --takeover` from the new session, an `Owner:` record naming it on the PR) or release it, then reap again; `reap --force <session>` archives a lead whatever it holds. A lead whose records can't be read is kept, saying why. A worker, a verifier and a sub-agent that is no lead are not checked, since their starter holds the work.
+
 **Permission prompts.** An agent's workspace is the directory it was started in, so its
 reads there, its children's checkouts included, never prompt, in any harness; its writes
 there follow the permission mode (a Codex child under `--permission-mode default` has workspace-write, which allows them). So put each child's

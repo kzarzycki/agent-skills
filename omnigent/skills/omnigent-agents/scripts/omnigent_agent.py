@@ -9269,11 +9269,127 @@ def _session_active_children(og: Omnigent, sid: str) -> list[str]:
     return active
 
 
+# a PR's `Owner: <the lead's session link>` record, which engineering-loop's `loop.py claim --pr` writes (#2494)
+OWNER_LINK = re.compile(r"^Owner: \S*/c/([\w-]+)[ \t]*$")
+# a claim record's `Session: <link>` details line, which engineering-loop's `loop.py claim` writes (#2324, #4679)
+SESSION_LINE = re.compile(r"^Session: (\S+)[ \t]*$", re.MULTILINE)
+
+
+def owner_record(comments: list) -> str | None:
+    """The session id in the PR's last ``Owner: <session link>`` comment (empty when it names none), else None.
+    ponytail: a small copy of the gatekeeper's record format, not a shared module: the two plugins stay independent,
+    and the record is one line."""
+    for c in reversed(comments):
+        body = str((c or {}).get("body") or "").lstrip()
+        if body.startswith("Owner: "):
+            found = OWNER_LINK.match(body.split("\n", 1)[0].rstrip())
+            return found[1] if found else ""
+    return None
+
+
+def standing_claim(comments: list[dict]) -> str:
+    """The body of the claim record that holds an issue: the last `Assigned:` or `Handover:` of its REST ``comments``,
+    empty when there is none or a later `Released:` ended it."""
+    claim = ""
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        first = body.strip().split("\n", 1)[0].strip()
+        if first.startswith(("Assigned: @", "Handover: @")):
+            claim = body
+        elif first.startswith("Released: @"):
+            claim = ""
+    return claim
+
+
+def _is_lead(info: dict) -> bool:
+    """Whether a session is a lead: labelled ``omni.role=lead``."""
+    return (info.get("labels") or {}).get("omni.role") == "lead"
+
+
+def handed_over(repo: str, pr: int, sid: str) -> bool:
+    """Whether PR ``pr``'s last `Owner:` record names a session other than ``sid``; False when it can't be read."""
+    try:
+        return owner_record(rest_pages(f"repos/{repo}/issues/{pr}/comments")) not in (None, "", sid)
+    except Exception:  # noqa: BLE001 - unread: not known to be handed over
+        return False
+
+
+def open_work(
+    repo: str, sid: str, since: float, labelled: Collection[int], memo: dict
+) -> list[str]:
+    """What session ``sid`` still holds in GitHub ``repo`` (#5039): ``draft PR owner/name#N`` for each open draft whose
+    `Owner:` record names it, or, with no such record, whose body links it or whose number is in ``labelled``; ``claim on
+    owner/name#N`` for each open issue whose standing claim record names it. A PR or claim handed to another session, or
+    released, is none.
+
+    Two paged lists whatever the repo holds, kept in ``memo`` across a reap's sessions, and one read per issue claimed: a
+    record naming the session is never older than it, so the comments are listed from ``since``, its creation. A list
+    at the page cap is a ``Fail``, since a record past it would be missed."""
+    link = re.compile(rf"/c/{re.escape(sid)}(?![0-9A-Za-z_-])")
+    kept = memo.get(repo)
+    if not kept or since < kept[0]:
+        from_ = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        by_number: dict[int, list[dict]] = {}
+        # plain reads, not ``rest_pages``: each session's ``since`` is its own url, which would crowd the kept ETags
+        for page in range(1, REST_PAGES_MAX + 1):
+            path = f"repos/{repo}/issues/comments?since={from_}&sort=created&direction=asc&per_page=100&page={page}"
+            got = json.loads(gh("api", path) or "[]")
+            for c in got:
+                if m := re.search(r"/issues/(\d+)$", str(c.get("issue_url") or "")):
+                    by_number.setdefault(int(m[1]), []).append(c)
+            if len(got) < 100:
+                break
+        else:
+            raise Fail(f"{repo}: too many comments since {from_} to read every record")
+        kept = memo[repo] = (since, by_number, rest_pages(f"repos/{repo}/pulls?state=open"))
+    _, by_number, pulls = kept
+    found = []
+    for pull in pulls:
+        if not pull.get("draft"):
+            continue
+        n = int(pull["number"])
+        owner = owner_record(by_number.get(n, []))
+        named = n in labelled or bool(link.search(str(pull.get("body") or "")))
+        if owner == sid or (not owner and named):
+            found.append(f"draft PR {repo}#{n}")
+    for n, comments in sorted(by_number.items()):
+        # the holder's line, not the link anywhere: a `Handover:` also names the session it came `From:`
+        holder = SESSION_LINE.search(standing_claim(comments))
+        if not holder or not link.search(holder[1]):
+            continue
+        if rest_if_changed(f"repos/{repo}/issues/{n}")[1].get("state") != "closed":
+            found.append(f"claim on {repo}#{n}")
+    return found
+
+
+def unhanded_work(og: Omnigent, sid: str, info: dict, lead: bool, memo: dict) -> list[str]:
+    """``open_work`` of session ``sid`` in each repository its ``PR_LABEL`` or its workspace names, for the archive guard;
+    none for a sub-agent that is no lead, or a worker or verifier, whose starter holds the work. A read that fails is
+    itself the reason for a ``lead``, since its work is then unknown, and is only said for any other session."""
+    role = (info.get("labels") or {}).get("omni.role")
+    if not lead and (info.get("parent_session_id") or role in TWIN_ROLES):
+        return []
+    label = pr_labels((info.get("labels") or {}).get(PR_LABEL, ""))
+    try:
+        repos = list(dict.fromkeys([r for r, _ in label] + [workspace_repo(og, sid)]))
+        since = float(info.get("created_at") or 0)
+        return [
+            held
+            for repo in repos
+            if repo
+            for held in open_work(repo, sid, since, {n for r, n in label if r == repo}, memo)
+        ]
+    except Exception as e:  # noqa: BLE001 - unread work is unknown work
+        if lead:
+            return [f"its claims and draft PRs were not read ({reason(e)})"]
+        print(f"{sid}: claims and draft PRs not read: {reason(e)}", file=sys.stderr)
+        return []
+
+
 def _active_still_working_lead(og: Omnigent, sid: str, info: dict) -> bool:
     """Whether ``sid`` is a lead (labelled ``omni.role=lead``) whose
     latest assistant turn is an active ``STILL WORKING`` with no terminal ending (#3697)."""
-    labels = info.get("labels") or {}
-    if labels.get("omni.role") != "lead":
+    if not _is_lead(info):
         return False
     if str(info.get("status")) in ("failed", "cancelled", "errored"):
         return False
@@ -9298,6 +9414,8 @@ def finish_delivered(
     cleared: set[tuple[str, int]] | None = None,
     seen: set[str] | None = None,
     named: bool = False,
+    work: Callable[[Omnigent, str, dict, bool, dict], list[str]] | None = None,
+    work_read: dict | None = None,
 ) -> tuple[str, bool]:
     """The one place a taken result finishes its session (``Omnigent.archive``, which frees its agent
     process and runner file descriptors; the transcript stays and an unarchive covers follow-ups).
@@ -9321,12 +9439,17 @@ def finish_delivered(
     a finished parent honour it). A stale ``omnigent.keep`` label, set when a round needs the owner
     and cleared by nothing, holds nothing here: only the open card it stood for does (``cards_of``).
 
+    A session that still holds open work is kept too, unless ``force``: an issue claim or a draft PR its records name
+    (``unhanded_work``; ``work`` replaces it in a test, ``work_read`` carries its reads across a ``reap``), which archiving
+    it would orphan (#5039). It is finished once each is handed off, released, closed or landed.
+
     Once a session is archived its children are finished the same way (``settled`` False: one still
     running, with an open card, held or kept stays), since a parent that ended has nobody to take
     their results; ``seen`` stops a loop in the children listing. Their lines follow the parent's."""
     held = {} if held is None else held
     seen = {sid} if seen is None else seen | {sid}
     cleared = set() if cleared is None else cleared
+    work_read = {} if work_read is None else work_read
     info = og.info(sid)
     status, name = str(info.get("status")), f"{sid} {info.get('title') or ''}"
     if info.get("archived"):
@@ -9344,17 +9467,19 @@ def finish_delivered(
     if (
         hold_pr
         and (label := held_by(info))
-        and not (force and (twin_stop or replaced(og, sid, info)))
+        and not (force and (twin_stop or (named and _is_lead(info)) or replaced(og, sid, info)))
     ):
         found = pr_labels(label)
         for each in found:
             if each not in held:
                 held[each] = pr_hold(*each)
-        if why := next((held[each] for each in found if held[each]), "") or (
+        # a lead's open PR whose `Owner:` record names another session was handed over (#5039)
+        moved = {e for e in found if held[e] and _is_lead(info) and handed_over(*e, sid)}
+        if why := next((held[e] for e in found if held[e] and e not in moved), "") or (
             "" if found else f"label {label!r} names no PR"
         ):
             return f"{name}: kept ({why})", False
-        for each in found:
+        for each in [e for e in found if e not in moved]:
             if said := prune_worker_branch(info, each[0]):
                 print(f"{sid}: {said}", file=sys.stderr)
             if each not in cleared and not elsewhere(og, info):
@@ -9399,6 +9524,11 @@ def finish_delivered(
     if busy:
         note = " (running with recent activity, not stuck)" if force and busy == status else ""
         return f"{name}: kept ({busy}){note}", False
+    if not force and (left := (work or unhanded_work)(og, sid, info, _is_lead(info), work_read)):
+        return (
+            f"{name}: kept (open work with no handover: {', '.join(left)}; hand it off or release it,"
+            f" or `reap --force {sid}`)"
+        ), False
     try:
         og.archive(sid)
     except Fail as e:  # one refused finish leaves the rest to reap
@@ -9413,7 +9543,14 @@ def finish_delivered(
     for kid in kids:
         seen.add(kid)
         kid_line, kid_bad = finish_delivered(
-            og, kid, settled=False, held=held, cleared=cleared, seen=seen
+            og,
+            kid,
+            settled=False,
+            held=held,
+            cleared=cleared,
+            seen=seen,
+            work=work,
+            work_read=work_read,
         )
         lines.append(f"  {kid_line}")
         bad |= kid_bad
@@ -9529,6 +9666,7 @@ def sweep(
     talked: list[dict] = []
     spared: set[str] = set()
     failed = False
+    work_read: dict = {}
     for row in rows:
         sid, title = str(row["id"]), str(row.get("title") or "")
         name = f"{sid} {title}"
@@ -9565,7 +9703,7 @@ def sweep(
             hours = (now - float(row["updated_at"])) / 3600
             lines.append(f"{name}: would archive (idle {hours:.0f} h)")
             continue
-        line, bad = finish_delivered(og, sid, settled=False, seen=live - {sid})
+        line, bad = finish_delivered(og, sid, settled=False, seen=live - {sid}, work_read=work_read)
         lines.append(line)
         failed |= bad
     return lines, talked, failed
@@ -9616,6 +9754,7 @@ def reap(
     force: bool = False,
     merged: bool = False,
     pr: int | None = None,
+    work: Callable[[Omnigent, str, dict, bool, dict], list[str]] | None = None,
 ) -> tuple[list[str], bool]:
     """Finish (``Omnigent.archive``) each finished session of ``sessions`` and, with ``parent``, of
     its sub-agents: not running, no prompt waiting, no open question card and no input pending. Return a line per session
@@ -9636,8 +9775,12 @@ def reap(
     is open (or can't be read), since a fix round or the next verifier pass reaches it warm; it is
     finished once the PR is merged or closed, and the loop events of its branch are cleared (``clear_closed_pr_events``). ``merged`` also takes every live worker of a
     PR number (``pr``'s, when given), finishing those whose PR is merged or closed and leaving the open ones.
-    ``force`` also finishes a replaced worker (``replaced``) while its PR is open: its successor holds the PR."""
+    ``force`` also finishes a replaced worker (``replaced``) while its PR is open: its successor holds the PR.
+
+    A session that still holds an issue claim or a draft PR is kept, naming each, unless ``force`` (``unhanded_work``,
+    which ``work`` replaces in a test); a lead named in ``sessions`` is finished with ``force`` whatever it holds."""
     lines, failed = [], False
+    work_read: dict = {}
     held: dict[tuple[str, int], str | None] = {}
     cleared: set[tuple[str, int]] = set()
     named = pr_workers(og, pr) if merged else []
@@ -9650,6 +9793,8 @@ def reap(
             held=held,
             cleared=cleared,
             named=sid in sessions,
+            work=work,
+            work_read=work_read,
         )
         lines.append(line)
         failed |= bad

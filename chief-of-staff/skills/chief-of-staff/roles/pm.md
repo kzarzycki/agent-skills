@@ -26,8 +26,8 @@ sit in the node folder's instructions, where the project's owner can change them
   lack. Start one lead per ask and relay follow-ups with the owner's words quoted.
 - **One writer per board**: yours. Read the root's board, never copy it, since a copy goes
   stale. A decision for your project goes on your board only.
-- **Ask down, report up**, and up only what changes the root's work. A bug that crosses
-  projects goes to the other manager directly.
+- **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other
+  manager. A bug, drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog
   are yours. A lead lands its thread by itself (SKILL.md, Brief): leave it alone until it asks.
 - **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to

@@ -266,3 +266,23 @@ def test_removing_the_last_hook_keeps_the_repo_and_the_comments_after_it(tmp_pat
         {"repo": "other", "hooks": [{"id": "y"}]},
     ]
     assert "# a note about the next repo" in text
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_stale_guard_entry_the_new_packages_dispatcher_runs_is_dropped(
+    tmp_path: Path, named: bool
+) -> None:
+    """#4288: the new package registers only `dispatch.py`. A stale entry of a guard it runs is a duplicate; a guard it
+    does not name still needs its own entry, so that one is rewritten as before."""
+    root = consumer(tmp_path, beside=False)
+    guards = GUARDS if named else GUARDS[:-1]
+    (root / NEW / "dispatch.py").write_text(f"GUARDS = {json.dumps(guards)}\n")
+    dispatch = fail_open(f"{NEW}/dispatch.py", "guards-hooks") + " PreToolUse Bash"
+    for name, nested in ((".claude/settings.json", True), (".claude/apm-hooks.json", False)):
+        data = json.loads((root / name).read_text())
+        (data["hooks"] if nested else data)["PreToolUse"].append(group([dispatch]))
+        (root / name).write_text(json.dumps(data))
+    done = sync(root)
+    assert done.returncode == 0, done.stderr
+    kept = [] if named else [fail_open(f"{NEW}/{GUARDS[-1]}", "guards-hooks")]
+    assert sorted(pack_commands(root)) == sorted([*kept, dispatch])
