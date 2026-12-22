@@ -8,6 +8,13 @@ newly reach Codex, so the hooks cannot share a package with scripts a Codex-only
 manifest and no marketplace entry: a manifest makes apm 0.39 deploy the package as a native plugin, which would skip
 `.claude/settings.json`, where these hooks belong. The scripts run on the consumer's own `python3` (macOS ships 3.9).
 
+Claude Code is given one command per matcher, `hooks/dispatch.py PreToolUse Bash` and `hooks/dispatch.py PreToolUse Read`
+(the `Read|read_file` matcher). It caches those registrations for a session's life, so they name no guard: `dispatch.py`
+reads from disk, on each call, which guards run (its `GUARDS` table) and runs them all at once, each in its own process
+with its own time limit. A guard that `apm install` adds, fixes or removes acts on the next call of a running session,
+with no `/reload-plugins`. To add a guard, add its file to `hooks/` and its line to `GUARDS`; `hooks-claude.json` stays as
+it is unless the guard needs a matcher it doesn't list.
+
 | Hook | Refuses |
 |---|---|
 | `hooks/push_merge_guard.py`, `hooks/hold_guard.py` | thin wrappers that run the `guards` skill's scripts of the same name |
@@ -34,14 +41,14 @@ The hooks find the skill where APM deployed it beside them (`.claude/skills/guar
 
 ## A missing script blocks nothing
 
-Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, prints one stderr line
-naming it and exits 0; when it does, it runs the script and passes its exit code through, so a real block (exit 2)
-still blocks. apm 0.39.3 checks every hook command for the script it runs, and drops one it cannot verify.
+Each command in `hooks/hooks-claude.json` checks that `dispatch.py` exists and, when it does not, prints one stderr line
+naming it and exits 0; `dispatch.py` does the same for each guard. A guard's block (exit 2), its stderr and its JSON answer
+pass through, so a real block still blocks, and a guard that crashes or runs out of time turns no other off. apm 0.39.3 checks every hook command for the script it runs, and drops one it cannot verify.
 
 ## Moving from `gatekeeper-hooks` and the gatekeeper's scripts
 
 `apm install` does not remove the entries a package wrote before it stopped shipping hooks, and a
 `.pre-commit-config.yaml` keeps naming the old path. The gatekeeper skill's `scripts/hook_sync.py`, which a project's
 agent sync runs after `apm install`, rewrites each such entry in the same run: `.claude/hooks/gatekeeper-hooks/hooks/*`
-becomes `.claude/hooks/guards-hooks/hooks/*`, and a pre-push hook naming the gatekeeper's `scripts/hold_guard.py` or
+becomes `.claude/hooks/guards-hooks/hooks/*`, or is dropped where the installed `dispatch.py` already runs that guard, and a pre-push hook naming the gatekeeper's `scripts/hold_guard.py` or
 `scripts/push_merge_guard.py` moves to the `guards` skill's copy, never dropped. [MIGRATING.md](../MIGRATING.md) has the rows.

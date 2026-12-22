@@ -16,14 +16,13 @@ HEAD = "a" * 40
 
 
 def hook_command() -> str:
-    """The approve guard's command as hooks-claude.json registers it for every Bash call."""
+    """The command hooks-claude.json registers for every Bash call: the dispatcher, which runs the approve guard."""
     config = json.loads((PACKAGE / "hooks" / "hooks-claude.json").read_text())
     found = [
         hook["command"]
         for entry in config["hooks"]["PreToolUse"]
         if entry["matcher"] == "Bash"
         for hook in entry["hooks"]
-        if "approve_guard.py" in hook["command"]
     ]
     assert len(found) == 1
     return found[0]

@@ -324,7 +324,8 @@ def test_another_tool_is_left_alone() -> None:
 def test_both_guards_are_registered_for_every_session() -> None:
     manifest = json.loads((HOOKS / "hooks-claude.json").read_text())
     commands = [h["command"] for e in manifest["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert any("secret_env_guard.py" in c for c in commands)
+    assert any('/hooks/dispatch.py" PreToolUse Bash' in c for c in commands)
+    assert '"secret_env_guard.py"' in (HOOKS / "dispatch.py").read_text()
 
 
 def test_the_repo_registers_the_guard_for_its_own_sessions() -> None:
@@ -334,15 +335,23 @@ def test_the_repo_registers_the_guard_for_its_own_sessions() -> None:
         pytest.skip("the repo's own .claude/ is outside the package stage")
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert any("secret_env_guard.py" in c for c in own)
     # `.claude/hooks/<the hooks package>/` is installed by apm from the pinned package tag and checked by
     # agent-sync-frozen, so a PR changing source before a release tag only asserts the deployed file the settings
-    # name exists, whichever package name that tag ships the hooks under.
-    (command,) = [c for c in own if "secret_env_guard.py" in c]
-    deployed = re.search(
-        r"\$\{CLAUDE_PROJECT_DIR\}/(\.claude/hooks/[\w.-]+/hooks/secret_env_guard\.py)", command
-    )
-    assert deployed and (HOOKS.parents[1] / deployed[1]).is_file()
+    # name exists, whichever package name that tag ships the hooks under: the guard itself, or, from the first tag
+    # with #4288, the dispatcher beside it that runs it.
+    folders = {
+        found[1]
+        for c in own
+        if (
+            found := re.search(
+                r"\$\{CLAUDE_PROJECT_DIR\}/(\.claude/hooks/(?!cloud-run-hooks/)[\w.-]+/hooks)/"
+                r"(?:secret_env_guard|dispatch)\.py",
+                c,
+            )
+        )
+    }
+    (folder,) = folders
+    assert (HOOKS.parents[1] / folder / "secret_env_guard.py").is_file()
 
 
 def test_script_file_with_env_dump_is_refused(tmp_path: Path) -> None:

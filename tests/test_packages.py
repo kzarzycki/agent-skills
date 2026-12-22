@@ -394,6 +394,52 @@ def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Pa
         assert "deprecated" not in now.stderr
 
 
+def native_plugins(project: Path) -> list[str]:
+    """What Claude Code would load from a plugin cached until `/reload-plugins`, not from the project's
+    `.claude/skills/` (#4288): apm 0.38.1+ installs a package it reads as a whole Claude plugin into
+    `.agents/plugins/<name>/` and enables it in settings.json (#2284)."""
+    settings = project / ".claude" / "settings.json"
+    enabled = json.loads(settings.read_text()).get("enabledPlugins") if settings.is_file() else {}
+    return sorted([*(p.name for p in (project / ".agents/plugins").glob("*")), *(enabled or {})])
+
+
+def test_this_repo_holds_its_own_pack_as_loose_skills() -> None:
+    assert native_plugins(REPOSITORY) == []
+    assert {"engineering-loop", "gatekeeper", "guards"} <= {
+        path.parent.name for path in (REPOSITORY / ".claude/skills").glob("*/SKILL.md")
+    }
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(300)
+@pytest.mark.needs_tool("apm")
+def test_this_repos_own_apm_yml_installs_loose_skills_only(tmp_path: Path) -> None:
+    """Every package apm.yml names, selected as it selects them, at this checkout's content."""
+    env = _isolated_env(tmp_path)
+    source = tmp_path / "source"
+    manifest = yaml.safe_load((REPOSITORY / "apm.yml").read_text())
+    manifest["includes"] = []
+    for item in manifest["dependencies"]["apm"]:
+        name = item["git"].removeprefix(f"{SLUG}/")
+        item["ref"] = (
+            f"{name}-v{yaml.safe_load((REPOSITORY / name / 'apm.yml').read_text())['version']}"
+        )
+        shutil.copytree(
+            REPOSITORY / name, source / name, ignore=shutil.ignore_patterns("__pycache__", "tests")
+        )
+    _publish(tmp_path, env, source)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    (consumer / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+    _run(["apm", "install"], cwd=consumer, env=env)
+    assert native_plugins(consumer) == []
+    shipped = set().union(*(skills(package) for package in source.iterdir()))
+    selected = skills(consumer / ".claude")
+    assert selected == skills(consumer / ".agents")
+    assert {"engineering-loop", "gatekeeper", "guards", "cloud-run", "agent-limits"} <= selected
+    assert selected <= shipped
+
+
 @pytest.mark.parametrize("name", PACKAGES)
 @pytest.mark.timeout(300)
 @pytest.mark.needs_tool("apm")
@@ -421,9 +467,8 @@ def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path
     _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/{name}", "ref": f"^{version}"})
     _run(["apm", "install"], cwd=consumer, env=env)
     expected = skills(package).union(*(skills(dep) for dep in _dependencies(package)))
-    # apm 0.38.1+ installs a package it reads as a whole Claude plugin into .agents/plugins/<name>/ for Claude (#2284)
-    plugins = (consumer / ".agents/plugins").glob("*")
-    assert skills(consumer / ".claude").union(*map(skills, plugins)) == expected
+    assert skills(consumer / ".claude") == expected
+    assert native_plugins(consumer) == []
     assert skills(consumer / ".agents") == expected
     lock = (consumer / "apm.lock.yaml").read_text()
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)

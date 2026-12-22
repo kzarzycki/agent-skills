@@ -30,11 +30,9 @@ from guards.tests.test_git_pre_push import (  # noqa: F401  (isolated_git is an 
 )
 
 WRAPPERS = GATEKEEPER.parents[3] / "guards-hooks" / "hooks"
-COMMANDS = {
-    hook["command"].split("hooks/")[1].split('"')[0]: hook["command"]
-    for entry in json.loads((WRAPPERS / "hooks-claude.json").read_text())["hooks"]["PreToolUse"]
-    for hook in entry["hooks"]
-}
+# one guard's hook at a time, so each test reads that guard's own answer; the dispatcher that runs them all for a Bash
+# call answers as they do (#4288, guards-hooks/tests/test_hook_dispatcher.py)
+COMMAND = 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/%s"'
 # a gh that logs each call and answers from a state file, as the forge does: a PR list is the open PRs in `pulls`
 # whose head branch (`-f head=<owner>:<branch>`) and base (`-f base=<ref>`) match the query, or `raw_pulls` verbatim
 # for any PR list (a reply the guards must not trust); `fail` makes it exit 1, `garbage` prints no JSON; an issue or
@@ -416,9 +414,8 @@ def claude(command: str, cwd: Path, env: dict[str, str], plugin_root: Path = WRA
         [
             "sh",
             "-c",
-            COMMANDS[
-                {"push": "push_merge_guard.py", "hold": "hold_guard.py"}[env.pop("_guard", "push")]
-            ],
+            COMMAND
+            % {"push": "push_merge_guard.py", "hold": "hold_guard.py"}[env.pop("_guard", "push")],
         ],
         input=payload,
         capture_output=True,

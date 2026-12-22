@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/cloud_run_guard.py\" ] || echo \"cloud-run-hooks: hooks/cloud_run_guard.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/cloud_run_guard.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/cloud_run_guard.py\"",
-            "timeout": 10
+            "command": "[ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.py\" ] || echo \"cloud-run-hooks: hooks/dispatch.py is missing, so its guard is off\" >&2; [ -f \"${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.py\" ] || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.py\" PreToolUse Bash",
+            "timeout": 30
           }
         ]
       }

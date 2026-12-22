@@ -4,7 +4,8 @@ A PreToolUse hook that exits 2 blocks the call (Claude Code's hooks reference: "
 error"), and `python3 <missing file>` exits 2. A consumer that upgrades across a hook move gets, from one `apm
 install`, the new entries and the old ones, whose files the same install deleted; so every Bash call was refused.
 The pack's commands skip a missing script with one stderr line naming it (#3885) and exit 0, and pass the script's own
-exit code through when it is there.
+exit code through when it is there. Since #4288 that script is `dispatch.py`, which does the same for each guard it
+runs (guards-hooks/tests/test_hook_dispatcher.py).
 They are a test and a plain `python3 <script>`, since apm 0.39.3 drops a hook command it cannot verify (a brace
 group, an assignment: #3395).
 """
@@ -38,8 +39,11 @@ def _run(command: str, root: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_the_pack_ships_seven_hook_commands() -> None:
-    assert len(COMMANDS) == 7
+def test_the_pack_ships_one_dispatcher_command_per_matcher() -> None:
+    assert [c.split("hooks/")[-1] for c in COMMANDS] == [
+        'dispatch.py" PreToolUse Bash',
+        'dispatch.py" PreToolUse Read',
+    ]
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -59,7 +63,7 @@ def test_a_command_whose_script_is_missing_exits_zero_and_names_it_on_stderr(
     script = command.split("hooks/")[1].split('"')[0]
     result = _run(command, tmp_path)
     assert result.returncode == 0, result.stderr
-    assert result.stderr == f"guards-hooks: hooks/{script} is missing, so its guard is off\n"
+    assert result.stderr == f"guards-hooks: hooks/{script} is missing, so its guards are off\n"
     assert result.stdout == ""
 
 
