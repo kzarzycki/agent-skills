@@ -173,6 +173,12 @@ def test_a_registered_agent_is_judged_by_its_harness_not_its_name(og, capsys, cm
     assert og.made == []
 
 
+@pytest.mark.parametrize("agent", ["other", "blank"])
+def test_an_agent_on_a_harness_no_list_can_name_says_so(og, capsys, agent) -> None:
+    assert start(agent) != 0
+    assert "`harnesses:` can only allow claude, codex, agy" in capsys.readouterr().err
+
+
 def test_a_top_level_start_is_checked_too(og) -> None:
     home_list("harnesses: [claude]\n")
     assert start("claude-reviewer", "--top-level") != 0
@@ -334,6 +340,8 @@ def test_a_linked_worktree_with_no_list_uses_the_main_checkouts(tmp_path: Path) 
     assert listed(tree) == ["codex"]
     write(tree / ".agents/loop.local.yml", "harnesses: [claude]\n")
     assert listed(tree) == ["claude"]
+    write(main / ".agents/loop.local.yml", "harnesses: []\n")
+    assert listed(tree) == ["claude"]  # its own list is first, so the main checkout's is not read
 
 
 def test_a_start_in_a_linked_worktree_reads_the_main_checkouts_list(og, tmp_path, capsys) -> None:
