@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.147 - 2026-12-22
+
+- `operating-omnigent`: a `sudo`, login or 2FA prompt goes to a session terminal where the owner types
+  only the secret, instead of a command handed over to copy-paste (#5060).
+
 ## 0.37.146 - 2026-12-22
 
 - **A lead starts and is heard with no supervisor (#4290).** `omnigent_agent.py` no longer holds the polling supervisor: `supervise`, `wait-on`, `end-on`, `handback` and `direct`, the `--registry`, `--after`, `--leads <file>` and `--no-heartbeat-check` flags, `OMNIGENT_SUPERVISE_REGISTRY` and the brief's `OMNIGENT_SESSION_LINK=` line are gone. `start --top-level` always subscribes the root of the caller's session tree on Omnigent's server, `--direct` (a lead the owner drives) subscribes nobody, and SKILL.md's *Waiting on a PR or a time* names `sys_pr_watch` and `sys_reminder_set`. `broadcast --leads` reaches the live sessions labelled `omni.role=lead`, `report` takes its path, and an archived session is resumed with `send --unarchive`. The silent-stall watch #5039 added to `supervise --console` ends with it; its archive guard stays.

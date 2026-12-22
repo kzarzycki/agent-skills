@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.146 - 2026-12-22
 
 - **A lead arms its own wake (#4290).** `lead.md` and `cloud-lead.md` replace the `Waits:`, `Handback:` and `READY FOR VERIFIER:` lines, which only a supervisor daemon read, with `sys_session_subscribe` (or `subscribe: true` at the create), `sys_pr_watch` (checks, reviews, merge, and `loop:dequeued`) and `sys_reminder_set`. A cloud lead starts its own verifier with `sys_session_create(required_capabilities=...)` from two lines of its brief, `Verifier workspace:` and `Verifier needs:`, else in its worker's VM. The claim reads the session link from the runner's `OMNIGENT_SESSION_URL`, so no command carries an `OMNIGENT_SESSION_LINK=` prefix. After the merge the lead runs `reap --merged --pr <n>` itself, and nothing watches a `Waiting on:` record's deadline but the lead that wrote it.
