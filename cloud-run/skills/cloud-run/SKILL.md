@@ -20,7 +20,8 @@ Run one command in a Claude cloud session and get its exit code back. It needs t
 `run` refuses before any session exists, naming the way out, and never pushes for you: a checkout with no pinned environment
 (an unpinned `claude --cloud` starts in another project's environment, without the project's tools), tracked changes, a
 detached HEAD, or a HEAD its branch's remote does not hold, since the session clones from the remote. Commit and `git push`,
-then run again. On a 125 run the command on this host and say why; `--timeout` stops only the local wait, so the session can
+then run again. A `claude --cloud` still running after 5 minutes is stopped with what it started, its last lines printed, and
+the run exits 125. On a 125 run the command on this host and say why; `--timeout` stops only the local wait, so the session can
 still push its handoff branch later (`claude-cloud-run/<user>/...`, safe to delete).
 
 ## The hook
