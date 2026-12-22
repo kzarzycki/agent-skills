@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -610,7 +612,7 @@ def test_wip_truncated_graphql_page_is_reported_in_not_reached(home, tmp_path):
     )
     assert code == 1
     assert rep["wip"] == []
-    assert rep["not reached"] == ["org/big (truncated: issues has more than one page)"]
+    assert rep["not reached"] == ["org/big (truncated: issues has more pages)"]
 
 
 def test_wip_malformed_counts_and_short_branch_and_empty_repos(home, tmp_path):
@@ -655,3 +657,421 @@ def test_wip_malformed_counts_and_short_branch_and_empty_repos(home, tmp_path):
     assert code == 1
     assert any(r.startswith("org/bad (") for r in rep["not reached"])
     assert rep["wip"] == ["org/branch PR #9 (draft, idle 24d, no active lead): Short branch draft"]
+
+
+# WIP blind spots (#5035) -----------------------------------------------------------------------
+
+OLD, FRESH = "2026-11-10T00:00:00Z", "2026-11-25T00:00:00Z"
+LINK = "https://agents.example.invalid/c/"
+
+
+def wip(home: Path, tmp_path: Path, snapshot: dict, *args: str) -> dict:
+    """The report of a scan of ``org/app`` holding ``snapshot``."""
+    pack, co = _setup_wip_repo(home, tmp_path, "org/app")
+    f = tmp_path / "wip.json"
+    f.write_text(json.dumps({"org/app": snapshot}))
+    return scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(f), *args)[1]
+
+
+def status_cmd(tmp_path: Path, **states: str) -> tuple[str, str]:
+    """``--session-status-cmd`` answering from ``states``; a session not in it fails the lookup."""
+    f = tmp_path / "status.py"
+    f.write_text(
+        f"import sys\ns = {states!r}.get(sys.argv[1])\nprint(s) if s else sys.exit('server down')\n"
+    )
+    return "--session-status-cmd", f"{sys.executable} {f} {{session}}"
+
+
+def claimed(*bodies: str, updated: str = FRESH, number: int = 7) -> dict:
+    return {
+        "number": number,
+        "title": "Claimed",
+        "updated_at": updated,
+        "claim_comments": [{"body": b} for b in bodies],
+    }
+
+
+def claim(sid: str) -> str:
+    return f"Assigned: @dev\n\n<details>\n\nBy: claim\nSession: {LINK}{sid}\n\n</details>"
+
+
+FAKE_GH = """\
+import json, os, sys
+args = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+typed = {a.split("=", 1)[0] for flag, a in zip(sys.argv, sys.argv[1:]) if flag == "-F"}
+if any(args.get(k, "false") != "false" or (k in args and k not in typed) for k in ("prs", "issues", "boards")):
+    sys.exit("a Boolean variable needs -F and a JSON value")
+with open(os.environ["GH_LOG"], "a") as log:
+    log.write(json.dumps({k: v for k, v in args.items() if k != "query"}) + "\\n")
+last, fail = int(os.environ["GH_PAGES"]), os.environ.get("GH_FAIL_AFTER")
+
+def conn(after, node):
+    page = int(after or 1)
+    if fail and page > int(fail):
+        sys.exit("HTTP 502")
+    return {"pageInfo": {"hasNextPage": page < last, "endCursor": str(page + 1)}, "nodes": [node(page)]}
+
+old = "2026-11-10T00:00:00Z"
+def item(p):
+    return {"fieldValueByName": {"name": "In progress"}, "session": None, "content": {
+        "__typename": "Issue", "number": 300 + p, "title": "b", "state": "OPEN", "updatedAt": old,
+        "repository": {"nameWithOwner": "org/app"}}}
+if "id" in args:
+    data = {"node": {"items": conn(args.get("after"), item)}}
+else:
+    repo = {}
+    if args.get("prs") != "false":
+        repo["pullRequests"] = conn(args.get("prAfter"), lambda p: {
+            "number": 100 + p, "title": "p", "isDraft": True, "updatedAt": old, "body": f"Closes #{200 + p}"})
+    if args.get("issues") != "false":
+        repo["issues"] = conn(args.get("issueAfter"), lambda p: {
+            "number": 200 + p, "title": "i", "updatedAt": old, "assignees": {"nodes": [{"login": "dev"}]}})
+    if args.get("boards") != "false":
+        repo["projectsV2"] = {"nodes": [{"id": "P1", "items": conn(None, item)}]}
+    data = {"repository": repo}
+print(json.dumps({"data": data}))
+"""
+
+
+def gh_scan(home: Path, tmp_path: Path, monkeypatch, pages: int, **env: str) -> tuple[dict, list]:
+    """A real ``--wip`` run against a fake ``gh`` whose every connection has ``pages`` pages."""
+    pack, co = _setup_wip_repo(home, tmp_path, "org/app")
+    bin_dir, log = tmp_path / "bin", tmp_path / "gh.log"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+    gh.chmod(0o755)
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    given = {"GH_PAGES": str(pages), "GH_LOG": str(log), **env}
+    real = subprocess.run
+
+    def with_env(cmd, **kw):
+        if "env" in kw:
+            kw["env"] = {**kw["env"], "PATH": path, **given}
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", with_env)
+    rep = scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip")[1]
+    return rep, [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_wip_reads_every_page_of_every_connection(home, tmp_path, monkeypatch):
+    rep, calls = gh_scan(home, tmp_path, monkeypatch, pages=3)
+    joined = "\n".join(rep["wip"])
+    assert rep["not reached"] == []
+    assert [n for n in (101, 102, 103) if f"PR #{n} " not in joined] == []
+    assert [n for n in (301, 302, 303) if f"board item #{n} " not in joined] == []
+    assert "orphaned claim" not in joined  # each issue is closed by the PR on its page
+    assert [c["issues"] for c in calls if "prAfter" in c] == ["false", "false"]
+    assert len(calls) == 1 + 2 * 3  # one first page for all, then two more per connection
+
+
+def test_wip_stops_at_ten_pages_and_says_so(home, tmp_path, monkeypatch):
+    rep, calls = gh_scan(home, tmp_path, monkeypatch, pages=11)
+    assert rep["not reached"] == [
+        "org/app (truncated: pullRequests, issues, board_items has more pages)"
+    ]
+    assert "PR #110 " in "\n".join(rep["wip"]) and "PR #111 " not in "\n".join(rep["wip"])
+    assert len(calls) == 1 + 9 * 3
+
+
+def test_wip_ten_pages_are_not_truncated(home, tmp_path, monkeypatch):
+    rep, _ = gh_scan(home, tmp_path, monkeypatch, pages=10)
+    assert rep["not reached"] == [] and len(rep["wip"]) == 20
+
+
+def test_wip_a_failed_later_page_keeps_the_pages_read_and_reports_truncated(
+    home, tmp_path, monkeypatch
+):
+    rep, _ = gh_scan(home, tmp_path, monkeypatch, pages=3, GH_FAIL_AFTER="2")
+    assert "PR #102 " in "\n".join(rep["wip"])
+    assert rep["not reached"] == [
+        "org/app (truncated: pullRequests, issues, board_items has more pages)"
+    ]
+
+
+def epic(*open_subs: dict, total: int | None = None) -> dict:
+    total = 2 + len(open_subs) if total is None else total
+    return {
+        "number": 50,
+        "title": "Epic",
+        "updated_at": FRESH,
+        "sub_issues": {"total": total, "completed": 2, "open": list(open_subs)},
+    }
+
+
+def test_wip_partial_epic_with_every_open_sub_issue_stalled_is_reported(home, tmp_path):
+    subs = [{"number": 11, "updated_at": OLD}, {"number": 12, "updated_at": OLD, "repo": "org/lib"}]
+    assert wip(home, tmp_path, {"issues": [epic(*subs)]})["wip"] == [
+        (
+            "org/app epic #50 (2 of 4 sub-issues closed, every open one idle 3d or more with no open PR"
+            " or active lead: #11, org/lib#12): Epic"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["fresh sub", "closing PR", "registry lead", "lead by comment", "uncounted", "none done"],
+)
+def test_wip_partial_epic_that_still_moves_is_not_reported(home, tmp_path, case):
+    first, second = {"number": 11, "updated_at": OLD}, {"number": 12, "updated_at": OLD}
+    snap: dict = {"issues": [epic(first, second)]}
+    if case == "fresh sub":
+        second["updated_at"] = FRESH
+    elif case == "closing PR":
+        snap["pull_requests"] = [{"number": 1, "body": "Fixes #12"}]
+    elif case == "registry lead":
+        (home / "tmp/loop/leads.registry").write_text("s1=lead #12.md\n")
+    elif case == "lead by comment":
+        (home / "tmp/loop/leads.registry").write_text("s1=lead.md\n")
+        snap["issues"].append(claimed(claim("s1"), number=12))
+    elif case == "uncounted":  # an open sub-issue the snapshot does not list may be the moving one
+        snap["issues"] = [epic(first, second, total=5)]
+    else:
+        snap["issues"][0]["sub_issues"].update(total=2, completed=0)
+    assert wip(home, tmp_path, snap)["wip"] == []
+
+
+def test_wip_partial_tasklist_epic_reads_its_unchecked_issues(home, tmp_path):
+    parent = {"number": 60, "title": "List", "updated_at": FRESH}
+    parent["body"] = "- [x] #10\n- [ ] #11 after #10\n"
+    sub = {"number": 11, "title": "s", "updated_at": OLD}
+    assert len(wip(home, tmp_path, {"issues": [parent, sub]})["wip"]) == 1
+    sub["updated_at"] = FRESH
+    assert wip(home, tmp_path, {"issues": [parent, sub]})["wip"] == []
+
+
+def test_wip_graphql_sub_issues_keep_only_the_open_ones(home, tmp_path):
+    def sub(number: int, state: str) -> dict:
+        repo = {"nameWithOwner": "org/app"}
+        return {"number": number, "state": state, "updatedAt": OLD, "repository": repo}
+
+    node = {"number": 50, "title": "Epic", "updatedAt": FRESH}
+    node["subIssuesSummary"] = {"total": 2, "completed": 1}
+    node["subIssues"] = {"nodes": [sub(10, "CLOSED"), sub(11, "OPEN")]}
+    (line,) = wip(home, tmp_path, {"pullRequests": {}, "issues": {"nodes": [node]}})["wip"]
+    assert "(1 of 2 sub-issues closed" in line and "active lead: #11)" in line
+
+
+@pytest.mark.parametrize("state", ["archived", "missing"])
+def test_wip_a_claim_of_a_dead_session_is_reported_at_once(home, tmp_path, state):
+    rep = wip(home, tmp_path, {"issues": [claimed(claim("s1"))]}, *status_cmd(tmp_path, s1=state))
+    assert rep["wip"] == [
+        f"org/app issue #7 (dead-session claim: session s1 {state}, no open PR or active lead): Claimed"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bodies", "states"),
+    [
+        ([claim("live")], {"live": "running"}),
+        ([claim("live")], {"live": "idle"}),
+        (
+            [claim("dead"), f"Handover: @dev\n\nFrom: {LINK}dead\nSession: {LINK}live"],
+            {"live": "idle"},
+        ),
+        ([claim("dead"), f"Resumed.\nSession: {LINK}live"], {"live": "idle"}),
+        ([claim("dead"), f"Released: @dev\n\nSession: {LINK}dead"], {}),
+        ([claim("dead"), f"I read {LINK}dead"], {"dead": "idle"}),
+        ([f"I read {LINK}dead"], {}),
+    ],
+    ids=["running", "idle", "handover", "later session", "released", "idle claim", "mention"],
+)
+def test_wip_a_fresh_claim_no_dead_session_holds_is_not_reported(home, tmp_path, bodies, states):
+    cmd = status_cmd(tmp_path, **{"dead": "archived", **states})
+    assert wip(home, tmp_path, {"issues": [claimed(*bodies)]}, *cmd)["wip"] == []
+
+
+def test_wip_a_handover_to_a_dead_session_is_reported(home, tmp_path):
+    bodies = claim("live"), f"Handover: @dev\n\nFrom: {LINK}live\nSession: {LINK}dead"
+    cmd = status_cmd(tmp_path, live="idle", dead="archived")
+    (line,) = wip(home, tmp_path, {"issues": [claimed(*bodies)]}, *cmd)["wip"]
+    assert "session dead archived" in line and "live" not in line
+
+
+def test_wip_a_dead_claim_with_a_closing_pr_or_an_active_lead_is_not_reported(home, tmp_path):
+    cmd = status_cmd(tmp_path, s1="archived")
+    snap = {"issues": [claimed(claim("s1"))], "pull_requests": [{"number": 1, "body": "Closes #7"}]}
+    assert wip(home, tmp_path, snap, *cmd)["wip"] == []
+    (home / "tmp/loop/leads.registry").write_text("s2=lead #7.md\n")
+    assert wip(home, tmp_path, {"issues": snap["issues"]}, *cmd)["wip"] == []
+
+
+def test_wip_an_old_claim_of_a_running_session_is_not_orphaned(home, tmp_path):
+    snap = {"issues": [claimed(claim("s1"), updated=OLD)]}
+    assert wip(home, tmp_path, snap, *status_cmd(tmp_path, s1="running"))["wip"] == []
+    (line,) = wip(home, tmp_path, snap, *status_cmd(tmp_path, s1="idle"))["wip"]
+    assert "orphaned claim, idle 15d" in line
+
+
+def test_wip_a_failed_lookup_falls_back_to_age_and_is_named(home, tmp_path):
+    issues = [claimed(claim("s1")), claimed(claim("s2"), updated=OLD, number=8)]
+    rep = wip(home, tmp_path, {"issues": issues}, *status_cmd(tmp_path))
+    assert len(rep["wip"]) == 1 and "issue #8 (orphaned claim, idle 15d" in rep["wip"][0]
+    assert rep["not reached"] == ["session s1 (server down)", "session s2 (server down)"]
+
+
+def test_wip_a_down_server_is_asked_three_times_not_once_per_claim(home, tmp_path):
+    issues = [claimed(claim(f"s{n}"), number=n) for n in range(1, 9)]
+    rep = wip(home, tmp_path, {"issues": issues}, *status_cmd(tmp_path))
+    assert rep["wip"] == [] and len(rep["not reached"]) == 3
+
+
+def board_item(**over: str) -> dict:
+    item = {"number": 7, "kind": "issue", "title": "Card", "status": "In progress"}
+    return {**item, "updated_at": FRESH, "repo": "org/app", **over}
+
+
+def test_wip_an_in_progress_item_of_a_dead_session_is_reported_once(home, tmp_path):
+    cmd = status_cmd(tmp_path, s1="archived")
+    snap: dict = {"board_items": [board_item(session=f"{LINK}s1")]}
+    dead = (
+        "(In progress on board, dead-session claim: session s1 archived, no open PR or active lead)"
+    )
+    assert wip(home, tmp_path, snap, *cmd)["wip"] == [f"org/app board item #7 {dead}: Card"]
+    # the issue's own line already names the session
+    snap["issues"] = [claimed(claim("s1"))]
+    (line,) = wip(home, tmp_path, snap, *cmd)["wip"]
+    assert line.startswith("org/app issue #7 (dead-session claim")
+
+
+def test_wip_graphql_board_item_of_a_merged_pr_is_reported(home, tmp_path):
+    content = {"__typename": "PullRequest", "number": 9, "title": "Card", "prState": "MERGED"}
+    item = {"fieldValueByName": {"name": "In progress"}, "content": content}
+    snap = {"pullRequests": {}, "projectsV2": {"nodes": [{"items": {"nodes": [item]}}]}}
+    assert wip(home, tmp_path, snap)["wip"] == [
+        "org/app board item #9 (In progress on board, but merged): Card"
+    ]
+
+
+def test_wip_an_in_progress_item_that_is_covered_is_not_reported(home, tmp_path):
+    cmd = status_cmd(tmp_path, s1="archived", s2="running")
+    for item, prs in (
+        (board_item(session=f"{LINK}s1"), [{"number": 1, "closing_issues": [7]}]),
+        (board_item(session=f"{LINK}s1", repo="org/other"), []),
+        (board_item(session=f"{LINK}s1", kind="pullrequest"), []),
+        (board_item(session=f"{LINK}s2", updated_at=OLD), []),
+    ):
+        snap = {"board_items": [item], "pull_requests": prs}
+        assert wip(home, tmp_path, snap, *cmd)["wip"] == [], item
+
+
+@pytest.mark.parametrize("body", ["Refs #7", "Out of Scope: #7", "Ref #7", "prefix #7"])
+def test_wip_a_passing_mention_does_not_link_a_pr(home, tmp_path, body):
+    snap = {"issues": [claimed(claim("s1"), updated=OLD)]}
+    snap["pull_requests"] = [{"number": 1, "body": body}]
+    (line,) = wip(home, tmp_path, snap)["wip"]
+    assert "issue #7 (orphaned claim" in line
+
+
+@pytest.mark.parametrize("body", ["Closes #7", "closed: #7", "Fixes #7", "fix #7", "Resolves #7"])
+def test_wip_a_closing_keyword_links_a_pr(home, tmp_path, body):
+    snap = {"issues": [claimed(claim("s1"), updated=OLD)]}
+    snap["pull_requests"] = [{"number": 1, "body": body}]
+    assert wip(home, tmp_path, snap)["wip"] == []
+
+
+@pytest.fixture
+def server():
+    """A loopback stand-in for the agent server: ``routes`` maps a path to (status, JSON body)."""
+    routes: dict[str, tuple[int, object]] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            code, body = routes.get(self.path, (404, {"error": "not found"}))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *a: object) -> None:
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}", routes
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_wip_asks_the_setups_server_for_its_own_sessions_only(home, tmp_path, server):
+    url, routes = server
+    hosts(home)
+    routes["/v1/sessions/arch"] = (200, {"archived": True, "status": "idle"})
+    routes["/v1/sessions/live"] = (200, {"archived": False, "status": "running"})
+    routes["/v1/sessions/err"] = (500, {"error": "boom"})
+    issues = [
+        claimed(f"Assigned: @dev\nSession: {base}/c/{sid}", number=n)
+        for n, base, sid in (
+            (1, url, "arch"),
+            (2, url, "gone"),
+            (3, url, "live"),
+            (4, url, "err"),
+            (5, "https://other.example.invalid", "gone2"),
+        )
+    ]
+    pack, co = _setup_wip_repo(home, tmp_path, "org/app")
+    values(home, f"server: {url}\nhygiene:\n  repos: [org/app]\n")
+    f = tmp_path / "wip.json"
+    f.write_text(json.dumps({"org/app": {"issues": issues}}))
+    rep = scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(f))[1]
+    assert [line.split(", no open PR")[0] for line in rep["wip"]] == [
+        "org/app issue #1 (dead-session claim: session arch archived",
+        "org/app issue #2 (dead-session claim: session gone missing",
+    ]
+    assert rep["not reached"] == ["session err (HTTP 500: boom)"]
+
+
+# watchdog (#5035) ------------------------------------------------------------------------------
+
+NOW = ("--now", "2026-11-25T12:00:00+00:00")
+
+
+def tasks(tmp_path: Path, **states: str) -> tuple[str, str]:
+    f = tmp_path / "tasks.json"
+    rows = [{"id": f"id-{n}", "name": n, "state": s} for n, s in states.items()]
+    f.write_text(json.dumps({"scheduled_tasks": rows}))
+    return "--tasks-json", str(f)
+
+
+@pytest.mark.parametrize(("hours", "stale"), [(1, False), (36, False), (37, True)])
+def test_watchdog_reports_a_hygiene_report_over_36_hours_old(home, tmp_path, hours, stale):
+    report = tmp_path / "nightly.md"
+    report.write_text("x")
+    written = 1795608000 - hours * 3600  # NOW less the age
+    os.utime(report, (written, written))
+    code, rep = scan(home, *NOW, "--report-file", str(report))
+    want = [f"nightly.md: the hygiene report is {hours}h old, over 36h"] if stale else []
+    assert (code, rep["watchdog"]) == (int(stale), want)
+
+
+def test_watchdog_reports_a_missing_report(home, tmp_path):
+    (line,) = scan(home, "--report-file", str(tmp_path / "none.md"))[1]["watchdog"]
+    assert line.startswith("none.md: no hygiene report there")
+
+
+def test_watchdog_reports_a_required_task_that_is_paused_or_gone(home, tmp_path):
+    fixture = tasks(tmp_path, nightly="active", sweep="paused", other="paused")
+    need = [a for n in ("nightly", "id-sweep", "lost") for a in ("--require-task", n)]
+    code, rep = scan(home, *fixture, *need)
+    assert (code, rep["not reached"]) == (1, [])
+    assert rep["watchdog"] == [
+        "required task 'id-sweep' is paused",
+        "required task 'lost' is not among the scheduled tasks",
+    ]
+    assert scan(home, *fixture, "--require-task", "nightly")[0] == 0
+
+
+def test_watchdog_reads_the_tasks_from_the_server_or_says_it_could_not(home, server):
+    url, routes = server
+    hosts(home)
+    need = ("--require-task", "nightly")
+    assert scan(home, *need)[1]["not reached"] == [
+        "scheduled tasks (no server set and no --tasks-json)"
+    ]
+    values(home, f"server: {url}\n")
+    routes["/v1/scheduled-tasks"] = (200, {"data": [{"name": "nightly", "state": "paused"}]})
+    assert scan(home, *need)[1]["watchdog"] == ["required task 'nightly' is paused"]
+    routes["/v1/scheduled-tasks"] = (401, {"error": "no"})
+    rep = scan(home, *need)[1]
+    assert (rep["watchdog"], rep["not reached"]) == ([], ["scheduled tasks (HTTP 401)"])
