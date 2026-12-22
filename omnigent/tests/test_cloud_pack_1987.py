@@ -9,8 +9,8 @@ import pytest
 from test_omnigent_agent import omnigent_agent as oa
 
 
-def cloud_brief(brief: str) -> str:
-    return oa.first_message(True, False, 9, "/tmp/r.md", None, brief)
+def cloud_brief(brief: str, one_command: bool = False) -> str:
+    return oa.first_message(True, False, 9, "/tmp/r.md", None, brief, one_command=one_command)
 
 
 def clone_command(text: str) -> str:
@@ -72,12 +72,26 @@ def test_the_latest_tag_resolves_by_version_not_by_name(
     assert described.stdout.strip() == "engineering-v0.35.2"
 
 
-def test_an_unpinned_brief_checks_first_that_the_release_reads_the_repo_s_policy() -> None:
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "Fix the bug.",
+        "Run one command on commit de7ef97 to reproduce the failure. Then fix it.",
+        "Fix this brief:\n```\n" + oa.cloud_run_brief("make test", "main", "a" * 40) + "```\n",
+    ],
+)
+def test_pack_line_of_an_unpinned_worker_brief_asks_for_the_policy_check(brief: str) -> None:
     """#4364: a newest release that can't read the repo's policy stops the session before a build, not at land."""
-    text = cloud_brief("Fix the bug.")
+    text = cloud_brief(brief)
     assert oa.POLICY_CHECK in text
     assert 'gatekeeper.py" check policy`' in text and "end `USER NEEDED`" in text
     assert "`Pack: engineering-vX.Y.Z`" in text
+
+
+def test_a_cloud_run_brief_has_no_policy_check() -> None:
+    """#5085: one command never lands, so a release that can't read the repo's policy doesn't stop it."""
+    text = cloud_brief(oa.cloud_run_brief("make test", "main", "a" * 40), one_command=True)
+    assert oa.PACK_URL in text and oa.POLICY_CHECK not in text
 
 
 def test_a_pinned_brief_runs_its_release_without_the_check() -> None:

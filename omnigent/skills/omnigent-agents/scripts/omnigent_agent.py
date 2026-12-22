@@ -1701,6 +1701,7 @@ def first_message(
     role: str | None,
     brief: str,
     inline_role: bool | None = None,
+    one_command: bool = False,
 ) -> str:
     """A child's brief as ``start`` sends it: its preamble, then ``brief``. It reads no server, so a
     cloud lead, which reaches Omnigent only through its MCP tools, prints it with ``brief`` and passes
@@ -1708,7 +1709,7 @@ def first_message(
     runs on another host so its brief carries the role file's text."""
     preamble = pr_preamble() if pr else LEAD_PREAMBLE if top_level else PREAMBLE
     if cloud:
-        preamble = cloud_preamble(preamble, pr, brief, lead=top_level)
+        preamble = cloud_preamble(preamble, pr, brief, lead=top_level, one_command=one_command)
     elif not top_level:
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
@@ -1735,12 +1736,13 @@ def pack_latest() -> str:
     )
 
 
-def pack_line(brief: str) -> str:
+def pack_line(brief: str, one_command: bool = False) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
     which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
     says where the loop's reference files are, since an inlined role file cites them, and, unpinned, has the
-    session check first that the release reads the repo's policy (POLICY_CHECK)."""
+    session check first that the release reads the repo's policy (POLICY_CHECK), except with ``one_command``:
+    ``claude-cloud-run``'s session never lands (#5085). Only its launch says so, never the brief's text."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1754,7 +1756,9 @@ def pack_line(brief: str) -> str:
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         f" `references/<name>.md`) is {LOOP}'s: read it under `$HOME/pack/loop/skills/{LOOP}/`, or in"
-        f" the pack's own repo under `loop/skills/{LOOP}/`." + ("" if pin else POLICY_CHECK) + "\n"
+        f" the pack's own repo under `loop/skills/{LOOP}/`."
+        + ("" if pin or one_command else POLICY_CHECK)
+        + "\n"
     )
 
 
@@ -1769,7 +1773,9 @@ POLICY_CHECK = (
 )
 
 
-def cloud_preamble(preamble: str, pr: int | None, brief: str = "", lead: bool = False) -> str:
+def cloud_preamble(
+    preamble: str, pr: int | None, brief: str = "", lead: bool = False, one_command: bool = False
+) -> str:
     """``preamble`` for an ``acp:claude-cloud`` session: its detach sentence replaced by
     ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
     ``pack_line(brief)`` (with ``CLOUD_LEAD_VERIFIER`` before ``CLOUD_NO_PUSH`` for a ``lead``) before its closing blank line, and without ``pr`` each report-file line in its ``CLOUD_REPLIES`` form."""
@@ -1785,7 +1791,9 @@ def cloud_preamble(preamble: str, pr: int | None, brief: str = "", lead: bool = 
         + (CLOUD_LEAD_VERIFIER if lead else "")
         + CLOUD_NO_PUSH
         + CLOUD_GH_QUOTA
-        + pack_line(brief).replace("{", "{{").replace("}", "}}")  # the preamble is format()ted
+        + pack_line(brief, one_command)
+        .replace("{", "{{")
+        .replace("}", "}}")  # the preamble is format()ted
         + "\n"
     )
 
@@ -6903,6 +6911,7 @@ def cloud_run_route(
         BYPASS,
         "--timeout",
         str(timeout),
+        "--one-command",
         *([] if needs_mb is None else ["--needs-mb", str(needs_mb)]),
     ]
     try:
@@ -7227,6 +7236,7 @@ def start(
     direct: bool = False,
     cloud_body: dict[str, str] | None = None,
     needs_mb: float | None = None,
+    one_command: bool = False,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session unless ``subscribe`` is false (a
@@ -7428,6 +7438,7 @@ def start(
         role,
         brief,
         inline_role=cloud or bool(host_id and host_id != og.host_id),
+        one_command=one_command,
     )
     brief_file = brief_of(report)
 
@@ -10805,6 +10816,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="a claude-cloud start's branch or ref; default the workspace's current branch",
         )
         p.add_argument(
+            "--one-command", action="store_true", help=argparse.SUPPRESS
+        )  # claude-cloud-run's own
+        p.add_argument(
             "--needs-mb",
             type=whole_mb,
             metavar="MB",
@@ -12057,6 +12071,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     model=args.model,
                     allow_older_model=args.allow_older_model,
                     needs_mb=args.needs_mb,
+                    one_command=args.one_command,
                     chosen=getattr(args, "verifier_pick", None),
                     effort=args.effort,
                     permission_mode=args.permission_mode,

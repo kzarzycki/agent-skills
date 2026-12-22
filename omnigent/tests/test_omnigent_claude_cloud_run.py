@@ -177,6 +177,7 @@ def test_it_runs_the_command_with_the_helper_model_auto_and_no_keep_and_exits_wi
     brief = omnigent_agent.text_of(og.sessions["s0"][1])
     assert f"git checkout --detach {head}" in brief and "```sh\nuv run pytest -q\n```" in brief
     assert "`EXIT: <n>`" in brief
+    assert omnigent_agent.PACK_URL in brief and omnigent_agent.POLICY_CHECK not in brief  # #5085
     assert og.overrides["s0"] == "haiku" and og.archived == ["s0"]  # finished: --no-keep
     out = capsys.readouterr().out
     report = Path(run[4])
