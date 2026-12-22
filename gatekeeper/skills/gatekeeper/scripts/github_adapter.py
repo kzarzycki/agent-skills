@@ -418,8 +418,8 @@ quota_left: dict[str, tuple[float, int, int, int]] = {}
 
 
 def forget() -> None:
-    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed`, `throttled_reads` and the guard's last quota readings; and end any wait
-    (wait_until), so no guard runs."""
+    """Drop every answer this run kept: viewer's login, `default_branches`, `kept`, `reads`, `files_read`, `failed`,
+    `throttled_reads` and the guard's last quota readings; and end any wait (wait_until), so no guard runs."""
     global wait_until
     wait_until = None
     viewer_login.clear()
