@@ -4368,7 +4368,8 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         return None
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
-        # a package main's lock lists still counts, so a bump can't drop its hooks by dropping it from the lock
+        # a package main's lock lists still counts: a release that retires one may take its hooks out, and a head
+        # can't drop hooks the tag still ships by dropping their package from its lock
         shipping = dict.fromkeys([*packages, *(base[2] if base else ())])
         # a removed or renamed one, or a symlink, is no merge apm made
         if any(
@@ -4486,11 +4487,8 @@ def merged_hooks_are_tag(
             raise ValueError("duplicate JSON key")
         return found
 
-    def document(text: str | None) -> dict[str, Any]:
-        found = {} if text is None else json.loads(text, object_pairs_hook=strict)
-        if not isinstance(found, dict):
-            raise TypeError("not a JSON object")
-        return found
+    def document(text: str | None) -> Any:
+        return {} if text is None else json.loads(text, object_pairs_hook=strict)
 
     def canon(value: Any) -> str:
         return json.dumps(value, sort_keys=True)  # type-strict: `true` is not `1`

@@ -81,6 +81,7 @@ def bump(
     base: dict[str, str] = BASE,
     *,
     head_hooks: bool = True,
+    ships: bool = True,
     status: str = "modified",
     mode: str = "100644",
 ) -> dict[str, object]:
@@ -110,8 +111,12 @@ def bump(
         "guards-hooks/hooks/hold_guard.py": ("100644", HOOK_BLOB),
         HOOK_FILE: ("100644", "d" * 40),
     }
+    if not ships:  # a release that retired the hooks package
+        del tagged[HOOK_FILE], tagged["guards-hooks/hooks/hold_guard.py"]
     monkeypatch.setattr(approvals, "tag_tree", lambda _repo, _tag: (TAGGED, tagged))
-    placed = {SKILL: ("100644", SKILL_BLOB), HOOK: ("100644", HOOK_BLOB)}
+    placed = {SKILL: ("100644", SKILL_BLOB)}
+    if head_hooks:
+        placed[HOOK] = ("100644", HOOK_BLOB)
     placed |= {path: (mode, "e" * 40) for path in head}
     monkeypatch.setattr(approvals, "tree", lambda _sha: placed)
     monkeypatch.setattr(approvals, "repo_tags", lambda _repo: {TAG: TAGGED})
@@ -138,6 +143,18 @@ def test_hooks_merged_for_the_first_time_are_a_pin_target(monkeypatch: pytest.Mo
         files(merged(script="evil.py")),
         files(merged(timeout=600)),
         files(),
+        {
+            **BUMPED,
+            SIDECAR: json.dumps(
+                {
+                    "PreToolUse": [
+                        {**merged(), "_apm_source": SOURCE},
+                        {**MINE, "_apm_source": "a/b"},
+                    ]
+                }
+            ),
+        },
+        {**BUMPED, SETTINGS: BUMPED[SETTINGS].replace('"hooks": {', '"hooks": {"Stop": {}, ', 1)},
         {**BUMPED, SETTINGS: files()[SETTINGS]},
         {**BUMPED, SIDECAR: "{}"},
         {**BUMPED, SETTINGS: "{"},
@@ -157,6 +174,8 @@ def test_hooks_merged_for_the_first_time_are_a_pin_target(monkeypatch: pytest.Mo
         "a tag hook replaced",
         "a tag hook's value edited",
         "the tag's hooks dropped",
+        "another source's claim added",
+        "an event that is no list",
         "settings.json lacks what the sidecar claims",
         "the sidecar claims none",
         "unparsable",
@@ -175,6 +194,13 @@ def test_dropping_the_package_from_the_lock_keeps_its_hooks_due(
 ) -> None:
     """main's lock lists guards-hooks and the tag still ships its hooks, so a head without them is no pin bump."""
     assert approvals.pin_target(bump(monkeypatch, files(), head_hooks=False)) is None
+
+
+def test_a_release_that_retires_the_package_takes_its_hooks_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = bump(monkeypatch, files(), head_hooks=False, ships=False)
+    assert approvals.pin_target(node) == TAG
 
 
 @pytest.mark.parametrize(
