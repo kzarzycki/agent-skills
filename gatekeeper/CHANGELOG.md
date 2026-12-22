@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.152 - 2026-12-22
 
 - `land` reads the run of a check that started last on a head, not the oldest: an older red run no longer refuses a green head, and an older green one no longer hides a newer red one (#4994).
