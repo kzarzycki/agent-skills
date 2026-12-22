@@ -134,13 +134,10 @@ PLUGIN_PLANE = {
     "research": "craft",
     "content": "craft",
     "utilities": "craft",
-    "playwright": "craft",
     "experimental": "craft",
 }
 SKILL_PLANE = {
     "overnight-run": "supervision",  # the chief of staff's procedure, shipped in experimental
-    "update-delta-audit": "tooling",  # the vendoring tool's audit, shipped in experimental
-    "github-project-board-setup": "adapters",  # tracker and forge ports, shipped in utilities
 }
 
 

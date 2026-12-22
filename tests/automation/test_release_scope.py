@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.capability_pack.qualify import ConfigurationError, validate_release_candidate
+from capability_pack.qualify import ConfigurationError, validate_release_candidate
 
 
 def _git(repo: Path, *arguments: str) -> None:
@@ -184,7 +184,7 @@ def _runs(*runs: dict) -> Callable[[list[str]], str]:
 
 
 def test_release_check_passes_with_neither_smoke_variable_set(monkeypatch, capsys) -> None:
-    from tools.capability_pack import cli
+    from capability_pack import cli
 
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
     monkeypatch.setattr(cli, "check_installs_alone", lambda *_a, **_k: "installs alone")
@@ -198,7 +198,7 @@ def test_release_check_passes_with_neither_smoke_variable_set(monkeypatch, capsy
 
 
 def test_release_check_does_not_consult_the_smoke_run_even_when_configured(monkeypatch) -> None:
-    from tools.capability_pack import cli
+    from capability_pack import cli
 
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
     monkeypatch.setattr(cli, "check_installs_alone", lambda *_a, **_k: "installs alone")
@@ -211,7 +211,7 @@ def test_release_check_does_not_consult_the_smoke_run_even_when_configured(monke
 
 
 def test_smoke_run_command_fails_clearly_when_the_variables_are_unset(monkeypatch, capsys) -> None:
-    from tools.capability_pack import cli
+    from capability_pack import cli
 
     for name in SMOKE:
         monkeypatch.delenv(name, raising=False)
@@ -234,7 +234,7 @@ def _smoke_gh(conclusion: str, calls: list[list[str]]) -> Callable[[list[str]], 
 
 
 def test_run_smoke_dispatches_for_the_commit_and_reports_the_runs_result() -> None:
-    from tools.capability_pack.qualify import run_smoke
+    from capability_pack.qualify import run_smoke
 
     calls: list[list[str]] = []
     env = {**SMOKE, "RELEASE_SMOKE_PR": "5"}
@@ -251,7 +251,7 @@ def test_run_smoke_dispatches_for_the_commit_and_reports_the_runs_result() -> No
 
 
 def test_run_smoke_reports_its_own_dispatch_when_another_run_for_the_commit_exists() -> None:
-    from tools.capability_pack.qualify import run_smoke
+    from capability_pack.qualify import run_smoke
 
     listings = iter(
         [
@@ -281,7 +281,7 @@ def test_run_smoke_reports_its_own_dispatch_when_another_run_for_the_commit_exis
 
 
 def test_run_smoke_refuses_a_result_when_the_watch_broke_before_the_run_finished() -> None:
-    from tools.capability_pack.qualify import run_smoke
+    from capability_pack.qualify import run_smoke
 
     seen: list[list[str]] = []
 
@@ -301,7 +301,7 @@ def test_run_smoke_refuses_a_result_when_the_watch_broke_before_the_run_finished
 
 
 def test_smoke_run_command_resolves_an_annotated_tag_to_its_commit(monkeypatch) -> None:
-    from tools.capability_pack import cli
+    from capability_pack import cli
 
     asked: list[list[str]] = []
     monkeypatch.setattr(cli, "_git_output", lambda arguments, **_k: asked.append(arguments) or HEAD)
@@ -311,7 +311,7 @@ def test_smoke_run_command_resolves_an_annotated_tag_to_its_commit(monkeypatch) 
 
 
 def test_smoke_run_command_exits_with_the_runs_result(monkeypatch, capsys) -> None:
-    from tools.capability_pack import cli
+    from capability_pack import cli
 
     monkeypatch.setattr(
         cli, "run_smoke", lambda head: ("u-run", "success" if head == HEAD else "x")
@@ -323,7 +323,7 @@ def test_smoke_run_command_exits_with_the_runs_result(monkeypatch, capsys) -> No
 
 
 def test_smoke_run_refuses_a_short_head() -> None:
-    from tools.capability_pack.qualify import run_smoke
+    from capability_pack.qualify import run_smoke
 
     with pytest.raises(ConfigurationError, match="full commit sha"):
         run_smoke(HEAD[:7], SMOKE, _runs())

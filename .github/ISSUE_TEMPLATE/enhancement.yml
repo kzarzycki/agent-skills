@@ -23,10 +23,10 @@ body:
         - area:guards
         - area:loop
         - area:omnigent
-        - area:playwright
         - area:research
         - area:resources
         - area:utilities
+        - area:vendoring
     validations:
       required: true
   - type: textarea

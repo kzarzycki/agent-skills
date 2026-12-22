@@ -152,8 +152,8 @@ def test_check_fast_is_a_strict_superset_of_lint_changed() -> None:
         "mise run lint\n" in fast
     )  # the whole-repo ruff check and format check, wider than the changed files
     assert (
-        "tools.capability_pack.cli changelog-check" in fast
-        and "tools.capability_pack.cli changelog-check" in changed
+        "capability_pack.cli changelog-check" in fast
+        and "capability_pack.cli changelog-check" in changed
     )
     assert 'git diff --check "$base"...HEAD' in fast and "GATE_BASE:-origin/main" in fast
 

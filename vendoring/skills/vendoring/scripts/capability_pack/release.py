@@ -25,7 +25,7 @@ from pathlib import Path
 
 import yaml
 
-from tools.capability_pack.qualify import (
+from capability_pack.qualify import (
     ConfigurationError,
     _next_version,
     _semver,

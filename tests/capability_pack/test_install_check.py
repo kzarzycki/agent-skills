@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from capability_pack import cli
+from capability_pack.install_check import check_installs_alone, pinned_apm
+from capability_pack.qualify import ConfigurationError, QualificationError
 from engineering.tests.test_consumer_e2e import _isolated_env, _no_bytecode, _publish
-from tools.capability_pack import cli
-from tools.capability_pack.install_check import check_installs_alone, pinned_apm
-from tools.capability_pack.qualify import ConfigurationError, QualificationError
 
 ROOT = Path(__file__).resolve().parents[2]
 

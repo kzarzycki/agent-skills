@@ -44,7 +44,7 @@ exception does: a port in `enforcement` is already named outright.
 The test flags, in any file of a skill folder, a mention of a skill the rule forbids. A
 hyphenated name counts as a whole word, which also catches a relative path into that skill
 (`../engineering-loop/scripts`). A one-word name is often a plain word (`pr`, `implement`,
-`playwright` the Python package), so it counts only as a reference to the skill: in
+`research`), so it counts only as a reference to the skill: in
 backticks (`retro`, or invoked as `/retro`), followed by `skill`, or as a path segment
 (`skills/retro/`).
 
@@ -107,7 +107,6 @@ skills:
   communicating-in-mdx: {plane: craft}
   drawio-live: {plane: craft}
   find-conversation: {plane: craft}
-  playwright: {plane: craft}
   github-project-board-setup: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports
   github-tracker: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports; evidence is the gatekeeper's, which an adapter names outright
   omnigent-agents: {plane: adapters, implements: [orchestrating-agents]}   # runner port
@@ -118,6 +117,7 @@ skills:
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
+  vendoring: {plane: tooling}
 
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
@@ -140,10 +140,10 @@ exceptions:
 | `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `cloud-run-hooks` | `adapters` | no skill: the Claude Code hook of `cloud-run` (`cloud_run_guard`, sending a heavy test run to a cloud session); an APM-only package (`target: claude`) depending on `cloud-run` and `guards` (#4758) |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
-| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
+| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` |
 | `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |
-| `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |
-| `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`, `github-project-board-setup` `adapters`, `update-delta-audit` `tooling`) | unchanged |
+| `vendoring` | `tooling` | `vendoring` (the capability-pack tool and `ROUTINE.md`), `update-delta-audit` |
+| `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`) | unchanged |
 
 A package that ships no `SKILL.md` (a hooks package, a mod such as `cos-console`) has no
 entry in the plane map, which lists skills only, so the table above is where its plane is
@@ -165,8 +165,7 @@ A merge gate runs each check behind the caller's `GATEKEEPER_RUN_PREFIX`; it nev
 host schedules it, and holds no slot, memory or host-settings code (#4757). The
 `gatekeeper -> engineering-loop` exception below is land's env-sync call alone (#4259).
 
-The `playwright` plugin is removed in #616. A package declares the packages it uses, and
-installing it installs them:
+A package declares the packages it uses, and installing it installs them:
 
 - Claude Code: `plugin.json` `dependencies` lists each by plugin name, which resolves in
   this marketplace.
