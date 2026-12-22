@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -19,6 +23,28 @@ assert _spec and _spec.loader
 disp = importlib.util.module_from_spec(_spec)
 sys.modules["intake_dispatcher"] = disp
 _spec.loader.exec_module(disp)
+
+
+@contextmanager
+def in_memory_state() -> Iterator[Path]:
+    """A state file held in memory, through the same JSON encoding as `DedupeStore` on disk: a save per sweep
+    on a real file made these properties' predecessor outrun `timeouts.test_budget` on a loaded runner (#4979). The real file is
+    written by the dry-run property below."""
+    path = Path("in-memory-state.json")
+    stored: dict[str, str] = {}
+
+    def load(state: Path | None) -> Any:
+        assert state == path
+        raw = stored.get("text")
+        return disp.DedupeStore(json.loads(raw)["entries"] if raw else None)
+
+    def save(store: Any, state: Path) -> None:
+        assert state == path
+        stored["text"] = json.dumps({"version": 1, "entries": store.entries})
+
+    with patch.object(disp.DedupeStore, "load", load), patch.object(disp.DedupeStore, "save", save):
+        yield path
+
 
 LABEL_POOL = st.lists(
     st.sampled_from(
@@ -156,28 +182,11 @@ def test_property_active_claims_and_open_prs_suppress_intake(
     assert adapter.sent == []
 
 
-@given(
-    issue_num=st.integers(min_value=1, max_value=1000),
-    pr_num=st.integers(min_value=1001, max_value=2000),
-    sha1=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
-    sha2=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
-    extra_check=st.sampled_from(["lint", "unit-tests", "security", "build"]),
-    extra_issue_label=st.sampled_from(["priority:high", "area:loop", "size:S"]),
-    delta=st.floats(min_value=0.0, max_value=599.0, allow_nan=False, allow_infinity=False),
-)
-def test_property_idempotent_dedupe_and_state_change_re_enables(
-    issue_num: int,
-    pr_num: int,
-    sha1: str,
-    sha2: str,
-    extra_check: str,
-    extra_issue_label: str,
-    delta: float,
-) -> None:
-    """Invariant 3: Identical sweeps within cooldown emit zero duplicates; changing head SHA,
-    failing check set, labels, or target session changes state_hash and re-enables dispatch."""
+def _bug_and_dequeued_pr(
+    issue_num: int, pr_num: int, sha: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """An unclaimed bug and a dequeued, red PR owned by session "a" * 32: one sweep dispatches both."""
     sid = "a" * 32
-    sid_alt = "b" * 32
     base_issue: dict[str, Any] = {
         "number": issue_num,
         "title": "Bug",
@@ -196,7 +205,7 @@ def test_property_idempotent_dedupe_and_state_change_re_enables(
         "is_draft": False,
         "updated_at": "2026-12-15T00:00:00Z",
         "head_ref": "feat/x",
-        "head_sha": sha1,
+        "head_sha": sha,
         "body": f"Impl: agy/m · Session: https://srv.example/c/{sid}",
         "labels": ["loop:dequeued"],
         "closing_issues": [],
@@ -204,11 +213,33 @@ def test_property_idempotent_dedupe_and_state_change_re_enables(
         "rollup_state": "FAILURE",
         "checks": [{"name": "qualify", "status": "COMPLETED", "conclusion": "FAILURE"}],
     }
+    return base_issue, base_pr
+
+
+@given(
+    issue_num=st.integers(min_value=1, max_value=1000),
+    pr_num=st.integers(min_value=1001, max_value=2000),
+    sha1=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
+    sha2=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
+    extra_check=st.sampled_from(["lint", "unit-tests", "security", "build"]),
+    delta=st.floats(min_value=0.0, max_value=599.0, allow_nan=False, allow_infinity=False),
+)
+def test_property_idempotent_dedupe_and_state_change_re_enables(
+    issue_num: int,
+    pr_num: int,
+    sha1: str,
+    sha2: str,
+    extra_check: str,
+    delta: float,
+) -> None:
+    """Invariant 3a: Identical sweeps within cooldown emit zero duplicates; a changed head SHA or
+    failing check set changes state_hash and re-enables dispatch."""
+    sid = "a" * 32
+    base_issue, base_pr = _bug_and_dequeued_pr(issue_num, pr_num, sha1)
     base_snapshot: dict[str, Any] = {"issues": [base_issue], "pull_requests": [base_pr]}
 
-    with tempfile.TemporaryDirectory() as tmp:
-        state_file = Path(tmp) / "state.json"
-        adapter = disp.StaticRuntimeAdapter({sid: "idle", sid_alt: "idle"})
+    with in_memory_state() as state_file:
+        adapter = disp.StaticRuntimeAdapter({sid: "idle"})
 
         r1 = disp.sweep(
             ["org/repo"],
@@ -274,9 +305,45 @@ def test_property_idempotent_dedupe_and_state_change_re_enables(
         assert by_item[f"pr#{pr_num}"]["action"] == "dispatch"
         assert by_item[f"issue#{issue_num}"]["action"] == "deduped"
 
+
+@given(
+    issue_num=st.integers(min_value=1, max_value=1000),
+    pr_num=st.integers(min_value=1001, max_value=2000),
+    sha1=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
+    extra_issue_label=st.sampled_from(["priority:high", "area:loop", "size:S"]),
+    delta=st.floats(min_value=0.0, max_value=599.0, allow_nan=False, allow_infinity=False),
+)
+def test_property_label_and_target_changes_re_enable_dispatch(
+    issue_num: int,
+    pr_num: int,
+    sha1: str,
+    extra_issue_label: str,
+    delta: float,
+) -> None:
+    """Invariant 3b: Changed labels or a changed target session change state_hash and re-enable
+    dispatch. Apart from 3a so each stays well under `timeouts.test_budget` (#4979)."""
+    sid = "a" * 32
+    sid_alt = "b" * 32
+    base_issue, base_pr = _bug_and_dequeued_pr(issue_num, pr_num, sha1)
+    base_snapshot: dict[str, Any] = {"issues": [base_issue], "pull_requests": [base_pr]}
+
+    with in_memory_state() as state_file:
+        adapter = disp.StaticRuntimeAdapter({sid: "idle", sid_alt: "idle"})
+
+        r1 = disp.sweep(
+            ["org/repo"],
+            fetch=lambda _r: base_snapshot,
+            adapter=adapter,
+            cos_session="cos-1",
+            state_file=state_file,
+            now=1000.0,
+            cooldown_seconds=600.0,
+        )
+        assert r1["summary"].get("dispatch", 0) == 2
+
         # Dimension 3: Mutate labels (on issue and PR) -> both re-dispatch immediately
-        current_issue = {**current_issue, "labels": ["kind:bug", extra_issue_label]}
-        current_pr = {**current_pr, "labels": []}  # removed loop:dequeued, still failing checks
+        current_issue = {**base_issue, "labels": ["kind:bug", extra_issue_label]}
+        current_pr = {**base_pr, "labels": []}  # removed loop:dequeued, still failing checks
         r_labels = disp.sweep(
             ["org/repo"],
             fetch=lambda _r: {"issues": [current_issue], "pull_requests": [current_pr]},
