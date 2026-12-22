@@ -16,9 +16,10 @@ Beside the registry it writes:
 * ``<stem>.state.json`` (schema ``cos-state/1``), replaced whole: ``written_at``; ``leads``, by session id, each with
   ``title``, ``host``, ``report``, ``state`` (``running``, ``idle``, ``blocked``, ``failed``, ``archived``),
   ``ending``, ``wait``, ``last_line``, ``progress_at``, ``turn`` and ``label`` (``line``, ``at``); ``cards``, each open question
-  card's first sight by ``<session>:<card>``; and ``attention``, one entry per lead that waits on its owner.
-* ``<stem>.events.jsonl``, one line appended when a lead ends a turn, blocks on a prompt, fails or is archived. The
-  first sight of a lead is no event.
+  card's first sight by ``<session>:<card>``; and ``attention``, one entry per lead that waits on its owner (``route`` ``owner``) or has sat quiet (``act``).
+* ``<stem>.events.jsonl``, one line appended when a lead ends a turn, blocks on a prompt, fails or is archived, or
+  sits ``quiet``: idle 2 hours on the same ``STILL WORKING`` with no child running, no card open and no named time still
+  ahead, so whatever it waits on may never wake it. The first sight of a lead is no event.
 
 A lead it cannot read keeps its last entry, and why goes to stderr. An archived one is told once and stays
 ``archived`` while its registry line does, which is its keeper's to drop. ``--once`` polls once and exits, 1 when Omnigent could not be read.
@@ -59,6 +60,9 @@ OA = _load(
 
 SCHEMA = "cos-state/1"
 EVERY = 60.0
+QUIET_SECONDS = (
+    7200.0  # a lead idle this long on one ``STILL WORKING`` is flagged: its wait may never wake it
+)
 # What a session waits on, as its last message's prose names it.
 WAIT = re.compile(
     r"STILL WORKING\b\W*(?:.*?\b(?:on|for)\s+)?(?:[\w'-]+\s+)?((?i:verifier|worker|lead|merge)|CI|[0-9a-f]{32}|b(?=[a-z]{0,7}[0-9])[a-z0-9]{8})s?\b",
@@ -75,6 +79,7 @@ NAMED = re.compile(
 TIMED = re.compile(r"\b(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d)?\s*(?:Z|UTC)\b")
 WAIT_WORD = re.compile(r"\bwait(?:s|ing|ed)?\b", re.IGNORECASE)
 MODEL_SECONDS = 20.0
+MODEL_CHARS = 4000  # a message is cut to this for the small model
 # The small model's answer, through CLAUDE_CODE_MAX_OUTPUT_TOKENS: claude -p has no flag for it. It is one short line,
 # so this only bounds a runaway.
 MODEL_TOKENS = 1000
@@ -159,7 +164,7 @@ def triage(event: str, decisions: str, prompt: str) -> tuple[str, str]:
     try:
         out = subprocess.run(
             cmd,
-            input=event[: OA.MODEL_CHARS],
+            input=event[:MODEL_CHARS],
             capture_output=True,
             text=True,
             timeout=MODEL_SECONDS,
@@ -257,9 +262,11 @@ def lead_of(info: dict, items: list[dict], report: str, host: str) -> dict:
         "state": state,
         "ending": OA.ending_of(text),
         "wait": wait_of(text, turn_at or None),
+        "still": OA.still_start(text) >= 0,
         "last_line": text.splitlines()[0][:200] if text else "",
         "progress_at": OA.agent_progress_at(items) or float(info.get("created_at") or 0),
         "turn": str(said[-1].get("id") or turn_at) if said else "",
+        "turn_at": turn_at,
     }
     if state == "failed":
         lead["last_line"] = str(error.get("message") or error.get("title") or "no error recorded")
@@ -288,6 +295,16 @@ def news(was: dict, lead: dict) -> str:
         # a new last message, or a running turn that stopped, is a turn's end
         return "ended" if (was["state"], was["turn"]) != ("idle", lead["turn"]) else ""
     return lead["state"] if lead["state"] != "running" and lead["state"] != was["state"] else ""
+
+
+def quiet(og: object, sid: str, lead: dict, carded: bool, now: float) -> bool:
+    """Whether a lead has sat idle ``QUIET_SECONDS`` on a ``STILL WORKING`` that nothing visible moves."""
+    if lead["state"] != "idle" or lead["ending"] or carded or not lead["still"]:
+        return False
+    due = lead["turn_at"]
+    if lead["wait"].startswith("until "):
+        due = max(due, datetime.fromisoformat(lead["wait"][6:]).timestamp())
+    return now - due >= QUIET_SECONDS and not OA._session_active_children(og, sid)
 
 
 def poll(
@@ -340,9 +357,16 @@ def poll(
             if lead["state"] == "idle" and lead["ending"] == "USER NEEDED"
             else ""
         )
+        route = "owner"
+        if not why and quiet(og, sid, lead, carded, now):
+            why, route = f"quiet {int(now - lead['turn_at']) // 3600} h on one wait", "act"
+            lead["quiet"] = lead["turn"]
+            if was and was.get("quiet") != lead["turn"]:
+                said = f"{lead['title'] or sid[:8]}: {why}: {line}"
+                events.append({"at": int(now), "session": sid, "kind": "quiet", "line": said})
         if why:
             attention.append(
-                {"id": f"{sid}:{lead['turn']}", "session": sid, "route": "owner"}
+                {"id": f"{sid}:{lead['turn']}", "session": sid, "route": route}
                 | {"line": line, "why": why, "at": int(now)}
             )
     new = {"schema": SCHEMA, "written_at": now, "leads": leads}

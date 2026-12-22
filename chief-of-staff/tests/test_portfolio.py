@@ -39,6 +39,7 @@ class Fake:
         self.records: dict[str, dict] = {}
         self.history: dict[str, list[dict]] = {}
         self.down: set[str] = set()
+        self.lists_archived = False
 
     def lead(self, sid: str, text: str = "", at: float = 100, **record: object) -> None:
         self.records[sid] = {"id": sid, "title": f"lead {sid}", "status": "idle", "host_id": "h1"}
@@ -58,9 +59,13 @@ class Fake:
     def items(self, sid: str) -> list[dict]:
         return self.history[sid]
 
+    def children(self, sid: str) -> list[str]:
+        return [s for s, r in self.records.items() if r.get("parent_session_id") == sid]
+
     def call(self, method: str, path: str) -> dict:
         assert method == "GET" and path.startswith("/v1/sessions?kind=default&visibility=mine")
-        return {"data": [r for r in self.records.values() if not r.get("archived")]}
+        rows = [r for r in self.records.values() if self.lists_archived or not r.get("archived")]
+        return {"data": rows}
 
 
 CARD = {"elicitation_id": "question_1", "params": {"message": "Which name?"}}
@@ -157,6 +162,48 @@ def test_adopt_shows_a_lead_no_registry_names_until_its_end_is_told(tmp_path: Pa
     state, events = portfolio.poll(og, reg, state, adopt=True, now=1060)
     assert [(e["kind"], e["session"]) for e in events] == [("archived", "loose")]
     assert set(portfolio.poll(og, reg, state, adopt=True, now=1120)[0]["leads"]) == {"a"}
+
+
+def test_adopt_leaves_an_archived_lead_out_though_the_server_lists_it(tmp_path: Path) -> None:
+    og, reg = Fake(), registry(tmp_path)
+    og.lists_archived = True
+    og.lead("live", "x")
+    og.lead("gone", "x", archived=True)
+    assert portfolio.adopted(og, reg) == ["live"]
+
+
+HOURS = 3600.0
+WAITS = "STILL WORKING: waiting on #12"
+
+
+def test_a_lead_idle_two_hours_on_one_wait_is_flagged_once(tmp_path: Path) -> None:
+    og, reg = Fake(), registry(tmp_path, "a")
+    og.lead("a", WAITS, at=100)
+    state, _ = portfolio.poll(og, reg, {}, now=100 + 2 * HOURS - 1)
+    assert state["attention"] == []
+    state, events = portfolio.poll(og, reg, state, now=100 + 2 * HOURS)
+    assert [e["kind"] for e in events] == ["quiet"] and "quiet 2 h on one wait" in events[0]["line"]
+    assert [(a["route"], a["why"]) for a in state["attention"]] == [
+        ("act", "quiet 2 h on one wait")
+    ]
+    state, events = portfolio.poll(og, reg, state, now=100 + 3 * HOURS)
+    assert events == [] and len(state["attention"]) == 1  # still listed, told once
+
+
+@pytest.mark.parametrize("how", ["done", "no state", "card", "running", "child", "timer"])
+def test_a_lead_that_ended_or_whose_wait_is_live_is_not_quiet(tmp_path: Path, how: str) -> None:
+    og, reg = Fake(), registry(tmp_path, "a")
+    text = {
+        "done": "DONE: x",
+        "no state": "on it",
+        "timer": "STILL WORKING: waiting until 2099-01-01T00:00Z",
+    }.get(how, WAITS)
+    record: dict = {"card": {"pending_elicitations": [CARD]}, "running": {"status": "running"}}
+    og.lead("a", text, at=100, **record.get(how, {}))
+    if how == "child":
+        og.lead("kid", "x", status="running", parent_session_id="a")
+    state, _ = portfolio.poll(og, reg, {}, now=100 + 5 * HOURS)
+    assert not [a for a in state["attention"] if a["route"] == "act"]
 
 
 def test_once_writes_both_files_and_a_restart_tells_nothing_again(

@@ -27,13 +27,15 @@ class Heard(base.FakeOmnigent):
         self.heard.append((subscriber, sid))
 
 
-def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *flags: str) -> tuple[int, Heard]:
+def start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *flags: str, agent: str = "claude"
+) -> tuple[int, Heard]:
     og = Heard()
     og.sessions["me"] = []
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *_: og)
     monkeypatch.setenv("OMNIGENT_SESSION_ID", "me")
     monkeypatch.chdir(tmp_path)
-    args = ["start", "claude", "t", "do X", str(tmp_path / "r.md"), *flags]
+    args = ["start", agent, "t", "do X", str(tmp_path / "r.md"), *flags]
     return omnigent_agent.main(args), og
 
 
@@ -62,6 +64,36 @@ def test_a_direct_lead_may_prompt_and_subscribes_nobody(
     assert code == 0 and og.heard == [] and og.directs == {"s1": True}
     code, og = start(tmp_path, monkeypatch, "--direct")
     assert code == 1 and "--direct needs --top-level" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("agent", ["claude", "claude-cloud"])
+def test_a_leads_whole_life_needs_no_supervisor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], agent: str
+) -> None:
+    """Through the CLI, on a host and in the cloud: started and subscribed, kept while it waits, answered, read as done
+    and archived, with no file but its brief written here and no second process."""
+    code, og = start(tmp_path, monkeypatch, "--top-level", "--role", "lead", agent=agent)
+    sid = og.heard[0][1]
+    assert code == 0 and og.heard == [("me", sid)]
+    og.labels.setdefault(sid, {})["omni.role"] = "lead"  # the server's, from the create
+
+    def says(text: str) -> None:
+        og.sessions[sid].append({**base.ending(text, 0), "id": f"m{len(og.sessions[sid])}"})
+
+    says("STILL WORKING: waiting on #12's checks")
+    assert omnigent_agent.main(["reap", sid]) == 0
+    assert "kept (active STILL WORKING lead)" in capsys.readouterr().out and og.archived == []
+
+    assert omnigent_agent.main(["relay", sid, "the owner says go"]) == 0
+    assert "the owner says go" in omnigent_agent.text_of(og.sessions[sid][-1])
+
+    says("DONE: #12 merged")
+    capsys.readouterr()
+    assert omnigent_agent.main(["status", sid]) == 0
+    assert "turn ended" in (said := capsys.readouterr().out) and "DONE: #12 merged" in said
+    assert omnigent_agent.main(["reap", sid]) == 0
+    assert og.archived == [sid]
+    assert not list(tmp_path.rglob("*.registry")) and not list(tmp_path.rglob("*.state.json"))
 
 
 @pytest.mark.parametrize("command", ["supervise", "wait-on", "end-on", "handback", "direct"])

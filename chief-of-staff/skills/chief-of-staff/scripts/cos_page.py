@@ -318,7 +318,7 @@ def collect(
                 said = OA.last_said(items).strip()
                 if OA.REPORT_PATH.fullmatch(said):  # only a report's path: its report speaks
                     try:
-                        said = og.read_file(sid, said).strip()[: OA.MODEL_CHARS] or said
+                        said = og.read_file(sid, said).strip()[: PORTFOLIO.MODEL_CHARS] or said
                     except Exception:  # noqa: BLE001, S110 - unread: the path goes to the rules
                         pass
                 mine = [i for i in items if i.get("role") == "assistant"]

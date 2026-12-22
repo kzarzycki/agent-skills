@@ -2,7 +2,7 @@
 
 An optional Claude Code mod for a chief-of-staff (CoS) session. It reads what the chief-of-staff skill's `portfolio.py` writes and puts it in front of the CoS, so "how's it going?" costs no tool calls.
 
-- **Status line:** `cos: leads 5: 3 running, 1 blocked, 0 failed`. It shows `cos: STALE <n>s` when the state file is more than 120 s old, and `cos: no state file` when it cannot be read.
+- **Status line:** `cos: leads 5: 3 running, 1 blocked, 0 failed`. It shows `cos: STALE <n>s` when the state file is more than 180 s old, and `cos: no state file` when it cannot be read.
 - **`/leads`:** every live lead's title and status line, in a pane.
 - **Owner messages:** each one gets every live lead's status line, plus the leads' events since the previous owner message, attached as context. A message starting with `[System:` (Omnigent's notices) or `/` passes through untouched. If either file is broken, the message goes through without the digest. The mod drops nothing and does no routing.
 
