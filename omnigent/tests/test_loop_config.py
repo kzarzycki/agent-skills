@@ -310,11 +310,6 @@ def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
             "plan: {always: true}\n",
             "plan is a repo policy key: it belongs in .gatekeeper.yml",
         ),
-        (
-            "repo",
-            "loop:\n  cap: 3\n",
-            "loop.cap moved to .agents/loop.yml's `workflow.max_passes`",
-        ),
         ("machine", "placement:\n  hosts: [a]\n", "a list of hosts is gone (#4040)"),
         (
             "repo",

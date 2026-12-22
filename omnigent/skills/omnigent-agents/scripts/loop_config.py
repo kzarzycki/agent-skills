@@ -262,7 +262,8 @@ SCHEMA: dict[str, Any] = {
     # Practice), a skill name each, `test` a name or a list of names; an unnamed stage runs the loop's default
     "workflow": {"stage_skills": STAGE_SKILLS},
 }
-# keys that left `loop:` for a file of their own (#4756), each refused where it was, naming where it is now
+# keys that left `loop:` for a file of their own (#4756), each refused by a strict read (and skipped by an ordinary
+# one, #4964), naming where it is now
 MOVED_LOOP_KEYS = {
     "cap": ".agents/loop.yml's `workflow.max_passes` (#4832), the loop's pass budget",
     "ignore_branches": ".agents/guards.yml's `ignore_branches` (and .agents/guards.local.yml); the guards package reads it",
@@ -349,8 +350,9 @@ def _check(node: Any, value: Any, where: str, errors: list[str], strict: bool = 
 def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str, Any]:
     """`data` checked against the schema for a file of `layer`; a `ConfigError` lists every problem. Not `strict` (an
     ordinary read, #4790), a key this pack has never heard of is left out of what is returned and named once on stderr,
-    so a repo's loop.yml that gains a key doesn't stop machines on an older pack; a removed or moved key (a policy key,
-    a misplaced `setup:` or `host:`, `placement.hosts`) and a wrong value are refused either way."""
+    so a repo's loop.yml that gains a key doesn't stop machines on an older pack, and so is a key that moved out of
+    `loop:` (MOVED_LOOP_KEYS), so the lead that migrates the repo can start (#4964); a policy key, a misplaced `setup:`
+    or `host:`, `placement.hosts` and a wrong value are refused either way."""
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -372,11 +374,15 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
                 f"{where}: loop.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
                 for k in policy
             ]
-            errors += [
-                f"{where}: loop.{k} moved to {MOVED_LOOP_KEYS[k]}"
-                for k in given
-                if k in MOVED_LOOP_KEYS
-            ]
+            for k in given:
+                if k not in MOVED_LOOP_KEYS:
+                    continue
+                said = f"{where}: loop.{k} moved to {MOVED_LOOP_KEYS[k]}"
+                if strict:
+                    errors.append(said)
+                elif said not in _SKIPPED:
+                    _SKIPPED.add(said)
+                    print(f"ignored: {said}", file=sys.stderr)
             skip = [*policy, *(k for k in given if k in MOVED_LOOP_KEYS)]
             rest = {k: v for k, v in given.items() if k not in skip} if given else value
             _check(SCHEMA["loop"], rest, f"{where}: loop", errors, strict)
