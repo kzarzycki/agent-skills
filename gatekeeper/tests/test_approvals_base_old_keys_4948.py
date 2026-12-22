@@ -41,7 +41,8 @@ NEW = 'checks:\n  full: "true"\n'
 @pytest.fixture(autouse=True)
 def fresh() -> None:
     for cached in (approvals.default_base, approvals.unbased, approvals.differs):
-        cached.cache_clear()
+        if clear := getattr(cached, "cache_clear", None):
+            clear()
     approvals.DEPRECATED.clear()
 
 
