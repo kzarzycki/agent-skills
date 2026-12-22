@@ -1,5 +1,5 @@
 name: loop
-version: 0.37.138
+version: 0.37.139
 description: "The engineering loop: a lead, workers and an independent verifier take a change from intent through a spec, build, gates and proof to a landed PR."
 author: Krzysztof Zarzycki
 targets:
@@ -9,18 +9,18 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.37.138-dev
+    ref: gatekeeper-v0.37.139-dev
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/github
-    ref: github-v0.37.138-dev
+    ref: github-v0.37.139-dev
     skills: [gh-quota, github-tracker]
   - git: kzarzycki/agent-skills/guards-hooks
-    ref: guards-hooks-v0.37.138-dev
+    ref: guards-hooks-v0.37.139-dev
   - git: kzarzycki/agent-skills/cloud-run
-    ref: cloud-run-v0.37.138-dev
+    ref: cloud-run-v0.37.139-dev
     skills: [cloud-run]
   - git: kzarzycki/agent-skills/cloud-run-hooks
-    ref: cloud-run-hooks-v0.37.138-dev
+    ref: cloud-run-hooks-v0.37.139-dev
   mcp: []
 includes: auto
 scripts: {}

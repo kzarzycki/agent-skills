@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.139 - 2026-12-22
+
+- `cloud_run_guard` also refuses a heavy run in a checkout that holds `.claude/claude-cloud-environment.json`, and in a
+  linked worktree whose main checkout is pinned, so a new worktree needs no setup step. A worktree also reads its main
+  checkout's `.agents/cloud-run.local.yml`, so `guard: off` there holds in its worktrees (#4986).
+
 ## 0.37.138 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
