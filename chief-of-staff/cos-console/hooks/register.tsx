@@ -5,8 +5,8 @@ import type { LeadEvent, State } from '../types'
 
 const PANE = 'cos-leads'
 const POLL_MS = 15_000
-// ponytail: four of the supervisor's polls; a schema field for its poll budget would be exact.
-const STALE_S = 120
+// ponytail: three of portfolio.py's default polls; a schema field for its interval would be exact.
+const STALE_S = 180
 
 const state = atom({ plugin: 'cos-console', key: 'state' } as const, null)
 const problem = atom({ plugin: 'cos-console', key: 'problem' } as const, null)
@@ -34,7 +34,7 @@ async function refresh($: EngineInterface, registry: string): Promise<State | nu
     const s = JSON.parse(await $.fs.read(file)) as State
     if (s.schema !== 'cos-state/1' || typeof s.leads !== 'object' || s.leads === null) throw new Error(`schema ${s.schema}`)
     const age = Math.round((await $.clock.now()) / 1000 - s.written_at)
-    const stale = age > STALE_S ? `state is ${age}s old: is the supervisor running?` : null
+    const stale = age > STALE_S ? `state is ${age}s old: is portfolio.py running?` : null
     await update($, state, () => s)
     await update($, problem, () => stale)
     $.ui.status(stale ? `cos: STALE ${age}s` : `cos: ${count(s)}`)
@@ -55,7 +55,7 @@ async function events($: EngineInterface, registry: string, seen: number): Promi
   } catch {
     return null
   }
-  // The last piece has no newline yet (empty, or a line the supervisor is still appending): the next message gets it.
+  // The last piece has no newline yet (empty, or a line still being appended): the next message gets it.
   const lines = text.split('\n').slice(0, -1)
   // A log shorter than the count was replaced: read it from the start.
   const from = lines.length < seen ? 0 : seen
@@ -76,7 +76,7 @@ export const register: Register = (on, options) => {
   const registry = String(options.registry ?? 'leads.registry')
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'leads', description: 'Show every lead the supervisor follows' })
+    await $.command.register({ name: 'leads', description: 'Show every followed lead' })
     await refresh($, registry)
     $.clock.every(POLL_MS, () => refresh($, registry))
     return next(e)
@@ -90,9 +90,9 @@ export const register: Register = (on, options) => {
   })
 
   // An owner's message gets the leads' status and the events since the last one, so "how's it
-  // going?" needs no tool call. A supervisor post passes untouched: it carries its own lead's news.
+  // going?" needs no tool call. Omnigent's own notice passes untouched: it names its lead.
   on('prompt.submit', async ($, e, next) => {
-    if (e.command || e.text.startsWith('Supervisor')) return next(e)
+    if (e.command || e.text.startsWith('[System:')) return next(e)
     const s = await refresh($, registry)
     const why = await read($, problem)
     const log = await events($, registry, await read($, seen))
@@ -100,9 +100,9 @@ export const register: Register = (on, options) => {
       'cos-console: the leads now' + (why ? ` (${why})` : '') + ':',
       ...(s ? rows(s).map(r => `- ${r}`) : ['- no state']),
     ]
-    if (!log) lines.push('Supervisor events: cannot read the event log')
+    if (!log) lines.push('Lead events: cannot read the event log')
     if (log && log.missed.length > 0) {
-      lines.push('Supervisor events since your last message:')
+      lines.push('Lead events since your last message:')
       lines.push(...log.missed.map(ev => `- ${String(ev.line ?? ev.kind).split('\n')[0]}${ev.action ? ` → ${ev.action}` : ''}`))
     }
     if (log) await update($, seen, () => log.upTo)

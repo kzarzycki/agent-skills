@@ -8,7 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import FakeOmnigent, no_model, no_sleep, omnigent_agent  # noqa: F401
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    FakeOmnigent,
+    no_sleep,
+    omnigent_agent,
+)
 
 
 def _init_git_repo(root: Path, *, pin_env: bool = False) -> None:

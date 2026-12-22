@@ -5,7 +5,6 @@ each old key naming its replacement, as gatekeeper.py does; the loop's workflow 
 from __future__ import annotations
 
 import importlib.util
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -118,26 +117,3 @@ def test_workflow_is_the_loops_and_refused_in_the_policy() -> None:
 def test_an_old_policy_key_in_loop_yml_is_still_named_a_policy_key(key: str) -> None:
     with pytest.raises(LC.ConfigError, match=f"loop.{key} is a repo policy key"):
         LC.validate({"loop": {key: VALUES.get(key, True)}}, ".agents/loop.yml", "repo")
-
-
-def _repo(tmp_path: Path, config: str | None) -> Path:
-    root = tmp_path / "repo"
-    (root / ".agents").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    if config is not None:
-        (root / ".agents" / "loop.yml").write_text(config)
-    return root
-
-
-def test_the_supervisor_passes_the_loops_idle_limit_to_check_stalled(tmp_path: Path) -> None:
-    root = _repo(tmp_path, "workflow:\n  stalled_after_hours: 9\n")
-    assert oa.stalled_limit(str(root)) == ["--stalled-after-hours", "9"]
-
-
-@pytest.mark.parametrize(
-    "config",
-    [None, "backend: omnigent\n", "workflow: [not a map\n"],
-    ids=["no file", "unset", "unreadable"],
-)
-def test_no_idle_limit_leaves_the_gatekeepers_default(tmp_path: Path, config: str | None) -> None:
-    assert oa.stalled_limit(str(_repo(tmp_path, config))) == []

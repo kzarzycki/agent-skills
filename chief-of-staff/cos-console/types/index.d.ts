@@ -1,4 +1,4 @@
-// What the supervisor's `--console` writes (orchestrating-agents' omnigent_agent.py, schema cos-state/1):
+// What the chief-of-staff skill's portfolio.py writes (schema cos-state/1):
 // only the fields this mod reads.
 export type Lead = {
   title?: string

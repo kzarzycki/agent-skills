@@ -6,7 +6,6 @@ import pytest
 import test_omnigent_agent as base
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     FakeOmnigent,
-    no_model,
     no_sleep,
     trusted_folders,
 )

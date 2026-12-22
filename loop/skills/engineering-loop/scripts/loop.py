@@ -338,7 +338,7 @@ def session_field(number: int, link: str) -> str | None:
             if rest_field is None:
                 raise LookupError(
                     f"GitHub refuses GraphQL here, and REST names the `{SESSION_FIELD}` field's id only once an issue"
-                    " carries a value: the supervisor sets the field from this claim's record on its next poll"
+                    " carries a value: record it once with `loop.py session-field` where GraphQL works, and commit it"
                 )
         field = rest_field
         return lambda: rest_set_issue_field(number, field, link)
@@ -546,15 +546,14 @@ def owner_record(pull: dict[str, Any]) -> list[str]:
 # the first line of the record a PR waiting on another agent tree's go carries: `Waiting on: <what>`, its `Deadline:`
 # (ISO 8601, UTC) folded under it; the clearing record repeats the line and adds `Cleared:`. The last one on the PR decides.
 WAIT_RECORD = "Waiting on: "
-# how long a wait may last before the waiting agent tree's supervisor raises it to the PR's owner, when `--within` is absent
+# how long a wait may last before the lead that recorded it asks again, when `--within` is absent
 WAIT_SPAN = "24h"
 
 
 def wait_on(number: int, what: str | None, within: str | None, clear: bool) -> int:
     """`record waiting <pr> --on <what> [--within <span>]` posts the PR's `Waiting on:` record with its deadline (now
     plus the span, default WAIT_SPAN); `--clear` posts the one that ends the wait, naming what the PR last waited on.
-    The omnigent-agents supervisor of the agent tree that owns the PR (its `Owner:` record) raises one event to that owner
-    once the deadline passes with no clearing record. Refused: no `--on` (or `--clear`), both, a span it cannot read, a
+    Nothing watches the deadline: it tells a reader when the lead that wrote it will ask again. Refused: no `--on` (or `--clear`), both, a span it cannot read, a
     `--clear` with nothing to clear. ponytail (#2501): the record is written on request, never by `claim --pr`, and
     the deadline is the writer's span, not a policy setting: the epic names nothing to configure."""
     if clear == bool(what):

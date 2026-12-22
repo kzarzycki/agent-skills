@@ -9,7 +9,6 @@ import pytest
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     REAL_TRUSTED,
     FakeOmnigent,
-    no_model,
     no_sleep,
     omnigent_agent,
     this_repo,

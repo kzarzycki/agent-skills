@@ -12,7 +12,6 @@ from test_omnigent_claude_cloud_run import (  # noqa: F401
     cloud_run,
     commit,
     git,
-    no_model,
     no_sleep,
     trusted_folders,
 )

@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import (  # noqa: F401
-    no_model,
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     no_sleep,
     omnigent_agent,
     this_repo,

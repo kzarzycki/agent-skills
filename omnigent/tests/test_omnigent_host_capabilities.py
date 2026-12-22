@@ -13,8 +13,7 @@ from typing import Any
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import (  # noqa: F401  (fixtures apply by name)
-    no_model,
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     no_sleep,
 )
 
@@ -376,71 +375,6 @@ def test_gate_exclude_hosts_is_refused_by_a_strict_check_and_let_through_from_th
 
 
 # ── cos.yml: the one reader ─────────────────────────────────────────────────────────────────────────────────────────
-
-
-def test_the_values_file_is_cos_yml_here_unless_cos_values_names_another(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("COS_VALUES", raising=False)
-    assert omnigent_agent.VALUES_FILE == "cos.yml"
-    assert omnigent_agent.values_path() == Path("cos.yml")
-    assert omnigent_agent.values_data() == (Path("cos.yml"), {})
-    (tmp_path / "cos-values.yml").write_text(
-        "direct_idle_minutes: 9\n"
-    )  # the old name is never read
-    assert omnigent_agent.direct_idle_setting() is None
-    (tmp_path / "cos.yml").write_text(
-        "direct_idle_minutes: 12\nqueue_duty: [o/a]\nverifier_host: box  # the box\nverifier_checkout: '/srv/x'\n"
-    )
-    assert omnigent_agent.direct_idle_setting() == 12.0
-    assert omnigent_agent.queue_duty_setting() == ("o/a",)
-    assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) == (
-        "box",
-        "/srv/x",
-        "/srv/x",
-    )
-    other = tmp_path / "elsewhere.yml"
-    other.write_text("direct_idle_minutes: 0\nverifier_host:\n")
-    monkeypatch.setenv("COS_VALUES", str(other))
-    assert omnigent_agent.direct_idle_setting() == 0.0
-    assert omnigent_agent.queue_duty_setting() is None
-    assert omnigent_agent.values_scalar("verifier_host") is None
-
-
-def test_an_unreadable_named_file_a_non_yaml_file_and_a_non_map_are_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
-    for read in (omnigent_agent.direct_idle_setting, omnigent_agent.queue_duty_setting):
-        with pytest.raises(
-            omnigent_agent.Fail, match=r"\$COS_VALUES names .*missing.yml, which can't be read"
-        ):
-            read()
-    bad = tmp_path / "bad.yml"
-    monkeypatch.setenv("COS_VALUES", str(bad))
-    bad.write_text("queue_duty: [o/a\n")
-    with pytest.raises(omnigent_agent.Fail, match="bad.yml: not YAML"):
-        omnigent_agent.values_scalar("queue_duty")
-    bad.write_text("- a\n- b\n")
-    with pytest.raises(omnigent_agent.Fail, match="bad.yml: must hold a map of settings, not list"):
-        omnigent_agent.direct_idle_setting()
-
-
-def test_the_reader_holds_no_parser_of_its_own() -> None:
-    """One YAML reader: loop_config's parse, so no line-by-line scalar reader is left beside it."""
-    import inspect
-
-    source = inspect.getsource(omnigent_agent)
-    assert "LOOP_CONFIG.parse(" in inspect.getsource(omnigent_agent.values_data)
-    for gone in (
-        "def values_lines",
-        "def orchestration_host(",
-        "def host_config",
-        "def placement_hosts",
-    ):
-        assert gone not in source
-    assert "cos-values.yml" not in source and "engineering-loop/host" not in source
 
 
 # ── the orchestration host: from capabilities ───────────────────────────────────────────────────────────────────────
