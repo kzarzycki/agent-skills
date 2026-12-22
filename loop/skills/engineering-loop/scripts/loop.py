@@ -135,23 +135,47 @@ SESSION_STEPS = (
 )
 
 
-# the loop's workflow keys (#4755): the repo's committed .agents/loop.yml, then the checkout's own loop.local.yml
+# the loop's workflow keys (#4755): the repo's committed .agents/loop.yml, then the checkout's own loop.local.yml, below
+# which a linked worktree reads its main checkout's (#4991)
 WORKFLOW_FILES = (Path(".agents") / "loop.yml", Path(".agents") / "loop.local.yml")
 
 
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the linked worktree at `root`, read from its `.git` file (`gitdir: <main>/.git/worktrees/<name>`);
+    None for a main checkout, a submodule and a worktree of a bare repository. A copy of loop_config.py's rule, since
+    this package runs without omnigent-agents (tests/test_loop_worktree_4991.py holds the two alike)."""
+    try:
+        text = (root / ".git").read_text() if (root / ".git").is_file() else ""
+    except OSError:
+        return None
+    found = re.match(r"gitdir:[ \t]*(.+?)[ \t]*$", text.strip())
+    if not found:
+        return None
+    gitdir = Path(os.path.normpath(root / found[1]))
+    linked = gitdir.parent.name == "worktrees" and gitdir.parents[1].name == ".git"
+    return gitdir.parents[2] if linked else None
+
+
+def workflow_files(root: Path) -> list[Path]:
+    """The repo's loop config files for the checkout at `root`, lowest first, present or not."""
+    repo, local = WORKFLOW_FILES
+    main = main_checkout(root)
+    return [root / repo, *([main / local] if main else []), root / local]
+
+
 def workflow() -> dict[str, Any]:
-    """The loop config's `workflow:` section, the checkout's loop.local.yml over the repo's .agents/loop.yml key by
-    key; {} outside a checkout or where neither file sets it. A file that does not parse sets nothing here, since
+    """The loop config's `workflow:` section, the local files over the repo's .agents/loop.yml (workflow_files) key by
+    key; {} outside a checkout or where no file sets it. A file that does not parse sets nothing here, since
     `loop_config.py check` refuses it in pre-commit, naming it."""
     try:
         root = gatekeeper.toplevel()
     except (gatekeeper.Refused, OSError, subprocess.CalledProcessError):
         return {}
     found: dict[str, Any] = {}
-    for name in WORKFLOW_FILES:
+    for path in workflow_files(root):
         try:
             data = gatekeeper.yaml.load(
-                (root / name).read_text(encoding="utf-8"), Loader=gatekeeper.yaml12()
+                path.read_text(encoding="utf-8"), Loader=gatekeeper.yaml12()
             )
         except (OSError, UnicodeDecodeError, gatekeeper.yaml.YAMLError):
             continue
@@ -708,7 +732,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
 
 def stage_skills() -> dict[str, Any]:
     """The checkout's `workflow.stage_skills`: as omnigent-agents' loop_config.py resolves the loop.yml layers, else,
-    without that skill, as the checkout's own .agents/loop.yml sets it. A config that does not read is refused, so a
+    without that skill, as the checkout's own files set it (workflow_files), per stage. A config that does not read is refused, so a
     plan that is due is never read as none."""
     root = gatekeeper.toplevel()
     folder = found("omnigent-agents")
@@ -722,16 +746,19 @@ def stage_skills() -> dict[str, Any]:
             ) from None
     import yaml  # this file's header has PyYAML
 
-    path = root / ".agents" / "loop.yml"
-    try:
-        data = yaml.safe_load(path.read_text()) if path.is_file() else None
-    except (OSError, yaml.YAMLError) as exc:
-        raise gatekeeper.Refused(
-            f"{path} does not read, so no plan can be judged due: {exc}"
-        ) from None
-    workflow = data.get("workflow") if isinstance(data, dict) else None
-    named = workflow.get("stage_skills") if isinstance(workflow, dict) else None
-    return dict(named) if isinstance(named, dict) else {}
+    skills: dict[str, Any] = {}
+    for path in workflow_files(root):
+        try:
+            data = yaml.safe_load(path.read_text()) if path.is_file() else None
+        except (OSError, yaml.YAMLError) as exc:
+            raise gatekeeper.Refused(
+                f"{path} does not read, so no plan can be judged due: {exc}"
+            ) from None
+        section = data.get("workflow") if isinstance(data, dict) else None
+        named = section.get("stage_skills") if isinstance(section, dict) else None
+        if isinstance(named, dict):
+            skills.update({stage: skill for stage, skill in named.items() if skill is not None})
+    return skills
 
 
 def plans_due(issues: list[dict[str, Any]], skills: dict[str, Any]) -> list[str]:
