@@ -2222,7 +2222,7 @@ def test_start_waits_while_the_host_is_over_capacity(
     monkeypatch.setattr(omnigent_agent.os, "getloadavg", lambda: (300.0, 0.0, 0.0))  # not CPU
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 40.0)
     assert omnigent_agent.main(["capacity"]) == 1  # short of memory
-    assert capsys.readouterr().out == "cpu 40% idle (min 10), 1024 MB available (min 1536)\n"
+    assert capsys.readouterr().out == "cpu 40% idle (min 10), needs 1536 MB, 1024 MB available\n"
     meminfo.write_text("MemAvailable: 4194304 kB\n")
     assert omnigent_agent.main(["capacity"]) == 0  # a high load average with idle CPU has room
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 3.0)
@@ -2252,12 +2252,12 @@ def test_capacity_reads_macos_memory_or_says_it_is_not_measured(
     monkeypatch.setattr(omnigent_agent.subprocess, "run", lambda *a, **k: sysctl)
     assert omnigent_agent.capacity() == (
         False,
-        "load 1.0 per core (max 4), 1311 MB available (min 1536)",
+        "load 1.0 per core (max 4), needs 1536 MB, 1311 MB available",
     )
     sysctl.stdout = ""
     assert omnigent_agent.capacity() == (
         True,
-        "load 1.0 per core (max 4), memory not measured (min 1536)",
+        "load 1.0 per core (max 4), needs 1536 MB, memory not measured",
     )
 
 
@@ -4708,12 +4708,13 @@ def test_a_cloud_start_is_judged_on_memory_alone_here_and_on_another_host(
     monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)  # not this Mac's swap
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 1.0)
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 4000.0)
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
     assert omnigent_agent.capacity()[0] is False  # a local start waits on 1% idle
     assert omnigent_agent.capacity(max_load=40, cpu=False) == (
         True,
-        "cloud start, cpu not judged, 4000 MB available (min 1200)",
+        "cloud start, cpu not judged, needs 250 MB, 4000 MB available",
     )
-    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1000.0)
+    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 200.0)
     assert omnigent_agent.capacity(cpu=False)[0] is False  # memory still refuses
     og = FakeOmnigent()
     og.others = [{"id": "x1", "host_id": "far", "status": "idle", "updated_at": 1}]
@@ -4726,7 +4727,7 @@ def test_a_cloud_start_is_judged_on_memory_alone_here_and_on_another_host(
     og.read_file = read_file  # type: ignore[method-assign]
     assert omnigent_agent.far_capacity(og, "far", 1536, 5, cpu=False) == (
         True,
-        "cloud start, cpu not judged, 4000 MB available (min 1536)",
+        "cloud start, cpu not judged, needs 1536 MB, 4000 MB available",
     )
     assert read == ["/proc/meminfo"]  # no load read for a cloud start
     read.clear()
@@ -4766,18 +4767,18 @@ def mem(mb: int) -> str:
 def test_a_cloud_start_waits_on_its_bridge_host_s_memory_by_the_cloud_floor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    og = far_host(monkeypatch, tmp_path, "cc-experiments", meminfo=mem(1000), loadavg="3.00 2 1")
+    og = far_host(monkeypatch, tmp_path, "cc-experiments", meminfo=mem(200), loadavg="3.00 2 1")
     og.procs.setdefault("far", {})["/there/repo/.claude/settings.local.json"] = PINNED
     argv = [*far_start("claude-cloud", "cc-experiments"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 1
     err = capsys.readouterr().err
     assert (  # the cloud floor, not the row's 2500 (#1671)
         "cc-experiments over capacity for 0s: cloud start, cpu not judged,"
-        " 1000 MB available (min 1200)" in err
+        " needs 250 MB, 200 MB available" in err
     )
     assert og.sessions == {}
-    og.procs["far"]["/proc/meminfo"] = mem(1200)
-    assert omnigent_agent.main(argv) == 0  # the minimum itself is room
+    og.procs["far"]["/proc/meminfo"] = mem(250)
+    assert omnigent_agent.main(argv) == 0  # the need itself is room
     og.archived = ["s0"]
     og.procs["far"]["/proc/meminfo"] = mem(3000)
     assert omnigent_agent.main(argv) == 0  # this host's own load is not the bridge host's
@@ -4851,7 +4852,7 @@ def test_a_start_on_a_linux_host_waits_on_its_row_s_absolute_load(
     og = far_host(monkeypatch, tmp_path, "oz", meminfo=mem(9000), loadavg="10.50 9 8 3/400 7")
     argv = [*far_start("claude", "oz"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 1
-    assert "oz over capacity for 0s: load 10.5 (max 10), 9000 MB available (min 1536)" in (
+    assert "oz over capacity for 0s: load 10.5 (max 10), needs 1536 MB, 9000 MB available" in (
         capsys.readouterr().err
     )
     og.procs["far"]["/proc/loadavg"] = "10.00 9 8 3/400 7"
@@ -4867,8 +4868,9 @@ def test_a_host_without_a_row_is_judged_per_core_and_waited_for(
     og = far_host(monkeypatch, tmp_path, "box", meminfo=mem(1000), loadavg="10.0 1 1", stat=stat)
     argv = [*far_start("claude", "box"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 1
-    assert "box over capacity for 0s: load 5.0 per core (max 4), 1000 MB available (min 1536)" in (
-        capsys.readouterr().err
+    assert (
+        "box over capacity for 0s: load 5.0 per core (max 4), needs 1536 MB, 1000 MB available"
+        in (capsys.readouterr().err)
     )
     og.procs["far"]["/proc/meminfo"] = mem(2000)
     assert omnigent_agent.main(argv) == 1  # 5 per core over 2 cores
@@ -4934,13 +4936,13 @@ def test_another_host_is_read_through_its_newest_live_sessions_up_to_three(
     broken, tried[:] = {"a"}, []
     assert omnigent_agent.far_capacity(og, "far", 1536, None) == (
         True,
-        "load 1.0 per core (max 4), 4000 MB available (min 1536)",
+        "load 1.0 per core (max 4), needs 1536 MB, 4000 MB available",
     )
     assert tried == ["a", "b", "b", "b"]
     files["/proc/meminfo"] = "MemTotal: 1 kB\n"
     assert omnigent_agent.far_capacity(og, "far", 1536, 5) == (
         True,
-        "load 1.0 (max 5), memory not measured (min 1536)",
+        "load 1.0 (max 5), needs 1536 MB, memory not measured",
     )
     files["/proc/loadavg"] = ""
     assert omnigent_agent.far_capacity(og, "far", 1536, 5) == (None, "/proc/loadavg unreadable")
@@ -4951,7 +4953,7 @@ def test_capacity_host_judges_another_host(
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "oz", meminfo=mem(9000), loadavg="10.50 9 8")
     assert omnigent_agent.main(["capacity", "--host", "oz"]) == 1
-    assert capsys.readouterr().out == "oz: load 10.5 (max 10), 9000 MB available (min 1536)\n"
+    assert capsys.readouterr().out == "oz: load 10.5 (max 10), needs 1536 MB, 9000 MB available\n"
     og.procs["far"]["/proc/loadavg"] = "2.0 1 1"
     assert omnigent_agent.main(["capacity", "--host", "oz"]) == 0
     og.procs = {}
@@ -4968,7 +4970,7 @@ def test_an_epic_burst_box_is_refused_over_its_memory_load_or_session_line(
     og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(1000), loadavg="1.0 1 1")
     argv = [*far_start("claude", "epic-t1"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 1  # short of memory
-    assert "epic-t1 over capacity for 0s: load 1.0 (max 6), 1000 MB available (min 1500)" in (
+    assert "epic-t1 over capacity for 0s: load 1.0 (max 6), needs 1500 MB, 1000 MB available" in (
         capsys.readouterr().err
     )
     og.procs["far"]["/proc/meminfo"] = mem(6000)
@@ -5089,10 +5091,10 @@ def test_this_host_s_row_adds_its_absolute_load_and_memory_line(
         omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert str(refused.value) == (
         "cc-experiments over capacity for 0s:"
-        " cpu 40% idle (min 10), load 41.3 (max 40), 2400 MB available (min 2500)"
+        " cpu 40% idle (min 10), load 41.3 (max 40), needs 2500 MB, 2400 MB available"
     )
     meminfo.write_text(mem(2600))
-    with pytest.raises(omnigent_agent.Fail, match="load 41.3 \\(max 40\\), 2600 MB"):
+    with pytest.raises(omnigent_agent.Fail, match="load 41.3 \\(max 40\\), needs 2500 MB, 2600 MB"):
         omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     monkeypatch.setattr(omnigent_agent.os, "getloadavg", lambda: (40.0, 0.0, 0.0))
     with pytest.raises(omnigent_agent.Fail, match="load 40.0 \\(max 40\\)"):  # 40 or more refuses
@@ -5104,7 +5106,7 @@ def test_this_host_s_row_adds_its_absolute_load_and_memory_line(
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: None)  # the row's load alone
     assert omnigent_agent.capacity(min_mb=2500, max_load=40) == (
         True,
-        "load 39.0 (max 40), 2600 MB available (min 2500)",
+        "load 39.0 (max 40), needs 2500 MB, 2600 MB available",
     )
     og.host_names = {}
     og.hosts = lambda: (_ for _ in ()).throw(omnigent_agent.Fail("GET /v1/hosts: HTTP 502"))  # type: ignore[method-assign]

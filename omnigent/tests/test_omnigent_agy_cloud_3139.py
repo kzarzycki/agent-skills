@@ -90,7 +90,7 @@ def test_start_agy_cloud_uses_cloud_capacity_and_permission_mode(
     monkeypatch.setattr(
         omnigent_agent,
         "host_capacity",
-        lambda _og, _t, _n, cpu=True: (seen_cpu.append(cpu) or True, "ok"),
+        lambda _og, _t, _n, cpu=True, needs_mb=None: (seen_cpu.append(cpu) or True, "ok"),
     )
     monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "auto")
 
