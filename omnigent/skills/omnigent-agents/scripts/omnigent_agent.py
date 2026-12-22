@@ -4622,7 +4622,7 @@ def parse_mac_probe(out: str) -> dict[str, float] | None:
 
 def memory_line(need_mb: float, mb: float | None) -> str:
     have = "memory not measured" if mb is None else f"{mb:.0f} MB available"
-    return f"needs {need_mb:g} MB, {have}"
+    return f"needs {need_mb:.0f} MB, {have}"
 
 
 def mac_memory_judgment(sample: dict[str, float], min_mb: float) -> tuple[bool, str]:
@@ -4724,9 +4724,9 @@ def host_row(name: str) -> dict[str, float]:
 
 
 def whole_mb(text: str) -> int:
-    """A ``--needs-mb`` value: whole MB, not negative, so it reaches a child run as typed."""
+    """A ``--needs-mb`` value: whole MB from 0 to 10 TB, so it reaches a child run and a line as typed."""
     value = int(text)
-    if value < 0:
+    if not 0 <= value <= 10_000_000:
         raise ValueError(text)
     return value
 
@@ -4992,11 +4992,13 @@ def wait_for_room(
     measured = ""  # the last reading that could be judged: it names the need
     while True:
         ok, line = host_capacity(og, host_id, name, cpu=not cloud, needs_mb=needs_mb)
-        if ok is not None:
-            measured = line
         if ok is None and not waited:
             print(unchecked(name, line), file=sys.stderr)
             return
+        if ok is None:  # the last reading that could be judged names the need
+            line = f"{measured}; then unread: {line}"
+        else:
+            measured = line
         held = held + 1 if ok else 0
         if held >= (2 if waited else 1):
             if waited:
@@ -5004,8 +5006,7 @@ def wait_for_room(
             return
         if not ok:
             if time.monotonic() >= deadline:
-                last = f"{measured}; then unread: {line}" if ok is None else line
-                raise OverCapacity(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {last}")
+                raise OverCapacity(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
             state = "over capacity" if ok is False else "not readable since it was over capacity"
             print(f"{name} {state}, waiting: {line}", file=sys.stderr)
             waited = True

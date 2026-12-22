@@ -239,9 +239,17 @@ def test_needs_mb_flag_reaches_the_cloud_run_start(
     monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1000.0)
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
-    argv = ["claude-cloud-run", "--checkout", str(checkout), "--needs-mb", "9000", "--", "pytest"]
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(checkout),
+        "--needs-mb",
+        "1000001",
+        "--",
+        "pytest",
+    ]
     assert omnigent_agent.main(argv) == FAILED
-    assert "needs 9000 MB, 1000 MB available" in capsys.readouterr().err
+    assert "needs 1000001 MB, 1000 MB available" in capsys.readouterr().err
     assert og.sessions == {}
 
 
@@ -267,10 +275,16 @@ def test_needs_mb_flag_and_the_retry_line_hold_on_the_second_attempt(
     assert "LOOP_HOST_RUN" not in err
 
 
-@pytest.mark.parametrize("value", ["-1", "nan", "inf", "512.5"])
-def test_needs_mb_flag_takes_whole_megabytes_only(value: str) -> None:
-    with pytest.raises(SystemExit):
-        omnigent_agent.main(["claude-cloud-run", f"--needs-mb={value}", "--", "pytest"])
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "512.5", "1" * 310])
+@pytest.mark.parametrize("command", ["claude-cloud-run", "start", "run"])
+def test_needs_mb_flag_takes_whole_megabytes_only(
+    command: str, value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rest = ["--", "pytest"] if command == "claude-cloud-run" else ["claude", "t", "b", "r.md"]
+    with pytest.raises(SystemExit) as stop:
+        omnigent_agent.main([command, f"--needs-mb={value}", *rest])
+    assert stop.value.code == 2
+    assert "--needs-mb" in capsys.readouterr().err
 
 
 def test_the_repos_loop_yml_names_another_helper_model(

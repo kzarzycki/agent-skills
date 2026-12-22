@@ -116,9 +116,12 @@ def test_needs_mb_flag_replaces_the_need_and_the_refusal_names_it(
 def test_needs_mb_flag_stays_named_when_the_host_turns_unreadable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reads = iter([(False, "needs 700 MB, 100 MB available"), (None, "read failed")])
+    reads = iter(
+        [(False, "needs 700 MB, 100 MB available"), (None, "read failed"), (None, "read failed")]
+    )
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: next(reads))
-    clock = iter([0.0, 0.0, 2.0])
+    monkeypatch.setattr(omnigent_agent.time, "sleep", lambda _: None)
+    clock = iter([0.0, 0.0, 0.5, 2.0])
     monkeypatch.setattr(omnigent_agent.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 1)
     with pytest.raises(omnigent_agent.OverCapacity, match="needs 700 MB.*read failed"):
