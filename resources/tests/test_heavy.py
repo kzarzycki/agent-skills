@@ -378,7 +378,11 @@ def launch(home: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
     base = {k: v for k, v in os.environ.items() if k != "GATEKEEPER_RUN_PREFIX"}
     return subprocess.run(
         [sys.executable, str(SCRIPTS / "agent_limits.py"), *args],
-        env={**base, "PATH": f"{fake_bin(home)}:/usr/bin:/bin", **env},
+        env={
+            **base,
+            "PATH": f"{fake_bin(home)}:/usr/bin:/bin:/usr/sbin",
+            **env,
+        },  # sbin: macOS's taskpolicy
         capture_output=True,
         text=True,
         check=False,

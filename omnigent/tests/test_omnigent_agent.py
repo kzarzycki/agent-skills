@@ -4743,6 +4743,7 @@ def test_a_cloud_start_is_judged_on_memory_alone_here_and_on_another_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)  # not this Mac's swap
     monkeypatch.setattr(omnigent_agent, "cpu_idle", lambda: 1.0)
     monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 4000.0)
     assert omnigent_agent.capacity()[0] is False  # a local start waits on 1% idle
