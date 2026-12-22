@@ -15,7 +15,7 @@ reads its main checkout's below its own, key by key), then flags.
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too,
 and where `workflow.stage_skills.test` names a property-based testing skill, that the repo's PR CI workflows keep its
-deterministic `pr` profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
+deterministic 'pr' profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
 one stderr line (#4790); `export` prints the setup file without its `host:` block or secret-looking values, for a cloud
 VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the schema; the Python API is `load_config`, `resolve`,
 `for_harness`, `cloud_env`, `stage_skills`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
@@ -261,7 +261,7 @@ SCHEMA: dict[str, Any] = {
     # a loop.yml's `loop:` holds no key: every `loop.` key is the repo policy's (.gatekeeper.yml), and the one it held,
     # `ignore_branches`, moved to the guards' own file (MOVED_LOOP_KEYS)
     "loop": {},
-    # the loop's workflow (#4681): `stage_skills` names the skill that fills a stage (engineering-loop's SKILL.md,
+    # the loop's workflow (#4681): `stage_skills` names the skill that fills a stage (the loop's SKILL.md,
     # Practice), a skill name each, `test` a name or a list of names; an unnamed stage runs the loop's default
     "workflow": {"stage_skills": STAGE_SKILLS},
 }
@@ -1486,7 +1486,7 @@ def _if_runs_for_event(cond: str, event: str, matrix: dict[str, list[Any]] | Non
 def _non_pr_profile_values(
     val: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return a non-``pr`` profile literal that `val` can evaluate to on `event`, else None."""
+    """Return a non-'pr' profile literal that `val` can evaluate to on `event`, else None."""
     cleaned = val.strip()
     if cleaned.startswith("${{") and cleaned.endswith("}}"):
         for candidate in _gha_eval_expr(cleaned, event, matrix):
@@ -1504,7 +1504,7 @@ def _non_pr_profile_values(
 def _non_pr_profile_override(
     env: Any, run: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return the offending profile/seed override text if `env` or `run` selects a non-``pr`` PBT profile for `event`."""
+    """Return the offending profile/seed override text if `env` or `run` selects a non-'pr' PBT profile for `event`."""
     if isinstance(env, dict):
         for var in PBT_ENV_VARS:
             if var in env and (bad := _non_pr_profile_values(str(env[var]), event, matrix)):
@@ -1543,14 +1543,14 @@ def _merged_env(*layers: Any) -> dict[str, Any]:
 
 def _pbt_finding(rel: Path, scope: str, bad: str) -> str:
     return (
-        f"{rel}: {scope} sets `{bad}`, overriding the deterministic ``pr`` PBT profile (R1/R5): "
-        "keep PR CI on ``pr`` and run non-deterministic profiles in the nightly workflow"
+        f"{rel}: {scope} sets `{bad}`, overriding the deterministic 'pr' PBT profile (R1/R5): "
+        "keep PR CI on 'pr' and run non-deterministic profiles in the nightly workflow"
     )
 
 
 def pbt_pr_ci_problems(root: Path, skills: dict[str, Any]) -> list[str]:
     """`check`'s light PBT contract check (#4225): when `workflow.stage_skills.test` (`skills`, stage_skills()) enables
-    a PBT skill, PR CI workflows must keep the deterministic ``pr`` profile rather than overriding it with a
+    a PBT skill, PR CI workflows must keep the deterministic 'pr' profile rather than overriding it with a
     nightly/unseeded profile (R1/R5)."""
     if not _test_skill_uses_pbt(skills):
         return []

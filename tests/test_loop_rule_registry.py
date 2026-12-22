@@ -342,7 +342,7 @@ def test_a_brief_inlines_each_file_a_role_loads(
         cloud, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), "", inline_role=True
     )
     for name in loads:
-        assert oa.bare(files()[name]) in brief, name
+        assert oa.bare(oa.FRONTMATTER.sub("", files()[name], count=1)) in brief, name
     assert not MARKER.search(brief)
     if not cloud:
         assert "# Cloud lead" not in brief
