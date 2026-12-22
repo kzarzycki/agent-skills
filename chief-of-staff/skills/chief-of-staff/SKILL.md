@@ -53,12 +53,12 @@ its epic or the epic's sub-issues.
 
 ## Starting a lead
 
-- **Shape the ask.** From what you already know, look for the goal under the ask, and prefer a
-  clean general redesign from first principles to a patch or a special case, since the next case
-  breaks a patch. Place the work at the narrowest layer that reaches its readers (the shared
-  skill pack, repo or CI templates, user config, this setup), and take a native platform feature
-  before custom tooling. Weigh what a design costs per call (a hook, a poll, an extra round
-  trip), since a loaded orchestrator pays it in every session.
+- **Shape the ask.** From what you know, look for the goal under the ask, and prefer a general
+  redesign from first principles to a patch or a special case, since the next case breaks a patch:
+  a bug, drop or inefficiency you hit also gets a system fix, so it cannot recur or is detected
+  earlier. Work at the narrowest layer that reaches its readers (the shared skill pack, repo or CI
+  templates, user config, this setup), with a native platform feature before custom tooling. Weigh
+  what a design costs per call (a hook, a poll, an extra round trip): every session pays it.
 - **Issue first.** File the ask as an intent issue (Problem, Change, Acceptance, from the repo's
   template, on its project board if any) before you start a lead, and have the brief hand it
   over as the lead's spec so it opens no second one: the issue keeps the ask's intent and state
@@ -496,7 +496,7 @@ Spawn a dedicated interactive planning thread with `start --top-level --direct` 
 
 `scripts/intake_dispatcher.py` is the stateless, forge-driven GitHub Intake & Event Dispatcher: it queries configured repositories directly from GitHub (never using `leads.registry` as source of truth) for unclaimed `kind:bug` issues, unclaimed `approved:spec` issues (skipping `epic` containers, `needs-owner`, open PRs and active `Session` claims), and open PRs carrying `loop:dequeued` or failing checks whose owning `Session` is idle, stopped or missing. It routes through a swappable Seam 2 runtime port (`status` / `send(..., delivery="queue_on_idle")` / `spawn`) with `(repo, item, state_hash)` cooldown deduplication, `--bootstrap` restart seeding and `--dry-run --json` inspection. Read it when configuring stateless repo intake or auditing dispatch decisions.
 
-`scripts/hygiene.py` is the nightly scan, run as the account that owns the setup and reading `hygiene.repos`, the registries and the board through the values file. It reports the board when it is over 4 KB (never rewriting it, since the board is the owner's), archives a report older than 14 days that no registry or state file names (a live lead's report is never moved), names a `budget` or `parked` entry past its end date or with none, names each host of Omnigent's host registry whose installed package is behind the pack's latest release, names a setup file that copies a pack sentence, and (with `--wip`) reports WIP-hygiene drift per repo (stalled draft PRs, orphaned claimed/started issues with no open PR or active lead, stale or closed `In progress` board items, and open epics whose sub-issues are 100% closed). It ends with the hosts and repos it did not reach, because a skipped one looks the same as a clean one. Read it when setting up or reading the nightly run; its header holds the options.
+`scripts/hygiene.py` is the nightly scan, run as the account that owns the setup and reading `hygiene.repos`, the registries and the board through the values file. It reports the board when it is over 4 KB (never rewriting it, since the board is the owner's), archives a report older than 14 days that no registry or state file names (a live lead's report is never moved), names a `budget` or `parked` entry past its end date or with none, names each host of Omnigent's host registry whose installed package is behind the pack's latest release, names a setup file that copies a pack sentence, and (with `--wip`) reports WIP-hygiene drift per repo (stalled draft PRs, orphaned claimed/started issues with no open PR or active lead, stale or closed `In progress` board items, and open epics whose sub-issues are 100% closed or whose every open sub-issue is stalled, and at once a claim whose session is archived or gone). `--report-file` and `--require-task`, run from another schedule, report a nightly report over 36 hours old and a paused standing task. It ends with the hosts and repos it did not reach, because a skipped one looks the same as a clean one. Read it when setting up or reading the nightly run; its header holds the options.
 
 ## Values file
 

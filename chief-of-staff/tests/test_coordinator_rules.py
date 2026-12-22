@@ -19,6 +19,8 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff"
         ("SKILL.md", "Starting a lead", ("narrowest layer", "native platform feature")),
         ("SKILL.md", "Authority", ("merged, not appended", "flat or shorter in net lines")),
         ("SKILL.md", "Starting a lead", ("costs per call", "extra round trip")),
+        ("SKILL.md", "Starting a lead", ("bug, drop or inefficiency", "cannot recur", "detected")),
+        ("roles/pm.md", "What you do", ("bug, drop or inefficiency", "can't recur", "detected")),
     ],
 )
 def test_rule_is_in_its_section(file: str, section: str, phrases: tuple[str, ...]) -> None:
