@@ -91,6 +91,16 @@ def test_worktree_local_layer_the_main_files_setup_is_found_from_the_main_checko
     assert str(refused.value).startswith(f"{theirs}: ")
     write(main, "backend: omnigent\n", "mine.yml")
     assert LC.load_config(tree).value("backend") == ("omnigent", str(main / "mine.yml"))
+    write(tree, "setup: own.yml\n")  # the worktree's own `setup:` wins
+    write(tree, "backend: native\n", "own.yml")
+    assert LC.load_config(tree).value("backend") == ("native", str(tree / "own.yml"))
+
+
+def test_worktree_local_layer_the_retired_prose_line_is_found_in_the_main_checkout(
+    main: Path, tree: Path
+) -> None:
+    held = write(main, "Engineering loop: off\n", "CLAUDE.local.md")
+    assert LC.retired_line_files(tree) == [held]
 
 
 def test_worktree_local_layer_an_edit_in_the_main_checkout_reaches_a_running_reader(

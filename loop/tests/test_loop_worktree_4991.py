@@ -61,7 +61,7 @@ def test_worktree_local_layer_the_main_checkouts_stage_skills_apply(
         monkeypatch.setattr(loop, "found", lambda _skill: None)
     write(tree, "workflow:\n  stage_skills: {plan: repo-plans, build: repo-build}\n", "loop.yml")
     write(main, "workflow:\n  stage_skills: {plan: main-plans, test: main-test}\n")
-    write(tree, "workflow:\n  stage_skills: {test: own-test}\n")
+    write(tree, "workflow:\n  stage_skills: {test: own-test, build: }\n")
     assert loop.stage_skills() == {"plan": "main-plans", "build": "repo-build", "test": "own-test"}
 
 
