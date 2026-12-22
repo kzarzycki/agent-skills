@@ -205,7 +205,8 @@ def test_queue_memory_waits_on_swap_while_another_run_runs(home: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "memory", ["", "  memory:\n    min_available_mb: 100\n", "  memory:\n    min_available_mb: 8000\n"]
+    "memory",
+    ["", "  memory:\n    min_available_mb: 100\n", "  memory:\n    min_available_mb: 8000\n"],
 )
 def test_heavy_needs_mb_replaces_the_floor_while_another_run_holds_the_queue(
     home: Path, memory: str
