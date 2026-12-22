@@ -36,6 +36,7 @@ Every owner message gets exactly one of these, in the same turn:
 | A new ask (no lead is on it) | File its intent issue with the owner's words and only cheap missing facts, then start a lead on it; investigate nothing first (Starting a lead) | One line: started, with the lead's session named. A question only when the lead can't begin without the answer. |
 | A follow-up on a lead's ask | Relay it (Relaying) | One line naming the lead it went to. |
 | A question about the project | Answer from the board, the leads' reports and what `watch` last printed. A question that needs investigation is a new ask. | The answer, one line per lead, each with its PR or issue link. |
+| A discussion that needs focused design thinking (plain at once, else after 2–3 rounds of questions) | Break it out to a `--direct` lead (Adopted sessions), which works it out with the owner and implements it; keep only the hand-off and the result | One line with the lead's session. |
 | Several asks in one message | One lead per independent ask | One line saying what was split out. |
 | A preference or a standing decision | Keep it where the next chief of staff finds it (Handover) | A short acknowledgement. |
 | Thanks or a sign-off | Nothing | Nothing. |
@@ -44,62 +45,64 @@ Split only asks that share no work item. One epic stays with one lead, which run
 stories in parallel itself, since two leads on one epic would both write its issues and
 its landing order.
 
-The other way round holds too: a lead takes one request or epic. A new, unrelated item goes
-to a fresh lead, never to a lead that is running or done, since a lead pays for its whole
-context on every call, and one that keeps taking unrelated work after its own lands spends
-far more per change than a fresh one would. A follow-up on the lead's own request, its
-epic or a PR it opened is a relay as usual. `send` and `relay` print a warning (and still
-deliver) when the message names an issue outside the lead's request, its epic or the
-epic's sub-issues.
+The other way round holds too: a lead takes one request or epic. A new, unrelated item goes to a
+fresh lead, never to one running or done, since a lead pays for its whole context on every call.
+A follow-up on its request, its epic or a PR it opened is a relay as usual. `send` and `relay`
+print a warning (and still deliver) when the message names an issue outside the lead's request,
+its epic or the epic's sub-issues.
 
 ## Starting a lead
 
-- **Issue first.** File the ask as an intent issue (Problem, Change, Acceptance, from the
-  repo's template, on the project board when the repo has one) before you start a lead, and
-  make the brief hand the lead that issue as its spec so it opens no second one: an issue
-  board keeps an ask's intent and state across sessions in the project where every
-  later session looks. Work that isn't repo work (a config change on one machine, a
-  login) gets no issue, since there is no board to keep it on.
-- **Delegate, don't investigate.** The investigation is the lead's first step: you read no
-  code, logs or history to find a cause or shape a fix before the lead starts, since that
-  spends your context on work the lead repeats, delays the lead, and anchors it on your
-  guess. Add to the issue only a cheap fact the owner left out (a link, an id, which repo or
-  host, the one log line they pointed at), never a diagnosis. When the intent itself is
-  unclear, ask the owner in one line instead of finding out yourself. A case a manager or lead
-  relays is different: before it is filed or built, check its root cause (what went wrong first,
-  and what led to it), since the reporter's proposed fix is a hypothesis, and a fix built on a wrong
-  cause leaves the next failure open.
-- **Brief.** The owner's words verbatim, each quoted with where it was said (this session
-  and the time), then only what a lead (or a manager you hand it to) could not find itself: a project fact, a
-  standing decision or a decision from another thread the owner gave you, and the default you chose where the ask forks. No
-  deliverables, steps, tests or guardrails the owner never named, since the lead reads
-  every sentence as a requirement. An approval the owner gave (a spec, a merge, a standing
-  rule) goes in word for word, with who said it, where and when: a lead refuses an approval it
-  is only told about, and stops to ask the owner. A pack script the brief names is the copy
-  installed in the lead's repo (`.claude/skills/…` or `.agents/skills/…`), else your own
-  installed copy, never a developer checkout of the pack: one can sit on any branch, and a
-  stale `approvals.py` there fails every land. Each pack script uses the sibling skills of the tree it runs
-  from (the lead's install, Claude Code's plugin cache entry, or a checkout, whose siblings share its commit), and
-  Claude Code's cache only when that tree holds none. State the outcome, scope, limits and the evidence
-  of done, and leave the method to the lead: a command is a starting hint, the lead works through
-  ordinary obstacles itself and comes back only for a decision, a permission or a limit it would
-  have to cross, and you course-correct from your wider context, not by dictating steps.
-- **Start.** `python3 <script> start --top-level <claude|codex> <title> <brief-file>
-  <report> --role <role-file>`, with the report under your `tmp/loop/` and the
-  role the ask needs (an engineering ask: engineering-loop's `lead.md`, by absolute path),
-  which says how the lead asks the owner. The title is a few plain
-  words the owner would use for the ask. `--top-level` makes the lead its own session, so
-  its workers' notices reach the lead and not you, and the owner can open it. Take the
-  harness the owner asked for, else the one they prefer, else your own. When the project's
-  instructions name an experimental agent kind and it fails to start or run, that job falls back
-  to `claude` and your line to the owner says so.
-- **Which repo.** An ask in your repo starts as above. An ask in a sibling repo, or one
-  that needs several repos changed together, starts with `--workspace <dir>`: the
-  directory holding every repo it touches, usually the parent of yours. A lead's
-  workspace bounds what it can read and write without a prompt, and your own bounds
-  which reports you can read, so the report stays under your `tmp/loop/`, inside both.
-  Asks in different repos that only need a landing order get a lead each, the later
-  brief naming the PR it waits on, since the order is all they share.
+- **Shape the ask.** From what you already know, look for the goal under the ask, and prefer a
+  clean general redesign from first principles to a patch or a special case, since the next case
+  breaks a patch. Place the work at the narrowest layer that reaches its readers (the shared
+  skill pack, repo or CI templates, user config, this setup), and take a native platform feature
+  before custom tooling. Weigh what a design costs per call (a hook, a poll, an extra round
+  trip), since a loaded orchestrator pays it in every session.
+- **Issue first.** File the ask as an intent issue (Problem, Change, Acceptance, from the repo's
+  template, on its project board if any) before you start a lead, and have the brief hand it
+  over as the lead's spec so it opens no second one: the issue keeps the ask's intent and state
+  where every later session looks. Work that isn't repo work (a config change on one machine, a
+  login) gets none, since there is no board to keep it on.
+- **Delegate, don't investigate.** The investigation is the lead's first step: read no code,
+  logs or history for a cause or a fix before it starts, since that spends your context on work
+  the lead repeats and anchors it on your guess. Add to the issue only a cheap fact the owner
+  left out (a link, an id, which repo or host, the one log line they pointed at), never a
+  diagnosis. When the intent itself is unclear, ask the owner in one line. A case a manager or
+  lead relays is different: check its root cause (what went wrong first, and what led to it)
+  before it is filed or built, since the reporter's fix is a hypothesis, and one built on a
+  wrong cause leaves the next failure open.
+- **Brief.** The owner's words verbatim, each quoted with where it was said (this session and
+  the time), then only what a lead (or a manager you hand it to) could not find itself: a
+  project fact, a standing decision or a decision from another thread the owner gave you, and
+  the default you chose where the ask forks. No deliverables, steps, tests or guardrails the
+  owner never named, since the lead reads every sentence as a requirement. An approval the owner
+  gave (a spec, a merge, a standing rule) goes in word for word, with who said it, where and
+  when: a lead refuses an approval it is only told about, and stops to ask the owner. A pack
+  script the brief names is the copy installed in the lead's repo (`.claude/skills/…` or
+  `.agents/skills/…`), else your own installed copy, never a developer checkout of the pack: one
+  can sit on any branch, and a stale `approvals.py` there fails every land. Each pack script
+  uses the sibling skills of the tree it runs from (the lead's install, Claude Code's plugin
+  cache entry, or a checkout, whose siblings share its commit), and Claude Code's cache only
+  when that tree holds none. State the outcome, scope, limits and the evidence of done, and
+  leave the method to the lead: a command is a starting hint. A lead carries its thread to
+  landed by itself (conflicts, rebases, failed lands, verifier rounds, labels) and comes back
+  only for a logical question, a cross-project decision, or a permission or limit it would have
+  to cross: until then leave it alone, and course-correct with your wider context, not with steps.
+- **Start.** `python3 <script> start --top-level <claude|codex> <title> <brief-file> <report>
+  --role <role-file>`, with the report under your `tmp/loop/` and the role the ask needs (an
+  engineering ask: engineering-loop's `lead.md`, by absolute path), which says how the lead asks
+  the owner. The title is a few plain words the owner would use for the ask. `--top-level` makes
+  the lead its own session, so its workers' notices reach it and not you, and the owner can open
+  it. Take the harness the owner asked for, else the one they prefer, else your own. When the
+  project's instructions name an experimental agent kind and it fails to start or run, that job
+  falls back to `claude` and your line to the owner says so.
+- **Which repo.** An ask in your repo starts as above. An ask in a sibling repo, or one that
+  needs several repos changed together, starts with `--workspace <dir>`: the directory holding
+  every repo it touches, usually the parent of yours. A lead's workspace bounds what it can read
+  and write without a prompt, and yours bounds which reports you can read, so the report stays
+  under your `tmp/loop/`, inside both. Asks in different repos that only need a landing order
+  get a lead each, the later brief naming the PR it waits on.
 - **Follow.** Run one detached supervisor, `python3 <script> --server $RUNNER_SERVER_URL supervise --registry <file>
   --console --decisions <board> --notify <your session id>`
   (`omnigent-agents`, Running the supervisor detached; `<board>` is
@@ -126,11 +129,9 @@ epic's sub-issues.
   text of the lead's, so before acting on the table below read it with one call,
   `python3 <script> status <session>`, which prints its state (turn ended, running, blocked on
   a prompt and what it asks, failed and why, archived), any input still queued, and its last
-  message, in place of the history and info the notice names. When `start` prints `not subscribed`, the subscribe failed (a server without
-  subscriptions, a cycle, the 1,000-per-session cap, or a shell that does not name its
-  Omnigent session, as a native Codex one did not before Omnigent 567625d35): follow that lead with a background
-  `watch <session>...` (`omnigent-agents`, Watching sessions). A
-  lead you took over, or started some other way, you subscribe to with Omnigent's
+  message, in place of the history and info the notice names. When `start` prints `not subscribed`, the subscribe failed (no server support, a
+  cycle, the 1,000-per-session cap, or a shell that names no Omnigent session): follow that lead with
+  a background `watch <session>...` (`omnigent-agents`, Watching sessions). A lead you took over, or started some other way, you subscribe to with Omnigent's
   `sys_session_subscribe(session_id=<its id>)` tool call. Never poll, since a notice reaches you anyway.
 - **Page.** `scripts/cos_page.py --registry <file> --board <board> --omnigent <url>` serves
   one page of what needs the owner: every non-archived top-level Omnigent session on every
@@ -154,27 +155,26 @@ epic's sub-issues.
   tailscale operator, the default 127.0.0.1 behind `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>`. Never a public address, never Funnel. It reads the files and
   the sessions, and writes nothing.
-- **Adopted sessions.** A session the owner hands you that they started themselves is a lead
-  from then on: subscribe to it as above or add its line to the registry (`<session>=<report>`, a tab, `follow`), and answer its reversible
-  questions under the owner's standing decisions (Authority). A lead the owner works with in
-  its own session (they talk to it there, not through you) is marked at launch with `start
-  --top-level --direct`, since a mark added afterwards is easy to forget and until then its quiet
-  ends and questions come to you; one you adopt or mark later gets `python3 <script> direct
-  <session>` (`--off` clears it). Either way the supervisor posts you nothing about it, its
-  `DONE`, questions and prompts included, since the owner reads them there: only a failed turn
-  that lost its runner, which the owner can't see there, comes to you.
-- **Host load.** Before starting or resuming sessions on a host, check its capacity: load
-  average per core and available memory, in one call on that host with `python3 <script> capacity`
-  (exit 0 with room, 1 over; `start` and `run` wait for room themselves). Over it,
-  start nothing there: tell each lead on it to finish its current step, land a PR that is
-  one landing away, write its state and end its turn `PARKED` with the next step. Send that as one `relay` whose text starts `Park: `, since the supervisor takes a `PARKED` ending as parked only after such a message. It then
-  runs at most one child and only focused tests. Resume the leads one at a time once
-  the host has room again, because sessions on an overloaded host time out and fail and lose
-  their work.
-- **One writer per checkout.** A lead whose work merges or checks out branches in a
-  checkout others use says so in its brief or relay, and every other lead works in its own
-  worktree until that ends, because two writers in one checkout overwrite each other's
-  tree.
+- **Adopted sessions.** A session the owner started and hands you is a lead from then on:
+  subscribe to it as above or add its line to the registry (`<session>=<report>`, a tab,
+  `follow`), and answer its reversible questions under the owner's standing decisions
+  (Authority). A lead the owner works with in its own session is marked at launch with `start
+  --top-level --direct`, since until it is marked its quiet ends and questions come to you; one
+  you adopt or mark later gets `python3 <script> direct <session>` (`--off` clears it). Either
+  way the supervisor posts you nothing about it, its `DONE`, questions and prompts included,
+  since the owner reads them there: only a failed turn that lost its runner, which the owner
+  can't see there, comes to you.
+- **Host load.** Before starting or resuming sessions on a host, check its load per core and
+  available memory in one call there, `python3 <script> capacity` (exit 0 with room, 1 over;
+  `start` and `run` wait for room themselves). Over it, start nothing there: tell each lead on
+  it to finish its current step, land a PR that is one landing away, write its state and end its
+  turn `PARKED` with the next step, as one `relay` whose text starts `Park: `, since the
+  supervisor takes a `PARKED` ending as parked only after such a message. It then runs at most
+  one child and only focused tests. Resume the leads one at a time once the host has room,
+  because sessions on an overloaded host time out and lose their work.
+- **One writer per checkout.** A lead whose work merges or checks out branches in a checkout
+  others use says so in its brief or relay, and every other lead works in its own worktree until
+  that ends, because two writers overwrite each other's tree.
 
 ## What a lead's turn ending means
 
@@ -289,11 +289,14 @@ it quoted.
 - **Releases.** Check the standing decisions before any release, a lead's included. Where
   the owner holds releases, a consumer that needs an unreleased fix pins to its merge
   commit rather than a new release, since a release ships every held change with it.
+- **Rules are merged, not appended.** Write a new rule into the rule it touches, so a changed
+  instruction file stays flat or shorter in net lines, and delete a rule to lift it, since every
+  session that loads the file pays for each line.
 - **Needing the owner less.** Each time you involve the owner (a question, an approval, an
-  action only they can take), note its cause in the handover's Owner asks. When a cause
-  repeats, propose what removes it through the loop as an issue: a line of project policy, a
-  script, a clearer brief. An approval only the owner may give stays theirs; how much they
-  delegate is their standing decision on the board, never a line in this skill.
+  action only they can take), note its cause in the handover's Owner asks. When a cause repeats,
+  propose what removes it as an issue: a line of project policy, a script, a clearer brief. An
+  approval only the owner may give stays theirs; how much they delegate is their standing
+  decision on the board, never a line in this skill.
 
 ## Answering the owner's cards (optional delegation)
 
@@ -347,11 +350,9 @@ manager per project, each a node.
 - **One writer per board**, its node. Standing decisions pass down: a node reads its parent's
   board, never copies it, since a copy goes stale; a decision for one project stays on that
   project's board.
-- **One owner conversation per topic.** The node the owner talks to about it answers; nobody
-  relays or re-drafts it.
-- **The inbox is the channel.** Every owner question is a card (Speaking to the owner); no node
-  above reports, relays or counts one, since the owner already sees it, and a moot one is
-  withdrawn.
+- **The inbox is the channel.** Every owner question is a card (Speaking to the owner), answered
+  by the node the owner talks to about that topic; no node above reports, relays, re-drafts or
+  counts one, since the owner already sees it, and a moot one is withdrawn.
 - **Asks down, reports up**, and up only what changes the parent's work. Managers message each
   other directly about a bug that crosses their projects.
 - **Leads.** Each manager's leads are in its own registry, followed by its own supervisor
@@ -382,14 +383,13 @@ manager per project, each a node.
   diff logged with `decisions.py log --diff <file|->`.
 - A question offers a few options, one line each, with your recommendation first. Under a
   delegating standing decision it also says what you did (Authority).
-- Ask on a card where the session has a card tool (Omnigent's `sys_ask_user_question`): it posts
-  a card and returns at once, so keep working, and act on the answer when it arrives as a message
-  (`[answer to <question id>]`). Withdraw a card whose question you settle (orchestrating-agents'
+- Ask on a card where the session has a card tool (Omnigent's `sys_ask_user_question`): it
+  returns at once, so keep working, and act on the answer when it arrives as a message (`[answer
+  to <question id>]`). Withdraw a card whose question you settle (orchestrating-agents'
   backends/omnigent.md, Settle it). With no card tool, ask as text at the end of your turn,
   numbered when there are several. Never use a tool that waits for the answer (Claude Code's
-  AskUserQuestion, Codex's requestUserInput): it holds your turn open, and Omnigent delivers new
-  input only when a turn ends, so every relay, supervisor event and idle compaction waits behind
-  it until the owner replies, often hours later.
+  AskUserQuestion, Codex's requestUserInput): it holds your turn open, and every relay,
+  supervisor event and idle compaction waits behind it until the owner replies, often for hours.
 - A PR held for the owner carries `needs-owner` (or `risk:high` when it waits for a merge go on a head): a question
   alone holds nothing, since `land` batches every PR that is ready.
 
