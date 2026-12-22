@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.132 - 2026-12-22
+
+- `SKILL.md` points at the loop's pass budget without naming the loop's skill, so land's env-sync call is again the gatekeeper's one mention of it (acceptance 4239/03, #4957).
+
 ## 0.37.131 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

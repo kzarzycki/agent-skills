@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.132 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.131 - 2026-12-22
 
 - `gh-quota`: `rate` reads the counter from the `X-RateLimit-*` headers of a real call, a refused one included, instead of `gh api rate_limit`, which can show quota left while every call is refused. Each sample costs up to one call, left out of the total; `--bucket` takes `core` or `graphql` (#4963).
