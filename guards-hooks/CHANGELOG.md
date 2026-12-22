@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.129 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.128 - 2026-12-21
 
 - `mega_file_guard.py` refuses a `Read` with no line range of a text file over 100,000 bytes or 2000 lines and names the narrower reads; `mega_file: off` in `.agents/guards.yml` turns it off (#4942).
