@@ -7,7 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_omnigent_agent import no_model, no_sleep, omnigent_agent, trusted_folders  # noqa: F401
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+    omnigent_agent,
+    trusted_folders,
+)
 from test_omnigent_agent_stall import age, detach, fast, gone, wait_for_text  # noqa: F401
 from test_omnigent_claude_cloud_run import checkout, cloud  # noqa: F401
 from test_omnigent_claude_cloud_run import cloud_run as cloud_run_main

@@ -61,19 +61,19 @@ test('an owner message gets every live lead and the events since the last one', 
   expect(seen[1]!.context!.at(-1)!).not.toMatch(/events since/)
 })
 
-test('a supervisor post passes through untouched', async ($, on) => {
+test('an Omnigent notice passes through untouched', async ($, on) => {
   mock.clock(on, { now: NOW * 1000 })
   const reads: string[] = []
   files(on, { 'leads.state.json': JSON.stringify(STATE) }, reads)
   const seen = context(on)
 
-  for (const text of [`Supervisor: ${LEAD} s431-lead: turn ended`, `Supervisor [act] b-1: 1 event\n- ${LEAD} failed`]) {
+  for (const text of [`[System: session s431-lead (${LEAD}) ended its turn (completed).]`, `[System: session s52-lead (${LEAD}) is waiting on a prompt.]`]) {
     await submit($, text)
   }
 
   expect(seen.map(s => [s.text, s.context])).toEqual([
-    [`Supervisor: ${LEAD} s431-lead: turn ended`, undefined],
-    [`Supervisor [act] b-1: 1 event\n- ${LEAD} failed`, undefined],
+    [`[System: session s431-lead (${LEAD}) ended its turn (completed).]`, undefined],
+    [`[System: session s52-lead (${LEAD}) is waiting on a prompt.]`, undefined],
   ])
   expect(reads).toEqual([])
 })

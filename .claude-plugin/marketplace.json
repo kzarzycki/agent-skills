@@ -106,10 +106,10 @@
     },
     {
       "name": "cos-console",
-      "description": "Optional mod for a chief-of-staff session: a status line and /leads pane over the supervisor's console state, and the leads' status and recent events attached to the owner's messages.",
+      "description": "Optional mod for a chief-of-staff session: a status line and /leads pane over the leads' state file, and the leads' status and recent events attached to the owner's messages.",
       "source": "./chief-of-staff/cos-console",
       "category": "workflow",
-      "tags": ["mod", "chief-of-staff", "supervisor", "status-line"]
+      "tags": ["mod", "chief-of-staff", "status-line"]
     },
     {
       "name": "google-workspace",

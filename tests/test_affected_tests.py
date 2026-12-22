@@ -434,7 +434,7 @@ def test_the_cheap_checks_and_a_changed_e2e_file_are_picked_as_they_are(
 
 
 SCRIPT_UNDER_PACKAGE = "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py"
-WAKE_TEST = "omnigent/tests/test_omnigent_agent_wake.py"
+WAKE_TEST = "omnigent/tests/test_omnigent_agent_cold_start.py"
 
 
 def test_a_package_script_nothing_names_selects_the_packages_whole_test_dir(
