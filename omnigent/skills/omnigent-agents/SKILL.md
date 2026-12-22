@@ -125,7 +125,7 @@ ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 workflow:
   stage_skills:                    # the skill that fills a loop stage (the loop's SKILL.md, Practice; #4681)
-    plan: writing-plans            # intent, spec, plan, build, review, land: a skill name each
+    plan: writing-plans            # intent, spec, split, plan, build, review, land: a skill name each
     test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
   stalled_after_hours: 4           # for `gatekeeper.py check stalled --stalled-after-hours`
   max_passes: 3                    # the verifier pass budget `loop.py brief` enforces, one scoped pass past it (#4832)
