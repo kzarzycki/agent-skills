@@ -54,3 +54,7 @@ def test_commit_checks_newest_in_every_reader(monkeypatch, newest_first, start, 
     rollup = {"statusCheckRollup": {"contexts": {"nodes": nodes}}}
     pull = {"timelineItems": {"nodes": []}, "commits": {"nodes": [{"commit": rollup}]}}
     assert approvals.head_checks(pull, {"check"})[0] == [("check", "FAILURE")]
+
+
+def test_commit_checks_newest_rollup_query_asks_for_the_run_id() -> None:
+    assert "on CheckRun { databaseId " in GITHUB.PULL
