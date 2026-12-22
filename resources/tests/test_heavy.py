@@ -4,14 +4,16 @@ exports for it, and the machine keys it replaced (#4757)."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib.util
 import os
 import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -250,6 +252,61 @@ def test_queue_lead_lock_is_held_and_not_passed_on(home: Path) -> None:
     )
     assert done.stdout.strip() == "[]"
     assert lock.exists()
+
+
+def waited_behind(
+    monkeypatch: pytest.MonkeyPatch, held: Path, take: Callable[[], int | None]
+) -> list[str]:
+    """Run `take` while `held` is locked, release it once three waiting lines are said (an event, not a fixed hold,
+    so a loaded host is only slower, #4814), and give the lines said."""
+    said: list[str] = []
+    thrice = threading.Event()
+
+    def say(text: str) -> None:
+        said.append(text)
+        if len(said) >= 3:
+            thrice.set()
+
+    monkeypatch.setattr(heavy, "say", say)
+    monkeypatch.setattr(heavy, "SAY_SECONDS", 0.1)
+    monkeypatch.setattr(heavy, "POLL_SECONDS", 0.02)
+    held.parent.mkdir(parents=True, exist_ok=True)
+    holder = os.open(held, os.O_WRONLY | os.O_CREAT)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    got: list[int | None] = []
+    waiter = threading.Thread(target=lambda: got.append(take()), daemon=True)
+    waiter.start()
+    try:
+        assert thrice.wait(30), said
+        assert not got, "the run was admitted while the lock was held"
+    finally:
+        os.close(holder)
+    waiter.join(30)
+    assert got and got[0] is not None
+    os.close(got[0])
+    return said
+
+
+def test_queue_slot_wait_repeats_its_waiting_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heavy.make_folder()
+    said = waited_behind(
+        monkeypatch, heavy.slot_path(1), lambda: heavy.take_slot(1, heavy.Sayer())[0]
+    )
+    assert set(said) == {"waiting for a host slot (queue.slots 1, all held)"}
+
+
+def test_queue_lead_lock_wait_repeats_its_waiting_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = home / "locks" / "lead.lock"
+    env = {"LOOP_HEAVY_LOCK": str(lock)}
+    said = waited_behind(monkeypatch, lock, lambda: heavy.take_lead_lock(env))
+    assert set(said) == {f"waiting for the lead's heavy lock {lock}"}
+    assert env == {}
+    with lock.open("a") as again:  # released once the run's fd closes
+        fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @pytest.mark.parametrize(

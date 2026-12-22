@@ -9,7 +9,7 @@ scripts=$pack/gatekeeper/skills/gatekeeper/scripts
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 policy() { # $1: extra lines under `loop:`
-  printf 'loop:\n  cap: 3\n%s' "$1"
+  printf 'mutate:\n  inconclusive_exit: 3\nloop:\n%s' "$1"
 }
 git init -q --bare -b main "$work/origin.git"
 git init -q -b main "$work/repo"
@@ -38,7 +38,7 @@ sys.path.insert(0, sys.argv[1])
 import gatekeeper
 _, policy = gatekeeper.project()
 read = gatekeeper.settings(policy)  # a second read in the same run says nothing more
-assert "delegate" not in read and read["cap"] == 3, read
+assert "delegate" not in read and read["mutate"]["inconclusive_exit"] == 3, read
 print("parsed:", sorted(read))
 PY
 lines=$(grep -c "^ignored: .*\.gatekeeper\.yml's \`loop.delegate\` is gone (#3181)" project.err || true)

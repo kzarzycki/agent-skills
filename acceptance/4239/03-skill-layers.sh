@@ -4,5 +4,5 @@
 set -e
 uv run pytest -q -p no:cacheprovider -n0 tests/test_skill_layers.py
 test "$(git grep -l engineering-loop -- gatekeeper/skills/gatekeeper/)" = gatekeeper/skills/gatekeeper/scripts/gatekeeper.py
-git grep -n engineering-loop -- gatekeeper/skills/gatekeeper/ | grep -v -e setup_env_check -e 'installed_scripts("engineering-loop")' -e 'the engineering-loop skill is not installed' -e "run the engineering-loop's" && exit 1
+git grep -n engineering-loop -- gatekeeper/skills/gatekeeper/ | grep -v -e setup_env_check -e 'installed_scripts("engineering-loop")' -e 'the engineering-loop skill is not installed' -e "run the engineering-loop's" -e 'cloud_verifier.py env-sync --landed' && exit 1
 exit 0
