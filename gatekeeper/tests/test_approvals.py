@@ -5772,6 +5772,7 @@ def test_a_cloud_land_reads_the_default_branch_over_rest(
 ) -> None:
     monkeypatch.setattr(approvals.github, "_rest_only", True)
     monkeypatch.setattr(approvals.github, "rest", lambda path: {"default_branch": "main"})
+    monkeypatch.setattr(approvals.loop_events, "default_branch", lambda *_a: None)
     named: list[str] = []
     monkeypatch.setattr(
         approvals, "locked", lambda base, _held, _pr=None: named.append(base) or False
