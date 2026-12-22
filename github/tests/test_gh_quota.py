@@ -11,6 +11,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -649,8 +650,11 @@ def headers_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **buckets: list[
 def run_rate(monkeypatch: pytest.MonkeyPatch, samples: int, bucket: str = "core") -> int:
     """`rate` over exactly `samples` samples: a fake clock that each sleep moves a minute on."""
     now = [0.0]
-    monkeypatch.setattr(gq.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(gq.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    # the module's own `time`, never the real module's functions: another thread's sleep would move the clock
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr(gq, "time", clock)
     return gq.main(["rate", "--minutes", str(samples - 1), "--every", "60", "--bucket", bucket])
 
 
