@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.150 - 2026-12-22
+
+- `report` and `record verdict` warn on stderr when a verifier report has `SATISFIED: no` with 0 blocker and 0 major, naming its `Not run:` lines; exit codes and `Not run:` blocking are unchanged (#5076).
+
 ## 0.37.149 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
