@@ -167,7 +167,7 @@ def test_target_policy_deep_merges_maps_and_replaces_lists_without_touching_the_
 # ── loop.ignore_branches moved to .agents/guards.yml (#4756) ────────────────────────────────────────────────────────
 
 
-def layered(home: Path, root: Path, **texts: str) -> Any:
+def layered(home: Path, root: Path, strict: bool = True, **texts: str) -> Any:
     """The four files (`setup`, `machine`, `repo`, `checkout`) written, then loaded as a host loads them."""
     where = {
         "setup": home / ".agents" / "loop.yml",
@@ -178,7 +178,7 @@ def layered(home: Path, root: Path, **texts: str) -> Any:
     for name, text in texts.items():
         where[name].parent.mkdir(parents=True, exist_ok=True)
         where[name].write_text(text)
-    return LC.load_config(root, home=home)
+    return LC.load_config(root, home=home, strict=strict)
 
 
 @pytest.fixture
@@ -204,7 +204,8 @@ def repo(tmp_path: Path) -> Path:
 def test_loop_ignore_branches_moved_to_guards_yml_in_every_layer(
     tmp_path: Path, repo: Path, text: str, named: str
 ) -> None:
-    """#4756: the key left `loop:` for `.agents/guards.yml`; each layer's file refuses it, naming where it went."""
+    """#4756: the key left `loop:` for `.agents/guards.yml`; a strict read refuses it in each layer's file, naming where it went
+    (an ordinary read skips it: test_loop_config_moved_keys_4964.py)."""
     for layer in ("setup", "machine", "repo", "checkout"):
         home = tmp_path / f"home-{layer}"
         (repo / ".agents").mkdir(exist_ok=True)
