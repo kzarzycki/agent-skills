@@ -843,3 +843,26 @@ def test_local_apply_refuses_to_overwrite_a_ticket_whose_status_moved_on(tmp_pat
     assert refused.returncode == 1
     assert "01-expose-account-status.md" in refused.stderr
     assert "in-progress" in started.read_text()
+
+
+def test_local_files_apply_names_a_repeated_blocker_once() -> None:
+    tickets = [
+        {"title": "First", "body": "a", "labels": [], "blockers": []},
+        {"title": "Second", "body": "b", "labels": [], "blockers": ["First", "First"]},
+    ]
+    assert (
+        "**Blocked by:** 01 First\n"
+        in issue_batch.local_files(tickets, "ready-for-agent")["02-second.md"]
+    )
+
+
+def test_local_apply_refuses_a_leftover_ticket_numbered_past_99(tmp_path: Path) -> None:
+    manifest = tmp_path / "split-manifest.json"
+    manifest.write_text(
+        '{"version": 1, "items": [{"title": "One", "spec": "a", "blocked_by": []}]}'
+    )
+    out = tmp_path / "issues"
+    out.mkdir()
+    (out / "100-old.md").write_text("old")
+    assert issue_batch.main(["local", str(manifest)]) == 1
+    assert [path.name for path in out.iterdir()] == ["100-old.md"]

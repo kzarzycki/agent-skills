@@ -96,7 +96,7 @@ def test_stage_skills_refuses_an_unknown_stage_naming_the_key() -> None:
         )
 
 
-@pytest.mark.parametrize("stage", ["intent", "spec", "plan", "build", "review", "land"])
+@pytest.mark.parametrize("stage", ["intent", "spec", "split", "plan", "build", "review", "land"])
 def test_every_other_stage_takes_one_skill_name(stage: str) -> None:
     assert loop_config.validate({"workflow": {"stage_skills": {stage: "a-skill"}}}, "f", "repo")
     with pytest.raises(loop_config.ConfigError, match=rf"workflow\.stage_skills\.{stage}"):

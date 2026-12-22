@@ -161,7 +161,7 @@ def local_files(tickets: list[dict], status: str) -> dict[str, str]:
         criteria = _section(spec, "Acceptance criteria")
         blockers = ", ".join(
             f"{number[title]} {title}"
-            for title in sorted(ticket["blockers"], key=number.__getitem__)
+            for title in sorted(set(ticket["blockers"]), key=number.__getitem__)
         )
         content = (
             f"# {number[ticket['title']]}: {ticket['title']}\n\n"
@@ -198,8 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             # not overwritten: it may carry a ticket's progress, and a leftover would duplicate a ticket.
             stale = sorted(
                 path.name
-                for path in out.glob("[0-9][0-9]-*.md")
-                if files.get(path.name) != path.read_text()
+                for path in out.glob("*.md")
+                if re.match(r"[0-9]{2,}-", path.name) and files.get(path.name) != path.read_text()
             )
             if stale:
                 raise BatchError(

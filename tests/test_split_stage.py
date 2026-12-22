@@ -1,6 +1,8 @@
-"""The split stage: a Practice row, a stage key the gatekeeper accepts, a skill that writes
+"""The split stage: a Practice row, a `workflow.stage_skills.split` key, a skill that writes
 the manifest and never tracker state, and an apply step that takes the manifest."""
 
+import importlib.util
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,6 +10,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _read(path: str) -> str:
     return (ROOT / path).read_text()
+
+
+def test_the_loop_config_accepts_a_split_stage_skill() -> None:
+    script = ROOT / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
+    spec = importlib.util.spec_from_file_location("loop_config_split_stage", script)
+    assert spec and spec.loader
+    loop_config = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = loop_config  # its dataclasses look their module up by name
+    spec.loader.exec_module(loop_config)
+    data = {"workflow": {"stage_skills": {"split": "to-tickets"}}}
+    assert loop_config.validate(data, ".agents/loop.yml", "repo") == data
 
 
 def test_practice_table_has_a_split_row_defaulting_to_to_tickets() -> None:
