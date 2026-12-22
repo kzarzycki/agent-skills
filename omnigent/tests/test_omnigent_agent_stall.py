@@ -52,10 +52,10 @@ def detach(tmp_path: Path, command: str) -> tuple[Path, Path, int]:
 
 
 def gone(pgid: int) -> bool:
-    for _ in range(60):  # init reaps the killed group
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError, PermissionError:  # macOS: EPERM for a group of zombies only
+    for _ in range(
+        60
+    ):  # a group of zombies is gone: a container's PID 1 may never reap them (#3867)
+        if not omnigent_agent.alive(pgid, group=True):
             return True
         time.sleep(0.1)
     return False
@@ -226,10 +226,11 @@ def test_a_pid_inside_another_group_is_killed_alone(tmp_path: Path) -> None:
 
 
 def test_a_group_that_answers_eperm_once_signalled_counts_as_gone(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """macOS answers EPERM, not ESRCH, for a group left with only zombies: kill_group stops there
     instead of raising out of wait-for."""
+    monkeypatch.setattr(omnigent_agent, "PROC", tmp_path / "no-proc")  # as on macOS
     sent: list[int] = []
 
     def killpg(group: int, sig: int) -> None:
@@ -243,6 +244,39 @@ def test_a_group_that_answers_eperm_once_signalled_counts_as_gone(
     assert sent == [signal.SIGTERM, 0]
 
 
+def fake_proc(root: Path, rows: dict[int, tuple[str, int]]) -> Path:
+    """A Linux ``/proc`` holding ``pid: (state, pgrp)`` rows, whose names hold a space, a bracket and
+    a byte that is not UTF-8, as Linux allows."""
+    (root / "self").mkdir(parents=True)
+    (root / "self/stat").write_text("1 (python) R 0 1 1\n")
+    for pid, (state, pgrp) in rows.items():
+        (root / str(pid)).mkdir()
+        row = f"{pid} (sh -c x) y\udcff) {state} 1 {pgrp} {pgrp} 0\n"
+        (root / str(pid) / "stat").write_bytes(row.encode("utf-8", "surrogateescape"))
+    return root
+
+
+def test_zombies_count_as_ended_where_pid_1_never_reaps_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """In a container whose PID 1 never reaps, a killed run stays a zombie that signal 0 still
+    answers: kill_group must not wait out the grace and SIGKILL it, nor wait-for see it running (#3867)."""
+    proc = fake_proc(tmp_path / "proc", {4242: ("Z", 4242), 4243: ("Z", 4242), 4300: ("S", 4300)})
+    monkeypatch.setattr(omnigent_agent, "PROC", proc)
+    monkeypatch.setattr(omnigent_agent.time, "sleep", lambda _seconds: None)
+    assert not omnigent_agent.alive(4242)
+    assert not omnigent_agent.alive(4242, group=True)
+    assert omnigent_agent.alive(4300) and omnigent_agent.alive(4300, group=True)
+    assert not omnigent_agent.alive(4999)
+    sent: list[int] = []
+    monkeypatch.setattr(omnigent_agent.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(omnigent_agent.os, "killpg", lambda group, sig: sent.append(sig))
+    omnigent_agent.kill_group(4242)
+    assert sent == [signal.SIGTERM]  # no SIGKILL: a group of zombies has nothing left to kill
+    (proc / "4243/stat").write_text("4243 (sleep) S 1 4242 4242 0\n")  # one member still runs
+    assert omnigent_agent.alive(4242, group=True)
+
+
 def test_wait_for_without_stall_uses_the_default(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -254,3 +288,22 @@ def test_wait_for_without_stall_uses_the_default(
     assert omnigent_agent.main(argv) == 1
     assert capsys.readouterr().out.startswith(f"stalled: no output in {log} for ")
     assert gone(pid)
+
+
+def test_a_gate_run_keeps_timeouts_run_on_a_policy_with_a_removed_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3428: a removed key in the policy is dropped with an `ignored:` line, not a refusal the stall limit reads as no
+    policy, so a gate run keeps `timeouts.run` rather than the 300 s default."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    monkeypatch.setattr(
+        omnigent_agent, "checkout_root", lambda _cwd: str(root)
+    )  # no git: the read is the point
+    (root / ".gatekeeper.yml").write_text(
+        "loop:\n  delegate: all\ntimeouts:\n  test: 60s\n  run: 90m\n"
+    )
+    monkeypatch.chdir(root)
+    log = tmp_path / "gate.log"
+    log.write_text("lock /x\nlocked\nbuilding\n")
+    assert omnigent_agent.gate_stall(log, None) == 5400.0

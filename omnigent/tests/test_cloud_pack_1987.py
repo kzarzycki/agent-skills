@@ -27,6 +27,9 @@ def test_a_cloud_brief_clones_the_latest_release_by_default() -> None:
         r"--branch engineering-v\d", line
     )  # no tag written in: resolved when it runs
     assert "never from the checkout's vendored `.agents/skills`" in text
+    # a role file inlined into the brief cites engineering-loop's other files, which the checkout may not hold
+    assert "(`SKILL.md`, another role file, `references/<name>.md`)" in text
+    assert "under `$HOME/pack/loop/skills/engineering-loop/`" in text
     assert (
         "{{" not in text and "}}" not in text
     )  # the preamble's format() left no escaped braces behind
@@ -67,3 +70,15 @@ def test_the_latest_tag_resolves_by_version_not_by_name(
         text=True,
     )
     assert described.stdout.strip() == "engineering-v0.35.2"
+
+
+def test_an_unpinned_brief_checks_first_that_the_release_reads_the_repo_s_policy() -> None:
+    """#4364: a newest release that can't read the repo's policy stops the session before a build, not at land."""
+    text = cloud_brief("Fix the bug.")
+    assert oa.POLICY_CHECK in text
+    assert 'gatekeeper.py" check policy`' in text and "end `USER NEEDED`" in text
+    assert "`Pack: engineering-vX.Y.Z`" in text
+
+
+def test_a_pinned_brief_runs_its_release_without_the_check() -> None:
+    assert oa.POLICY_CHECK not in cloud_brief("Fix the bug.\nPack: engineering-v0.33.1\n")

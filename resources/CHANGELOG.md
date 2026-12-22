@@ -1,0 +1,150 @@
+# Changelog
+
+## Unreleased
+
+New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
+them here.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- `heavy --needs-mb N` says how much free memory a run needs, in place of `queue.memory.min_available_mb` for that run; `--plan` and the wait line name it (#4990).
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.135 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.134 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.133 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.132 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.131 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.130 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.129 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.128 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.127 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.126 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.125 - 2026-12-21
+
+- Install as plain skills on apm 0.39 too: the package gains a `.apm/` directory, without which apm 0.39 read its empty dependency list as no APM package and deployed it as a native plugin that worktrees and `claude -p` runs do not load (#4922).
+
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.123 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.122 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.121 - 2026-12-21
+
+- A heavy-run test that checks a stale run marker is removed names a pid that has ended, since it named pid 123, which is a live process on some hosts and then is never stale (#4759).
+
+## 0.37.120 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.119 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.118 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.117 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.116 - 2026-12-20
+
+- `queue.lock_dir` in `~/.agents/resources.yml` puts heavy.py's slot files in one folder shared by every local account (created mode 1777, files mode 0666, a pid answering `EPERM` is alive, never stale); on macOS a run also waits while kernel memory pressure is `warn` or `critical`, and `agent-limits` runs the child in its own process group under a watchdog that kills it on `critical` pressure, swap or resident memory over a limit and exits 86 with an `oom-rerun` marker, which `oom-rerun` reruns once (#4856).
+
+## 0.37.115 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.114 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.113 - 2026-12-20
+
+- `heavy`, an optional host queue in the `agent-limits` skill (#4757): `queue.slots` in `~/.agents/resources.yml` caps how many heavy runs a host has at once (the same `gate.<n>.lock` files older packs use) and `queue.memory` holds a run while another one runs and free memory, read from the nearest cgroup that caps memory (`agents.slice`'s `memory.max` minus `memory.current`), else the host's, or swap is past its limit. Each is off when absent. `agent-limits` exports `GATEKEEPER_RUN_PREFIX` naming `heavy` when `queue` is set, so the gatekeeper's checks wait in the queue with no other step.
+
+## 0.37.112 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.111 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.110 - 2026-12-20
+
+- New `resources` package (adapters plane) with the `agent-limits` skill: the `agent-limits` launcher caps what a coding agent and everything it starts can use on a host (Linux `agents.slice` with MemoryHigh 70% and MemoryMax 80% of RAM and CPUWeight=50; macOS `taskpolicy -b`), and `oom-rerun` reruns a command once when the OOM killer ended it. Opt-in per machine; no existing package changes behaviour (#4760).

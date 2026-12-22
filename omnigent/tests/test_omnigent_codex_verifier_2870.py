@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
 
 def start(tmp_path: Path, role_file: Callable[[str], str], *more: str) -> list[str]:
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -153,6 +154,18 @@ def test_the_start_guard_uses_the_shared_predicate_3003(monkeypatch: pytest.Monk
     assert why and "codex/shared, pass 9" in why
 
 
-def test_the_omnigent_package_depends_on_the_package_that_ships_the_shared_predicate_3003() -> None:
-    manifest = (Path(omnigent_agent.__file__).parents[3] / "apm.yml").read_text()
-    assert "kzarzycki/agent-skills/gatekeeper" in manifest
+def test_the_start_guard_loads_the_shared_predicate_from_the_loop_beside_it_4681(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The predicate is engineering-loop's (#4681), found where the host installed that skill, as the loop's other
+    scripts this runner reads are; it reads the gatekeeper's folding.py, which both packages depend on."""
+    monkeypatch.setattr(
+        sys, "path", list(sys.path)
+    )  # the loader puts the gatekeeper's folder on it
+    root = Path(omnigent_agent.__file__).parents[4]
+    for package in ("omnigent", "loop"):
+        assert "kzarzycki/agent-skills/gatekeeper" in (root / package / "apm.yml").read_text()
+    shared = omnigent_agent._load_verifier_pass()
+    assert shared is not None
+    assert Path(shared.__file__).parent.parent.name == "engineering-loop"
+    assert shared.earlier_codex_pass([], [], "e" * 40) is None

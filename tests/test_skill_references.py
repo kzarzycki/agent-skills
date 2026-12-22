@@ -14,8 +14,8 @@ SKILLS = sorted(
 )
 # Harness metadata, attribution and the skill's own tests are not read by the model.
 UNREAD_DIRECTORIES = {"agents", "test", "tests"}
-# A `__pycache__` file only stops Python writing bytecode into an installed skill (#428).
-UNREAD_NAMES = {"CREDITS.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "__pycache__"}
+# A `scripts/.gitignore` only keeps the bytecode an import writes out of a consumer's git (#428, #3786).
+UNREAD_NAMES = {"CREDITS.md", "LICENSE", "LICENSE.md", "LICENSE.txt", ".gitignore"}
 
 
 # A name counts only as a whole path token: `data.md` is not named by `metadata.md`,
@@ -44,6 +44,7 @@ def unreferenced(skill: Path) -> list[str]:
         if path.is_file()
         and path.parts[len(skill.parts)] not in UNREAD_DIRECTORIES
         and path.name not in UNREAD_NAMES
+        and "__pycache__" not in path.parts  # the bytecode a local run caches, git-ignored
     }
     reached = {Path("SKILL.md")}
     frontier = [Path("SKILL.md")]
@@ -81,3 +82,11 @@ def test_the_check_sees_the_plugins() -> None:
 )
 def test_every_skill_file_is_reachable_from_skill_md(skill: Path) -> None:
     assert unreferenced(skill) == [], "name each file in SKILL.md, or in a file it points to"
+
+
+def test_gatekeeper_policy_documents_legacy_migration() -> None:
+    """#4188: gatekeeper/policy.md documents migrating from docs/agents/*.md to .gatekeeper.yml and .agents/loop.yml."""
+    policy = (REPOSITORY / "gatekeeper" / "skills" / "gatekeeper" / "policy.md").read_text()
+    assert "## Migrating from `docs/agents/*.md`" in policy
+    assert ".gatekeeper.yml" in policy
+    assert ".agents/loop.yml" in policy

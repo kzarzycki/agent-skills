@@ -13,7 +13,7 @@ its file name); a file no test names runs its package's tests, else the tests of
 (home_tests). A skill's prose, which the repo-wide checks `tests/test_skill_*.py` read, runs those. Zero tests run only
 when every changed path is non-product (NON_PRODUCT) and no test reads it, and the run says `0 selected: non-product`.
 In the merge queue (`GITHUB_HEAD_REF` under `mergify/merge-queue/`, or `GATE_IN_QUEUE=1`) a build input selects the whole
-suite only under `select.build_inputs_in_queue: full` in docs/agents/gatekeeper.md; under `floor`, the default there,
+suite only under `select.build_inputs_in_queue: full` in .gatekeeper.yml; under `floor`, the default there,
 it selects the other changed files' tests, and for a changed `uv.lock` the tests that import a package whose version
 changed (#2445). The nightly and a push to main, which touch a build input, run the whole suite after the merge.
 A selection of over half the test files runs as picked (#1872): only the nightly runs the whole suite.
@@ -51,9 +51,12 @@ ALL = [
     "github/tests",
     "chief-of-staff/tests",
     "omnigent/tests",
+    "resources/tests",
+    "cloud-run/tests",
+    "cloud-run-hooks/tests",
 ]
 # files every test reads (the runner's config, the lock, the toolchain pins, the root conftest): a change runs the suite
-# (gatekeeper.md's `select.build_inputs` is this list, which tests/test_own_loop_settings.py holds: the selector's own code
+# (.gatekeeper.yml's `select.build_inputs` is this list, which tests/test_own_loop_settings.py holds: the selector's own code
 # and the pack's `affected_tests` are in it, since a change to the selector can't be judged by the selector it changes)
 BUILD_INPUTS = (
     "pyproject.toml",
@@ -82,7 +85,45 @@ SWEEPS = ("tests/test_one_package_per_skill_name.py",)
 CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEPS])
 # tests that read code as text, never import or run it, so neither the map nor the name match finds them: a change to
 # a file under one of their globs runs them (#3027; fnmatch: `*` crosses `/`; a path with a `tests` part is not scanned)
-SCANNERS = {"tests/test_env_reads.py": ("tools/*.py", "*/skills/*/scripts/*.py")}
+SCRIPTS = "*/skills/*/scripts/*.py"
+SCANNERS = {
+    "tests/test_env_reads.py": ("tools/*.py", SCRIPTS),
+    # every script of the repo, whatever the language: the bypass flag (#2552)
+    "gatekeeper/tests/test_approvals_no_bypass.py": tuple(
+        f"*{s}" for s in (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".ts", ".rb")
+    ),
+    "loop/tests/test_one_shot.py": (
+        SCRIPTS,
+    ),  # a script that imports the gatekeeper declares pyyaml
+    "omnigent/tests/test_loop_config.py": (SCRIPTS,),  # no literal model id in a script (#4037)
+}
+# tests that read other test files as text, which no name or import finds: a test file that calls glob or rglob with a
+# pattern whose file name starts with `test_` (#2552, #4732). A changed test file runs itself, and these too.
+# ponytail: a scanner of one folder (test_approvals_harness.py) runs on a test change anywhere; it only reads text, so
+# it's cheap. If one grows slow, match the changed file against the scanner's own pattern and folder.
+GLOBS_TESTS = re.compile(r"""glob\(""")  # a cheap first filter; scans_tests reads the call itself
+
+
+def scans_tests(text: str) -> bool:
+    """Whether a test's source calls `.glob`/`.rglob` with a literal pattern whose file name starts with `test_`."""
+    if not GLOBS_TESTS.search(text):
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("glob", "rglob")
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+        and node.args[0].value.rsplit("/", 1)[-1].startswith("test_")
+        for node in ast.walk(tree)
+    )
+
+
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -102,12 +143,12 @@ def changed(base: str) -> list[str] | None:
 
 def queue_build_inputs() -> str:
     """`floor` or `full`: what a build input selects here. Outside the merge queue it is `full`, as ever; inside it is
-    gatekeeper.md's `select.build_inputs_in_queue`, `floor` when unset."""
+    .gatekeeper.yml's `select.build_inputs_in_queue`, `floor` when unset."""
     head = os.environ.get("GITHUB_HEAD_REF", "")
     if not (head.startswith("mergify/merge-queue/") or os.environ.get("GATE_IN_QUEUE") == "1"):
         return "full"
     try:
-        text = Path("docs/agents/gatekeeper.md").read_text()
+        text = Path(".gatekeeper.yml").read_text()
     except OSError:
         return "floor"
     found = re.search(r"^[ \t]+build_inputs_in_queue:[ \t]*(floor|full)\b", text, re.MULTILINE)
@@ -466,6 +507,7 @@ def targets(
         p for r in ALL for p in sorted(Path(r).rglob("test_*.py")) if "/e2e/" not in p.as_posix()
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
+    test_scanners = sorted(str(t) for t, text in sources.items() if scans_tests(text))
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero
     mapped = load_map()
@@ -503,14 +545,18 @@ def targets(
         scanned = False
         for scanner, globs in SCANNERS.items():
             if (
-                path.suffix == ".py"
-                and "tests" not in path.parts
+                "tests" not in path.parts
                 and any(fnmatch.fnmatch(f, g) for g in globs)
                 and Path(scanner).exists()
             ):
                 say(f"{f}: {scanner} scans it as text")
                 picked.add(scanner)
                 scanned = product = True
+        if path.name.startswith("test_") and path.suffix == ".py" and path.exists():
+            for scanner in test_scanners:  # any test file, also one outside the suite roots
+                if scanner not in picked:
+                    say(f"{f}: {scanner} reads test files as text")
+                    picked.add(scanner)
         if (
             path.name.startswith("test_")
             and path.suffix == ".py"

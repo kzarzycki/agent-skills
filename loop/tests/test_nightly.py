@@ -77,7 +77,14 @@ if method == "POST" and (m := re.fullmatch(r"issues/(\d+)/comments", path)):
     save()
     answer(comment)
 if m := re.fullmatch(r"pulls/(\d+)", path):
-    answer(state["pulls"][m.group(1)])
+    found = state["pulls"].get(m.group(1))
+    if found is None:
+        if m.group(1) in state.get("pull_errors", {}):
+            print(state["pull_errors"][m.group(1)], file=sys.stderr)
+            raise SystemExit(1)
+        print("HTTP 404: Not Found", file=sys.stderr)
+        raise SystemExit(1)
+    answer(found)
 if m := re.fullmatch(r"commits/([0-9a-f]+)/pulls", path):
     answer(
         [
@@ -303,6 +310,45 @@ def test_a_red_night_opens_one_issue_listing_exactly_the_three_merges_with_their
     assert not [call for call in calls(project) if "/commits/" in call[1]]
 
 
+def test_a_commit_subject_ending_in_an_issue_number_falls_back_to_commit_lookup_or_direct_push(
+    project: dict,
+) -> None:
+    """#1527 / #4155: a subject ending in `(#<issue>)` gets 404 on pulls/<n> and falls back to commits/<sha>/pulls or direct push."""
+    direct = change(project["repo"], "direct.txt", "Selector self-check covers base lookups (#486)")
+    via_pr = change(project["repo"], "via.txt", "Follow up on issue (#487)")
+    data = state(project)
+    data["pulls"]["55"] = {
+        "number": 55,
+        "title": "Land follow up",
+        "body": "Closes #23",
+        "merge_commit_sha": via_pr,
+    }
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=via_pr)
+
+    assert result.returncode == 0, result
+    rows = listed(result.stdout)
+    assert (
+        f"- `{direct[:7]}` Selector self-check covers base lookups (#486) (no PR: a direct push)"
+        in rows
+    )
+    assert f"- #55 Land follow up (squash `{via_pr[:7]}`): closes #23" in rows
+
+
+def test_non_404_pull_lookup_error_still_fails_loudly(project: dict) -> None:
+    """Only HTTP 404 on pulls/<n> falls back; a 500 error (even when the PR number contains '404') still fails."""
+    bad = change(project["repo"], "bad.txt", "Some change (#1404)")
+    data = state(project)
+    data["pull_errors"] = {"1404": "HTTP 500: Internal Server Error"}
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=bad)
+
+    assert result.returncode == 1
+    assert "HTTP 500" in result.stderr
+
+
 def test_run_again_after_a_fourth_merge_it_comments_on_that_issue_with_only_the_new_merge(
     project: dict,
 ) -> None:
@@ -452,17 +498,155 @@ def test_a_merge_commit_with_another_subject_is_found_through_github(project: di
     )
 
 
-def test_a_last_green_that_is_not_an_ancestor_of_the_red_exits_2(project: dict) -> None:
+def dated(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
+    """Give the next commits this author and committer time, so a test orders them by date."""
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"@{seconds} +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{seconds} +0000")
+
+
+def rewritten(project: dict, monkeypatch: pytest.MonkeyPatch, *, keep_green: bool) -> dict:
+    """Main's history rewritten under the last green (#4472): `old` keeps the green commit, `main` is the new history
+    from the shared root, with the green commit's rewritten copy (`keep_green`) and then two squashes, #11 and #13."""
+    repo = project["tmp"] / "rewritten"
+    repo.mkdir()
+    dated(monkeypatch, 1_000)
+    git(repo, "init", "-q", "-b", "main")
+    root = change(repo, "root.txt", "the first commit")
+    dated(monkeypatch, 2_000)
+    git(repo, "checkout", "-q", "-b", "old")
+    green = change(repo, "base.txt", "the last green commit")
+    git(repo, "checkout", "-q", "main")
+    copy = None
+    if keep_green:
+        # a rebase keeps the author time and gives a new committer time
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "@5000 +0000")
+        copy = change(repo, "base.txt", "the last green commit, rewritten")
+    dated(monkeypatch, 3_000)
+    first = squash(repo, "a.txt", "Add the importer", 11)
+    dated(monkeypatch, 4_000)
+    third = squash(repo, "c.txt", "Fix the exporter", 13)
+    data = state(project)
+    data["pulls"]["11"]["merge_commit_sha"] = first
+    data["pulls"]["13"]["merge_commit_sha"] = third
+    project["state"].write_text(json.dumps(data))
+    project.update(repo=repo, green=green, red=third)
+    return {"root": root, "copy": copy, "first": first, "third": third}
+
+
+def test_a_last_green_off_the_rewritten_main_lists_the_merges_since_the_merge_base_and_says_so(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=False)
+
+    result = nightly(project)
+
+    assert result.returncode == 0, result
+    [issue] = created(project)
+    green, red, root = project["green"][:7], project["red"][:7], made["root"][:7]
+    assert issue["title"] == f"Nightly red since {green}"
+    assert (
+        f"The last green `{green}` is not an ancestor of the red `{red}`, "
+        f"so the merges listed are those since `{root}`, the merge base of the two" in issue["body"]
+    )
+    assert listed(issue["body"]) == [
+        f"- #11 Add the importer (squash `{made['first'][:7]}`): closes #21, epic #20",
+        f"- #13 Fix the exporter (squash `{made['third'][:7]}`): closes #23",
+    ]
+
+
+def test_a_rewritten_copy_of_the_last_green_is_the_newer_start_than_the_merge_base(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=True)
+
+    result = nightly(project, "--dry-run")
+
+    assert result.returncode == 0, result
+    copy = made["copy"][:7]
+    assert (
+        f"since `{copy}`, the newest commit the red's history holds from on or before the last green's time"
+        in result.stdout
+    )
+    assert listed(result.stdout) == [
+        f"- #11 Add the importer (squash `{made['first'][:7]}`): closes #21, epic #20",
+        f"- #13 Fix the exporter (squash `{made['third'][:7]}`): closes #23",
+    ]
+
+
+def test_a_red_with_no_history_shared_with_the_last_green_starts_from_its_time(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = project["repo"]
+    dated(monkeypatch, 1)
     git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rqf", ".")
+    older = change(repo, "z.txt", "unrelated, older than the last green")
+    dated(monkeypatch, 4_000_000_000)
+    other = squash(repo, "y.txt", "Fix the exporter", 13)
+    git(repo, "checkout", "-q", "main")
+    data = state(project)
+    data["pulls"]["13"]["merge_commit_sha"] = other
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=other)
+
+    assert result.returncode == 0, result
+    assert f"since `{older[:7]}`, the newest commit the red's history holds" in result.stdout
+    assert listed(result.stdout) == [f"- #13 Fix the exporter (squash `{other[:7]}`): closes #23"]
+
+
+def test_a_red_whose_whole_history_is_newer_than_the_last_green_lists_all_of_it(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = project["repo"]
+    dated(monkeypatch, 4_000_000_000)
+    git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rqf", ".")
     other = change(repo, "z.txt", "unrelated")
     git(repo, "checkout", "-q", "main")
 
-    result = nightly(project, red=other)
+    result = nightly(project, "--dry-run", red=other)
 
-    assert result.returncode == 2, result
-    assert "is not an ancestor" in result.stderr
-    assert posts(project) == []
+    assert result.returncode == 0, result
+    assert (
+        "holds no commit from on or before the last green's time, so every commit on it is listed"
+        in (result.stdout)
+    )
+    assert listed(result.stdout) == [f"- `{other[:7]}` unrelated (no PR: a direct push)"]
+
+
+def test_an_open_issue_whose_reds_are_off_the_rewritten_main_comments_from_the_fallback(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=False)
+    green = project["green"]
+    data = state(project)
+    data["issues"]["50"] = {
+        "number": 50,
+        "title": f"Nightly red since {green[:7]}",
+        "state": "open",
+        "body": f"An earlier red.\n<!-- nightly-red last-green={green} red={green} -->",
+        "html_url": "u50",
+    }
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project)
+
+    assert result.returncode == 0, result
+    [comment] = state(project)["comments"]["50"]
+    assert "the merge base of the two" in comment["body"]
+    assert [line.split(" (")[0] for line in listed(comment["body"])] == [
+        "- #11 Add the importer",
+        "- #13 Fix the exporter",
+    ]
+    assert made["root"][:7] in comment["body"]
+
+
+def test_a_last_green_on_the_history_names_no_fallback(project: dict) -> None:
+    result = nightly(project, "--dry-run")
+
+    assert result.returncode == 0, result
+    assert "not an ancestor" not in result.stdout
 
 
 def test_an_unknown_commit_exits_2(project: dict) -> None:
@@ -527,6 +711,7 @@ def test_a_red_commit_that_is_the_last_green_one_lists_none(project: dict) -> No
 def test_a_failed_gh_call_exits_1_and_posts_nothing(project: dict) -> None:
     current = state(project)
     del current["pulls"]["13"]
+    current["pull_errors"] = {"13": "HTTP 500: Internal Server Error"}
     project["state"].write_text(json.dumps(current))
 
     result = nightly(project)

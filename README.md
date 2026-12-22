@@ -4,6 +4,12 @@ A distribution monorepo for independently versioned coding-agent capability
 packs. APM is the project installation path; native agent manifests provide
 optional adapters.
 
+Start small and scale as needed: adopt standalone hooks and merge gates first,
+then add craft skills, a lead/worker/verifier loop, or multi-repo supervision —
+swapping any stage's `SKILL.md` practice or plugging in an external workflow
+engine without rewriting policy. See the [Progressive Adoption Guide](docs/progressive-adoption.md)
+and [Planes, packages and contracts](docs/layers.md).
+
 ## Plugins
 
 | Plugin | What it's for |
@@ -71,6 +77,8 @@ git clone https://github.com/kzarzycki/agent-skills ~/dev/agent-skills
 ```
 
 To pull in changes from a local edit without pushing first, see `.claude/CLAUDE.md` for the `git remote add local` + fast-forward merge pattern.
+
+`AGENTS.md` tells every agent here to load the `engineering-loop` skill. To opt out, put `workflow.enabled: false` in your main checkout's `.agents/loop.local.yml`, which its worktrees read too (and `push_merge: off` and `poll_loop: off` in `.agents/guards.local.yml` to turn those guards off), and the agent no longer loads the skill; a PR here still needs the loop's trail to merge, since this repo keeps `land.require_trail` on.
 
 
 ## Conventions

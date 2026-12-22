@@ -12,25 +12,36 @@ The other names live in test_approvals.py, which this re-exports. Nothing here s
 from __future__ import annotations
 
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 from approvals_repos import build_template, committed, git_in
 from test_approvals import (
+    APP,
     AS_WRITTEN,
     AUTO,
     BARE,
     BASE,
+    ENV_LOOP,
     GITHUB_RULE,
     HEAD,
+    HEAD_PROOF,
     HELD,
     LABELED,
     LOOP,
+    NAME,
+    OUTSIDE,
+    OWNED,
     POLICY,
     PROJECT,
     PUSHED,
+    REF,
+    REPO,
+    REPOSITORY,
     SCRIPTS,
+    SIGNED_LAND,
     TEXTED,
     TRACKER,
     TREE,
@@ -41,31 +52,50 @@ from test_approvals import (
     add,
     approvals,
     approved,
+    at,
     authored,
     board,
     by,
+    caller,
+    carried_pull,
+    carrying,
+    check_by_run,
     checkout,
     cloud,
+    gate,
+    gate_faked,
+    gated,
     gatekeeper_md,
     gating,
     github,
-    heavy_by_run,
     held,
     issue,
     judged_pr,
     judging,
     labelled,
+    landed_note,
+    landing,
     lands,
+    lock_commit,
     loop_md,
     merge,
     node,
     note,
+    polled,
+    posts,
+    published_on_a,
     pull,
+    pushed_pass,
+    put_policy,
+    put_tracker,
     record,
     rest_comment,
+    run,
+    sh,
     specced,
     status,
     verdict_on,
+    verified,
     writers,
 )
 
@@ -82,7 +112,6 @@ AUTOUSE = (
     "assigned",
     "board_risks",
     "graphql_answers",
-    "session_fields",
     "merging",
     "reran",
     "green_base",
@@ -96,6 +125,12 @@ def repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return build_template(tmp_path_factory.mktemp("repo-template") / "repo")
 
 
+def unborn_dir(factory: pytest.TempPathFactory, name: str) -> Path:
+    """A fresh folder's path that exists only once a test writes into it: a test's own HOME or XDG folder, which most
+    tests never touch, so the run creates no empty folder per test (#4748)."""
+    return factory.getbasetemp() / f"{name}-{uuid.uuid4().hex[:12]}"
+
+
 @pytest.fixture
 def attached(monkeypatch: pytest.MonkeyPatch) -> None:
     """local-ci runs in the test's process, as in a session of its own; the detached tests run the script."""
@@ -103,13 +138,21 @@ def attached(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def pushed(monkeypatch: pytest.MonkeyPatch) -> None:
+def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The head was pushed at PUSHED, before the PR's labels were added (LABELED), and the directory a test runs in
-    is the checkout's root; a test says otherwise."""
+    is the checkout's root; a test says otherwise. The machine is the test's own, standalone: its
+    ~/.agents/loop.local.yml (approvals.machine_file(), absent until a test writes it) lives in a fresh folder, never
+    the live home's, so a host's capabilities never change what a test checks (#4040)."""
+    machine = unborn_dir(tmp_path_factory, "machine")
+    monkeypatch.setattr(approvals, "machine_file", lambda: machine / ".agents" / "loop.local.yml")
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: PUSHED)
-    monkeypatch.setattr(approvals, "toplevel", Path.cwd)
+    # a test left at the repository's root reads the fixture project's policy, never the live repo's, whose next edit
+    # would change what these tests check
+    monkeypatch.setattr(
+        approvals, "toplevel", lambda: PROJECT if Path.cwd() == REPOSITORY else Path.cwd()
+    )
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
-    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch, _tags: [])
     # the checkout under test is not the one judged against origin/<base>: test_approvals_base_judges.py covers it
     monkeypatch.setattr(approvals, "judge_with_base", lambda _base, fetch=False, rules=True: None)
     monkeypatch.setattr(approvals, "base_policy", lambda _base, checkout: checkout)
@@ -149,10 +192,16 @@ def refs(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         return approvals.RECORD_REF.format(name)
 
     def read(
-        held: str, command: str, env: dict[str, str], _why: list[str] | None = None
+        held: str,
+        command: str,
+        env: dict[str, str],
+        _why: list[str] | None = None,
+        inputs: str | None = None,
     ) -> dict[str, Any] | None:
         found = pushed.get(approvals.record_name(held, command))
         if found is None or (found["tree"], found["command"], found["env"]) != (held, command, env):
+            return None
+        if inputs is not None and found.get("inputs") != inputs:
             return None
         ref = approvals.RECORD_REF.format(approvals.record_name(held, command))
         return {**found, "exit": 0, "published": True, "ref": ref}
@@ -248,7 +297,8 @@ def board_risks(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 @pytest.fixture
 def assigned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """Every assignee approvals.py adds or removes, and the record claim() comments, instead of making the call."""
+    """Every assignee approvals.py adds or removes, and the `Assigned:` record engineering-loop's claim comments
+    (loop.py, run against this module by loop/tests/loop_claims.py), instead of making the call."""
     calls: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
         approvals, "assign", lambda number, login, add: calls.append((number, login, add))
@@ -256,7 +306,7 @@ def assigned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     real = approvals.comment
 
     def comment(number: int, body: str) -> None:
-        if body.startswith(approvals.ASSIGNED):
+        if body.startswith("Assigned: @"):
             calls.append((number, approvals.machine(body)))
         else:
             real(number, body)
@@ -271,68 +321,31 @@ def graphql_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals.github, "_rest_only", False)
 
 
-@pytest.fixture
-def session_fields(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """Every test starts outside Omnigent, with a run that has looked up no `Session` field; the field's lookups, over
-    GraphQL and REST, answer that the account has it, and each lookup and write is recorded here instead of reaching
-    GitHub."""
-    calls: list[tuple[Any, ...]] = []
-    for name in (
-        "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
-        "OMNIGENT_SESSION_ID",
-        "OMNIGENT_SESSION_LINK",
-        "RUNNER_SERVER_URL",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(approvals, "unfielded", None, raising=False)
-    monkeypatch.setattr(approvals, "rest_field", None, raising=False)
-
-    def lookup(number: int, name: str) -> tuple[str | None, str]:
-        calls.append(("lookup", number, name))
-        return "FIELD", f"ISSUE_{number}"
-
-    monkeypatch.setattr(approvals, "issue_field", lookup, raising=False)
-    monkeypatch.setattr(
-        approvals,
-        "set_issue_field",
-        lambda issue, field, text: calls.append(("set", issue, field, text)),
-        raising=False,
-    )
-
-    def exists(name: str) -> bool:
-        calls.append(("rest exists", name))
-        return True
-
-    def field_id(name: str) -> int | None:
-        calls.append(("rest id", name))
-        return 42
-
-    monkeypatch.setattr(approvals, "rest_has_issue_field", exists, raising=False)
-    monkeypatch.setattr(approvals, "rest_issue_field_id", field_id, raising=False)
-    monkeypatch.setattr(
-        approvals,
-        "rest_set_issue_field",
-        lambda number, field, text: calls.append(("rest set", number, field, text)),
-        raising=False,
-    )
-    return calls
-
-
 __all__ = [
+    "APP",
     "AS_WRITTEN",
     "AUTO",
     "AUTOUSE",
     "BARE",
     "BASE",
+    "ENV_LOOP",
     "GITHUB_RULE",
     "HEAD",
+    "HEAD_PROOF",
     "HELD",
     "LABELED",
     "LOOP",
+    "NAME",
+    "OUTSIDE",
+    "OWNED",
     "POLICY",
     "PROJECT",
     "PUSHED",
+    "REF",
+    "REPO",
+    "REPOSITORY",
     "SCRIPTS",
+    "SIGNED_LAND",
     "TEXTED",
     "TRACKER",
     "TREE",
@@ -345,45 +358,64 @@ __all__ = [
     "approvals",
     "approved",
     "assigned",
+    "at",
     "attached",
     "authored",
     "board",
     "board_risks",
     "by",
+    "caller",
+    "carried_pull",
+    "carrying",
+    "check_by_run",
     "checkout",
     "cloud",
     "committed",
+    "gate",
+    "gate_faked",
+    "gated",
     "gatekeeper_md",
     "gating",
     "git_in",
     "github",
     "graphql_answers",
     "green_base",
-    "heavy_by_run",
     "held",
     "hub",
     "issue",
     "judged_pr",
     "judging",
     "labelled",
+    "landed_note",
+    "landing",
     "lands",
+    "lock_commit",
     "loop_md",
     "merge",
     "merging",
     "node",
     "note",
     "others_open",
+    "polled",
+    "posts",
+    "published_on_a",
     "pull",
     "pushed",
+    "pushed_pass",
+    "put_policy",
+    "put_tracker",
     "record",
     "refs",
     "repo_template",
     "required",
     "reran",
     "rest_comment",
-    "session_fields",
+    "run",
+    "sh",
     "specced",
     "status",
+    "unborn_dir",
     "verdict_on",
+    "verified",
     "writers",
 ]

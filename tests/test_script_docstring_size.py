@@ -70,16 +70,15 @@ def test_gatekeeper_help_is_a_short_summary():
     text = run_help()
     assert len(text) < 8000
     assert "policy.md" in text and "verbs.md" in text
-    for verb in ("check", "land", "record", "claim", "overlap", "heavy"):
+    for verb in ("check", "land", "record", "hold", "overlap"):
         assert verb in text
 
 
 VERB_WORDS = {
     "check": "proofs",
     "land": "merge queue",
-    "claim": "claim",
+    "hold": "loop:hold",
     "overlap": "same files",
-    "heavy": "heavy wrapper",
     "timeouts": "limit",
     "record": "approval",
 }
@@ -129,7 +128,7 @@ def test_check_help_says_what_check_does():
         in flat
     )  # not under the exit-1 rule
     assert "eligible to land" in flat and "no go or gate record" in flat  # stalled's two cases
-    assert "an unsatisfied one once the cap is reached" in flat  # verified at the cap
+    assert "once the cap is reached" not in flat  # the gatekeeper counts no passes (#4832)
 
 
 def flat_text(text):
@@ -146,6 +145,8 @@ def test_the_three_policy_source_lists_name_the_same_cases():
         assert "GATEKEEPER_POLICY_FROM_WORKING_TREE set" in text
         assert "queue-config" in text and "timeouts" in text
         assert "check setup's Mergify drift check" in text
+        # the one more reader (#4039): the PR that adds the policy file runs its own checks
+        assert "local-ci and affected-tests where origin/<base> has no .gatekeeper.yml yet" in text
     # a warning for a differing copy belongs where the base's copy is read, not to the explicit checkout readers
     assert "where the base's copy is read" in usage
 
@@ -202,9 +203,10 @@ def test_carry_text_says_a_clean_base_merge_or_rebase_carries_with_no_setting_29
     skill = flat_text(SKILL.read_text())
     for text in (policy, skill):
         assert "carry_over_main" not in text
-    cap = skill.split("## The cap", 1)[1].split("## ", 1)[0]
-    assert "opt-in" not in cap and "opts in" not in cap
-    assert "only takes the base in with no hand edit" in cap
+    cap = skill.split("## The pass budget", 1)[1].split("## ", 1)[0]
+    assert (
+        "opt-in" not in cap and "opts in" not in cap
+    )  # the carry itself: the registry's carried-verdict
 
 
 def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_2966():
@@ -212,10 +214,8 @@ def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_
     assert "did not reselect" in doc and "flake candidates" in doc
     assert "A failed test that passes there is a flake" not in doc
     assert "only when the whole selection exits green" in doc and "red again" in doc
-    r5 = flat_text(SKILL.read_text()).split("**R5.", 1)[1].split("- **R6", 1)[0]
-    assert "A failed test that passes there is a flake" not in r5
-    assert "only a failed test the change did not select again" in r5.lower()
-    assert "only when the whole selection runs green" in r5 and "is red again" in r5
+    # R5's own wording reaching the lead is tests/test_loop_rule_registry.py's r5-rerun-once
+    assert "A failed test that passes there is a flake" not in flat_text(SKILL.read_text())
 
 
 def test_gate_record_says_it_finds_a_step_by_its_inputs_and_prints_a_missing_tree_alone():
@@ -248,7 +248,4 @@ def test_the_review_paragraph_states_the_carry_and_cap_bounds():
         in usage
     )
     assert "clean merges of main, or a clean rebase" in usage
-    assert (
-        "no blocker, no run missing and open majors or minors lands once the PR body records"
-        in usage
-    )
+    assert "lands once the PR body records" not in usage  # no `Cap:` line lands a verdict (#4832)

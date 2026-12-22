@@ -1,10 +1,12 @@
-"""omnigent_agent.py: a claude-cloud start takes `auto` from the command line only (#1632)."""
+"""omnigent_agent.py: a claude-cloud start takes its mode from the flag, else a cloud mode in the environment (#1632, #4642)."""
 
 from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base  # the faked server
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 
 omnigent_agent = base.omnigent_agent
 
@@ -15,40 +17,40 @@ def cloud() -> base.FakeOmnigent:
     return og
 
 
-def test_auto_from_the_environment_alone_starts_a_cloud_worker_with_no_mode_and_says_so(
+def test_a_cloud_mode_from_the_environment_starts_a_cloud_worker_in_it_without_a_warning(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "auto")
     og = cloud()
-    omnigent_agent.start(
-        og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, top_level=True
-    )
-    assert og.modes["s0"] is None
-    err = capsys.readouterr().err
-    assert "OMNIGENT_PERMISSION_MODE=auto is not applied" in err
-    assert "bypassPermissions" not in err.split("not applied")[1].split("pass")[0]
+    for n, mode in enumerate(omnigent_agent.CLOUD_MODES):
+        monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", mode)
+        omnigent_agent.start(
+            og, "claude-cloud", f"t{n}", "do X", tmp_path / "r.md", None, 0, top_level=True
+        )
+        assert og.modes[f"s{n}"] == mode
+        assert "not applied" not in capsys.readouterr().err
 
 
-def test_only_the_flag_starts_a_cloud_worker_in_auto(
+def test_the_environment_beats_an_auto_starter_for_a_cloud_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "me")
+    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")
+    og = cloud()
+    og.info = lambda s: {"id": s, "harness": "claude-native", "permission_mode": "auto"}  # type: ignore[method-assign]
+    omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
+    assert og.modes["s0"] == "bypassPermissions"
+
+
+def test_the_flag_beats_the_environment_for_a_cloud_start(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "auto")
+    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")
     og = cloud()
     omnigent_agent.start(
         og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, permission_mode="auto"
     )
     assert og.modes["s0"] == "auto"
     assert "not applied" not in capsys.readouterr().err
-
-
-def test_bypass_from_the_environment_is_not_applied_to_a_cloud_worker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")
-    og = cloud()
-    omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
-    assert og.modes["s0"] is None
-    assert "OMNIGENT_PERMISSION_MODE=bypassPermissions is not applied" in capsys.readouterr().err
 
 
 def test_start_prints_the_mode_the_session_record_names_not_the_one_it_asked_for(
@@ -84,6 +86,9 @@ def test_start_prints_the_mode_the_session_record_names_not_the_one_it_asked_for
             "bypassPermissions",
         ),
         ({"terminal_launch_args": ["--dangerously-skip-permissions"]}, "bypassPermissions"),
+        ({"permission_mode": "skip"}, "bypassPermissions"),
+        ({"labels": {"omnigent.acp.permission_mode": "skip"}}, "bypassPermissions"),
+        ({"metadata": {"omnigent.acp.permission_mode": "skip"}}, "bypassPermissions"),
         ({}, "not named in the session record (the harness default)"),
     ],
 )
@@ -94,7 +99,7 @@ def test_granted_mode_reads_each_place_a_session_record_names_its_mode(
 
 
 @pytest.mark.parametrize("top_level", [False, True])
-def test_the_real_create_sends_a_cloud_mode_only_from_the_flag(
+def test_the_real_create_sends_a_cloud_mode_only_from_its_argument(
     monkeypatch: pytest.MonkeyPatch, top_level: bool
 ) -> None:
     monkeypatch.setattr(omnigent_agent, "own_id", lambda: "")
@@ -146,3 +151,22 @@ def test_an_unread_record_reports_its_mode_unknown(
     og.info = unreadable  # type: ignore[method-assign]
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
     assert "permission mode unknown (its record could not be read)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("record", "mode"),
+    [
+        ({"harness": "antigravity-native", "permission_mode": "skip"}, "bypassPermissions"),
+        ({"harness": "antigravity-native", "permission_mode": "default"}, "auto"),
+    ],
+)
+def test_a_skip_mode_starter_gives_its_cloud_child_bypass_not_auto(
+    monkeypatch: pytest.MonkeyPatch, record: dict, mode: str
+) -> None:
+    """#4362: antigravity-native's skip is a bypass grant, so its cloud child is not cut to auto."""
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "me")
+    og = cloud()
+    og.info = lambda s: {"id": s, **record}  # type: ignore[method-assign]
+    got, source = omnigent_agent.starter_mode(og, cloud=True)
+    assert got == mode
+    assert source.startswith("me")

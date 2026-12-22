@@ -9,12 +9,13 @@ import pytest
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     REAL_TRUSTED,
     FakeOmnigent,
-    no_model,
     no_sleep,
     omnigent_agent,
     this_repo,
     trusted_folders,
 )
+
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -166,6 +167,10 @@ def test_start_from_a_worktree_of_a_trusted_checkout_creates_the_session_and_wri
     real_trust.write_text(entry)
     dest = tmp_path / "launch"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
+    (Path.home() / ".agents").mkdir(
+        exist_ok=True
+    )  # a start reads the environment from the loop config, not the pin
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_1\n")
     assert omnigent_agent.main(start_argv(dest)) == 0
     assert len(og.sessions) == 1
     assert real_trust.read_text() == entry
@@ -356,18 +361,77 @@ def test_launch_dir_clone_flag_reaches_the_command(
     assert omnigent_agent.main_worktree(dest) is None
 
 
-def test_launch_dir_takes_the_main_checkouts_pin_when_no_environment_is_named(
+def test_launch_dir_takes_the_environment_the_main_checkouts_config_names(
     tmp_path: Path, bare: Path, real_trust: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A main checkout with a pin, no `env` on the Cloud worker line and no environment named after
-    the repo: the run worktree takes the checkout's pin, not the account's Default."""
+    """A main checkout whose local loop config names an environment, no `env` on the Cloud worker line and no
+    environment named after the repo: the run worktree takes the config's, not the account's Default (#4037)."""
     monkeypatch.setattr(
         omnigent_agent,
         "cloud_environments",
         lambda: [{"environment_id": "env_default", "name": "Default"}],
     )
     main = checkout(bare, tmp_path / "main")
-    pin(main, "env_main")
+    (main / ".agents").mkdir()
+    (main / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_main\n")
     dest = main / ".worktrees" / "claude-cloud-run-main"
     omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=main)
     assert omnigent_agent.environment_pin(omnigent_agent.own_settings(dest)) == "env_main"
+    assert (
+        omnigent_agent.configured_env(dest)[0] == "env_main"
+    )  # the main checkout's local config, read there
+    assert not (
+        dest / ".agents" / "loop.local.yml"
+    ).exists()  # so a later change reaches it (#4991)
+    (main / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_later\n")
+    assert omnigent_agent.configured_env(dest)[0] == "env_later"
+
+
+def test_worktree_local_layer_a_launch_dir_of_a_worktree_keeps_that_worktrees_own_file(
+    tmp_path: Path, bare: Path, real_trust: Path
+) -> None:
+    main = checkout(bare, tmp_path / "main")
+    tree = tmp_path / "tree"
+    git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=main)
+    for root, env in ((main, "env_main"), (tree, "env_tree")):
+        (root / ".agents").mkdir(exist_ok=True)
+        (root / ".agents" / "loop.local.yml").write_text(f"cloud:\n  env: {env}\n")
+    dest = tmp_path / "dest"
+    omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=tree)
+    assert omnigent_agent.configured_env(dest)[0] == "env_tree"
+
+
+def test_repoint_writes_branch_remote_on_launch_branch(tmp_path: Path, bare: Path) -> None:
+    """`repoint()` restores `branch.<launch>.remote` and `.merge` when repointing a launch worktree (#3652)."""
+    main = checkout(bare, tmp_path / "main")
+    dest = tmp_path / "launch"
+    omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
+    git("config", "--unset", "branch.launch/launch.remote", cwd=dest)
+    omnigent_agent.repoint(
+        dest, "origin", "refs/heads/pr-branch", "refs/remotes/origin/pr-branch", "pr-branch"
+    )
+    assert git("config", "branch.launch/launch.remote", cwd=dest) == "origin"
+    assert git("config", "branch.launch/launch.merge", cwd=dest) == "refs/heads/pr-branch"
+
+
+def test_launch_dir_failing_git_config_reports_git_config_in_fail(
+    tmp_path: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing `git config` step inside `launch_dir()` names `git config` in Fail (#3652)."""
+    main = checkout(bare, tmp_path / "main")
+    real_run = subprocess.run
+
+    def fail_config(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        if (
+            isinstance(cmd, list)
+            and len(cmd) >= 5
+            and cmd[0] == "git"
+            and cmd[3] == "config"
+            and cmd[4].startswith("branch.launch/")
+        ):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="config locked")
+        return real_run(cmd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "run", fail_config)
+    with pytest.raises(omnigent_agent.Fail, match=r"git config .*config locked"):
+        omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", tmp_path / "launch", here=main)

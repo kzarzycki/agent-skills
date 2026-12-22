@@ -44,6 +44,7 @@ def stand_in(
     body: str,
     base_ref: str = "main",
     reusable: object = lambda head: None,
+    narrowing: object = lambda: None,
 ) -> None:
     pull = {
         "baseRefName": base_ref,
@@ -58,23 +59,27 @@ def stand_in(
         __file__=str(Path(loop.gatekeeper.__file__)),
         Refused=loop.gatekeeper.Refused,
         Policy=loop.gatekeeper.Policy,
-        LOOP="loop.md",
+        yaml=loop.gatekeeper.yaml,
+        yaml12=loop.gatekeeper.yaml12,
         pull_request=lambda number: pull,
         policy_from=lambda ref: contextlib.nullcontext(),
         project=lambda: (None, ""),
         toplevel=Path.cwd,
         conflicted=lambda number, ref, sha: [],
         passes=lambda found: [],
-        over_cap=lambda pull, number, policy: None,
         merge_base=lambda ref, sha: base if ref == pull["baseRefName"] else "wrong-base",
         named=lambda text: [],
-        loop_setting=loop.gatekeeper.loop_setting,
+        check_setting=loop.gatekeeper.check_setting,
+        read=loop.gatekeeper.read,
         section=lambda text, name: "",
         levels=lambda policy: {},
         no_ci=lambda policy: False,
         unforced=lambda found: None,
         overlaps=lambda number: [],
         reusable=reusable,
+        narrowing=narrowing,
+        merge_base_of=lambda ref, sha: base if ref == pull["baseRefName"] else "wrong-base",
+        narrowed_to=lambda point, sha: contextlib.nullcontext(),
     )
     monkeypatch.setattr(loop, "gatekeeper", fake)
 
@@ -169,6 +174,43 @@ def test_the_brief_says_whether_the_head_has_a_recorded_gate_pass(
     )
 
 
+def test_the_gates_line_finds_a_narrowed_record_when_the_head_has_no_full_one(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#4441: under `checks.affected` the worker's one record is the narrowed run `affected-tests --record` writes,
+    keyed against the PR's merge base; the brief reads it there rather than saying the head has no recorded pass."""
+    _, base, head = clone
+    narrowed: list[tuple[str, str] | None] = [None]
+
+    @contextlib.contextmanager
+    def narrowed_to(point: str, sha: str) -> object:
+        narrowed[0] = (point, sha)
+        try:
+            yield
+        finally:
+            narrowed[0] = None
+
+    def reusable(sha: str) -> dict[str, str] | None:
+        # only the narrowed record exists: against the merge base, of the head
+        return {"time": "T2"} if narrowed[0] == (base, sha) else None
+
+    stand_in(
+        monkeypatch,
+        base,
+        head,
+        "Spec deviations: none\n",
+        reusable=reusable,
+        narrowing=lambda: "mise run check-affected",
+    )
+    monkeypatch.setattr(loop.gatekeeper, "narrowed_to", narrowed_to)
+    loop.brief(7, None, [])
+    out = capsys.readouterr().out
+    assert "- Gates: passed on the head's tree at T2, recorded: don't rerun" in out
+    assert "no recorded pass" not in out
+
+
 @pytest.mark.parametrize(
     ("body", "refused"),
     [
@@ -216,3 +258,89 @@ def test_the_gates_line_is_read_under_the_prs_own_base_policy(
     loop.brief(7, None, [])
     capsys.readouterr()
     assert seen == ["stack-base"]
+
+
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        (
+            "Spec deviations: none\n- an unrelated list item\n",
+            False,
+        ),  # inline none ends the line (#3967)
+        ("Spec deviations: none\n\n- an unrelated list item\n", False),
+        (
+            "Spec deviations:\n\n- an unrelated list item\n",
+            True,
+        ),  # a blank line ends the list: it lists nothing
+        ("**Spec deviations:** none\n", False),  # the template's other labels' bold style
+        ("**Spec deviations**: none\n", False),
+        ("__Spec deviations:__ none\n", False),
+        ("- Spec deviations: none\n", False),  # a bulleted label
+        ("- **Spec deviations:** none\n- **Door:** two-way\n", False),
+        ("- Spec deviations:\n  - narrows it, owner agreed in #630\n- Door: two-way\n", False),
+        (
+            "- Spec deviations:\n  - narrows it\n- Door: two-way\n",
+            True,
+        ),  # a nested bullet is a deviation
+        (
+            "- Spec deviations:\n- Door: two-way\n",
+            True,
+        ),  # a sibling bullet is no deviation: it lists nothing
+        ("**Spec deviations:**\n- narrows it, see #630\n", False),
+        ("Spec deviations: `none`\n", False),
+        ("Spec deviations: the amendment the owner re-approved\n", True),
+        ("```diff\n+  Spec deviations: none   # the template\n```\nSpec deviations: none\n", False),
+        (
+            "```diff\n Spec deviations: none\n```\n",
+            True,
+        ),  # a line quoted in a code block is not the body's
+        ("~~~\nSpec deviations: none\n~~~\nSpec deviations: drops it\n", True),
+        ("+ Spec deviations: none\n", True),  # a `+` line is a diff's, not a bullet
+    ],
+)
+def test_deviations_gap_reads_inline_none_and_bold_or_bulleted_labels(
+    body: str, refused: bool
+) -> None:
+    assert (loop.deviations_gap(body) is not None) is refused
+
+
+def test_each_refusal_names_the_pr_body_and_the_last_approved_spec() -> None:
+    missing = loop.deviations_gap("Closes #1\n")
+    assert "PR body" in missing and "the report's line doesn't count" in missing
+    assert "`Spec deviations: none`" in missing and "re-approved is `none`" in missing
+    assert "PR body" in loop.deviations_gap("Spec deviations:\n")
+    unlinked = loop.deviations_gap("Spec deviations: the amendment\n")
+    assert "PR body" in unlinked and "re-approved in the spec is no deviation" in unlinked
+    # inline none followed by bullets is never quoted back as a deviation called "none"
+    assert loop.deviations_gap("Spec deviations: none\n- Door: two-way\n") is None
+
+
+def test_the_deviations_command_checks_the_live_body_as_brief_will(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, base, head = clone
+    stand_in(monkeypatch, base, head, "Closes #3967\n**Spec deviations:** none\n")
+    assert loop.deviations(7) == 0
+    assert "PR #7: the body's `Spec deviations:` line holds" in capsys.readouterr().out
+    stand_in(monkeypatch, base, head, "Closes #3967\n")
+    with pytest.raises(
+        loop.gatekeeper.Refused, match=r"PR #7: the PR body has no `Spec deviations:`"
+    ):
+        loop.deviations(7)
+
+
+def test_the_deviations_command_is_wired_and_exits_1_on_a_refusal(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, base, head = clone
+    stand_in(monkeypatch, base, head, "Closes #3967\n")
+    monkeypatch.setattr(loop.gatekeeper, "one_repo", lambda: None, raising=False)
+    assert loop.main(["deviations", "7"]) == 1
+    assert "no `Spec deviations:` line" in capsys.readouterr().out
+    stand_in(monkeypatch, base, head, "Spec deviations: none\n")
+    monkeypatch.setattr(loop.gatekeeper, "one_repo", lambda: None, raising=False)
+    assert loop.main(["deviations", "7"]) == 0

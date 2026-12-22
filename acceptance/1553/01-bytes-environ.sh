@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
-ln -s "$root/omnigent/tests/conftest.py" "$probe/conftest.py"
+ln -s "$root/conftest.py" "$probe/conftest.py"
 
 cat > "$probe/test_bytes_probe.py" <<'PY'
 import os
@@ -20,7 +20,7 @@ def test_bytes_write_and_delete(monkeypatch):
 PY
 
 cd "$root"
-export PYTHONPATH="$root/engineering/tests${PYTHONPATH:+:$PYTHONPATH}" PYTEST_ADDOPTS=
+export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" PYTEST_ADDOPTS=
 pytest=(uv run python -m pytest -q --tb=short -p no:cacheprovider --rootdir "$probe")
-"${pytest[@]}" -p no:xdist "$probe/test_bytes_probe.py"
+"${pytest[@]}" -n 0 "$probe/test_bytes_probe.py"
 "${pytest[@]}" -n 2 "$probe/test_bytes_probe.py"

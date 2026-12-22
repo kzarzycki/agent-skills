@@ -96,13 +96,13 @@ def test_a_thread_pass_on_an_unchanged_head_is_refused_before_a_thread_is_made(
 
     monkeypatch.setattr(cv, "thread_start", no_thread)
     brief = tmp_path / "brief.md"
-    brief.write_text("Review.\n")
+    brief.write_text("Review.\n- Budget: 40 tool calls\n")
     with pytest.raises(cv.Refused, match=r"codex/terra-6.1/med, pass 1"):
         cv.thread_verify(7, brief, None, None, None, "env")
     assert head  # a later head is another pass: see earlier_codex_pass's test
 
 
-def test_a_codex_pass_takes_the_model_and_effort_agents_yml_names(
+def test_a_codex_pass_takes_the_model_and_effort_the_loop_config_names(
     checkout,  # noqa: F811
     tmp_path,
     monkeypatch,
@@ -111,7 +111,9 @@ def test_a_codex_pass_takes_the_model_and_effort_agents_yml_names(
     seen["report"] = REPORT
     home = tmp_path / "agents-home"
     (home / ".agents").mkdir(parents=True)
-    (home / ".agents" / "agents.yml").write_text("verifier:\n  model: m-x\n  effort: low\n")
+    (home / ".agents" / "loop.yml").write_text(
+        "agents:\n  verifier:\n    model: m-x\n    effort: low\n"
+    )
     monkeypatch.setenv("HOME", str(home))
     assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
     assert seen["cmd"][-5:] == ["-m", "m-x", "-c", "model_reasoning_effort=low", "-"]
@@ -169,3 +171,14 @@ def test_the_guard_uses_the_shared_predicate_3003(checkout, monkeypatch) -> None
     with pytest.raises(cv.Refused, match=r"codex/shared, pass 9"):
         cv.refuse_repeat_codex_pass(7, head)
     assert seen == [head]
+
+
+def test_a_start_with_a_brief_that_has_no_budget_line_is_refused(checkout) -> None:  # noqa: F811
+    """`verify` and `thread` both refuse a brief without `- Budget: N tool calls` before any run (#2989)."""
+    _, _, brief, _, seen = checkout
+    brief.write_text("Review.\n- Report: tmp/loop/pr7-v1.md\n")
+    with pytest.raises(cv.Refused, match="Budget: N tool calls"):
+        cv.verify(7, brief, None, None)
+    assert "cmd" not in seen
+    with pytest.raises(cv.Refused, match="Budget: N tool calls"):
+        cv.thread_verify(7, brief, None, None, None, "env")

@@ -5,6 +5,726 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.139 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.135 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.134 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.133 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.132 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.131 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.130 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.129 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.128 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.127 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.126 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.125 - 2026-12-21
+
+- Tests that the leaf packs (guards, resources, cloud-run, gatekeeper) install as plain skills, never native plugins, on apm 0.33.0 and 0.39.2 (#4922).
+
+## 0.37.124 - 2026-12-21
+
+- Take in `mattpocock/skills` `4cf254eb..6634aff3` (#4914): `wayfinder` ported (a research ticket always blocks the grilling ticket that discusses its findings; with the frontier empty, ask how to turn Not yet specified into tickets), `wizard` ported (`template.sh` re-prompts on a saved `.env` value it can't decode instead of letting a bare Enter wipe it).
+
+## 0.37.123 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.122 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.121 - 2026-12-21
+
+- The pack now installs the loop's new `verify` skill beside `engineering-loop` (#4759).
+
+## 0.37.120 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.119 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.118 - 2026-12-21
+
+- Depends on the new `cloud-run-hooks` package (the heavy-run hook, now `cloud_run_guard`, with its own switch in `.agents/cloud-run.yml`) beside `guards-hooks` (#4758).
+
+## 0.37.117 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.116 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.115 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.114 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.113 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.112 - 2026-12-20
+
+- `engineering` pulls in the `guards-hooks` package (renamed from `gatekeeper-hooks`, #4756); its package notes and tests follow the rename, and the guard tests moved to `guards/tests/`.
+
+## 0.37.111 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.110 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.109 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.108 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.107 - 2026-12-20
+
+- agent-hygiene asks about a temp-dir test container up over 24 h, an empty Omnigent tmux server and an `fseventsd` over `--fseventsd-gb` (default 4), and stops none of them (#4749).
+
+## 0.37.106 - 2026-12-20
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.105 - 2026-12-20
+
+- The two-target install test expects gatekeeper-hooks' new `approve_guard.py` hook, and `test_approve_guard.py` runs it through its hooks-claude.json command (#4679).
+
+## 0.37.104 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.103 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.102 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.101 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.100 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.99 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.98 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.97 - 2026-12-19
+
+- `agent-hygiene`'s temp sweep skips entries carrying macOS's `restricted` flag (System Integrity Protection's own folders) without a line, so a healthy Mac's round no longer exits 1; an owned folder whose remove fails with `EPERM` and no such flag stays a `FAIL` (#4692).
+
+## 0.37.96 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.95 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.94 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.93 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.92 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.91 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.90 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.89 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.88 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.87 - 2026-12-17
+
+- Craft skills (`ask-matt`, `code-review`, `implement-spec`, `to-spec`, `to-tickets`, `wayfinder`, `orchestrating-agents`) no longer name the tracker or Omnigent adapter skills; they refer to the configured tracker adapter's realization file and a runner backend's operations skill (#4596).
+
+## 0.37.86 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.85 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.84 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.83 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.82 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.81 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.80 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.79 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.78 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.77 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.76 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.75 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.74 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.73 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.72 - 2026-12-15
+
+- `ROUTINE.md` runs upstream intake on its own (#3152): it no longer stops on a missing or failed tag check, an unreleased version or a consumer-sync PR, opens its spec issue and a `claude/engineering-upstream-*` branch a cloud session can push, restores the version files the intake bumps and adds a `changelog.d/` entry instead of releasing, runs the affected tests rather than the full suite, lands with `approvals.py land` through the merge queue, and leaves releasing and tagging to the Release workflow. A package test that fails the same on main is left out with its issue named, rather than blocking the run.
+- The imported skills take in `mattpocock/skills` `5863806d..4cf254eb` (#4489): `code-review` drops the 400-word cap on its reviewers and diffs with `git diff --merge-base`; `implement` fetches a ticket's spec and reviews every commit of the session after committing; `implement-spec` rewrites the draft PR body and comments the review on it; `grilling` looks facts up before each round; `handoff` dates its document; `domain-modeling` replaces a superseded ADR instead of a Status field and bolds glossary terms in definitions; `tdd` names mock drift; `teach` drops its glossary and cites only URLs opened in the session; `to-tickets`, `wayfinder`, `prototype`, `improve-codebase-architecture`, `ask-matt` and `wizard`'s template take smaller fixes. `retro`'s change was already carried.
+- The three-target install test flags only gatekeeper-hooks' own files or a `hooks/` directory under a non-Claude target as a leaked hook, so the gatekeeper skill's `scripts/hook_sync.py` no longer fails it (#4495).
+
+## 0.37.71 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.70 - 2026-12-15
+
+- The `pr` skill's template carries a plain `Spec deviations: none` line, kept on a rewrite, so a body written from it has one (#3967).
+
+## 0.37.69 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.68 - 2026-12-15
+
+- `engineering` pulls `gatekeeper-hooks` in place of `engineering-hooks`, the same hooks under the gatekeeper's name; a project wiring the push guards as git `pre-push` hooks points them at the gatekeeper skill's `scripts/push_merge_guard.py` and `scripts/hold_guard.py` (#4238).
+
+## 0.37.67 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.66 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.65 - 2026-12-14
+
+- `orchestrating-agents`: document the five runtime seams (`spawn`, `await`, `watch`, `place`, optional `session_url`), the peer adapter capability matrix (Native Claude/T3code, plain Herdr, Omnigent), and the swappable `flow`-plane contract in `docs/layers.md` (#4289).
+
+## 0.37.64 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.63 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.62 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.61 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.60 - 2026-12-14
+
+- Add owned Layer 1 `property-testing` skill with lazy-loaded per-stack references (`python.md`, `typescript.md`, `swift.md`) and add an invariant prompt sentence to `to-spec` under `## Testing Decisions` (#4226).
+
+## 0.37.59 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.58 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.57 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.56 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.55 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.54 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.53 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.52 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.51 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.50 - 2026-12-13
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.49 - 2026-12-13
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.48 - 2026-12-13
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.47 - 2026-12-10
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.46 - 2026-12-10
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.45 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.44 - 2026-12-09
+
+- The triage, to-spec, to-tickets, implement-spec, code-review, wayfinder and ask-matt skills name the tracker through `.gatekeeper.yml` (`adapters.tracker`, GitHub by default, and its `tracker:` section) in place of `docs/agents/issue-tracker.md` (#4039).
+- orchestrating-agents' native backend names `.agents/scripts/cloud-setup.sh` as the cloud setup script `setup` sends, in place of `.claude/claude-cloud-setup.sh` (#4039).
+
+## 0.37.43 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.42 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.41 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.40 - 2026-12-09
+
+- engineering: the deprecated forwarders (orchestrating-agents' `omnigent_agent.py`, `claude_cloud.py`, `claude_environments.py`, chief-of-staff's `cos_page.py` and `memory.py`, omnigent-telemetry's `omnigent_telemetry.py`) import the shared `_installed.py` beside them instead of an inline resolver, and the forwarder's own checkout case (#2670) is gone, since the same-tree search finds a checkout's sibling (#4021)
+
+## 0.37.39 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.38 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.37 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.36 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.35 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.34 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.33 - 2026-12-09
+
+- A script that needs another package's skill and finds none, run from a git checkout of the pack, now says the checkout counts only with `AGENT_SKILLS_CHECKOUT=1`. Before, it said to install the package that ships the skill, though the skill sat beside it and only the checkout rule (#2485) had skipped it (#3600).
+
+## 0.37.32 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.31 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.30 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.29 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.28 - 2026-12-09
+
+- to-spec: the spec template uses the canonical size-tiered headings `gatekeeper.py lint-issue` checks: `## Problem` (was `Problem Statement`), `## Solution`, `## Acceptance` with `### Before merge` and `### After merge`, `## Out of Scope`; `## Implementation Decisions` and `## Testing Decisions` required for size M and L only; `## User Stories` and `## Further Notes` optional (#3931).
+
+## 0.37.27 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.26 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.25 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.24 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.23 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.22 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.21 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.19 - 2026-12-08
+
+- A release pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, which apm matches to no prerelease tag, so a project that pins `engineering` alone installs again; `release-check` installs each tagged package alone with the pinned apm and fails when one doesn't install (#2767).
+
+### Adopt in projects
+
+- `apm.yml` — a project that pins every pack package at the top level only so that `engineering` installs can drop the sibling entries once it pins this release or later; earlier `-dev` and `-next` tags keep their `^` sibling refs, so a project on one keeps pinning every sibling.
+
+## 0.37.18 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.17 - 2026-12-08
+
+- engineering, upgrade note: the next minor release removes the old-path forwarders that `engineering` kept when its skills moved to their own packages (#3910). They are the scripts under `engineering/skills/engineering-loop/scripts/`, `chief-of-staff/scripts/` and `omnigent-telemetry/scripts/`, and the forwarding `omnigent_agent.py`, `claude_cloud.py` and `claude_environments.py` under `orchestrating-agents/scripts/`. Before that release, run each from its owning package's skill: every forwarder's deprecation line on stderr names the new path (#3911).
+
+## 0.37.16 - 2026-12-08
+
+- engineering: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets the skill inventory in `.agents/skills/`; the e2e install test asserts it for an Antigravity-only install and for all three targets, and `test_live_agy.py` joins the Claude Code and Codex live tests, each of which also checks that the harness loads `engineering-loop` by the `AGENTS.md` loop line and not with `Engineering loop: off` in its local file; the live tests run on the logins the machine already has, needing no API key, and fail saying to log in when one is missing, and set a per-test timeout above the repo-wide one (#3764)
+
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.12 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.11 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.10 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.9 - 2026-12-08
+
+- Every dependency on a sibling package of the pack now selects its skills by name (`skills: [...]`), so apm 0.39 deploys `gatekeeper` loose into `.claude/skills` and `.agents/skills` like every other package, instead of as a native Claude plugin in `.agents/plugins/`, which is reported not to load in git worktrees or `claude -p`; apm 0.30 still deploys the same skills. A consumer that lists `gatekeeper` itself in its `apm.yml` adds `skills: [gatekeeper]` to that entry, since an unselected declaration makes apm install the whole plugin again (#3786).
+- Each skill's `scripts/` ships a `.gitignore` holding `__pycache__/` in place of the `__pycache__` marker file, which apm 0.39 no longer deploys into a skill: the bytecode a script run or an import writes into an installed skill stays out of the consumer's `git status`, and apm leaves it out of the lock (#428). `gatekeeper.py` sets `sys.dont_write_bytecode` before it loads its sibling modules, so a gatekeeper run writes bytecode for none of them (#3786).
+
+## 0.37.8 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.7 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.6 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.5 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.4 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.3 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.2 - 2026-12-08
+
+- engineering: the package's maintainer notes are `engineering/AGENTS.md`, not `engineering/CLAUDE.md`, so APM's compile no longer imports them into a consumer's `CLAUDE.md`; a re-compile against this release drops the import (#3747)
+
+## 0.37.1 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.0 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.70 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- The `engineering-hooks` commands work on apm 0.39.3 again: its install check refused the fail-open shape from #2773, and the two install tests (`test_two_target_install.py`, `test_hook_move_upgrade.py`) failed on `latest` (#3395).
+
+## 0.36.66 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.53 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.47 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.46 - 2026-12-03
+
+- orchestrating-agents: a cloud lead needs its target repo attached with push access, and commit-status and `check-runs` writes are refused by the proxy on every repo, so report gate state in a PR comment or pushed ref (#2935).
+
+## 0.36.45 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.44 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.41 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.40 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.39 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.38 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.

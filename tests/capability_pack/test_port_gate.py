@@ -184,3 +184,24 @@ def test_regenerate_ships_an_overlay_edit_at_the_lock_with_upstream_ahead(
     assert (package / "vendir.lock.yml").read_text() == lock
     assert all("--locked" in line for line in argv.read_text().splitlines())
     assert qualify(package, "locked").changed is False
+
+
+def test_regenerate_leaves_the_package_version_to_the_lockstep_release(
+    package: Path, fake_vendir: Path
+) -> None:
+    """Catch a regenerate that bumps one package's version alone: every package moves in lockstep at the release
+    (#3156), and a lone bump left the sibling `ref:` pins on the old version, failing the staged metadata test."""
+    _tune(package)
+    qualify(package, "update")
+    (package / ".claude-plugin").mkdir(exist_ok=True)
+    (package / "apm.yml").write_text("name: engineering\nversion: 0.5.0\n")
+    (package / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "engineering", "version": "0.5.0"}\n'
+    )
+    (package / "overlays" / "skills" / "alpha" / "SKILL.md").write_text("# Alpha, tuned again\n")
+
+    qualify(package, "regenerate")
+
+    assert (package / "skills" / "alpha" / "SKILL.md").read_text() == "# Alpha, tuned again\n"
+    assert yaml.safe_load((package / "apm.yml").read_text())["version"] == "0.5.0"
+    assert qualify(package, "locked").changed is False

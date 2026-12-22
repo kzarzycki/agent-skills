@@ -1,6 +1,6 @@
 name: Independent rerun
 
-# A head the gatekeeper rates at a level whose `rerun` is on (gatekeeper.md's `levels`; by default high and critical)
+# A head the gatekeeper rates at a level whose `rerun` is on (.gatekeeper.yml's `levels`; by default high and critical)
 # merges only on a rerun of its selection where the worker has no control (gatekeeper's policy.md, Independent
 # rerun): this workflow is that rerun in this repo. The PR's code runs only in `rerun`, whose token can't write; `push`
 # holds the write token, checks out nothing of the PR and runs none of its code, and pushes one `loop-gate/` branch

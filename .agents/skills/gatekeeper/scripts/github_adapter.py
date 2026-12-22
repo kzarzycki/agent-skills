@@ -47,7 +47,7 @@ NOTE = (
 )
 
 
-SPECCED = f"number state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
+SPECCED = f"number title state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
 
 
 ASSIGNEES = "assignees(first: 10) { nodes { login } }"
@@ -69,7 +69,7 @@ THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved comments(fi
 
 PULL = f"""id number url title isCrossRepository author {{ __typename login }} {ASSIGNEES} state isDraft mergeable autoMergeRequest {{ enabledAt }} isInMergeQueue body baseRefName baseRefOid headRefName headRefOid baseRepository {{ nameWithOwner defaultBranchRef {{ name }} }} labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}
   files(first: 100) {{ totalCount nodes {{ path changeType additions deletions }} }} latestReviews(first: 100) {{ nodes {{ state author {{ login }} }} }}
-  reviews(last: 100) {{ totalCount nodes {{ author {{ login }} state body submittedAt commit {{ oid }} comments(first: 100) {{ nodes {{ body }} }} }} }}
+  reviews(last: 100) {{ totalCount nodes {{ author {{ __typename login }} state body submittedAt commit {{ oid }} comments(first: 100) {{ nodes {{ body }} }} }} }}
   {THREADS}
   authored: commits(first: 100) {{ totalCount nodes {{ commit {{ author {{ user {{ login }} }} committer {{ user {{ login }} }} }} }} }}
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, READY_FOR_REVIEW_EVENT]) {{ nodes {{ __typename
@@ -115,7 +115,7 @@ def merged_labelled(branch: str, name: str) -> list[int]:
 
 
 def open_pulls(limit: int) -> list[dict[str, Any]]:
-    """The repo's open PRs, up to `limit`, each with its number, branch, base, whether it is a draft, body and closing references (each naming its
+    """The repo's open PRs, up to `limit`, each with its number, branch, head commit, base, whether it is a draft, body and closing references (each naming its
     issue's repo as `nameWithOwner`, as the PR query does), in one call."""
     found = fast(
         lambda: json.loads(
@@ -127,7 +127,7 @@ def open_pulls(limit: int) -> list[dict[str, Any]]:
                 "--limit",
                 str(limit),
                 "--json",
-                "number,headRefName,baseRefName,isDraft,body,closingIssuesReferences",
+                "number,headRefName,headRefOid,baseRefName,isDraft,body,closingIssuesReferences",
             )
         ),
         # REST has no closing references: closed() reads each body's lines, as it does for the PR checked
@@ -135,6 +135,7 @@ def open_pulls(limit: int) -> list[dict[str, Any]]:
             {
                 "number": other["number"],
                 "headRefName": other["head"]["ref"],
+                "headRefOid": other["head"]["sha"],
                 "baseRefName": other["base"]["ref"],
                 "isDraft": bool(other.get("draft")),
                 "body": other.get("body") or "",
@@ -417,7 +418,7 @@ quota_left: dict[str, tuple[float, int, int, int]] = {}
 
 
 def forget() -> None:
-    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed` and the guard's last quota readings; and end any wait
+    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed`, `throttled_reads` and the guard's last quota readings; and end any wait
     (wait_until), so no guard runs."""
     global wait_until
     wait_until = None
@@ -428,6 +429,7 @@ def forget() -> None:
     reads.clear()
     files_read.clear()
     failed.clear()
+    throttled_reads.clear()
 
 
 def bucket_of(args: Sequence[str]) -> str:
@@ -682,6 +684,7 @@ def rest_specced(found: dict[str, Any]) -> dict[str, Any]:
     no edit time, so the spec's text names its version (versions)."""
     return {
         "number": found["number"],
+        "title": found.get("title") or "",
         "state": found["state"].upper(),
         "body": found.get("body") or "",
         "createdAt": found["created_at"],
@@ -746,11 +749,12 @@ def rest_latest(reviews: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
-def rest_checks(head: str) -> dict[str, Any]:
+def rest_checks(head: str, ready: str = "", draft: bool = False) -> dict[str, Any]:
     """The head's checks as `statusCheckRollup` reads them, from REST: every check run (each rerun too), named by its
     workflow, and each status context's newest state. The check runs come from rest_runs, kept for a head whose runs
-    all finished (#1771); the status contexts are read each time, since anyone can post one at any moment."""
-    nodes = list(rest_runs(head))
+    all finished (#1771) unless the PR is a `draft` or went ready at `ready` with a draft's skip not yet followed by
+    its ready run; the status contexts are read each time, since anyone can post one at any moment."""
+    nodes = list(rest_runs(head, ready, draft))
     combined = rest(f"repos/{{owner}}/{{repo}}/commits/{head}/status?per_page=100")
     for status in combined.get("statuses") or []:
         nodes.append(
@@ -766,16 +770,38 @@ def rest_checks(head: str) -> dict[str, Any]:
     return {"contexts": {"totalCount": total, "nodes": nodes}}
 
 
-def rest_runs(head: str) -> list[dict[str, Any]]:
+def rest_runs(head: str, ready: str = "", draft: bool = False) -> list[dict[str, Any]]:
     """The head's check runs as rest_checks reads them: three paged reads, kept (`kept`) once they are settled
     (read_runs), since a finished head's runs change only by a rerun, which the age bound (KEPT) still sees. An
-    unsettled head (a run queued or in progress, or none yet) is read again each time; a new head is a new key."""
+    unsettled head (a run queued or in progress, or none yet) is read again each time; a new head is a new key. Nor is
+    a draft's head kept, nor one whose draft skip (finished before `ready`, the PR's newest ready) has no run of its
+    workflow and name since: CI skips a draft and runs again on ready on the same head, which a kept read would hide
+    from a waiting land for KEPT seconds (#4335)."""
     runs: list[dict[str, Any]] | None = fresh(("runs", head))
     if runs is None:
         runs, settled = read_runs(head)
-        if settled:
+        if settled and not draft and not awaits_ready(runs, ready):
             kept[("runs", head)] = (time.monotonic(), runs)
     return [dict(run) for run in runs]
+
+
+def awaits_ready(runs: list[dict[str, Any]], ready: str) -> bool:
+    """Whether a run is a draft's skip (SKIPPED, finished before `ready`) with no run of its workflow and name started
+    since: the ready PR's CI has not reached it yet."""
+    if not ready:
+        return False
+
+    def key(run: dict[str, Any]) -> tuple[str, str]:
+        flow = ((run.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}
+        return flow.get("name", ""), run["name"]
+
+    since = {key(run) for run in runs if (run.get("startedAt") or "") >= ready}
+    return any(
+        run.get("conclusion") == "SKIPPED"
+        and (run.get("completedAt") or "") < ready
+        and key(run) not in since
+        for run in runs
+    )
 
 
 def read_runs(head: str) -> tuple[list[dict[str, Any]], bool]:
@@ -886,6 +912,15 @@ def rest_pull(pr: int) -> dict[str, Any]:
         for file in pr_changes(pr)
     ]
     state = "MERGED" if found.get("merged") else found["state"].upper()
+    timeline = rest_timeline(pr, events)
+    ready = max(
+        (
+            node.get("createdAt") or ""
+            for node in timeline.get("nodes") or []
+            if node.get("__typename") == "ReadyForReviewEvent"
+        ),
+        default="",
+    )
     return {
         "id": found["node_id"],
         "number": found["number"],
@@ -919,8 +954,18 @@ def rest_pull(pr: int) -> dict[str, Any]:
         "reviews": {"totalCount": len(reviews), "nodes": reviews},
         "reviewThreads": rest_threads(pr),
         "authored": rest_authored(pr, found.get("commits") or 0),
-        "timelineItems": rest_timeline(pr, events),
-        "commits": {"nodes": [{"commit": {"statusCheckRollup": rest_checks(head["sha"])}}]},
+        "timelineItems": timeline,
+        "commits": {
+            "nodes": [
+                {
+                    "commit": {
+                        "statusCheckRollup": rest_checks(
+                            head["sha"], ready, bool(found.get("draft"))
+                        )
+                    }
+                }
+            ]
+        },
         "closingIssuesReferences": {"nodes": []},
         **rest_queue(found, events),
     }
@@ -1013,14 +1058,15 @@ def in_base(base: str, commit: str) -> bool:
 
 
 def pull_status(pr: int) -> dict[str, Any]:
-    """What a caller that only reads a PR's status needs (`state`, `baseRefName`, `headRefOid`, `mergeable`), from one
-    REST call in PULL's shape. GraphQL's PULL is dozens of fields and counts toward the shared GraphQL limit; REST's
-    `pulls/N` has these four. Anything else (comments, reviews, labels, checks) stays on pull_request()."""
+    """What a caller that only reads a PR's status needs (`state`, `baseRefName`, `headRefName`, `headRefOid`,
+    `mergeable`), from one REST call in PULL's shape. GraphQL's PULL is dozens of fields and counts toward the shared
+    GraphQL limit; REST's `pulls/N` has these. Anything else (comments, reviews, labels, checks) stays on pull_request()."""
     found = rest(f"repos/{{owner}}/{{repo}}/pulls/{pr}")
     return {
         "number": found["number"],
         "state": "MERGED" if found.get("merged") else found["state"].upper(),
         "baseRefName": found["base"]["ref"],
+        "headRefName": found["head"]["ref"],
         "headRefOid": found["head"]["sha"],
         "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(
             found.get("mergeable"), "UNKNOWN"
@@ -1262,6 +1308,43 @@ def comment(number: int, body: str) -> str:
     ).strip()
 
 
+def edit_comment(number: int, comment_id: str, body: str) -> None:
+    """Replace the text of comment `comment_id` (its node id, as the node's comments hold it) on issue or PR `number`:
+    GraphQL's updateIssueComment, else REST's PATCH of the comment whose node id it is, found among the item's."""
+
+    def graphql() -> None:
+        gh(
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { clientMutationId } }",
+            "-f",
+            f"id={comment_id}",
+            "-F",
+            "body=@-",
+            "--silent",
+            data=public(body),
+        )
+
+    def rest_edit() -> None:
+        for found in rest_pages(f"issues/{number}/comments?per_page=100"):
+            if found.get("node_id") == comment_id:
+                gh(
+                    "api",
+                    "-X",
+                    "PATCH",
+                    f"repos/{{owner}}/{{repo}}/issues/comments/{found['id']}",
+                    "-F",
+                    "body=@-",
+                    "--silent",
+                    data=public(body),
+                )
+                return
+        raise Refused(f"#{number} has no comment {comment_id} to edit")
+
+    fast(graphql, rest_edit)
+
+
 # the repository's text issue fields, which its owner's account defines; ponytail: the first 100
 TEXT_FIELDS = "issueFields(first: 100) { nodes { ... on IssueFieldText { id name } } }"
 
@@ -1383,6 +1466,19 @@ def rest_set_issue_field(number: int, field: int, text: str) -> None:
     )
 
 
+def rest_issue_field_value(number: int, name: str) -> str | None:
+    """The text value of issue `number`'s issue field `name`, read over REST (`issue_field_values` on the issue); None
+    when the issue holds no value for it."""
+    found = json.loads(
+        gh("api", "-X", "GET", "-H", FIELDS_VERSION, f"repos/{{owner}}/{{repo}}/issues/{number}")
+    )
+    for value in found.get("issue_field_values") or []:
+        if value.get("issue_field_name") == name:
+            text = value.get("value")
+            return str(text).strip() or None if text is not None else None
+    return None
+
+
 def minimize(comment_id: str) -> None:
     """Collapse a comment on GitHub as outdated; it stays readable, and the gate still reads it."""
     gh(
@@ -1407,6 +1503,27 @@ def viewer() -> str | None:
     return whoami()[0]
 
 
+# per login (None: the viewer), gh's rate-limit line when that viewer or writer read last went unanswered for a
+# rate limit, so a refusal names the limit rather than a "can't write" or "names none" it never established
+# (#3953); an answer drops it
+throttled_reads: dict[str | None, str] = {}
+
+
+def throttle(login: str | None = None) -> str | None:
+    """gh's rate-limit line, with its reset time, when GitHub rate-limited the last writer read of `login` (the
+    viewer's read for None), else None."""
+    return throttled_reads.get(login)
+
+
+def note(login: str | None, exc: subprocess.CalledProcessError | None = None) -> None:
+    """Keep gh's rate-limit line when `exc` is one, else drop the kept one: GitHub answered, or the read failed
+    some other way, so an earlier limit no longer explains it."""
+    if exc is not None and throttled(exc.stderr):
+        throttled_reads[login] = (exc.stderr or "").strip().splitlines()[-1]
+    else:
+        throttled_reads.pop(login, None)
+
+
 def whoami() -> tuple[str | None, bool]:
     """viewer's login, and whether GitHub answered. Either answer is read once per process: a login, or a refusal
     (definite: no rate limit), which is the token's, and a process never changes its token (#2101: a token whose
@@ -1417,7 +1534,9 @@ def whoami() -> tuple[str | None, bool]:
         return login or None, True
     try:
         login = viewer_login["login"] = gh("api", "user", "--jq", ".login").strip()
+        note(None)
     except subprocess.CalledProcessError as exc:
+        note(None, exc)
         if refused(exc.stderr) and not throttled(exc.stderr):
             viewer_login["login"] = ""  # refused: no login, for the process
             return None, True
@@ -1452,18 +1571,23 @@ def read_writer(login: str) -> tuple[bool, bool]:
             "--jq",
             ".permission",
         )
+        note(login)
     except subprocess.CalledProcessError as exc:
+        note(login, exc)
         # a cloud session's proxy refuses this path; the repo's own permissions answer it for the account running this
         # alone, and anyone else still can't, so a stranger never counts as a writer
         if not refused(exc.stderr) or throttled(exc.stderr):
             return False, "HTTP 404" in (exc.stderr or "")
         me = viewer()
+        if me is None and (why := throttle()):
+            throttled_reads[login] = why  # the fallback's own viewer read was limited
         if me != login:
             # a viewer() that failed is no answer about `login`; one GitHub refused is
             return False, me is not None or viewer_login.get("login") == ""
         try:
             mine = rest("repos/{owner}/{repo}").get("permissions") or {}
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            note(login, exc)
             return False, False
         return bool(mine.get("push") or mine.get("maintain") or mine.get("admin")), True
     return permission.strip() in WRITE, True
@@ -1611,10 +1735,11 @@ def default_branch() -> str:
 
 
 def repo_settings() -> dict[str, Any]:
-    """The repository's settings `check setup` reads: `allow_auto_merge`, True or False, or None where GitHub shows the
-    caller none (it leaves the key out for an account without write access)."""
+    """The repository's settings `check setup` and `lint-issue` read: `allow_auto_merge`, True or False, or None where
+    GitHub shows the caller none (it leaves the key out for an account without write access); `private`, True or
+    False, None where unread."""
     found = rest("repos/{owner}/{repo}")
-    return {"allow_auto_merge": found.get("allow_auto_merge")}
+    return {"allow_auto_merge": found.get("allow_auto_merge"), "private": found.get("private")}
 
 
 def ready(number: int, undo: bool = False) -> None:
@@ -1886,7 +2011,7 @@ def job_log(job: int) -> str:
 
 
 def flaky_issue_ids() -> set[str]:
-    """The test ids of the open issues titled `Flaky: <test id>` (engineering-loop's Flaky tests): the loop's own
+    """The test ids of the open issues titled `Flaky: <test id>`: the loop's own
     record of a test that passed only on a retry."""
     out = gh(
         "issue", "list", "--state", "open", "--search", "Flaky: in:title",
@@ -1981,7 +2106,7 @@ class Port:
         return found
 
 
-tracker = Port("issue_node", "issues", "comment", "label", "assign", "close_issue")
+tracker = Port("issue_node", "issues", "comment", "label", "assign", "close_issue", "edit_comment")
 forge = Port(
     "pull_request",
     "pull_status",
@@ -2002,6 +2127,7 @@ forge = Port(
     "repo_settings",
     "viewer",
     "writer",
+    "throttle",
     "github_repo",
     "one_repo",
     "ready",

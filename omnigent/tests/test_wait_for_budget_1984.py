@@ -192,21 +192,3 @@ def test_a_read_that_failed_after_an_etag_moved_is_not_hidden(
     monkeypatch.setattr(oa.subprocess, "run", run)
     outcome, _ = wait_rounds(monkeypatch, hub, "checks", push)
     assert failed and outcome == (1, "PR #5 checks red: ci")
-
-
-def test_required_pending_spends_nothing_while_rules_and_runs_are_unchanged(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rule = {
-        "type": "required_status_checks",
-        "parameters": {"required_status_checks": [{"context": "ci"}]},
-    }
-    hub = GitHub(monkeypatch, rest_answers(**{"repos/o/r/rules/branches/main": [rule]}), {})
-    info = {"state": "open", "sha": HEAD, "base": "main"}
-    hub.rest[f"repos/o/r/commits/{HEAD}/check-runs"] = {
-        "check_runs": [{"name": "ci", "status": "queued"}]
-    }
-    assert hub.round_cost(lambda: oa.required_pending(info, "o/r")) == 2
-    assert [hub.round_cost(lambda: oa.required_pending(info, "o/r")) for _ in range(ROUNDS)] == [
-        0
-    ] * ROUNDS

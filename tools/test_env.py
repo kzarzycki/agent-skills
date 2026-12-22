@@ -8,6 +8,18 @@ RUNNER, SESSION, SESSION_PREFIXES or HOST_NEUTRAL, so a new read is decided when
 fails.
 """
 
+# git's repository variables: a git hook (pre-push in a linked worktree) exports them, and a test that runs `git` in its
+# own temp repo would act on the pushing repo instead (#4355). The root conftest drops them when it is imported, since a
+# session or module fixture runs before the per-test clearing.
+GIT_REPO = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_WORK_TREE",
+)
+
 # Where the run happens: the merge queue's batch (GITHUB_HEAD_REF under `mergify/merge-queue/`, GATE_IN_QUEUE) and the
 # runner's own variables, which product code reads to pick a policy or an output.
 RUNNER = (
@@ -24,16 +36,37 @@ RUNNER = (
     "GITHUB_TOKEN",
     "GITHUB_WORKFLOW_REF",
     "GITHUB_WORKSPACE",
+    "AGENT_SKILLS_GATEKEEPER_DIR",  # one_shot.py's pointer at the gatekeeper skill (#3019): a test names it itself
     "REPO",
     "RUN_JSON",
+    # the pre-commit framework's pre-push variables, which the gatekeeper's push guards read in place of git's stdin
+    # rows (#3880): a test run from a pre-push hook must not see the push that started it (#4238)
+    "PRE_COMMIT",
+    "PRE_COMMIT_LOCAL_BRANCH",
+    "PRE_COMMIT_REMOTE_BRANCH",
+    "PRE_COMMIT_TO_REF",
+    "PRE_COMMIT_REMOTE_NAME",  # the remote the push goes to, read as the destination of every pushed ref (#4238)
+    "PRE_COMMIT_REMOTE_URL",  # its push URL, which names the repo the guards ask about (#4238)
+    # command-level git `-c` env exports captured before clear_git_env() pops them during pre-commit recovery (#4238)
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
+    "GH_REPO",
+    # the resources queue's test seams (heavy.py): another /proc/meminfo, /proc/self/cgroup and cgroup root (#4757)
+    "RESOURCES_MEMINFO",
+    "RESOURCES_SELF_CGROUP",
+    "RESOURCES_CGROUP_ROOT",
 )
+RUNNER += GIT_REPO
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
 SESSION = (
     "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "OMNIGENT_SESSION_ID",
+    "OMNIGENT_SESSION_LINK",  # engineering-loop's loop.session_link() reads it, through a constant (#3879, #4679)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
+    "LOOP_HEAVY_ADMITTED",
     "OMNIGENT_PERMISSION_MODE",
     "OMNIGENT_RUNNER_TOKEN",  # cloud_verifier.py reads it; main's own test_env_reads was red on it (#2804)
     "CLAUDE_CODE_REMOTE",
@@ -41,6 +74,12 @@ SESSION = (
     "LOOP_CLOUD_KIND",
     "OMNIGENT_AGY_PANE_CMD",  # a shell command omnigent_agent.py runs to read an agy pane; a test that needs it sets it (#3020)
     "OMNIGENT_MCP_REGISTRY_SERVICES",  # services omnigent_agent.py start attaches to every session; a test that needs it sets it (#3203)
+    # the setup's loop.yml a cloud environment carries (base64), which cloud_verifier.py verify writes to the VM's
+    # ~/.agents/loop.yml; a test run in such a VM must not see it (#4037)
+    "AGENTS_LOOP_YML",
+    # the Omnigent host rows the gatekeeper matches `land.needs` against: a supplied file, else the server (#4040)
+    "LOOP_HOSTS_JSON",
+    "OMNIGENT_SERVER",
 )
 SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 
@@ -49,8 +88,6 @@ SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 HOST_NEUTRAL = (
     "AGENT_HOST_COMMANDS",
     "OMNIGENT_DATA_DIR",  # the host data dir a script reads for its own state; main already reads it (#2679)
-    # the root conftest.py sets it to 1 for the whole run, as the pack's own tests need; clearing it would undo that
-    "AGENT_SKILLS_CHECKOUT",
     "CDP_URL",
     "CLAUDE_CDP_PORT",
     "CLAUDE_CLOUD_API_BASE",
@@ -66,7 +103,7 @@ HOST_NEUTRAL = (
     "GATE_INCUBATING_WAIVES",
     "GATE_JOBS",
     "GATE_SETUP_SECONDS",
-    "GATE_SLOTS",
+    "GATEKEEPER_RUN_PREFIX",
     "GATE_WORKERS",
     "GH_QUOTA_LOG",
     "GIT_CEILING_DIRECTORIES",
@@ -78,13 +115,13 @@ HOST_NEUTRAL = (
     "RELEASE_SMOKE_PR",  # the on-demand smoke-run command's `pr` input, set by the caller (#1454)
     "OMNIGENT_CLOUD_MIN_AVAILABLE_MB",
     "OMNIGENT_MAX_LOAD_PER_CORE",
+    "OMNIGENT_MAX_SWAP_MB",
     "OMNIGENT_MIN_AVAILABLE_MB",
     "OMNIGENT_MIN_CPU_IDLE",
     "OMNIGENT_PROJECT",
     "OMNIGENT_SMALL_MODEL",
     "OMNIGENT_STUCK_SECONDS",
     "OMNIGENT_SUPERVISE_REGISTRY",
-    "OMNIGENT_VERIFIER_ROUTE",
     "PATH",
     "PYTEST_ADDOPTS",
     "PYTEST_TIMEOUT",

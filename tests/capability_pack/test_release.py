@@ -120,8 +120,8 @@ def test_cut_release_bumps_every_package_in_lockstep(tmp_path: Path) -> None:
     assert (alpha / "apm.yml").read_text() == (
         "name: alpha\nversion: 1.0.1  # bumped by the release\ndescription: 'alpha package'\n"
         "dependencies:\n  apm:\n"
-        "  - git: kzarzycki/agent-skills/beta\n    ref: ^1.0.1\n"
-        "  - git: kzarzycki/agent-skills/gamma\n    ref: ^1.0.1\n"
+        "  - git: kzarzycki/agent-skills/beta\n    ref: beta-v1.0.1-dev\n"
+        "  - git: kzarzycki/agent-skills/gamma\n    ref: gamma-v1.0.1-dev\n"
     )
     assert json.loads((alpha / ".claude-plugin" / "plugin.json").read_text())["version"] == "1.0.1"
     assert "ref: ^1.0.1" in (alpha / "README.md").read_text()
@@ -368,7 +368,7 @@ def test_cli_cut_and_verify(tmp_path: Path, capsys) -> None:
 
 
 def test_an_apm_only_package_is_cut_bumped_and_tagged_in_lockstep(tmp_path: Path) -> None:
-    """`engineering-hooks` has no plugin manifest: a lockstep cut still bumps its `apm.yml`, folds its changelog,
+    """`guards-hooks` has no plugin manifest: a lockstep cut still bumps its `apm.yml`, folds its changelog,
     tags it alongside every other package on the commit, and passes `release-check` (#2683, #3156)."""
     repo = _repository(tmp_path)
     hooks = repo / "hooks"

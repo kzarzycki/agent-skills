@@ -27,6 +27,8 @@ assert SPEC and SPEC.loader
 cv = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cv)
 
+API_KEY_LOGIN = {"OPENAI_API_KEY": "sk-x"}  # pragma: allowlist secret: a fake key
+
 
 def jwt(expires_in_days: float) -> str:
     claims = base64.urlsafe_b64encode(
@@ -314,7 +316,7 @@ def test_seed_with_neither_login_usable_exits_2_and_names_both(seeded, host, cap
 
 def test_seed_with_a_host_api_key_login_uses_the_seed_home(seeded, host) -> None:
     path, calls = seeded
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     path.write_text(json.dumps({**login(9), "last_refresh": "seed"}))
     assert cv.seed(["env_1"], min_days=5) == 0
     assert stored(calls)[1]["last_refresh"] == "seed"
@@ -339,7 +341,7 @@ def test_a_seed_home_that_is_the_host_home_is_never_refreshed(
 
 
 def test_exit_2_labels_an_unusable_host_login_as_the_host_login(seeded, host, capsys) -> None:
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     assert cv.main(["seed", "--env", "env_1"]) == 2
     err = capsys.readouterr().err
     assert "the host login at" in err and "not a ChatGPT login" in err and "no seed login" in err
@@ -421,7 +423,7 @@ def checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "ensure_codex", lambda: None)
     monkeypatch.setattr(cv, "codex_exec", codex)
     brief = tmp_path / "brief.md"
-    brief.write_text("Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n")
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n")
     return work, head, brief, posted, seen
 
 
@@ -462,7 +464,7 @@ def test_a_pass_leaves_no_cloud_verifier_scratch_folder_behind(
 
 def test_the_final_message_is_the_report_when_the_brief_names_no_file(checkout) -> None:
     _, _, brief, posted, seen = checkout
-    brief.write_text("Review PR #7.\n")
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n")
     assert cv.verify(7, brief, None, None) == 0
     assert posted == [cv.folded_report("final\nSATISFIED: yes\n")]
     assert "-m" not in seen["cmd"]  # no model or effort named: the host's Codex config decides
@@ -641,12 +643,12 @@ def test_a_comment_that_can_not_be_posted_is_a_failed_pass_not_a_missing_precond
 ) -> None:
     work, head, brief, posted, seen = checkout
     seen["post fails"] = True
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 1
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 1
     assert "HTTP 502" in capsys.readouterr().err and posted == []
     assert git(work, "symbolic-ref", "--short", "HEAD") == "claude/worker"
     seen["do"] = lambda: (work / "a.txt").write_text("the verifier's\n")
     assert (
-        cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+        cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     )  # the changed tree still shows
     assert git(work, "rev-parse", "HEAD") == head
 
@@ -667,7 +669,7 @@ def test_a_checkout_that_shows_changes_of_its_own_at_the_head_is_returned_and_re
 def test_a_checkout_that_fails_part_way_is_reported_as_a_changed_tree(checkout, capsys) -> None:
     work, _, brief, posted, seen = checkout
     seen["half"] = "half written\n"
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     assert "failed part way" in capsys.readouterr().err
     assert "cmd" not in seen and posted == []
     assert (work / "a.txt").read_text() == "half written\n"  # left for someone to look at
@@ -740,7 +742,7 @@ def test_a_return_that_fails_without_a_word_is_still_reported(
         before_codex
     ):  # the head's checkout shows a change of its own, so the pass returns before Codex
         (work / "local.txt").write_text("ignored on the worker's branch only\n")
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     assert "exited 137" in capsys.readouterr().err
     assert ("cmd" in seen) is not before_codex
     assert git(work, "rev-parse", "HEAD") == head
@@ -764,6 +766,7 @@ class FakeCloud:
 
     def __init__(self, report: str, question: str = "", **quirks) -> None:
         self.report, self.question, self.seen, self.proto = report, question, [], ""
+        self.cmds: list[str] = []  # every command/exec command, in order
         self.quirks, self.turned = quirks, False
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -824,7 +827,10 @@ class FakeCloud:
                 result = {"thread": {"id": "t1", "environments": [{"environmentId": "e1"}]}}
             elif method == "command/exec":
                 cmd = msg["params"]["command"][-1]
-                if self.quirks.get("rm_fails") and cmd.startswith("rm "):
+                self.cmds.append(cmd)
+                if (self.quirks.get("aside_fails") and cmd.startswith("for f in ")) or (
+                    self.quirks.get("write_fails") and "base64 -d" in cmd
+                ):
                     conn.sendall(
                         self.frame(
                             {
@@ -920,7 +926,7 @@ def route_1b(tmp_path, monkeypatch):
         ),
     )
     brief = tmp_path / "brief.md"
-    brief.write_text(f"Review.\n- Report: {tmp_path}/out/pr1-v1.md\n")
+    brief.write_text(f"Review.\n- Budget: 40 tool calls\n- Report: {tmp_path}/out/pr1-v1.md\n")
     return token, brief, tmp_path / "out" / "pr1-v1.md"
 
 
@@ -952,7 +958,7 @@ def test_a_thread_pass_writes_the_report_read_from_the_vm_and_no_token_is_printe
     assert (
         token in fake.proto and token not in shown.out + shown.err
     )  # the login goes to the endpoint only
-    assert fake.seen.count("command/exec") == 3 and "turn/addUserMessage" in fake.seen
+    assert fake.seen.count("command/exec") == 4 and "turn/addUserMessage" in fake.seen
 
 
 def test_a_thread_pass_without_a_satisfied_line_writes_no_report(route_1b, monkeypatch) -> None:
@@ -1038,17 +1044,17 @@ def test_thread_exec_runs_a_command_in_the_vm_and_returns_its_exit_code(
     assert "/work/pr1" in capsys.readouterr().out and "turn/addUserMessage" not in fake.seen
 
 
-def test_a_report_that_cannot_be_cleared_stops_the_pass_before_the_turn(
+def test_a_report_that_cannot_be_set_aside_stops_the_pass_before_the_turn(
     route_1b, monkeypatch
 ) -> None:
     _, brief, out = route_1b
-    fake = FakeCloud("SATISFIED: yes", rm_fails=True)
+    fake = FakeCloud("SATISFIED: yes", aside_fails=True)
     monkeypatch.setattr(cv, "WS_URL", fake.url)
     assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
     assert "turn/addUserMessage" not in fake.seen and not out.exists()
 
 
-ANSWERED_BRIEF = "Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n\nPriorities:\n## Answer to your question\nlogs: tmp/loop/a.log\n"
+ANSWERED_BRIEF = "Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n\nPriorities:\n## Answer to your question\nlogs: tmp/loop/a.log\n"
 
 
 def test_a_second_question_without_a_new_in_the_answer_line_is_refused(checkout, capsys) -> None:
@@ -1068,7 +1074,9 @@ def test_a_second_question_with_the_line_and_a_first_question_are_passed_on(chec
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", asked.strip().splitlines()[0], asked)]
     posted.clear()
-    brief.write_text("Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n")  # no answer yet
+    brief.write_text(
+        "Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n"
+    )  # no answer yet
     seen.update(question="Run all of it.\n")
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", "Run all of it.", "Run all of it.\n")]
@@ -1089,3 +1097,64 @@ def test_a_marker_line_with_no_text_after_it_is_refused(checkout, marker) -> Non
     seen.update(question=f"{marker}Run X.\n")
     assert cv.verify(7, brief, None, None) == 1
     assert posted == []
+
+
+def test_a_thread_pass_ships_the_briefs_proof_logs_into_the_vm_before_the_turn(
+    route_1b, tmp_path, monkeypatch
+) -> None:
+    """#3954: tmp/loop/ is ignored by git, so the VM's fresh clone has no proof log unless the pass writes it."""
+    _, brief, _ = route_1b
+    work = tmp_path / "work"
+    (work / "tmp" / "loop").mkdir(parents=True)
+    monkeypatch.chdir(work)
+    log = bytes(range(256)) * 300  # three 48 KiB base64 chunks, and not text
+    (work / "tmp" / "loop" / "proof-1.log").write_bytes(log)
+    (tmp_path / "outside.log").write_text("not the worktree's")
+    (work / "tmp" / "loop" / "link.log").symlink_to(tmp_path / "outside.log")
+    brief.write_text(
+        brief.read_text()
+        + "- Proof log: tmp/loop/proof-1.log (its first line is the head)\n"
+        + f"- Proof log: {tmp_path / 'outside.log'}\n- Proof log: ../outside.log\n"
+        + "- Proof log: tmp/loop/link.log\n- Proof log: tmp/loop/missing.log\n"
+        + "- Proof log: tmp/../tmp/loop/proof-1.log\n"  # inside, but the spec sends no `..` path
+    )
+    fake = FakeCloud("Head: abc123\nVERDICT: 0 blocker\nSATISFIED: yes\n")
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 0
+    vm = tmp_path / "vm"
+    writes = [c for c in fake.cmds if "proof-1.log" in c]
+    assert len(writes) == 4 and not [
+        c for c in fake.cmds if "outside.log" in c or "link.log" in c or "missing.log" in c
+    ]
+    for cmd in writes:
+        subprocess.run(["bash", "-c", cmd.replace("/work/pr1", str(vm))], check=True)
+    assert (vm / "tmp" / "loop" / "proof-1.log").read_bytes() == log
+    away = tmp_path / "away"
+    away.mkdir()
+    reused = tmp_path / "reused"  # a reused VM checkout whose tmp/ became a link out of it
+    reused.mkdir()
+    (reused / "tmp").symlink_to(away)
+    linked = tmp_path / "linked"  # or whose log became a link
+    (linked / "tmp" / "loop").mkdir(parents=True)
+    (linked / "tmp" / "loop" / "proof-1.log").symlink_to(away / "target.log")
+    for bad in (reused, linked):
+        ran = subprocess.run(["bash", "-c", writes[0].replace("/work/pr1", str(bad))], check=False)
+        assert ran.returncode == 3
+    assert list(away.iterdir()) == []
+    turn = fake.seen.index("turn/addUserMessage")
+    assert fake.seen[:turn].count("command/exec") == 3 + len(
+        writes
+    )  # start the checkout, poll it, clear, then the log
+
+
+def test_a_thread_pass_that_cannot_write_a_proof_log_sends_no_turn(
+    route_1b, tmp_path, monkeypatch
+) -> None:
+    _, brief, _ = route_1b
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "proof.log").write_text("abc123\n")
+    brief.write_text(brief.read_text() + "- Proof log: proof.log\n")
+    fake = FakeCloud("SATISFIED: yes\n", write_fails=True)
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
+    assert "turn/addUserMessage" not in fake.seen

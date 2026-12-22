@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Break a plan, spec, or conversation into **tickets**: tracer-bullet vertical slices, each naming the tickets that **block** it.
 
-GitHub Issues is the default tracker; `docs/agents/issue-tracker.md` names its realization file (for GitHub, the `github-tracker` skill's `github.md`), and the repo's agent instructions map the triage labels (default names otherwise). If that file is missing, tell the user to create it: the project template writes one.
+`.gatekeeper.yml`'s `adapters.tracker` names the tracker, GitHub by default, whose realization file is the configured tracker adapter's, and the repo's agent instructions map the triage labels (default names otherwise).
 
 ## Draft
 
@@ -42,9 +42,9 @@ Leave file paths and code snippets out of tickets; they go stale. The exception 
 
 <issue-template>
 
-## Parent
+## Parent (optional)
 
-A reference to the parent issue, when the source was one; otherwise omit this section.
+The parent issue's title followed by its reference on the tracker; omit this section when there is no parent issue.
 
 ## What to build
 

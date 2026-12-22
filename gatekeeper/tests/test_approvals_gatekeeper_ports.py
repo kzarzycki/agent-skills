@@ -28,7 +28,7 @@ from approvals_harness import (
     status,
     verdict_on,
 )
-from test_approvals import REPORT
+from test_approvals import REPORT, put_policy, put_tracker
 
 # every name through which the policy calls a port, as gatekeeper.py defines it, before the autouse fixtures above
 # stub the GitHub ones: the fake adapter's test puts each back, so its calls reach the ports
@@ -62,6 +62,7 @@ class Memory:
             "label": lambda n, name, add: self.labels.append((n, name, add)),
             "assign": lambda n, login, add: None,
             "close_issue": lambda n: None,
+            "edit_comment": lambda n, comment_id, body: None,
             "pull_request": lambda n: self.pulls[n],
             "pull_status": lambda n: self.pulls[n],
             "queue_watch": lambda numbers: {n: self.pulls[n] for n in numbers},
@@ -82,6 +83,7 @@ class Memory:
             "repo_settings": lambda: {"allow_auto_merge": None},
             "viewer": lambda: "loop",
             "writer": lambda login: login == "loop",
+            "throttle": lambda login=None: None,
             "team_members": lambda team: None,
             "collaborator_permission": lambda login: None,
             "github_repo": lambda url: None,
@@ -92,6 +94,7 @@ class Memory:
             "dequeue_pull": lambda number, node: None,
             "commit_checks": lambda ref: {},
             "run_info": lambda run: {},
+            "commit_runs": lambda sha: [],
             "run_jobs": lambda run: [],
             "workflow_runs": lambda workflow, branch=None, head=None: [],
             "run_artifact": lambda run, name: None,
@@ -125,12 +128,12 @@ class Memory:
 
 @pytest.fixture
 def memory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Memory:
-    """A checkout whose gatekeeper.md names the memory adapter for every port, with the gatekeeper's port calls as it
+    """A checkout whose .gatekeeper.yml names the memory adapter for every port, with the gatekeeper's port calls as it
     defines them (FACADES), and no gh on PATH: only git, which the policy runs itself."""
-    agents = tmp_path / "docs" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "issue-tracker.md").write_text(TRACKER)
-    (agents / "gatekeeper.md").write_text(ADAPTED)
+    agents = tmp_path
+    agents.mkdir(parents=True, exist_ok=True)
+    put_tracker(agents, TRACKER)
+    put_policy(agents, ADAPTED)
     for name, facade in FACADES.items():
         monkeypatch.setattr(approvals, name, facade)
     bin_dir = tmp_path / "bin"
@@ -172,7 +175,7 @@ def test_a_port_the_policy_names_no_adapter_for_is_refused_naming_it() -> None:
     with pytest.raises(approvals.Refused) as refused:
         approvals.settings(approvals.Policy(gatekeeper_md("adapters:\n  forge: gitlab\n")))
     assert str(refused.value) == (
-        "gatekeeper.md's `adapters.forge` names 'gitlab', which no adapter implements: github"
+        ".gatekeeper.yml's `adapters.forge` names 'gitlab', which no adapter implements: github"
     )
     # a port no pack knows is a warning (#2475): a newer pack's, merged to main
     assert approvals.settings(approvals.Policy(gatekeeper_md("adapters:\n  board: github\n"))) == {
@@ -292,7 +295,9 @@ def test_todays_verbs_run_the_record_verbs(
     """`approve`, `verdict` and `local-ci` are aliases of `record approval`, `record verdict` and `record checks`."""
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     calls: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(approvals, called, lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(
+        approvals, called, lambda *args, **kwargs: calls.append((args, kwargs)) or 0
+    )
     assert approvals.main(today) == 0
     assert approvals.main(contract) == 0
     assert len(calls) == 2 and calls[0] == calls[1]
@@ -343,6 +348,7 @@ def test_the_default_branch_is_read_over_graphql_or_rest(
 ) -> None:
     """`land` with no PR named lands into the repository's default branch, read over REST where GraphQL is refused."""
     monkeypatch.setattr(approvals.github, "_rest_only", refused)
+    monkeypatch.setattr(approvals.loop_events, "default_branch", lambda *_a: None)
     answers = {
         ("repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"): "trunk\n",
         ("api", "repos/{owner}/{repo}"): json.dumps({"default_branch": "trunk"}),

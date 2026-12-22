@@ -1,6 +1,7 @@
 """approvals.py: a verifier report states its criteria first and may accept a low-risk `Manual:` line on the worker's
-evidence; `brief` names the spec's acceptance command; the role files carry the criteria step, the shared worktree's
-conditions and the `Verifier session:` setting (#1157)."""
+evidence; `brief` names the spec's acceptance command (#1157). The role files' criteria step, the shared worktree's
+conditions and the `Verifier session:` setting are tests/test_loop_rule_registry.py's (criteria-first, shared-worktree,
+verifier-session-reuse, verifier-runs-own-checks)."""
 
 from __future__ import annotations
 
@@ -15,11 +16,11 @@ from approvals_harness import (
     HEAD,
     LOOP,
     SCRIPTS,
+    add,
     approvals,
     pull,
 )
 
-SKILL = Path(__file__).resolve().parents[2] / "loop" / "skills" / "engineering-loop"
 CRITERIA = "- A retry never double-charges: Before merge line 1, its check `tests/test_retry.py`."
 ACCEPTED = "Accepted on evidence: Manual: the receipt shows one charge — tmp/loop/receipt.log"
 
@@ -195,7 +196,7 @@ def test_report_json_gives_the_criteria_and_each_line_taken_on_evidence(
 
 @pytest.fixture
 def briefing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
-    """`brief` for PR #7, its body in `state["body"]`, with loop.md's text in `state["loop"]`."""
+    """`brief` for PR #7, its body in `state["body"]`, with .gatekeeper.yml's text in `state["loop"]`."""
     monkeypatch.chdir(tmp_path)  # no clone here, so the unforced-merge read's fetch fails at once
     state: dict[str, Any] = {"loop": LOOP, "body": "Closes #12.\nSpec deviations: none\n"}
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pull(body=state["body"]))
@@ -210,13 +211,16 @@ def acceptance_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize(
-    "line", ["Acceptance tests: mise run acceptance", "Acceptance tests: `mise run acceptance`  "]
-)
-def test_brief_prints_loop_md_s_acceptance_command_for_the_spec(
-    briefing: dict[str, Any], capsys: pytest.CaptureFixture[str], line: str
+def acceptance(command: str) -> str:
+    """The fixture policy with `command`, YAML, as its `checks.acceptance.tests`."""
+    return add(LOOP, "checks", f"acceptance:\n  tests: {command}\n")
+
+
+@pytest.mark.parametrize("command", ["mise run acceptance", '"`mise run acceptance`"'])
+def test_brief_prints_the_policys_acceptance_command_for_the_spec(
+    briefing: dict[str, Any], capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
-    briefing["loop"] = LOOP + f"\n{line}\n"
+    briefing["loop"] = acceptance(command)
     briefing["body"] = "Closes #12.\nSpec deviations: none\n"
     assert approvals.main(["brief", "7"]) == 0
     assert acceptance_lines(capsys) == ["- Acceptance tests: mise run acceptance 12"]
@@ -225,7 +229,7 @@ def test_brief_prints_loop_md_s_acceptance_command_for_the_spec(
 def test_brief_prints_one_acceptance_line_per_spec(
     briefing: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    briefing["loop"] = LOOP + "\nAcceptance tests: mise run acceptance\n"
+    briefing["loop"] = acceptance("mise run acceptance")
     briefing["body"] = "Closes #13.\n\nCloses #12.\nSpec deviations: none\n"
     assert approvals.main(["brief", "7"]) == 0
     assert acceptance_lines(capsys) == [
@@ -234,16 +238,16 @@ def test_brief_prints_one_acceptance_line_per_spec(
     ]
 
 
-def test_brief_prints_the_fallback_runner_when_loop_md_has_no_line(
+def test_brief_prints_the_fallback_runner_when_the_policy_names_no_command(
     briefing: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     briefing["body"] = "Closes #12.\nSpec deviations: none\n"
-    assert "Acceptance tests:" not in LOOP
+    assert approvals.check_setting(LOOP, "acceptance.tests") is None
     assert approvals.main(["brief", "7"]) == 0
     runner = os.path.relpath(SCRIPTS / "acceptance.py")
     assert acceptance_lines(capsys) == [f"- Acceptance tests: uv run {runner} 12"]
-    # an empty line names no command, so the fallback runs
-    briefing["loop"] = LOOP + "\nAcceptance tests: ``\n"
+    # an empty command names none, so the fallback runs
+    briefing["loop"] = acceptance('"``"')
     assert approvals.main(["brief", "7"]) == 0
     assert acceptance_lines(capsys) == [f"- Acceptance tests: uv run {runner} 12"]
 
@@ -254,46 +258,6 @@ def test_brief_names_no_acceptance_command_without_a_spec(
     briefing["body"] = "No issue here.\nSpec deviations: none\n"
     assert approvals.main(["brief", "7"]) == 0
     assert acceptance_lines(capsys) == []
-
-
-def flat(name: str) -> str:
-    return " ".join((SKILL / name).read_text().split())
-
-
-def test_verifier_writes_its_criteria_before_reading_the_workers_report() -> None:
-    verifier = flat("verifier.md")
-    criteria = verifier.index("**Criteria first.**")
-    # the step comes before the Method that reads the change and before any steering that reads the worker's evidence
-    assert criteria < verifier.index("## Method") < verifier.index("**Proof provenance.**")
-    step = verifier[criteria : verifier.index("## Method")]
-    assert step.startswith(
-        "**Criteria first.** Before reading the worker's report or proof logs, write from the spec"
-    )
-    assert "`## Criteria`" in step
-    assert "A criterion no line covers is a finding" in step
-    assert "`Accepted on evidence: <line> — <proof log>`" in verifier
-    assert "You never rely on the worker's test log" in verifier  # #1872: the worker runs no gate
-
-
-def test_lead_step_7_states_the_four_shared_worktree_conditions() -> None:
-    lead = flat("lead.md")
-    step = lead[lead.index("7. **Verify**") : lead.index("8. **Land**")]
-    shared = step[step.index("**Shared worktree.**") :]
-    for condition in (
-        "its HEAD is the pushed head under review",
-        "`git status --porcelain` is empty",
-        "built from that head with its data reset by the project's seed step",
-        "the worker's session is stopped (no turn running)",
-    ):
-        assert condition in shared, condition
-    assert "its own detached worktree" in shared
-    assert "Verifier session: reuse" in step
-
-
-def test_skill_states_the_verifier_session_setting() -> None:
-    skill = flat("SKILL.md")
-    assert "`Verifier session: reuse or fresh`" in skill
-    assert "independent of the author but not fresh" in skill
 
 
 def test_a_far_brief_names_the_fallback_runner_in_the_verifier_s_worktree(

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from approvals_harness import (
     HEAD,
-    add,
     approvals,
     approved,
     lands,  # noqa: F401
@@ -14,13 +13,18 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 OWNED = ("approved:merge",)
 
 
 def gate(family: str, risk: str, monkeypatch: pytest.MonkeyPatch, policy: str = "") -> list[str]:
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
-    judged = add(loop_md("spec:\n  auto: true\n"), "risk", f"verifier: true\n{policy}")
+    judged = loop_md(
+        "spec:\n  auto: true\n"
+        + risk_rows(high_when="verifier: true")
+        + (f"  {policy}" if policy else "")
+    )
     heading = f"Verifier ({family}), pass 1"
     review = verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
         "body": f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: {risk}\n"
@@ -35,7 +39,8 @@ def gate(family: str, risk: str, monkeypatch: pytest.MonkeyPatch, policy: str = 
 
 @pytest.mark.parametrize(
     "family",
-    ["agy/gemini-4-hydrogen-medium/?", "agy", "gemini-4"],
+    # bare `agy` carries no model word and is unknown under #3618; a Gemini model through agy names its family
+    ["agy/gemini-helium-medium/?", "agy/gemini-4", "gemini-4"],
 )
 @pytest.mark.parametrize("risk", ["low — a fixture", "high — CI permissions"])
 def test_a_satisfied_fallback_verdict_lands_at_any_risk(
