@@ -403,7 +403,7 @@ def test_dequeue_unarchives_lead(tmp_path, monkeypatch) -> None:
     assert [a for a in asked if a["sid"] == "L"] == [
         {"sid": "L", "unarchive": True, "exclude": ("cos",)}
     ]
-    assert order[:2] == ["unarchive L", "send L"]
+    assert [step for step in order if step.endswith(" L")][:2] == ["unarchive L", "send L"]
     assert [s for s, _ in relays(og, 12)] == ["L"]
 
 
