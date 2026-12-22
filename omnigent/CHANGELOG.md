@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.136 - 2026-12-22
+
+- A `loop.yml` still holding `loop.cap` or `loop.ignore_branches` no longer stops `omnigent_agent.py start`: an ordinary
+  read skips it with an `ignored:` line naming its new place; `loop_config.py check` still refuses it (#4964).
+
 ## 0.37.135 - 2026-12-22
 
 - A lead's start reads `land.needs` from a base branch's `.gatekeeper.yml` that still holds the pre-#4755 keys, instead of refusing it (#4948).
