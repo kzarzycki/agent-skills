@@ -429,6 +429,9 @@ SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
+# the types the last release that read the old risk keys held them to (risk_rows)
+OLD_RISK_TYPES = {key: bool if key in ("always", "verifier") else list for key in OLD_RISK_KEYS}
+OLD_LEVEL_TYPES = {"spec": Choice(SPEC_ACTIONS), "merge": Choice(MERGE_ACTIONS), "rerun": bool}
 # what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
 # the head (person_approval), either one, or no review proof at all
 REVIEWERS = ("verifier", "person", "either", "none")
@@ -779,15 +782,17 @@ def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
 
     rows = {row["name"]: dict(row) for row in DEFAULT_LEVELS}
     _, high, critical = rows
+    risk = section(scope.get("risk"), "risk")
+    old = {key: value for key, value in risk.items() if key in OLD_RISK_KEYS}
+    typed(old, OLD_RISK_TYPES, "risk", file)
     if section(scope.get("spec"), "spec").get("auto") is True:
         rows[high] |= {"spec": "approval", "merge": "gates"}
     for name, actions in section(scope.get("levels"), "levels").items():
-        actions = section(actions, f"levels.{name}")
-        if name not in rows or set(actions) - {"spec", "merge", "rerun"}:
+        if name not in rows or not isinstance(actions, dict) or set(actions) - set(OLD_LEVEL_TYPES):
             raise Refused(f"{file}'s `levels.{name}` is no level with `spec`, `merge` and `rerun`")
         # `owner` was `approval`'s older name (#3181), which that release still read
-        rows[name] |= {k: "approval" if v == "owner" else v for k, v in actions.items()}
-    risk = section(scope.get("risk"), "risk")
+        actions = {k: "approval" if v == "owner" else v for k, v in actions.items()}
+        rows[name] |= typed(actions, OLD_LEVEL_TYPES, f"levels.{name}", file)
     if "critical_paths" in risk and "merge_paths" in risk:
         raise Refused(f"{file} sets both `risk.critical_paths` and `risk.merge_paths`: keep one")
     # an unset, empty or false term raised nothing
@@ -816,6 +821,9 @@ def current_risk(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     converted = []
     for pattern, scope in scopes:
         where = file if pattern is None else f"{file}'s `branches.{pattern}`"
+        # each scope as written first: an override replaces the list it covers, so one of a wrong type, dropped below
+        # as empty, would take the rule with it
+        risk_rows(scope, where)
         data = {k: v for k, v in scope.items() if k != "levels"}
         if pattern is None or {"spec", "levels", "risk"} & set(scope):
             merged = deep_merged(top, {name: scope.get(name) for name in top})

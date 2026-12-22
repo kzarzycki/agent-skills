@@ -148,3 +148,21 @@ def test_old_risk_keys_on_a_base_handed_in_as_text_still_narrow() -> None:
     # what a project's CI does (`ci:narrowed`): it reads the base's file itself and asks the pack
     text = approvals.Policy(OLD)
     assert approvals.narrowing(text) == "true"
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "{risk: {critical_paths: false}}",
+        '{risk: {critical_paths: ""}}',
+        "{risk: {paths: 0}}",
+        "{risk: {verifier: []}}",
+        "{levels: {high: null}}",
+    ],
+)
+def test_old_risk_keys_of_a_wrong_type_never_drop_an_inherited_rule(branch: str) -> None:
+    # an override replaces the list it covers, so reading a wrong one as empty would lower the rating
+    base = f"risk: {{critical_paths: [db/**]}}\ntargets: {{dev: {branch}}}\n"
+    for text in (base, branch[1:-1]):
+        with pytest.raises(approvals.Refused, match="must be|is no level"):
+            approvals.base_copy(text)
