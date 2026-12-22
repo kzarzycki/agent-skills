@@ -6340,7 +6340,7 @@ def head_checks(
     )
     # A rerun, or a run cancelled by a newer one in its concurrency group, leaves several runs of one check on the
     # head; only the newest says whether it is green. One job name in two workflows is two checks.
-    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
     drafts: set[tuple[str, str]] = set()
 
     def skipped(node: dict[str, Any]) -> bool:
@@ -6364,9 +6364,11 @@ def head_checks(
         if skipped(node):
             drafts.add((workflow(node), name))
             continue
-        key = (workflow(node), name)
-        if key not in newest or started(node) >= started(newest[key]):
-            newest[key] = node
+        runs.setdefault((workflow(node), name), []).append(node)
+    newest = {
+        key: github.newest_of(each, started, lambda node: node.get("databaseId"))
+        for key, each in runs.items()
+    }
     checks = [
         (name, node.get("conclusion") or node.get("state") or node.get("status"))
         for (_, name), node in newest.items()

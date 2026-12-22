@@ -19,7 +19,9 @@ def run(id: int, conclusion: str) -> dict:
 
 @pytest.mark.parametrize("newest_first", [True, False])
 @pytest.mark.parametrize("old, new", [("failure", "success"), ("success", "failure")])
-def test_commit_checks_newest(monkeypatch, newest_first, old, new) -> None:
+def test_commit_checks_newest_start_wins_in_either_api_order(
+    monkeypatch, newest_first, old, new
+) -> None:
     runs = [run(1, old), run(2, new)]
     if newest_first:
         runs.reverse()
@@ -33,6 +35,22 @@ def test_commit_checks_newest(monkeypatch, newest_first, old, new) -> None:
     assert approvals.ci_state("abc", {"check"}) == (("check", new),)
 
 
-def test_commit_checks_newest_without_a_start_is_the_higher_id() -> None:
-    runs = [{"name": "check", "id": 2}, {"name": "check", "id": 1}]
-    assert GITHUB.newest_runs(runs)["check"]["id"] == 2
+@pytest.mark.parametrize(
+    "start, id",
+    [
+        ("2026-01-02T00:00:00Z", 1),  # a later start beats a higher id
+        ("2026-01-01T00:00:00Z", 3),  # a tie
+        (None, 3),  # no start
+    ],
+)
+@pytest.mark.parametrize("newest_first", [True, False])
+def test_commit_checks_newest_in_every_reader(monkeypatch, newest_first, start, id) -> None:
+    old = run(2, "success") | {"started_at": "2026-01-01T00:00:00Z"}
+    new = run(id, "failure") | {"started_at": start}
+    runs = [new, old] if newest_first else [old, new]
+    monkeypatch.setattr(GITHUB, "rest_pages", lambda path, *_: runs if "check-runs" in path else [])
+    assert GITHUB.commit_checks("abc")["check"]["conclusion"] == "FAILURE"
+    nodes, _ = GITHUB.read_runs("abc")
+    rollup = {"statusCheckRollup": {"contexts": {"nodes": nodes}}}
+    pull = {"timelineItems": {"nodes": []}, "commits": {"nodes": [{"commit": rollup}]}}
+    assert approvals.head_checks(pull, {"check"})[0] == [("check", "FAILURE")]
