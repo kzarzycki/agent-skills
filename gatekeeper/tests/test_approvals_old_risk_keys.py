@@ -137,6 +137,7 @@ def test_old_risk_keys_in_the_working_tree_are_refused(
         ("risk: {critical_paths: [a], merge_paths: [b]}", "keep one"),
         ("levels: {medium: {merge: go}}", "is no level"),
         ("levels: {high: {when: x}}", "is no level"),
+        ("levels: {high: {merge: bogus}}", r"`levels\.high\.merge` must be one of"),
     ],
 )
 def test_old_risk_keys_that_cannot_be_read_are_refused(base: str, why: str) -> None:
@@ -158,6 +159,9 @@ def test_old_risk_keys_on_a_base_handed_in_as_text_still_narrow() -> None:
         "{risk: {paths: 0}}",
         "{risk: {verifier: []}}",
         "{levels: {high: null}}",
+        # left blank, a branch's key keeps the top level's value when the two merge, so only its own check sees it
+        "{risk: {critical_paths: }}",
+        "{levels: {high: {merge: }}}",
     ],
 )
 def test_old_risk_keys_of_a_wrong_type_never_drop_an_inherited_rule(branch: str) -> None:
