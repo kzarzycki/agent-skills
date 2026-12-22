@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.145 - 2026-12-22
 
 - `check merge` and `land` list the base tip's Actions runs once, and only when one of its checks is red, instead of
