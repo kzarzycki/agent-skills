@@ -790,7 +790,8 @@ restart, and no daemon of ours polls (#4290):
 
 - `sys_pr_watch(pr_url, events)` tells you, after your turn, when a PR settles its checks (`checks_settled`), gains a
   label (`label_added`, with `label: "loop:dequeued"` for a merge queue's eviction), gets a review
-  (`review_submitted`), merges (`merged`) or closes (`closed`). Watching again replaces the events; `sys_pr_watches`
+  (`review_submitted`), merges (`merged`) or closes (`closed`). The PR must be linked to your session first
+  (`sys_session_link_pr(url)`), else the watch is refused with a 403. Watching again replaces the events; `sys_pr_watches`
   lists them and `sys_pr_unwatch` ends one, which a merge or close does by itself.
 - `sys_reminder_set(at | delay_seconds, message)` starts a turn in a top-level session on a connected host at a time 15
   minutes to 90 days away. A sub-agent has none: it waits in its turn, or its parent holds the time.

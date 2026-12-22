@@ -27,7 +27,13 @@ def test_a_lead_role_names_no_supervisor_routing(role: str) -> None:
 @pytest.mark.parametrize("role", ROLES)
 def test_a_lead_role_arms_its_wake_on_the_server(role: str) -> None:
     text = (LOOP / role).read_text()
-    for tool in ("sys_session_subscribe", "sys_pr_watch", "loop:dequeued", "sys_reminder_set"):
+    for tool in (
+        "sys_session_subscribe",
+        "sys_session_link_pr",  # an unlinked PR's watch is refused
+        "sys_pr_watch",
+        "loop:dequeued",
+        "sys_reminder_set",
+    ):
         assert tool in text, f"{role}: {tool}"
 
 

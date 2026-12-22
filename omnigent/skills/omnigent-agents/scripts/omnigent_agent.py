@@ -1445,7 +1445,7 @@ CLOUD_NOTE = (
 CLOUD_LEAD_VERIFIER = (
     "Start your verifier yourself, as engineering-loop's cloud-lead.md (The verifier) says: `sys_session_create`"
     " with `required_capabilities` and `subscribe: true`, else a pass in the kept worker's VM. Your children's turn"
-    " ends reach you by `sys_session_subscribe`, a PR's checks, labels and merge by `sys_pr_watch`; nothing else"
+    " ends reach you by `sys_session_subscribe`, a PR's checks, labels and merge by `sys_session_link_pr` and `sys_pr_watch`; nothing else"
     " wakes you, so end no turn on a wait you subscribed to nothing for.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
