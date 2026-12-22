@@ -8,7 +8,8 @@ ROLE = Path(__file__).resolve().parents[1] / "skills" / "engineering-loop" / "ve
 
 
 def test_host_unavailable_gate_covered_checks_go_out_of_scope() -> None:
-    lines = ROLE.read_text().splitlines()
+    # the body: the frontmatter the runner reads (#1069) is no instruction line
+    lines = ROLE.read_text().split("---\n", 2)[2].splitlines()
     bullet = next(line for line in lines if line.startswith("- `Not run: <run>` names only"))
     assert "`Out of scope: <step>, <why>`" in bullet
     assert "this host cannot run (a missing SDK, or forbidden by host rules)" in bullet

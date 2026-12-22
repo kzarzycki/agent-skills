@@ -125,9 +125,6 @@ exceptions:
   orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
   orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
-  omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
-  omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
-  omnigent-agents -> engineering-loop: {reason: "the runner starts the loop's roles and reads its deny list and gate-slot directory", removed_by: "#631"}
 ```
 
 ## Package map

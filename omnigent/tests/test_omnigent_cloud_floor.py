@@ -1,6 +1,7 @@
 """omnigent_agent.py: a claude-cloud start needs its own, small, amount of memory (#1671, #4985)."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -114,7 +115,7 @@ def test_needs_mb_flag_replaces_the_need_and_the_refusal_names_it(
 
 
 def test_needs_mb_flag_stays_named_when_the_host_turns_unreadable(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     reads = iter(
         [(False, "needs 700 MB, 100 MB available"), (None, "read failed"), (None, "read failed")]
@@ -126,3 +127,5 @@ def test_needs_mb_flag_stays_named_when_the_host_turns_unreadable(
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 1)
     with pytest.raises(omnigent_agent.OverCapacity, match="read failed.*needs 700 MB"):
         omnigent_agent.wait_for_room(base.FakeOmnigent(), "far", "box", True, 700)
+    assert re.search("waiting: read failed.*needs 700 MB", capsys.readouterr().err)
+    assert omnigent_agent.memory_line(512.5, 1000) == "needs 512.5 MB, 1000 MB available"
