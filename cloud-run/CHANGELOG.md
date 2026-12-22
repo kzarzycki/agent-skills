@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.140 - 2026-12-22
+
+- `claude_cloud.py start` and `run` no longer wait out the 5-minute limit in a repository Claude Code does not trust: they
+  stop `claude` at its trust dialog and exit 125 naming the repository. No trust setting is written (#4987).
+
 ## 0.37.139 - 2026-12-22
 
 - `claude_cloud.py run` and `check` work in a new worktree: with no pin of its own they use the main checkout's, then the

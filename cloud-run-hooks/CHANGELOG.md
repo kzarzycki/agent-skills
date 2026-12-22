@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.140 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.139 - 2026-12-22
 
 - `cloud_run_guard` also refuses a heavy run in a checkout that holds `.claude/claude-cloud-environment.json`, and in a
