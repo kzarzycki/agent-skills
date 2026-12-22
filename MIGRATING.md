@@ -55,6 +55,10 @@ A `when` or `label` on the first level, one label on two levels and an empty lis
 entry's `levels` goes in its `risk.levels` the same way. This repository's own `.gatekeeper.yml` is the converted
 example; no template in this repository sets these keys.
 
+The base branch's copy is read with the refused keys as the rows above (an `ignored:` line each), so the PR that bumps
+the pack and converts them passes its own gate. The working tree's copy is refused until it is converted. A base that
+sets both a refused key and `risk.levels` is refused.
+
 ### Keys named by concern; the loop's workflow keys move to `.agents/loop.yml` (#4755, Part D of #611)
 
 `.gatekeeper.yml` holds merge rules only, in sections named by what they decide. The loop's own workflow settings move to
