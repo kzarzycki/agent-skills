@@ -3,6 +3,7 @@ loop.local.yml, ~/.agents/loop.local.yml, ~/.agents/loop.yml that sets it), else
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -197,6 +198,46 @@ def test_an_alias_is_judged_by_its_native_agents_registered_harness(og) -> None:
     assert og.made == []
 
 
+@pytest.mark.parametrize(
+    "name, harness",
+    [
+        ("claude", h)
+        for h in (
+            "claude",
+            "claude-native",
+            "native-claude",
+            "claude-sdk",
+            "claude_sdk",
+            "acp:claude-cloud",
+        )
+    ]
+    + [("codex", h) for h in ("codex", "codex-native", "native-codex")]
+    + [
+        ("agy", h)
+        for h in (
+            "agy",
+            "agy-native",
+            "acp:agy-cloud",
+            "antigravity",
+            "antigravity-native",
+            "native-antigravity",
+            "google-antigravity",
+        )
+    ],
+)
+def test_each_omnigent_harness_id_is_allowed_by_its_own_name_alone(name, harness) -> None:
+    for listed_name in NAMES:
+        config = LC.Config([LC.Layer("machine", "f", {"harnesses": [listed_name]})])
+        assert (LC.harness_refusal(config, harness, {}) == "") == (listed_name == name)
+
+
+@pytest.mark.parametrize("agent", ["antigravity-native-ui", "agy-cloud"])
+def test_a_listed_harness_starts(og, agent) -> None:
+    home_list("harnesses: [agy]\n")
+    assert start(agent) == 0
+    assert og.made == [agent]
+
+
 # --- the verifier's choice ---
 
 
@@ -351,6 +392,36 @@ def test_the_export_for_a_cloud_session_carries_the_resolved_list(tmp_path: Path
     write(tmp_path / ".agents/loop.local.yml", "harnesses: [codex, claude]\n")
     text, _ = LC.export(LC.load_config(tmp_path))
     assert LC.parse(text, "export")["harnesses"] == ["codex", "claude"]
+
+
+def test_an_edit_of_the_main_checkouts_list_is_read_again(tmp_path: Path) -> None:
+    main, tree = checkout(tmp_path)
+    write(main / ".agents/loop.local.yml", "harnesses: [codex]\n")
+    assert LC.allowed_harnesses(omnigent_agent.agent_config(str(tree)), {})[0] == ["codex"]
+    write(main / ".agents/loop.local.yml", "harnesses: [claude]\n")
+    os.utime(
+        main / ".agents/loop.local.yml", (1, 1)
+    )  # another mtime, whatever the filesystem's tick
+    assert LC.allowed_harnesses(omnigent_agent.agent_config(str(tree)), {})[0] == ["claude"]
+
+
+def test_a_far_git_folder_that_no_read_gives_is_no_worktree_and_another_file_still_fails(
+    og,
+) -> None:
+    def folder(ws: str, host: str, rel: Path | None = None) -> str:
+        if str(rel) == ".git":
+            raise omnigent_agent.Fail("GET .git: a folder")
+        return ""
+
+    og.loop_text = folder  # type: ignore[method-assign]
+    assert LC.allowed_harnesses(omnigent_agent.agent_config("/far/main", og, "far"), {}) == ([], "")
+
+    def down(ws: str, host: str, rel: Path | None = None) -> str:
+        raise omnigent_agent.Fail("host offline")
+
+    og.loop_text = down  # type: ignore[method-assign]
+    with pytest.raises(omnigent_agent.Fail, match="host offline"):
+        omnigent_agent.agent_config("/far/other", og, "far")
 
 
 # --- the invariant ---
