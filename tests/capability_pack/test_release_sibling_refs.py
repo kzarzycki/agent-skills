@@ -10,15 +10,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.capability_pack.test_release import TODAY, _git, _package, _repository
-from tools.capability_pack.qualify import ConfigurationError
-from tools.capability_pack.release import (
+from capability_pack.qualify import ConfigurationError
+from capability_pack.release import (
     OWNER_REPO,
     cut_release,
     packages,
     sibling_tag,
     verify_release,
 )
+from tests.capability_pack.test_release import TODAY, _git, _package, _repository
 
 ROOT = Path(__file__).resolve().parents[2]
 # the fixture repo's packages are all tagged 1.0.0: a cut told so runs no `git tag --list`

@@ -40,7 +40,7 @@ AGENTS.local.md
 .agents/loop.local.yml
 .agents/loop.local.md
 
-# Upstream deltas the capability-pack CLI saves when a port is required (never committed)
+# Upstream deltas the vendoring CLI saves when a port is required (never committed)
 artifacts/engineering-deltas/
 .test-map/
 *.orig

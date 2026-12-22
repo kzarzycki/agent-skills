@@ -16,7 +16,7 @@ dependencies:
     skills: [engineering-loop, verify]
   - git: kzarzycki/agent-skills/github
     ref: github-v0.37.150-dev
-    skills: [gh-quota, github-tracker]
+    skills: [gh-quota, github-project-board-setup, github-tracker]
   - git: kzarzycki/agent-skills/chief-of-staff
     ref: chief-of-staff-v0.37.150-dev
     skills: [chief-of-staff]

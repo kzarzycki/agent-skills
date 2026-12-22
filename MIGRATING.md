@@ -1,5 +1,14 @@
 # Migrating
 
+## Moved and removed plugins and skills (#616)
+
+| Before | Now |
+|---|---|
+| the `playwright` plugin | removed; uninstall it (`/plugin uninstall playwright@kzarzycki-agent-skills`) and configure `@playwright/mcp` yourself if you used its servers |
+| `github-project-board-setup` in `utilities` | in `github` |
+| `update-delta-audit` in `experimental` | in `vendoring` |
+| `tools/capability_pack/`, `python -m tools.capability_pack.<module>` | `vendoring/skills/vendoring/scripts/capability_pack/`, run with that `scripts/` folder on `PYTHONPATH`; `python -m tools.capability_pack.cli` alone still works, for `bump-pack.yml` |
+
 ## `.gatekeeper.yml`
 
 A key the gatekeeper no longer reads is refused, with one line naming the key that replaces it, and no alias keeps it
