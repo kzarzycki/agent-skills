@@ -1,4 +1,4 @@
-"""Roles as agent files (#1067): each role is a Claude Code subagent file that names no model or harness."""
+"""Roles as agent files (#1067, #1068): each role is a Claude Code subagent file that names no model or harness."""
 
 import re
 from pathlib import Path
@@ -17,6 +17,10 @@ ROLES = {
     "chief-of-staff": (
         ROOT / "chief-of-staff/agents/chief-of-staff.md",
         ROOT / "chief-of-staff/skills/chief-of-staff/SKILL.md",
+    ),
+    "pm": (
+        ROOT / "chief-of-staff/agents/pm.md",
+        ROOT / "chief-of-staff/skills/chief-of-staff/roles/pm.md",
     ),
 }
 HARNESS_OR_MODEL = re.compile(
