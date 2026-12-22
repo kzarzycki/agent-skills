@@ -669,6 +669,56 @@ def old_spellings(data: Any, where: str) -> list[str]:
     return errors
 
 
+def current_keys(data: dict[str, Any], where: str) -> dict[str, Any]:
+    """`data`, the base's parsed policy, with each old key read under its current name, or dropped where it is no
+    merge rule, one `ignored:` line each, as gatekeeper.py's current_keys reads it: a PR that bumps the pack across a
+    rename can't change the base's copy. A key set under both its names is refused."""
+    data = dict(data)
+
+    def holds(section: str, key: str) -> bool:
+        return isinstance(data.get(section), dict) and key in data[section]
+
+    def taken(section: str, key: str) -> Any:
+        held = dict(data[section])
+        value = held.pop(key)
+        data[section] = held
+        if not held:
+            del data[section]
+        return value
+
+    for (old, old_key), (new, new_key) in RENAMED.items():
+        if not (holds(old, old_key) if old_key else old in data):
+            continue
+        said, now = (f"{old}.{old_key}", f"{new}.{new_key}") if old_key else (old, new)
+        target = data.get(new)
+        if target is not None and (
+            not new_key or not isinstance(target, dict) or new_key in target
+        ):
+            raise ConfigError(f"{where}: sets both {said} and {now}: keep {now}")
+        if old_key:
+            value = taken(old, old_key)
+            data[new] = {**(data.get(new) or {}), new_key: value}
+        else:
+            data[new] = data.pop(old)
+        print(f"ignored: {where}: {said}: is renamed (#4755): read as {now}", file=sys.stderr)
+    for section, key in (
+        ("verifier", "max_passes"),
+        ("loop", "cap"),
+        *(("loop", key) for key in TO_WORKFLOW),
+    ):
+        if holds(section, key):
+            taken(section, key)
+            print(f"ignored: {where}: {section}.{key}: is no merge rule: not read", file=sys.stderr)
+    if isinstance(data.get("branches"), dict):
+        data["branches"] = {
+            pattern: current_keys(entry, f"{where}: branches.{pattern}")
+            if isinstance(entry, dict)
+            else entry
+            for pattern, entry in data["branches"].items()
+        }
+    return data
+
+
 # operational keys: they belong in .agents/loop.yml, never in the policy file (`loop:` is both: its policy keys here,
 # its operational ones, LOOP_OPERATIONAL, there)
 OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup", "loop"))
@@ -890,7 +940,10 @@ def load_gatekeeper(
         if shown.returncode:
             return {}, ""
         where = f"{ref}:{GATEKEEPER_FILE}"
-        return validate_gatekeeper(parse(shown.stdout, where), where, strict), where
+        data = parse(shown.stdout, where)
+        if isinstance(data, dict):
+            data = current_keys(data, where)
+        return validate_gatekeeper(data, where, strict), where
     path = root / GATEKEEPER_FILE
     text = _read_file(path)
     if text is None:

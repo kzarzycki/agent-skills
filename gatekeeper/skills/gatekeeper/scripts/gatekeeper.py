@@ -736,6 +736,70 @@ def old_spelling(parsed: dict[str, Any], file: str) -> str | None:
     return None
 
 
+def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
+    """`parsed`, the base's policy, with each old key old_spelling refuses read under its current name (RENAMED), or
+    dropped where it is no merge rule (TO_WORKFLOW, the pass budget), one `ignored:` line each. A key set under both its
+    names is refused, since either choice could drop a rule."""
+    data = dict(parsed)
+
+    def said(text: str) -> None:
+        if (line := f"{file}'s {text}") not in DEPRECATED:
+            DEPRECATED.add(line)
+            print(f"ignored: {line}", file=sys.stderr)
+
+    def taken(section: str, key: str) -> Any:
+        held = dict(data[section])
+        value = held.pop(key)
+        data[section] = held
+        if not held:
+            del data[section]
+        return value
+
+    def holds(section: str, key: str) -> bool:
+        return isinstance(data.get(section), dict) and key in data[section]
+
+    for (old, old_key), (new, new_key) in RENAMED.items():
+        if not (holds(old, old_key) if old_key else old in data):
+            continue
+        name, now = said_key(old, old_key), said_key(new, new_key)
+        target = data.get(new)
+        if target is not None and (
+            not new_key or not isinstance(target, dict) or new_key in target
+        ):
+            raise Refused(f"{file} sets both `{name}` and `{now}`: keep `{now}`")
+        if old_key:
+            value = taken(old, old_key)
+            data[new] = {**(data.get(new) or {}), new_key: value}
+        else:
+            data[new] = data.pop(old)
+        said(f"`{name}` is renamed (#4755): read as `{now}`")
+    for section, key, issue in (
+        ("verifier", "max_passes", 4832),
+        ("loop", "cap", 4832),
+        *(("loop", key, 4755) for key in TO_WORKFLOW),
+    ):
+        if holds(section, key):
+            taken(section, key)
+            said(f"`{section}.{key}` is no merge rule (#{issue}): not read")
+    if isinstance(data.get("branches"), dict):
+        data["branches"] = {
+            pattern: current_keys(entry, f"{file}'s `branches.{pattern}`")
+            if isinstance(entry, dict)
+            else entry
+            for pattern, entry in data["branches"].items()
+        }
+    return data
+
+
+def base_copy(text: str | None) -> str | None:
+    """A committed policy's text, the base's or a red head's, which a PR that bumps the pack across a rename can't
+    change: read under the current key names (current_keys). As written where it sets no old key."""
+    if text is None or not old_spelling(parsed := block(text), str(POLICY)):
+        return text
+    converted = current_keys(parsed, str(POLICY))
+    return yaml.safe_dump(converted, sort_keys=False, allow_unicode=True)
+
+
 def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     """The policy file's block (block), refused where it sets an old key (old_spelling)."""
     parsed = block(text, file)
@@ -6906,7 +6970,7 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
             check=False,
         ).stdout.strip()
         differs(path.as_posix(), head or "no commit", ref, tip)
-    return based
+    return base_copy(based) if path == POLICY else based
 
 
 # set by local-ci and affected-tests alone (bootstrap): where `origin/<base>` holds no .gatekeeper.yml and the working
@@ -7023,7 +7087,7 @@ def base_policy(base: str, checkout: str | None) -> str | None:
     )
     if found.returncode:
         return checkout
-    return chosen(targeted(found.stdout, base))
+    return chosen(targeted(base_copy(found.stdout), base))
 
 
 def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, Any]]:
@@ -14235,7 +14299,7 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     base = selection_base(
         given, merge=False
     )  # fix_since reads the red run's own base, not this branch's
-    text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
+    text = Policy(base_copy((shown_at(toplevel(), red, POLICY) or b"").decode()))
     if narrowing(text) is None:
         did_not_run(f"{red}'s {POLICY} names no `checks.changed` selector")
         return DID_NOT_RUN
