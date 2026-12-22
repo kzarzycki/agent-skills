@@ -727,17 +727,22 @@ def test_start_stops_at_the_trust_dialog_naming_it_and_the_repository_and_writes
 
 
 @pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
-def test_a_line_quoting_only_the_dialogs_question_does_not_stop_claude(
-    tmp_path: Path, world: World
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "echo 'Task: report Trust this repository?'\nsleep 1\necho https://claude.ai/code/session_01Abc23\n",
+        # the whole dialog, quoted once the session exists
+        "echo https://claude.ai/code/session_01Abc23\necho 'Trust this folder? Yes, I trust this folder'\nsleep 1\n",
+    ],
+)
+def test_output_that_only_quotes_the_trust_dialog_does_not_stop_claude(
+    printed: str, tmp_path: Path, world: World
 ) -> None:
     root = make_repo(tmp_path)
     (root / ".claude/settings.local.json").write_text(
         '{"remote": {"defaultEnvironmentId": "env_x"}}'
     )
-    (tmp_path / "bin/claude").write_text(
-        "#!/bin/sh\necho 'Task: report Trust this repository?'\nsleep 1\n"
-        "echo https://claude.ai/code/session_01Abc23\n"
-    )
+    (tmp_path / "bin/claude").write_text(f"#!/bin/sh\n{printed}")
     assert cc.start_session("x", root, "main", cc._run, cc.Out(), push=False) == 0
 
 
