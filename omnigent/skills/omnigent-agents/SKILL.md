@@ -63,7 +63,8 @@ then `send` reports it queued, and a rerun of the same `send` finds the first co
 delivering a second. With `--wait`, a report left from the earlier turn does not
 end the wait: only one written after the send counts. A session whose runner Omnigent
 reaped (idle over an hour) is revived in place first (`retry_session`, operating-omnigent
-skill), keeping its conversation. Exit 4 means the revive failed or the answer did not
+skill), keeping its conversation; a revive answered HTTP 503 (the runner still starting) is
+retried after 15 s and 30 s. Exit 4 means the revive failed or the answer did not
 land: the line says which. An answer that did not land is sent again (`relay --unarchive <session>`
 resumes the session in place); only once that resume fails, start a fresh run whose brief carries
 the question and the answer.

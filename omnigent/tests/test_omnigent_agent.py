@@ -3133,6 +3133,82 @@ def test_a_revive_whose_runner_never_comes_online_is_gone(
         omnigent_agent.revive(og, sid, seconds=0)
 
 
+def failed(status: int) -> omnigent_agent.Fail:
+    e = omnigent_agent.Fail(f"POST /v1/sessions/s/events: HTTP {status} runner not ready")
+    e.status = status
+    return e
+
+
+def flaky_revive(
+    monkeypatch: pytest.MonkeyPatch, og: FakeOmnigent, errors: list[int], online_on: int = 0
+) -> tuple[list[str], list[float]]:
+    """A reaped session whose retry_session raises each of ``errors`` in turn, then recovers; it is
+    online after that, or from sleep ``online_on``. Returns the retried ids and the sleeps."""
+    retried: list[str] = []
+    sleeps: list[float] = []
+    online = [False]
+    info = og.info
+
+    def retry(s: str) -> dict:
+        retried.append(s)
+        if errors:
+            raise failed(errors.pop(0))
+        online[0] = True
+        return {"recovered": True}
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == online_on:
+            online[0] = True
+
+    og.retry = retry  # type: ignore[method-assign,attr-defined]
+    og.info = lambda s: {**info(s), "runner_online": online[0]}  # type: ignore[method-assign]
+    monkeypatch.setattr(omnigent_agent.time, "sleep", sleep)
+    return retried, sleeps
+
+
+def test_a_revive_retries_a_503_until_it_recovers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "t")
+    retried, sleeps = flaky_revive(monkeypatch, og, [503, 503])
+    omnigent_agent.revive(og, sid)
+    assert retried == [sid] * 3 and sleeps == [15.0, 30.0]
+    assert capsys.readouterr().err.count("retrying the revive") == 2
+
+
+def test_a_revive_that_only_gets_503_is_gone_naming_the_last_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "t")
+    retried, sleeps = flaky_revive(monkeypatch, og, [503, 503, 503])
+    with pytest.raises(omnigent_agent.Gone, match="revive failed: .*HTTP 503"):
+        omnigent_agent.revive(og, sid)
+    assert retried == [sid] * 3 and sleeps == [15.0, 30.0]
+
+
+@pytest.mark.parametrize("status", [404, 409, 500, 502, 504])
+def test_a_revive_does_not_retry_another_error(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "t")
+    retried, sleeps = flaky_revive(monkeypatch, og, [status])
+    with pytest.raises(omnigent_agent.Gone, match=f"HTTP {status}"):
+        omnigent_agent.revive(og, sid)
+    assert retried == [sid] and sleeps == []
+
+
+def test_a_revive_stops_once_the_runner_is_online(monkeypatch: pytest.MonkeyPatch) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "t")
+    retried, sleeps = flaky_revive(monkeypatch, og, [503, 503], online_on=1)
+    omnigent_agent.revive(og, sid)
+    assert retried == [sid] and sleeps == [15.0]
+
+
 def test_send_fails_when_answer_never_arrives(tmp_path: Path) -> None:
     og = FakeOmnigent(deaf={0})
     sid = og.create("claude", "t")
