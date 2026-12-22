@@ -23,7 +23,9 @@ when it gives none. `start` and `run` write the pin they found; the account's `D
 
 `run` refuses before any session exists, naming the way out, and never pushes for you: a project with no environment on the
 account (`setup` makes it; an unpinned `claude --cloud` would start in another project's), tracked changes, a detached HEAD, or a HEAD its branch's remote does not hold, since the session clones from the remote. Commit and `git push`,
-then run again. A `claude --cloud` still running after 5 minutes is stopped with what it started, its last lines printed, and
+then run again. In a repository Claude Code does not trust (each new clone), `start` and `run` stop `claude` at its trust
+dialog and exit 125 naming the repository: the person runs `claude` there once and answers it, since the script writes no
+trust setting. A `claude --cloud` still running after 5 minutes is stopped with what it started, its last lines printed, and
 the run exits 125. On a 125 run the command on this host and say why; `--timeout` stops only the local wait, so the session can
 still push its handoff branch later (`claude-cloud-run/<user>/...`, safe to delete).
 
