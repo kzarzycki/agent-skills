@@ -578,6 +578,12 @@ LEAD_WAKE = (
     "Supervisor: the time your STILL WORKING named, {time}, has passed. Check what you wait on and"
     " carry on, then end your turn with DONE, STILL WORKING naming what you wait on, or USER NEEDED."
 )
+# A lead idle on the same ``STILL WORKING`` past ``SILENT_STALL_SECONDS`` (#5039): its wait never woke it.
+LEAD_STALLED = (
+    "Supervisor: your STILL WORKING ({wait}) has sat idle for {idle} with no progress. Read what you wait on"
+    " yourself: it may have ended, or be something that never wakes you. Carry on, or hand it back with a"
+    " `Handback:` line, then end your turn with DONE, STILL WORKING naming what you wait on, or USER NEEDED."
+)
 # A failure whose text matches one of these is a usage limit: the account behind every session
 # ran out, so every session fails alike until it resets (at the time the text may print) or the
 # owner resets it early. Each is transient too, but parked with the others rather than revived on
@@ -1424,6 +1430,11 @@ RED = {"failure", "error", "timed_out", "cancelled", "action_required", "startup
 QUEUE_CHECK = re.compile(r"(?i)\bqueue\b|mergify")
 QUEUED_LABEL = "loop:queued"  # `land` hands a PR to the merge queue with it
 NUDGED_SECONDS = 600.0
+# A followed lead idle on a ``STILL WORKING`` this long with no progress is nudged once, then escalated to its manager
+# when still idle ``NUDGED_SECONDS`` later (#5039): the backstop for a wait the 20-minute deadline holds off, such as an
+# open PR nothing moves. `supervise --silent-stall-seconds` or the variable sets it, 0 turns the watch off.
+SILENT_STALL_SECONDS = 7200.0
+SILENT_STALL_VARIABLE = "OMNIGENT_SUPERVISE_SILENT_STALL_SECONDS"
 # What a lead's ``STILL WORKING`` message says it waits on, for its status and its deadline: the
 # wait word, a child's full session id (32 hex: a commit is 40 or a short 7-12) or a harness's
 # background task id (`b` and 8 lowercase letters and digits, one a digit at least, so "backports"
@@ -9876,22 +9887,31 @@ RECORD_SESSION = re.compile(
 )
 
 
+def standing_claim(comments: list[dict]) -> str:
+    """The body of the claim record that holds an issue: the last `Assigned:` or `Handover:` of its REST ``comments``,
+    empty when there is none or a later `Released:` ended it."""
+    claim = ""
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        first = body.strip().split("\n", 1)[0].strip()
+        if first.startswith(("Assigned: @", "Handover: @")):
+            claim = body
+        elif first.startswith("Released: @"):
+            claim = ""
+    return claim
+
+
 def record_marks(comments: list[dict]) -> tuple[bool, list[tuple[str, str]]]:
     """What an issue's REST ``comments`` say of who owns it (#3970, #4721): whether a standing claim is active (the
     last `Assigned:` or `Handover:` record, which a later `Released:` ends), and the ``(server origin, session id)``
     each of the newest `Approved: spec` record and the standing claim names, the origin without a trailing slash
     (empty when the link has none). A record written outside Omnigent names no session, so it marks no one, but an
     active claim still holds the issue."""
-    approval = claim = ""
+    approval, claim = "", standing_claim(comments)
     for comment in comments:
         body = str(comment.get("body") or "")
-        first = body.strip().split("\n", 1)[0].strip()
-        if first == "Approved: spec":
+        if body.strip().split("\n", 1)[0].strip() == "Approved: spec":
             approval = body
-        elif first.startswith(("Assigned: @", "Handover: @")):
-            claim = body
-        elif first.startswith("Released: @"):
-            claim = ""
     marks = [
         (m[1].rstrip("/"), m[2]) for m in (RECORD_SESSION.search(b) for b in (approval, claim)) if m
     ]
@@ -11222,6 +11242,11 @@ def _count_assistant_turns(items: list[dict]) -> int:
     return turns
 
 
+SILENT_IDLE = re.compile(
+    r": silent stall: idle (\d+)m "
+)  # the minutes a ``silent-stall`` line names
+
+
 def _has_tool_in_flight(items: list[dict]) -> bool:
     """Whether the newest agent item in ``items`` is an unanswered ``function_call`` (#3697)."""
     answered = {
@@ -11253,6 +11278,14 @@ _SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
     "archived-parent-child-done": (
         "act",
         "a child finished while its parent lead is archived: unarchive parent and relay result",
+    ),
+    "silent-stall": (
+        "nudge",
+        "idle on a STILL WORKING with no progress: nudge once",
+    ),
+    "silent-stall-escalated": (
+        "act",
+        "still idle on the same STILL WORKING after its nudge: inspect the wait, then relay the next step or hand off",
     ),
     "wedged-turn": (
         "act",
@@ -11311,18 +11344,103 @@ def _session_active_children(og: Omnigent, sid: str) -> list[str]:
     return active
 
 
+def _is_lead(sid: str, info: dict, registry: Path | None = None) -> bool:
+    """Whether ``sid`` is a lead: labelled ``omni.role=lead``, or followed in ``registry``."""
+    if (info.get("labels") or {}).get("omni.role") == "lead":
+        return True
+    if registry is not None:
+        with contextlib.suppress(OSError, Fail):
+            owes = registered(registry)[0].get(sid)
+            return bool(owes and owes[3])
+    return False
+
+
+def handed_over(repo: str, pr: int, sid: str) -> bool:
+    """Whether PR ``pr``'s last `Owner:` record names a session other than ``sid``; False when it can't be read."""
+    try:
+        return owner_record(rest_pages(f"repos/{repo}/issues/{pr}/comments")) not in (None, "", sid)
+    except Exception:  # noqa: BLE001 - unread: not known to be handed over
+        return False
+
+
+def open_work(
+    repo: str, sid: str, since: float, labelled: Collection[int], memo: dict
+) -> list[str]:
+    """What session ``sid`` still holds in GitHub ``repo`` (#5039): ``draft PR owner/name#N`` for each open draft whose
+    `Owner:` record names it, or, with no such record, whose body links it or whose number is in ``labelled``; ``claim on
+    owner/name#N`` for each open issue whose standing claim record names it. A PR or claim handed to another session, or
+    released, is none.
+
+    Two paged lists whatever the repo holds, kept in ``memo`` across a reap's sessions, and one read per issue claimed: a
+    record naming the session is never older than it, so the comments are listed from ``since``, its creation. A list
+    at the page cap is a ``Fail``, since a record past it would be missed."""
+    link = re.compile(rf"/c/{re.escape(sid)}(?![0-9A-Za-z_-])")
+    kept = memo.get(repo)
+    if not kept or since < kept[0]:
+        from_ = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        by_number: dict[int, list[dict]] = {}
+        # plain reads, not ``rest_pages``: each session's ``since`` is its own url, which would crowd the kept ETags
+        for page in range(1, REST_PAGES_MAX + 1):
+            path = f"repos/{repo}/issues/comments?since={from_}&sort=created&direction=asc&per_page=100&page={page}"
+            got = json.loads(gh("api", path) or "[]")
+            for c in got:
+                if m := re.search(r"/issues/(\d+)$", str(c.get("issue_url") or "")):
+                    by_number.setdefault(int(m[1]), []).append(c)
+            if len(got) < 100:
+                break
+        else:
+            raise Fail(f"{repo}: too many comments since {from_} to read every record")
+        kept = memo[repo] = (since, by_number, rest_pages(f"repos/{repo}/pulls?state=open"))
+    _, by_number, pulls = kept
+    found = []
+    for pull in pulls:
+        if not pull.get("draft"):
+            continue
+        n = int(pull["number"])
+        owner = owner_record(by_number.get(n, []))
+        named = n in labelled or bool(link.search(str(pull.get("body") or "")))
+        if owner == sid or (not owner and named):
+            found.append(f"draft PR {repo}#{n}")
+    for n, comments in sorted(by_number.items()):
+        # the holder's line, not the link anywhere: a `Handover:` also names the session it came `From:`
+        holder = SESSION_LINE.search(standing_claim(comments))
+        if not holder or not link.search(holder[1]):
+            continue
+        if rest_if_changed(f"repos/{repo}/issues/{n}")[1].get("state") != "closed":
+            found.append(f"claim on {repo}#{n}")
+    return found
+
+
+def unhanded_work(og: Omnigent, sid: str, info: dict, lead: bool, memo: dict) -> list[str]:
+    """``open_work`` of session ``sid`` in each repository its ``PR_LABEL`` or its workspace names, for the archive guard;
+    none for a sub-agent that is no lead, or a worker or verifier, whose starter holds the work. A read that fails is
+    itself the reason for a ``lead``, since its work is then unknown, and is only said for any other session."""
+    role = (info.get("labels") or {}).get("omni.role")
+    if not lead and (info.get("parent_session_id") or role in TWIN_ROLES):
+        return []
+    label = pr_labels((info.get("labels") or {}).get(PR_LABEL, ""))
+    try:
+        repos = list(dict.fromkeys([r for r, _ in label] + [workspace_repo(og, sid)]))
+        since = float(info.get("created_at") or 0)
+        return [
+            held
+            for repo in repos
+            if repo
+            for held in open_work(repo, sid, since, {n for r, n in label if r == repo}, memo)
+        ]
+    except Exception as e:  # noqa: BLE001 - unread work is unknown work
+        if lead:
+            return [f"its claims and draft PRs were not read ({reason(e)})"]
+        print(f"{sid}: claims and draft PRs not read: {reason(e)}", file=sys.stderr)
+        return []
+
+
 def _active_still_working_lead(
     og: Omnigent, sid: str, info: dict, registry: Path | None = None
 ) -> bool:
     """Whether ``sid`` is a lead (labelled ``omni.role=lead`` or followed in ``registry``) whose
     latest assistant turn is an active ``STILL WORKING`` with no terminal ending (#3697)."""
-    labels = info.get("labels") or {}
-    is_lead = labels.get("omni.role") == "lead"
-    if not is_lead and registry is not None:
-        with contextlib.suppress(OSError, Fail):
-            owes = registered(registry)[0].get(sid)
-            is_lead = bool(owes and owes[3])
-    if not is_lead:
+    if not _is_lead(sid, info, registry):
         return False
     if str(info.get("status")) in ("failed", "cancelled", "errored"):
         return False
@@ -11347,6 +11465,8 @@ def finish_delivered(
     cleared: set[tuple[str, int]] | None = None,
     seen: set[str] | None = None,
     named: bool = False,
+    work: Callable[[Omnigent, str, dict, bool, dict], list[str]] | None = None,
+    work_read: dict | None = None,
 ) -> tuple[str, bool]:
     """The one place a taken result finishes its session (``Omnigent.archive``, which frees its agent
     process and runner file descriptors; the transcript stays and an unarchive covers follow-ups).
@@ -11371,12 +11491,17 @@ def finish_delivered(
     a finished parent honour it). A stale ``omnigent.keep`` label, set when a round needs the owner
     and cleared by nothing, holds nothing here: only the open card it stood for does (``cards_of``).
 
+    A session that still holds open work is kept too, unless ``force``: an issue claim or a draft PR its records name
+    (``unhanded_work``; ``work`` replaces it in a test, ``work_read`` carries its reads across a ``reap``), which archiving
+    it would orphan (#5039). It is finished once each is handed off, released, closed or landed.
+
     Once a session is archived its children are finished the same way (``settled`` False: one still
     running, with an open card, held or kept stays), since a parent that ended has nobody to take
     their results; ``seen`` stops a loop in the children listing. Their lines follow the parent's."""
     held = {} if held is None else held
     seen = {sid} if seen is None else seen | {sid}
     cleared = set() if cleared is None else cleared
+    work_read = {} if work_read is None else work_read
     info = og.info(sid)
     status, name = str(info.get("status")), f"{sid} {info.get('title') or ''}"
     if info.get("archived"):
@@ -11394,17 +11519,21 @@ def finish_delivered(
     if (
         hold_pr
         and (label := held_by(info))
-        and not (force and (twin_stop or replaced(og, sid, info)))
+        and not (
+            force and (twin_stop or (named and _is_lead(sid, info)) or replaced(og, sid, info))
+        )
     ):
         found = pr_labels(label)
         for each in found:
             if each not in held:
                 held[each] = pr_hold(*each)
-        if why := next((held[each] for each in found if held[each]), "") or (
+        # a lead's open PR whose `Owner:` record names another session was handed over (#5039)
+        moved = {e for e in found if held[e] and _is_lead(sid, info) and handed_over(*e, sid)}
+        if why := next((held[e] for e in found if held[e] and e not in moved), "") or (
             "" if found else f"label {label!r} names no PR"
         ):
             return f"{name}: kept ({why})", False
-        for each in found:
+        for each in [e for e in found if e not in moved]:
             if said := prune_worker_branch(info, each[0]):
                 print(f"{sid}: {said}", file=sys.stderr)
             if each not in cleared and not elsewhere(og, info):
@@ -11451,6 +11580,13 @@ def finish_delivered(
     if busy:
         note = " (running with recent activity, not stuck)" if force and busy == status else ""
         return f"{name}: kept ({busy}){note}", False
+    if not force and (
+        left := (work or unhanded_work)(og, sid, info, _is_lead(sid, info, registry), work_read)
+    ):
+        return (
+            f"{name}: kept (open work with no handover: {', '.join(left)}; hand it off or release it,"
+            f" or `reap --force {sid}`)"
+        ), False
     # ponytail: a supervisor that read the registry just before this drop can still post
     # `archived` once, and a finish that then fails leaves the session unfollowed; reap again.
     keep_archived(registry, sid)
@@ -11469,7 +11605,15 @@ def finish_delivered(
     for kid in kids:
         seen.add(kid)
         kid_line, kid_bad = finish_delivered(
-            og, kid, registry=registry, settled=False, held=held, cleared=cleared, seen=seen
+            og,
+            kid,
+            registry=registry,
+            settled=False,
+            held=held,
+            cleared=cleared,
+            seen=seen,
+            work=work,
+            work_read=work_read,
         )
         lines.append(f"  {kid_line}")
         bad |= kid_bad
@@ -11585,6 +11729,7 @@ def sweep(
     talked: list[dict] = []
     spared: set[str] = set()
     failed = False
+    work_read: dict = {}
     for row in rows:
         sid, title = str(row["id"]), str(row.get("title") or "")
         name = f"{sid} {title}"
@@ -11621,7 +11766,7 @@ def sweep(
             hours = (now - float(row["updated_at"])) / 3600
             lines.append(f"{name}: would archive (idle {hours:.0f} h)")
             continue
-        line, bad = finish_delivered(og, sid, settled=False, seen=live - {sid})
+        line, bad = finish_delivered(og, sid, settled=False, seen=live - {sid}, work_read=work_read)
         lines.append(line)
         failed |= bad
     return lines, talked, failed
@@ -11673,6 +11818,7 @@ def reap(
     force: bool = False,
     merged: bool = False,
     pr: int | None = None,
+    work: Callable[[Omnigent, str, dict, bool, dict], list[str]] | None = None,
 ) -> tuple[list[str], bool]:
     """Finish (``Omnigent.archive``) each finished session of ``sessions`` and, with ``parent``, of
     its sub-agents: not running, no prompt waiting, no open question card and no input pending. Return a line per session
@@ -11694,8 +11840,12 @@ def reap(
     is open (or can't be read), since a fix round or the next verifier pass reaches it warm; it is
     finished once the PR is merged or closed, and the loop events of its branch are cleared (``clear_closed_pr_events``). ``merged`` also takes every live worker of a
     PR number (``pr``'s, when given), finishing those whose PR is merged or closed and leaving the open ones.
-    ``force`` also finishes a replaced worker (``replaced``) while its PR is open: its successor holds the PR."""
+    ``force`` also finishes a replaced worker (``replaced``) while its PR is open: its successor holds the PR.
+
+    A session that still holds an issue claim or a draft PR is kept, naming each, unless ``force`` (``unhanded_work``,
+    which ``work`` replaces in a test); a lead named in ``sessions`` is finished with ``force`` whatever it holds."""
     lines, failed = [], False
+    work_read: dict = {}
     held: dict[tuple[str, int], str | None] = {}
     cleared: set[tuple[str, int]] = set()
     named = pr_workers(og, pr) if merged else []
@@ -11709,6 +11859,8 @@ def reap(
             held=held,
             cleared=cleared,
             named=sid in sessions,
+            work=work,
+            work_read=work_read,
         )
         lines.append(line)
         failed |= bad
@@ -14310,6 +14462,23 @@ def loop_config_loads(_: Path) -> None:
         raise Fail(f"loop config: {e}") from None
 
 
+def silent_stall_setting(flag: float | None = None) -> float:
+    """Seconds a lead may idle on a ``STILL WORKING`` before its nudge (#5039): the flag, else
+    ``SILENT_STALL_VARIABLE``, else ``SILENT_STALL_SECONDS``; 0 is off. A value that is no such number is a ``Fail``."""
+    given = (
+        flag if flag is not None else os.environ.get(SILENT_STALL_VARIABLE) or SILENT_STALL_SECONDS
+    )
+    try:
+        seconds = float(given)
+    except ValueError:
+        seconds = -1.0
+    if not 0 <= seconds < float("inf"):
+        raise Fail(
+            f"--silent-stall-seconds (or {SILENT_STALL_VARIABLE}) must be a non-negative number, got {given!r}"
+        )
+    return seconds
+
+
 def stalled_limit(workspace: str) -> list[str]:
     """The `--stalled-after-hours` flag for `check stalled` in ``workspace``: the loop config's
     ``workflow.stalled_after_hours`` (#4755), which the gatekeeper never reads itself; none where it is unset or the
@@ -14439,6 +14608,7 @@ def supervise_registry(
     queue_duty: tuple[str, ...] | None = None,
     host_wait_probe: Callable[[Omnigent, str, dict, str], str] | None = None,
     settings: Callable[[], object] = supervise_settings,
+    silent_stall_after: float = SILENT_STALL_SECONDS,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
@@ -14473,6 +14643,9 @@ def supervise_registry(
     ``direct`` has its workspace in) that has not moved toward landing for ``stall_after`` seconds raises one
     ``pr-stall`` event naming its blocker (``pr_stalls``), which wakes the notified session, the manager; ``stall_after``
     0 turns the watch off.
+
+    A followed lead idle on a ``STILL WORKING`` for ``silent_stall_after`` seconds with no progress is nudged once, then
+    escalated to ``notify`` (``silent_stall``, with ``console``); 0 turns the watch off.
 
     ``queue_duty`` names the repos this setup has duty for (#3180); None, unset, gives every watched repo duty. A repo
     with duty (in ``queue_duty`` or ``stall_repos``, which names it on purpose) keeps every repo-wide watch: queue
@@ -15124,6 +15297,9 @@ def supervise_registry(
             nudge = LEAD_NUDGE_CLOUD if cloud_session(og, info) else LEAD_NUDGE
             if why.startswith(UNTRACKED_WHY):
                 nudge = LEAD_UNTRACKED
+            if kind == "silent-stall":
+                idle = f"{SILENT_IDLE.search(line)[1]}m"  # type: ignore[index] - the line silent_stall wrote
+                nudge = LEAD_STALLED.format(wait=lead["wait"], idle=idle)
             act_on(eid, [(sid, action, nudge if action == "nudge" else text)])
         elif action == "revive":
             if kind == "failed":  # its one revive after a failure; a lost runner is no failure
@@ -15301,11 +15477,11 @@ def supervise_registry(
         """Archive a child whose ``DONE`` report or failure the line just relayed has told its
         caller (``finish_delivered``, which keeps a ``--keep``, card, PR-held or busy one)."""
         try:
-            finish_delivered(og, sid)  # a failed finish prints itself
+            line, _ = finish_delivered(og, sid)  # a failed finish prints itself
         except Exception as e:  # noqa: BLE001 - never fatal; the result is told, a reap finishes it
             log(("finish", sid), f"{sid}: not finished: {reason(e)}")
             return
-        log(("finish", sid), None)
+        log(("finish", sid), line if "open work with no handover" in line else None)
 
     def flush() -> None:
         while outbox:
@@ -17736,6 +17912,112 @@ def supervise_registry(
         )
         say(line, sid, f"host-wait-clear:{sid}:{progress:.0f}", "host-wait-clear")
 
+    def stall_life(sid: str, lead: dict) -> bool:
+        """Whether anything ``sid`` waits on shows life, for ``silent_stall``: a beating loop event, a live child or
+        named session (``alive``), or a member of its wait that is ``moving``. Unlike ``moving``, an open PR is none by
+        itself, since a draft nobody touches stays open for days (#5039): only a beating event or a required check
+        still pending on its head is."""
+        if event_wait(sid, lead)[0]:
+            return True
+        try:
+            kin = [*og.kin(sid)]
+        except Exception as e:  # noqa: BLE001 - unread: what it names alone
+            log(("kin", sid), f"{sid}: children not read: {reason(e)}")
+            kin = []
+        for other in dict.fromkeys([*kin, *registry_started(lead), *(lead.get("named") or [])]):
+            if other in (sid, notify):
+                continue
+            with contextlib.suppress(Exception):  # gone or unread: no life known
+                if alive(other, og.info(other)):
+                    return True
+        for part in lead["wait"].split(", "):
+            ref = re.fullmatch(r"(?:([\w.-]+/[\w.-]+))?#(\d+)", part)
+            if not ref:
+                if moving(sid, lead, part):
+                    return True
+                continue
+            with contextlib.suppress(Exception):  # unread: no life known
+                repo = wait_repo(sid, ref[1] or "")
+                info = pr_data(int(ref[2]), repo)
+                if info and info["state"] == "open":
+                    here = not ref[1] or repo == wait_repo(sid, "")
+                    if here and branch_events(sid, {info["branch"]})[0]:
+                        return True
+                    if required_pending(info, repo):
+                        return True
+        return False
+
+    def silent_stall(sid: str, lead: dict) -> None:
+        """Nudge a followed lead once when it has idled on a ``STILL WORKING`` for ``silent_stall_after`` seconds with no
+        progress, its own or of what it waits on (``stall_life``), and escalate it to its manager when it is still
+        idle on the same wait ``NUDGED_SECONDS`` later (#5039). A reply that only restates the wait is no progress, so
+        the chain (``lead["silent_stall"]``) is kept across it; a changed wait, a new instruction, life in what it
+        waits on or another ending ends it. Nothing for a lead the owner drives, a parked one, one whose open owner card its
+        owner's answer ends, and a timed wait before its time."""
+        items = looks.get(sid, ({}, []))[1]
+        said = (lead.get("report_read") or {}).get("head") or lead.get("last_text") or ""
+        if (
+            not silent_stall_after
+            or lead.get("direct")
+            or lead.get("ending")
+            or lead["wait"] == "parked"
+            or still_start(said) < 0
+            or owner_driving(lead, items)
+        ):
+            lead.pop("silent_stall", None)
+            return
+        if lead["state"] != "idle":
+            return  # it is working, or its prompt or failure is routed on its own
+        chain = lead.get("silent_stall") or {}
+        if chain and (
+            chain["wait"] != lead["wait"]
+            or any(
+                from_user(i)
+                and float(i.get("created_at") or 0) > chain["at"]
+                and not unwrapped(text_of(i)).startswith(OWN_LINES)
+                for i in items
+            )
+        ):
+            lead.pop("silent_stall")
+            chain = {}
+        if chain.get("told"):
+            return
+        now, since = time.time(), float(lead.get("life_at") or 0)
+        if lead["wait"].startswith("until "):
+            due = datetime.fromisoformat(lead["wait"].removeprefix("until ")).timestamp()
+            since = max(since, due)
+        limit = NUDGED_SECONDS if chain else silent_stall_after
+        if now - max(since, lead["progress_at"], chain.get("at", 0)) < limit:
+            return
+        # read only once due
+        lead["progress_at"] = max(lead["progress_at"], og.active(sid), written(sid, lead))
+        quiet = now - max(since, lead["progress_at"])
+        if quiet < limit or parked_on_card(sid):
+            return
+        if stall_life(sid, lead):
+            lead["life_at"] = now  # the quiet counts from here: read again one whole window later
+            lead.pop("silent_stall", None)
+            return
+        head = f"{sid} {lead['title']}".rstrip()
+        what = f"idle {int(quiet // 60)}m on STILL WORKING ({lead['wait']}) with no progress"
+        tail = f"\nlast message: {lead['last_line']}"
+        if not chain:
+            lead["silent_stall"] = {"wait": lead["wait"], "at": now}
+            say(
+                f"{head}: silent stall: {what}{tail}",
+                sid,
+                f"silent-stall:{sid}:{now:.0f}",
+                "silent-stall",
+            )
+            return
+        chain["told"] = True
+        say(
+            f"{head}: silent stall: {what} since its nudge{tail}",
+            sid,
+            f"silent-stall-escalated:{sid}:{chain['at']:.0f}",
+            "silent-stall-escalated",
+        )
+
     def wedged_turn_watch(sid: str, lead: dict) -> None:
         """Detect a wedged turn: ``pending_inputs`` non-empty with >= 15m zero agent progress
         (confirmed by running status, pending input age, or continuous observation) and escalate
@@ -18229,6 +18511,7 @@ def supervise_registry(
                             wait_news(sid, lead)
                             overdue(sid, lead)
                             host_wait_watch(sid, lead)
+                            silent_stall(sid, lead)
                             wedged_turn_watch(sid, lead)
                             context_bloat_watch(sid, lead)
                             direct_idle(sid, lead)
@@ -19193,7 +19476,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument(
         "--force",
         action="store_true",
-        help="also stop and finish a session that is running but stuck (no item past OMNIGENT_STUCK_SECONDS); a running worker or verifier on a PR named here is stopped and finished whether stuck or not, its open PR included",
+        help="also finish a session that still holds issue claims or draft PRs, and stop and finish one that is running but stuck (no item past OMNIGENT_STUCK_SECONDS); a running worker or verifier on a PR named here is stopped and finished whether stuck or not, its open PR included",
     )
     p.add_argument(
         "--merged",
@@ -19277,6 +19560,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         help="with --registry --console, a direct session idle this long wakes the notified session"
         f" once per idle stretch (default: direct_idle_minutes in cos.yml, else {DIRECT_IDLE_MINUTES:g};"
         " 0 turns it off)",
+    )
+    p.add_argument(
+        "--silent-stall-seconds",
+        type=float,
+        default=None,
+        help="with --registry --console, a followed lead idle on a STILL WORKING this long with no progress is nudged"
+        f" once, then escalated to the notified session (default: ${SILENT_STALL_VARIABLE}, else"
+        f" {SILENT_STALL_SECONDS:g}; 0 turns it off)",
     )
     service = p.add_mutually_exclusive_group()
     service.add_argument(
@@ -19891,6 +20182,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 sys.argv = [a for a in sys.argv if a not in args.owed]
                 settings = lambda: supervise_settings(args.direct_idle_minutes, args.queue_duty)
                 direct_idle, queue_duty = settings()
+                silent_stall_after = silent_stall_setting(args.silent_stall_seconds)
                 supervise_registry(
                     og,
                     args.registry,
@@ -19905,6 +20197,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     direct_idle_after=direct_idle * 60,
                     queue_duty=queue_duty,
                     settings=settings,
+                    silent_stall_after=silent_stall_after,
                 )
             supervise(og, owed, args.silent_seconds, args.timeout)  # it prints each line
             return 0
