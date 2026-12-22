@@ -1995,13 +1995,20 @@ def dequeue_pull(number: int, node: str) -> None:
     )
 
 
+def newest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each name's check run that started last, the higher id on a tie or with no start, whatever order GitHub
+    lists them in: one head holds several runs of a name, and `filter=latest` is per check suite."""
+    ordered = sorted(runs, key=lambda run: (run.get("started_at") or "", run.get("id") or 0))
+    return {run["name"]: run for run in ordered}
+
+
 def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
     """The newest run of each check on commit (or branch) `ref`, by name: its conclusion as GraphQL spells it, link,
     id, which for an Actions job is the job's, and its output's title and summary. ponytail: check runs only, one per name; read status contexts and
     workflow names when a queue's required check is a status or one name runs in two workflows."""
     runs = rest_pages(f"commits/{ref}/check-runs?filter=latest&per_page=100", ".check_runs[]")
     return {
-        run["name"]: {
+        name: {
             "conclusion": (run.get("conclusion") or "").upper(),
             "url": run.get("html_url") or "",
             "id": run.get("id"),
@@ -2009,7 +2016,7 @@ def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
             "summary": (run.get("output") or {}).get("summary") or "",
             "completed_at": run.get("completed_at") or "",
         }
-        for run in runs
+        for name, run in newest_runs(runs).items()
     }
 
 

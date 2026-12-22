@@ -8735,9 +8735,9 @@ def ci_state(head: str, required: set[str]) -> tuple[tuple[str, str], ...]:
     states: dict[str, str] = {}
     for status in combined.get("statuses") or []:  # newest first
         states.setdefault(status["context"], status["state"])
-    for run in runs.get("check_runs") or []:
+    for name, run in github.newest_runs(runs.get("check_runs") or []).items():
         done = run.get("status") == "completed"
-        states[run["name"]] = (run.get("conclusion") or "pending") if done else "pending"
+        states[name] = (run.get("conclusion") or "pending") if done else "pending"
     names = required or set(states) - OWN
     return tuple(sorted((name, states.get(name, "missing")) for name in names))
 
