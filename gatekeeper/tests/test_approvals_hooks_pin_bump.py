@@ -113,7 +113,10 @@ def test_a_hook_under_another_packages_namespace_is_no_pin_target(
 
 
 def test_a_file_of_no_known_layout_is_still_no_pin_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert approvals.pin_target(bump(monkeypatch, extra=(change(".claude/settings.local.json"),))) is None
+    assert (
+        approvals.pin_target(bump(monkeypatch, extra=(change(".claude/settings.local.json"),)))
+        is None
+    )
 
 
 def test_deployed_is_tag_reads_a_package_folder_with_no_skill() -> None:
