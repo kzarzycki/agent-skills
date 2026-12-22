@@ -80,5 +80,11 @@ def test_an_unpinned_brief_checks_first_that_the_release_reads_the_repo_s_policy
     assert "`Pack: engineering-vX.Y.Z`" in text
 
 
+def test_a_cloud_run_brief_has_no_policy_check() -> None:
+    """#5085: one command never lands, so a release that can't read the repo's policy doesn't stop it."""
+    text = cloud_brief(oa.cloud_run_brief("make test", "main", "a" * 40))
+    assert oa.PACK_URL in text and oa.POLICY_CHECK not in text
+
+
 def test_a_pinned_brief_runs_its_release_without_the_check() -> None:
     assert oa.POLICY_CHECK not in cloud_brief("Fix the bug.\nPack: engineering-v0.33.1\n")

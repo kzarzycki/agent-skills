@@ -1740,7 +1740,8 @@ def pack_line(brief: str) -> str:
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
     which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
     says where the loop's reference files are, since an inlined role file cites them, and, unpinned, has the
-    session check first that the release reads the repo's policy (POLICY_CHECK)."""
+    session check first that the release reads the repo's policy (POLICY_CHECK), except in ``claude-cloud-run``'s
+    own brief, which runs one command and never lands (#5085)."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1754,7 +1755,9 @@ def pack_line(brief: str) -> str:
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         f" `references/<name>.md`) is {LOOP}'s: read it under `$HOME/pack/loop/skills/{LOOP}/`, or in"
-        f" the pack's own repo under `loop/skills/{LOOP}/`." + ("" if pin else POLICY_CHECK) + "\n"
+        f" the pack's own repo under `loop/skills/{LOOP}/`."
+        + ("" if pin or brief.startswith(CLOUD_RUN_BRIEF.partition("{")[0]) else POLICY_CHECK)
+        + "\n"
     )
 
 
