@@ -142,3 +142,9 @@ def test_old_risk_keys_in_the_working_tree_are_refused(
 def test_old_risk_keys_that_cannot_be_read_are_refused(base: str, why: str) -> None:
     with pytest.raises(approvals.Refused, match=why):
         approvals.base_copy(base)
+
+
+def test_old_risk_keys_on_a_base_handed_in_as_text_still_narrow() -> None:
+    # what a project's CI does (`ci:narrowed`): it reads the base's file itself and asks the pack
+    text = approvals.Policy(OLD)
+    assert approvals.narrowing(text) == "true"

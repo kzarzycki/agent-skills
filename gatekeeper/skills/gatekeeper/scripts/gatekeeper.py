@@ -13248,8 +13248,11 @@ def checks_policy() -> str:
 
 
 def narrowing(text: str | None = None) -> str | None:
-    """`checks.changed`, the narrowed command (of the policy `text`, else checks_policy), or None without one."""
-    return check_setting(checks_policy() if text is None else text, "affected_tests")
+    """`checks.changed`, the narrowed command (of the policy `text`, else checks_policy), or None without one. A
+    given `text` is read as base_copy reads it: a project's CI passes the base's file as git holds it."""
+    return check_setting(
+        checks_policy() if text is None else Policy(base_copy(text)), "affected_tests"
+    )
 
 
 @contextlib.contextmanager
