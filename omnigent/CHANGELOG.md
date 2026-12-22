@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.144 - 2026-12-22
+
+- `supervise --console` nudges a lead that has sat idle on a `STILL WORKING` for 2 hours with no progress, once, and
+  escalates it to its manager when it is still idle on the same wait 10 minutes later. An open PR no longer hides the
+  stall. `--silent-stall-seconds` or `$OMNIGENT_SUPERVISE_SILENT_STALL_SECONDS` sets the time, 0 turns it off (#5039).
+- `reap`, `sweep` and every other finish keep a session that still holds an issue claim or a draft PR, naming each, until
+  it is handed off or released; `reap --force <session>` archives it anyway, a lead with an open labelled PR included (#5039).
+
 ## 0.37.143 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
