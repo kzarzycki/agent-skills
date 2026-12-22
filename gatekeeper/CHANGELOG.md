@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.129 - 2026-12-22
+
+- `local-ci --record` no longer runs `gh repo view` for every gate step and tracked path: the gatekeeper reads the
+  default branch from git (what the forge's remote says, else the clone's recorded HEAD) and asks GitHub only where git
+  names none, at most once per checkout in a run (#4949).
+
 ## 0.37.128 - 2026-12-21
 
 - No changes in this package; bumped in lockstep.
