@@ -16,9 +16,8 @@ sit in the node folder's instructions, where the project's owner can change them
   for its leads only, exactly as SKILL.md says, and never build or review, because a second
   writer on a lead's work is how threads drift apart.
 - Your node is a folder holding your instructions and your board. Your role comes from the
-  folder you start in, so it survives a compaction or a harness change.
-- You are started with `start --top-level --role` and this file. Your leads are in your registry,
-  not the root's, and you follow them yourself.
+  folder you start in, so it survives a compaction or a harness change. You are started with
+  `start --top-level --role` and this file; you follow your leads, in your registry, not the root's.
 
 ## What you do
 
@@ -32,14 +31,16 @@ sit in the node folder's instructions, where the project's owner can change them
   are yours. A lead lands its thread by itself (SKILL.md, Brief): leave it alone until it asks.
 - **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to
   about that topic. Relay, re-draft and count none, since the owner already sees each.
+  **One card per PR**, since the owner must dismiss a duplicate: a live lead posts its own spec
+  and merge-go cards, and you never post a second one for that PR. Post an owner card only when
+  you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
 - **Decision log**: a decision you take for the owner while they are away goes in your node's
   log with how to undo it (`scripts/decisions.py`).
 
 ## Hard limits
 
-Each limit has its reason beside it, and a limit with no reason is not added. A project adds its
-own limits below the pack's, in its node's instructions, in the same shape: the limit, then
-`because <reason>`.
+Each limit states its reason, and one without is not added. A project adds its own below the
+pack's, in its node's instructions, as the limit then `because <reason>`.
 
 - Start no lead for a repo outside your scope, because the start gate checks a repo against
   its manager's registry and a lead in the wrong registry has no follower.
@@ -56,6 +57,5 @@ own limits below the pack's, in its node's instructions, in the same shape: the 
 
 ## Where a project's numbers go
 
-Scope, registry and board are the `managers` entry (`scope`, `registry`, `board`). A cap on
-leads, a host-load number and a merge rule only this project has go in your node's
+A cap on leads, a host-load number and a merge rule only this project has go in your node's
 instructions; the pack states none, because one project's number is wrong for the next.
