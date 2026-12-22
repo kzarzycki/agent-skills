@@ -10,7 +10,7 @@ the reason `guards-hooks` has none. It needs neither the loop nor Omnigent.
 
 ## Settings
 
-`.agents/cloud-run.yml` (this checkout's `.agents/cloud-run.local.yml` over it, then the same two files under the home
+`.agents/cloud-run.yml` (this checkout's `.agents/cloud-run.local.yml` over it, a linked worktree's main checkout's local file next, then the same two files under the home
 directory), highest layer that sets a key wins:
 
 ```yaml
@@ -18,8 +18,10 @@ guard: off                # on by default; off turns the hook off
 ignore_branches: [spike/*]  # branches (fnmatch globs) whose heavy runs stay on the host
 ```
 
-The hook acts only in a checkout whose cloud environment is pinned (`claude_cloud.py setup` writes the pin to the untracked
-`.claude/settings.local.json`): an unpinned `claude --cloud` would start in another project's environment. Without a pin it
-allows the run with one stderr line naming the setup. A value it can't read for sure leaves the guard on. A command, or one
+The hook acts in a checkout of a project that opted in: one holding the environment definition
+(`.claude/claude-cloud-environment.json`, committed, so a new worktree needs no setup step), or one pinned to an environment,
+itself or through its main checkout (`claude_cloud.py setup` writes the pin to the untracked `.claude/settings.local.json`).
+It reads files only, so it does not know whether the account has the environment: `claude_cloud.py run` looks it up, and exits
+125 naming `setup` when there is none. Any other checkout's run is allowed with one stderr line naming the setup. A value it can't read for sure leaves the guard on. A command, or one
 segment of it, prefixed `LOOP_HOST_RUN=<reason>` is the host fallback and always runs. A cloud session (`CLAUDE_CODE_REMOTE`)
 is never refused.
