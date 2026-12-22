@@ -12634,6 +12634,16 @@ def parse_report(
         satisfied[-1] = "SATISFIED: no"
     elif not not_run:
         satisfied[-1] = "SATISFIED: yes"
+    # a pass spent with no blocker or major is often a suite this host can't run, listed as `Not run:`: say so, and
+    # leave the verdict and the exit code as they are
+    if not (tally[0] or tally[1]) and satisfied[-1].lower().split()[1:2] != ["yes"]:
+        cause = "from `" + "`, `".join(not_run) + "`" if not_run else "with no `Not run:` line"
+        print(
+            f"warning: {report}: `SATISFIED: no` with 0 blocker, 0 major, {cause}: a check this host can't run that "
+            "the PR's gate or posted proof already covers goes under `Out of scope: <step>, <why>`; a run with no "
+            "proof stays `Not run:`",
+            file=sys.stderr,
+        )
     # an unsatisfied pass with nothing found spends a pass on a run the verifier couldn't make: that ends in a question
     if (
         not any(tally)
