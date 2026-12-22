@@ -271,7 +271,9 @@ def skill_roots() -> list[Path]:
     if len(up) > 5 and (up[3] / ".claude-plugin" / "plugin.json").is_file():
         cached = up[5].glob("[!.]*/[!.]*/skills")
         roots += sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True)
-    with contextlib.suppress(FileNotFoundError):  # a removed working directory has no project skills
+    with contextlib.suppress(
+        FileNotFoundError
+    ):  # a removed working directory has no project skills
         roots.append(Path.cwd() / ".claude" / "skills")
     return roots
 
