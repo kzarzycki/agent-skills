@@ -6,7 +6,8 @@ refuses a heavy test or check run on the host (a `pytest` run with no test file 
 `claude_cloud.py run` call that runs that exact command in a Claude cloud session and exits with its code. It is an APM package
 of its own (`target: claude`), since APM 0.36 and later send every hook file in a package to every target it serves. It
 depends on `cloud-run` and on `guards` (its shell parser), and has no Claude Code plugin manifest or marketplace entry, for
-the reason `guards-hooks` has none. It needs neither the loop nor Omnigent.
+the reason `guards-hooks` has none. It needs neither the loop nor Omnigent. The registered command is `hooks/dispatch.py`,
+which runs the guard from disk on each call, so an `apm install` acts in a running session (`guards-hooks`' README).
 
 ## Settings
 
