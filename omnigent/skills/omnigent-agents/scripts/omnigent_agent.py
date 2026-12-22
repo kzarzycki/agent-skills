@@ -140,7 +140,8 @@ leave its patch applied); a running session with recent activity stays kept.
 its report's ``EXIT:`` code (its proof log: ``cloud_run_proof``); it refuses tracked changes and an unpushed HEAD before any session exists,
 reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) beside its worktree,
 or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
-session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
+session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host
+fallback when the cloud route fails; a host that stays over capacity gets the retry line instead, with no fallback.
 
 Cloud environments (cloud-run's ``claude_environments.py``, on the host's Claude Code login, whose token goes
 into a request header only, never an argument list, a log or the output). The loop config's ``cloud.worker``
@@ -4722,6 +4723,14 @@ def host_row(name: str) -> dict[str, float]:
     return next((r for p, r in HOST_PREFIX_LIMITS.items() if name.startswith(p)), {})
 
 
+def whole_mb(text: str) -> int:
+    """A ``--needs-mb`` value: whole MB, not negative, so it reaches a child run as typed."""
+    value = int(text)
+    if value < 0:
+        raise ValueError(text)
+    return value
+
+
 def min_available_mb(name: str, cloud: bool = False) -> float:
     """The memory a start on host ``name`` needs free, the one place that decides it (``--needs-mb`` aside): a cloud
     start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else its row's ``cloud_min_mb``, else
@@ -4980,8 +4989,11 @@ def wait_for_room(
     let through then missed its brief (#4778). A host whose load can't be read is started unchecked, unless it was
     over capacity first: then an unread reading is no room, so losing the reading never releases a waiting start."""
     deadline, waited, held = time.monotonic() + CAPACITY_WAIT_SECONDS, False, 0
+    measured = ""  # the last reading that could be judged: it names the need
     while True:
         ok, line = host_capacity(og, host_id, name, cpu=not cloud, needs_mb=needs_mb)
+        if ok is not None:
+            measured = line
         if ok is None and not waited:
             print(unchecked(name, line), file=sys.stderr)
             return
@@ -4992,7 +5004,8 @@ def wait_for_room(
             return
         if not ok:
             if time.monotonic() >= deadline:
-                raise OverCapacity(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {line}")
+                last = f"{measured}; then unread: {line}" if ok is None else line
+                raise OverCapacity(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {last}")
             state = "over capacity" if ok is False else "not readable since it was over capacity"
             print(f"{name} {state}, waiting: {line}", file=sys.stderr)
             waited = True
@@ -6436,7 +6449,8 @@ def cloud_run(
     needs_mb: float | None = None,
 ) -> int:
     """Run ``command`` in a Claude cloud session on ``checkout``'s HEAD and return its exit code,
-    else ``CLOUD_RUN_FAILED`` with the reason and the host fallback. ``launch`` runs the launcher's
+    else ``CLOUD_RUN_FAILED`` with the reason and the host fallback (over capacity: the retry line, no fallback).
+    ``launch`` runs the launcher's
     own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
@@ -6814,7 +6828,7 @@ def cloud_run_route(
         BYPASS,
         "--timeout",
         str(timeout),
-        *([] if needs_mb is None else ["--needs-mb", f"{needs_mb:g}"]),
+        *([] if needs_mb is None else ["--needs-mb", str(needs_mb)]),
     ]
     try:
         code = with_heartbeat(launch, argv)
@@ -10709,7 +10723,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         )
         p.add_argument(
             "--needs-mb",
-            type=float,
+            type=whole_mb,
             metavar="MB",
             help="the memory this start needs free on its host, in place of the default (a local agent 1536, a cloud"
             " start 250)",
@@ -10870,7 +10884,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p.add_argument(
         "--needs-mb",
-        type=float,
+        type=whole_mb,
         metavar="MB",
         help="the memory the cloud start needs free on this host (default 250)",
     )

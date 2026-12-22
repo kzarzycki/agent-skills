@@ -17,6 +17,7 @@ from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by nam
 WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
 FAILED = omnigent_agent.CLOUD_RUN_FAILED
+REAL_CAPACITY = omnigent_agent.capacity  # before conftest's fixture that always finds room
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -233,13 +234,43 @@ def test_cloud_run_capacity_message_names_the_retry_and_no_host_fallback(
 def test_needs_mb_flag_reaches_the_cloud_run_start(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cloud(monkeypatch, "REPORT\nEXIT: 0")
-    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 100.0)
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(omnigent_agent, "capacity", REAL_CAPACITY)
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
+    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1000.0)
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
-    launched = launched_argv(monkeypatch)
     argv = ["claude-cloud-run", "--checkout", str(checkout), "--needs-mb", "9000", "--", "pytest"]
-    assert omnigent_agent.main(argv) == 0 or "needs 9000 MB" in capsys.readouterr().err
-    assert launched[-1][launched[-1].index("--needs-mb") + 1] == "9000"
+    assert omnigent_agent.main(argv) == FAILED
+    assert "needs 9000 MB, 1000 MB available" in capsys.readouterr().err
+    assert og.sessions == {}
+
+
+def test_needs_mb_flag_and_the_retry_line_hold_on_the_second_attempt(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    for check in ("delivered", "started_late"):  # the first brief misses
+        monkeypatch.setattr(omnigent_agent, check, lambda *_a: False)
+    needs: list[object] = []
+
+    def room(*_a: object, needs_mb: float | None = None, **_k: object) -> tuple[bool, str]:
+        needs.append(needs_mb)
+        return len(needs) == 1, f"needs {needs_mb} MB, 100 MB available"
+
+    monkeypatch.setattr(omnigent_agent, "host_capacity", room)
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--needs-mb", "700", "--", "pytest"]
+    assert omnigent_agent.main(argv) == FAILED
+    err = capsys.readouterr().err
+    assert needs == [700, 700]
+    assert "wait a few minutes and run the same claude-cloud-run again" in err
+    assert "LOOP_HOST_RUN" not in err
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "512.5"])
+def test_needs_mb_flag_takes_whole_megabytes_only(value: str) -> None:
+    with pytest.raises(SystemExit):
+        omnigent_agent.main(["claude-cloud-run", f"--needs-mb={value}", "--", "pytest"])
 
 
 def test_the_repos_loop_yml_names_another_helper_model(

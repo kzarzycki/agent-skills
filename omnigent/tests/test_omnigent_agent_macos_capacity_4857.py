@@ -194,4 +194,5 @@ def test_start_memory_need_admits_a_cloud_start_at_warn_and_refuses_it_at_critic
     assert "needs 250 MB, 1000 MB available" in line
     assert omnigent_agent.far_mac_judgment(sample, 250, None, False)[0] is cloud_ok
     assert omnigent_agent.capacity()[0] is False  # a local start: under 1536 MB, and pressured
+    assert omnigent_agent.mac_memory_judgment(sample, 512)[0] is cloud_ok
     assert omnigent_agent.mac_memory_judgment(sample, 513)[0] is False
