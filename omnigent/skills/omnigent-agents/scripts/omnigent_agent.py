@@ -10693,7 +10693,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         )
         p.add_argument(
             "--author-model",
-            help="the model that wrote the diff; not checked, since --harness claude verifies with any --model",
+            help="the model that wrote the diff; not checked, since a verifier may run any --model",
         )
         p.add_argument(
             "--same-family",
@@ -11624,7 +11624,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 args,
                 pick["harness"],
                 explicit=bool(requested),
-                mark_same_family=not by_agent,
+                # a --harness flag beside --author is checked below, never marked for the caller (#1070)
+                mark_same_family=not by_agent and not (args.harness and args.author),
                 model=pick["model"],
             )
             if pick["harness"] == "codex" and (again := codex_pass_on_head(args.pr)):
@@ -11634,12 +11635,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     listed = og.models(AGY_AGENT, host_here)
                     args.model = next((m for m in listed if model_effort(m)), None)
             ran = args.model or pick["model"]
-            if (
-                args.author
-                and not by_agent
-                and harness_family(pick["harness"], ran) == harness_for(args.author)
-            ):
-                args.same_family = True
+            if args.author and harness_family(pick["harness"], ran) == harness_for(args.author):
+                if args.harness and not args.same_family:
+                    raise Fail(
+                        f"--harness {args.harness} would verify {args.author}-written code; pass --same-family to"
+                        " allow it"
+                    )
+                if not by_agent:  # the config's own walk fell back to the author's family
+                    args.same_family = True
             # start() runs the candidate's own model and effort where no flag names one, never another harness's
             args.verifier_pick = (pick["model"], pick["effort"], pick["source"])
             harnesses_line = harness_record(states, ran)
