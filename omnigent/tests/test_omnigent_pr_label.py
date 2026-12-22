@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base  # the faked server; Posting's sessions come from the real create
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 
 omnigent_agent = base.omnigent_agent
 VERIFIER = "/x/engineering-loop/verifier.md"

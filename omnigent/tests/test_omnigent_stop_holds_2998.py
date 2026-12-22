@@ -2,7 +2,7 @@
 not the message, is what a lead mid-turn is refused on."""
 
 import pytest
-from test_omnigent_pr_stall import omnigent_agent
+from test_omnigent_agent import omnigent_agent
 
 
 class Og:

@@ -309,7 +309,7 @@ def test_removed_key_check_cli(tmp_path, monkeypatch, capsys):
 
 
 def test_supervision_keys_load_through_the_shared_loader(tmp_path, monkeypatch):
-    """`supervise` reads queue_duty, direct_idle_minutes and the verifier keys from cos.yml."""
+    """The dispatcher's and the briefs' keys load, and so do the two the retired supervisor read (#4290)."""
     monkeypatch.delenv(cv.ENV_VAR, raising=False)
     _write(
         tmp_path,

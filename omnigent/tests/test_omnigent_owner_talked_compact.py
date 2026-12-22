@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 from test_omnigent_sweep import (
     REPLY,
     START,
@@ -41,13 +43,3 @@ def test_compaction_and_a_card_answer_are_no_talk_but_typed_words_are(og: Swept)
     _, talked, _ = run(og)
     assert [t["id"] for t in talked] == ["typed"]
     assert sorted(og.archived) == ["compacted"]
-
-
-def test_a_lead_whose_newest_message_is_its_compaction_resume_is_not_owner_driven() -> None:
-    lead = {"follow": True}
-    for text in (RESUME, COMPACT, "/compact"):
-        assert not omnigent_agent.owner_driving(
-            lead, [said("Work on #1.", 1), REPLY, said(text, 2)]
-        )
-    assert omnigent_agent.owner_driving(lead, [said("Work on #1.", 1), REPLY, said("stop here", 2)])
-    assert omnigent_agent.owner_driving(lead, [said("/compaction is what I meant", 2)])

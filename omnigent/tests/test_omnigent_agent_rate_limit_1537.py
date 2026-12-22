@@ -11,7 +11,6 @@ HOUR = 3600
 
 def test_intervals_pinned():
     assert oa.WAIT_FOR_PR_EVERY == 120.0
-    assert oa.HEAD_SECONDS == 300.0
 
 
 def test_rate_limit_sleeps_to_reset(monkeypatch):
@@ -88,13 +87,6 @@ def test_unchanged_pr_hour_is_bounded(monkeypatch):
     )  # the pull, the record refs, the record branches, the statuses
 
 
-def test_head_read_uses_shared_cache(monkeypatch):
-    seen = []
-    monkeypatch.setattr(oa, "gh", lambda *a, **k: seen.append(a) or "b" * 40)
-    oa.default_head("o/r")
-    assert "--cache" in seen[0] and "300s" in seen[0]
-
-
 def test_a_secondary_limit_waits_a_minute_not_to_the_core_reset():
     assert oa.rate_wait("You have exceeded a secondary rate limit (HTTP 403)") == 60.0
 
@@ -132,57 +124,6 @@ def test_wait_for_passes_its_memo_to_the_verdict_poll(monkeypatch):
     )  # the first look reads the PR, its commit and the lists; the rest only the PR
 
 
-def test_supervise_asks_no_repo_before_the_limit_resets(monkeypatch, tmp_path):
-    """After one RateLimited head read, no repo is read until its reset, however many polls pass."""
-    import test_omnigent_agent as t
-
-    reads = []
-
-    def gh(*args, timeout=0):
-        reads.append(args)
-        raise oa.RateLimited("403", 600.0)
-
-    monkeypatch.setattr(oa, "HEAD_SECONDS", 0)
-    monkeypatch.setattr(oa, "gh", gh)
-    registry = t.following(tmp_path)
-    og = t.Lead(t.told("brief", 60))
-    t.in_checkout(og)
-    t.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert len(reads) == 1
-
-
-def test_supervise_reads_the_default_branch_rarely_over_an_hour(monkeypatch, tmp_path):
-    """A fake clock runs one hour of supervise polls on an unmoved branch; the head reads stay at 12 or fewer
-    (one per HEAD_SECONDS). land --wait's loop honours QUEUE_POLL: test_approvals_rate_limit_1266."""
-    import test_omnigent_agent as t
-
-    now, reads = [0.0], []
-    monkeypatch.setattr(oa.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(oa, "HEAD_SECONDS", 300.0)
-
-    def gh(*args, timeout=0):
-        reads.append(args)
-        return "b" * 40 + "\n"
-
-    monkeypatch.setattr(oa, "gh", gh)
-    registry = t.following(tmp_path)
-    og = t.Lead(t.told("brief", 60))
-    t.in_checkout(og)
-    step = 60.0  # a poll every minute of fake time: an hour in 60 polls
-
-    def tick(_poll):
-        now[0] += step
-
-    t.supervised(og, registry, monkeypatch, int(HOUR / step) + 1, tick, notify="cos", console=True)
-    heads = [r for r in reads if "repos/o/r/commits/HEAD" in r]
-    assert 1 <= len(heads) <= 13
-    # beside them each PR poll (once per PR_STALL_POLL) lists the repo's open PRs (#1819) and its queue comments (#2085)
-    polls = HOUR / oa.PR_STALL_POLL + 1
-    assert len([r for r in reads if any("issues/comments" in a for a in r)]) <= polls
-    # and the open red-nightly issues (#1386): three reads a poll, each a 304 once nothing moved
-    assert len(reads) - len(heads) <= 3 * polls
-
-
 @pytest.mark.parametrize(
     ("stderr", "bucket_answer", "want"),
     [
@@ -217,45 +158,3 @@ def test_rate_wait_branches(monkeypatch, stderr, bucket_answer, want):
 
     monkeypatch.setattr(oa.subprocess, "run", run)
     assert oa.rate_wait(stderr) == want
-
-
-def test_supervise_holds_its_head_reads_for_the_jittered_wait(monkeypatch, tmp_path):
-    """A limit that resets now (wait 0) still holds the reads for the jitter: the hold is wait + jitter, not wait."""
-    import test_omnigent_agent as t
-
-    reads = []
-
-    def gh(*args, timeout=0):
-        reads.append(args)
-        raise oa.RateLimited("403", 0.0)
-
-    monkeypatch.setattr(oa, "HEAD_SECONDS", 0)
-    monkeypatch.setattr(oa, "gh", gh)
-    monkeypatch.setattr(oa.random, "uniform", lambda low, high: 3600.0)
-    registry = t.following(tmp_path)
-    og = t.Lead(t.told("brief", 60))
-    t.in_checkout(og)
-    t.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert len(reads) == 1
-
-
-def test_supervise_holds_its_open_pr_reads_for_the_jittered_wait(monkeypatch, tmp_path):
-    """The open-PR sweep's hold is wait + jitter too, so a limit that resets now still holds it."""
-    import test_omnigent_agent as t
-
-    sweeps = []
-
-    def stalls(repo, after, seen, **_):
-        sweeps.append(repo)
-        raise oa.RateLimited("403", 0.0)
-
-    monkeypatch.setattr(oa, "HEAD_SECONDS", 3600)
-    monkeypatch.setattr(oa, "PR_STALL_POLL", 0)
-    monkeypatch.setattr(oa, "default_head", lambda repo: "a" * 40)
-    monkeypatch.setattr(oa, "pr_stalls", stalls)
-    monkeypatch.setattr(oa.random, "uniform", lambda low, high: 3600.0)
-    registry = t.following(tmp_path)
-    og = t.Lead(t.told("brief", 60))
-    t.in_checkout(og)
-    t.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert len(sweeps) == 1

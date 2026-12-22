@@ -383,7 +383,6 @@ def test_the_old_route_switches_are_gone(og, role_file, monkeypatch, capsys) -> 
         "GEMINI_AGENT",
     ):
         assert not hasattr(omnigent_agent, gone), gone
-    assert "OMNIGENT_VERIFIER_ROUTE" not in omnigent_agent.SERVICE_VARIABLES
 
 
 # --- the record reaches the gate ---

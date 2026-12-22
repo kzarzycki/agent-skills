@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     FakeOmnigent,
-    no_model,
     no_sleep,
     omnigent_agent,
     on_pr,

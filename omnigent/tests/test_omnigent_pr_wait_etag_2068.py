@@ -24,7 +24,6 @@ class Hub:
             "repos/o/r/commits/abc/status": STATUS,
         }
         monkeypatch.setattr(oa, "ETAGS", {})
-        monkeypatch.setattr(oa, "PR_VIEWS", {})
         monkeypatch.setattr(oa.subprocess, "run", self.run)
 
     def run(self, cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
@@ -45,21 +44,12 @@ def test_polls_of_an_unchanged_pr_are_one_full_read_and_the_rest_conditional(
 ) -> None:
     hub = Hub(monkeypatch)
     n = 5
-    ends = [oa.pr_settled(7, "o/r") for _ in range(n)]
-    assert ends == [(0, "PR #7 checks green (1)", "abc")] * n
+    ends = [oa.pr_outcome(7, "checks", 30, "o/r") for _ in range(n)]
+    assert ends == [(0, "PR #7 checks green (1)")] * n
     assert (hub.spent, hub.free) == (3, 3 * (n - 1))  # pull, check runs, status: once each
-
-
-def test_the_read_carries_the_branches_the_supervisor_maps_a_wait_by(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    Hub(monkeypatch)
-    oa.pr_settled(7, "o/r")
-    assert oa.PR_VIEWS[("o/r", 7)][1]["headRefName"] == "feat"
-    assert oa.PR_VIEWS[("o/r", 7)][1]["baseRefName"] == "main"
 
 
 def test_a_merged_pull_reads_as_merged_not_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     hub = Hub(monkeypatch)
     hub.bodies["repos/o/r/pulls/7"] = {**PULL, "state": "closed", "merged": True}
-    assert oa.pr_settled(7, "o/r")[:2] == (0, "PR #7 merged")
+    assert oa.pr_outcome(7, "merged", 30, "o/r") == (0, "PR #7 merged")

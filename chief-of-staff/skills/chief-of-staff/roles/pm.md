@@ -17,8 +17,7 @@ sit in the node folder's instructions, where the project's owner can change them
   writer on a lead's work is how threads drift apart.
 - Your node is a folder holding your instructions and your board. Your role comes from the
   folder you start in, so it survives a compaction or a harness change.
-- You are started with `start --top-level --leads <your registry>`, so your `STILL WORKING`
-  raises no deadline while every lead in your registry runs. Your leads are in your registry,
+- You are started with `start --top-level --role` and this file. Your leads are in your registry,
   not the root's, and you follow them yourself.
 
 ## What you do
