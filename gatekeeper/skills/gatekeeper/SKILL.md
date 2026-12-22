@@ -199,7 +199,7 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## No pass budget
 
-The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (engineering-loop, The pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
+The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (the loop skill's pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
 
 ## A spec-only finding
 

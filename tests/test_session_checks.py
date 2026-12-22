@@ -97,14 +97,14 @@ def test_a_run_on_xdist_without_apm_stops_the_same_way_and_no_worker_crashes(
         "--dist",
         "loadfile",
         "engineering/tests/test_consumer_e2e.py",
-        "engineering/tests/test_heavy_run_guard.py",
+        "cloud-run/tests/test_cloud_run_guard.py",
     )
     assert stops(run, "apm"), run.stdout + run.stderr
     assert "INTERNALERROR" not in run.stdout + run.stderr
     assert "passed" not in run.stdout and "failed" not in run.stdout
 
 
-PACKAGE_TESTS = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
+PACKAGE_TESTS = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "guards")
 
 
 def at(test: str) -> str:
@@ -225,6 +225,8 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         "test_consumer_e2e.py::test_local_package_packs_and_installs_for_claude_and_codex": apm,
         "test_consumer_e2e.py::test_virtual_subdirectory_release_installs_and_replays_frozen": apm,
         "test_hook_move_upgrade.py::test_one_install_across_the_hook_move_leaves_bash_working": uv,
+        "test_native_plugin_4922.py::test_the_leaf_packs_install_as_plain_skills_without_a_native_plugin": uv,
+        "test_two_target_install.py::test_a_codex_only_project_gets_a_working_pre_push_guard": apm,
         "test_two_target_install.py::test_engineering_installs_into_a_two_target_project": uv,
         "test_two_target_install.py::test_engineering_installs_into_a_three_target_project": apm,
     }
