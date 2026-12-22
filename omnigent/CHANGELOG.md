@@ -5,6 +5,16 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.154 - 2026-12-22
+
+- A verifier start with `--harness` of the family `--author` names is refused unless `--same-family` is given, as
+  `--harness claude` for Claude-written code was marked same-family silently. A start with no `--harness` still falls
+  back to the author's family where the loop config's candidates do (#1070).
+- A start says how much memory it needs on its host and is admitted when that much is free: 250 MB for a cloud
+  start (was 1200), 1536 MB for a local agent. `--needs-mb N` on `start`, `run` and `claude-cloud-run` replaces it.
+  On macOS, memory pressure warn now refuses only a start that needs more than 512 MB. A `claude-cloud-run` refused
+  for capacity says to retry it and offers no host fallback. (#4985)
+
 ## 0.37.153 - 2026-12-22
 
 - `omnigent-agents` holds no role list of its own: a role is a skill folder's `<role>.md` whose frontmatter says
