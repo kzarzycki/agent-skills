@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.153 - 2026-12-22
+
+- `omnigent-agents` holds no role list of its own: a role is a skill folder's `<role>.md` whose frontmatter says
+  `role: <role>`, and its `tools`, `phase`, `one-per-pr`, `reviews` and `label-only` keys are what the driver does
+  with it. The layer exceptions from `omnigent-agents` to `engineering-loop`, `demo` and `pr` are gone (#1069, #631).
+
 ## 0.37.152 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
