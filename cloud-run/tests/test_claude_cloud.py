@@ -678,3 +678,12 @@ def test_start_time_limit_leaves_the_session_url_printed_while_claude_still_runs
         assert not alive(int(pid.read_text()))
     finally:
         reap(pid)
+
+
+def test_start_time_limit_kills_the_started_process_in_the_callers_own_group() -> None:
+    proc = subprocess.Popen(["sleep", "600"])  # as `script` is: no group of its own to kill
+    try:
+        cc._stop_tree(proc.pid)
+        assert proc.wait(10) == -signal.SIGKILL
+    finally:
+        proc.kill()
