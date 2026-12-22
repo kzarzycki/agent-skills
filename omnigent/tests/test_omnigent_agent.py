@@ -10382,7 +10382,8 @@ def test_role_name_resolves_to_the_pack_role_file_with_no_file_in_the_launch_dir
         found.is_file() and found.name == f"{role}.md" and found.parent.name == "engineering-loop"
     )
     assert omnigent_agent.main(["brief", "do X", "r.md", "--cloud", "--role", role]) == 0
-    assert f"<role-file>\n{omnigent_agent.bare(found.read_text())}" in capsys.readouterr().out
+    body = omnigent_agent.FRONTMATTER.sub("", found.read_text(), count=1)
+    assert f"<role-file>\n{omnigent_agent.bare(body)}" in capsys.readouterr().out
     # a path, or a name that is no role, is left as given
     assert omnigent_agent.resolve_role("x/verifier.md") == "x/verifier.md"
     assert omnigent_agent.resolve_role("other") == "other"

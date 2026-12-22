@@ -183,6 +183,11 @@ def undocumented(root: Path, note: str) -> list[str]:
 FILE = re.compile(r"(?<![\w./-])([\w-]+\.md)\b")
 
 
+# a file named after the skill the script resolves at run time (`{LOOP}'s verifier.md`, `@LOOP@` in a template), which
+# a script that may not spell that skill's name writes
+COMPUTED = re.compile(r"(?:\{LOOP\}|@LOOP@)'s [\w-]+\.md")
+
+
 def unnamed(root: Path) -> list[str]:
     """A script's mention of a file another skill ships, without that skill's name, since a bare
     `verifier.md` reads as the script's own and leads nowhere once the packages install apart."""
@@ -195,6 +200,7 @@ def unnamed(root: Path) -> list[str]:
     for skill, folder in found.items():
         for script in sorted(folder.glob("scripts/**/*.py")):
             text = script.read_text(errors="ignore")
+            text = COMPUTED.sub("", text)
             for name in sorted(set(FILE.findall(text))):
                 others = owners.get(name, set()) - {skill}
                 if skill in owners.get(name, set()) or not others:
@@ -261,6 +267,11 @@ def test_a_bare_file_of_another_skill_is_flagged(tmp_path: Path) -> None:
         "p/skills/gate/scripts/gate.py: verifier.md names no skill (loop ships it)"
     ]
     tree(tmp_path, {"p/skills/gate/scripts/gate.py": "# `loop`'s verifier.md, loop's verifier.md"})
+    assert unnamed(tmp_path) == []
+    tree(
+        tmp_path,
+        {"p/skills/gate/scripts/gate.py": 'f"{LOOP}\'s verifier.md"; "@LOOP@\'s verifier.md"'},
+    )
     assert unnamed(tmp_path) == []
 
 
