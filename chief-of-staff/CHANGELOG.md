@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.151 - 2026-12-22
 
 - The project manager role is now an agent file, `agents/pm.md`, so a session can start as one; its rules stay in the skill's `roles/pm.md` (#1068).
