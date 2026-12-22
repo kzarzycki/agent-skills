@@ -4489,7 +4489,7 @@ def merged_hooks_are_tag(
     def document(text: str | None) -> dict[str, Any]:
         found = {} if text is None else json.loads(text, object_pairs_hook=strict)
         if not isinstance(found, dict):
-            raise ValueError("not a JSON object")
+            raise TypeError("not a JSON object")
         return found
 
     def canon(value: Any) -> str:
@@ -4497,7 +4497,7 @@ def merged_hooks_are_tag(
 
     def events(found: Any) -> dict[str, list[Any]]:
         if not isinstance(found, dict) or not all(isinstance(e, list) for e in found.values()):
-            raise ValueError("not a mapping of events to entries")
+            raise TypeError("not a mapping of events to entries")
         return found
 
     sources = {f"{PACK_REPO}/{virtual}": virtual for virtual in packages}
