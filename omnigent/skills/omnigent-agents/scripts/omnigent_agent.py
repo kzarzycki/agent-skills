@@ -4996,7 +4996,7 @@ def wait_for_room(
             print(unchecked(name, line), file=sys.stderr)
             return
         if ok is None:  # the last reading that could be judged names the need
-            line = f"{measured}; then unread: {line}"
+            line = f"{line}; last reading: {measured}"
         else:
             measured = line
         held = held + 1 if ok else 0

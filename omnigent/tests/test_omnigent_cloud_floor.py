@@ -124,5 +124,5 @@ def test_needs_mb_flag_stays_named_when_the_host_turns_unreadable(
     clock = iter([0.0, 0.0, 0.5, 2.0])
     monkeypatch.setattr(omnigent_agent.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 1)
-    with pytest.raises(omnigent_agent.OverCapacity, match="needs 700 MB.*read failed"):
+    with pytest.raises(omnigent_agent.OverCapacity, match="read failed.*needs 700 MB"):
         omnigent_agent.wait_for_room(base.FakeOmnigent(), "far", "box", True, 700)
