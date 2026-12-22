@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.135 - 2026-12-22
 
 - A pack bump across the #4755 key rename passes its own gate: a base branch's `.gatekeeper.yml` that still holds the old keys is read under the new names, with one `ignored:` line per key. The working tree's copy still refuses them (#4948).
