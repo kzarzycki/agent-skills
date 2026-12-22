@@ -210,7 +210,8 @@ is the same route without Omnigent: it refuses a dirty or unpushed checkout inst
 
 A session is started only on a harness `harnesses:` lists, or with no list only on the invoking one. `codex`, `agy`,
 then `claude` is no longer tried for a verifier with none configured: the candidates are your list, in its order.
-Without Omnigent nothing changes.
+Without Omnigent the native backend is unchanged, but a
+`cloud_verifier.py` pass is checked there too.
 
 | Since | Was | Is now | What to change |
 |---|---|---|---|
