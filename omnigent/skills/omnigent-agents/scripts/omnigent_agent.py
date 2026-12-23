@@ -2237,15 +2237,19 @@ class Omnigent:
                     raise Fail(f"{method} {path}: {e.reason}") from e
                 raise Fail(f"{method} {path}: {type(e).__name__}: {e}") from e
 
+    def record(self, name: str) -> dict:
+        """``agent(name)``, looked up once per name, so the harness judged is that of the id posted, and a poll asks
+        at no further look."""
+        cache = self.__dict__.setdefault("_records", {})
+        if (name := alias(name)) not in cache:
+            cache[name] = self.agent(name)
+        return cache[name]
+
     def agent_id(self, name: str) -> str:
-        return str(self.agent(name)["id"])
+        return str(self.record(name)["id"])
 
     def harness(self, name: str) -> str:
-        """Agent ``name``'s harness, looked up once per name: a poll asks it at every look."""
-        cache = self.__dict__.setdefault("_harnesses", {})
-        if name not in cache:
-            cache[name] = str(self.agent(name).get("harness") or "")
-        return cache[name]
+        return str(self.record(name).get("harness") or "")
 
     def models(self, name: str, host_id: str | None = None) -> list[str]:
         """The model ids agent ``name``'s harness lists on the host it would run on: each picker

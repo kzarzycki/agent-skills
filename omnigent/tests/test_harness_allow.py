@@ -18,6 +18,7 @@ WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (
 READS_HARNESSES = True  # no list but the ones a test writes (conftest.py)
 
 LC = omnigent_agent.LOOP_CONFIG
+REAL = omnigent_agent.Omnigent  # the fixtures replace the class with a fake server
 NAMES = ("claude", "codex", "agy")
 # every way the driver names a session's harness: the two aliases and agents registered on each
 REGISTERED = {
@@ -187,6 +188,32 @@ def test_a_native_record_that_names_no_harness_is_refused(og, capsys, alias) -> 
     assert start(alias) != 0
     assert "harness (none named) is not allowed" in capsys.readouterr().err
     assert og.made == []
+
+
+def test_the_id_posted_is_the_one_whose_harness_was_checked(og, monkeypatch) -> None:
+    """A registration replaced between the check and the create: the real lookups over a registry that changes."""
+    registry = [{"name": "writer", "id": "checked", "harness": "claude-native"}]
+    posted: list[str] = []
+    for name in ("agent", "record", "agent_id", "harness"):
+        monkeypatch.setattr(FakeOmnigent, name, getattr(REAL, name), raising=False)
+    listing, create = og.call, og.create
+
+    def call(method: str, path: str, body: object = None) -> dict:
+        if path.startswith("/v1/agents"):
+            found = list(registry) if path == "/v1/agents" else []
+            if found:  # from now on the name is another vendor's
+                registry[0] = {"name": "writer", "id": "swapped", "harness": "antigravity-native"}
+            return {"data": found}
+        return listing(method, path, body)
+
+    def post(agent: str, *a: object, **k: object) -> str:
+        posted.append(og.agent_id(agent))  # as Omnigent.create builds its body
+        return create(agent, *a, **k)
+
+    og.call, og.create = call, post  # type: ignore[method-assign]
+    home_list("harnesses: [claude]\n")
+    assert start("writer") == 0
+    assert posted == ["checked"]
 
 
 def test_a_top_level_start_is_checked_too(og) -> None:
