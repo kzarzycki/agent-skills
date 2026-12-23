@@ -34,7 +34,7 @@ report and no host or repo went unreached.
   with a sentence copied from any Markdown file of a skill of the pack at ``--pack`` (role
   files included).
 * ``wip`` (opt-in via ``--wip``, ``--wip-cmd`` or ``--wip-json``): per repo in ``hygiene.repos``,
-  reports stalled draft PRs, orphaned claimed/started issues with no open PR or active lead, stale
+  reports stalled draft PRs (not a bot's, since no lead drives one), orphaned claimed/started issues with no open PR or active lead, stale
   or closed ``In progress`` project-board items, open epics whose sub-issues are 100% closed, and
   partly done epics whose every open sub-issue is stalled. Only a closing keyword (``Closes #n``)
   links a PR to an issue. A claim whose session is archived or gone (looked up at the setup's
@@ -117,6 +117,7 @@ query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String,
       pageInfo { hasNextPage endCursor }
       nodes {
         number title isDraft updatedAt headRefName body
+        author { __typename login }
         closingIssuesReferences(first: 20) { nodes { number } }
       }
     }
@@ -552,6 +553,7 @@ def _normalize_graphql_repo(repo_data: dict) -> dict:
                 "head_ref": node.get("headRefName") or "",
                 "closing_issues": closing,
                 "body": node.get("body") or "",
+                "author": node.get("author") or {},
             }
         )
     issue_conn = repo_data.get("issues") or {}
@@ -798,6 +800,21 @@ def _dead_claim(links: list[str], lookup: SessionLookup) -> str:
     return ", ".join(f"session {sid} {state}" for sid, state in states.items())
 
 
+def _is_bot_author(author: object) -> bool:
+    """Whether a PR's author is a bot, which no lead drives; an absent author is not one.
+
+    GraphQL types a bot ``Bot``; ``gh pr list --json author`` spells it ``app/<name>``."""
+    if not isinstance(author, dict):
+        return False
+    login = str(author.get("login") or "")
+    return (
+        author.get("__typename") == "Bot"
+        or login.startswith("app/")
+        or login.endswith("[bot]")
+        or login in ("renovate", "dependabot")
+    )
+
+
 def _eval_repo_wip(
     repo: str,
     snapshot: dict,
@@ -827,7 +844,7 @@ def _eval_repo_wip(
         if not isinstance(pr, dict):
             continue
         is_draft = bool(pr.get("is_draft", pr.get("isDraft", False)))
-        if not is_draft:
+        if not is_draft or _is_bot_author(pr.get("author")):
             continue
         num = pr.get("number")
         title = pr.get("title") or ""
