@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.155 - 2026-12-23
+
+- loop: splitting an epic is a stage: the Practice table gains `split` (default `to-tickets`), whose output is a split manifest the lead applies as sub-issues (#617).
+
 ## 0.37.154 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.
