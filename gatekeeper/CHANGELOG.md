@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.166 - 2026-12-23
+
+- gatekeeper: `record verdict` refuses another pass of one verifier family on a head that family already reviewed (`--force` posts it anyway); a verdict with no blocker or major carries to a head whose diff against the base has the same `git patch-id` while the required checks are green; this repo's Mergify batch waits 30 seconds (#5181).
+
 ## 0.37.165 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
