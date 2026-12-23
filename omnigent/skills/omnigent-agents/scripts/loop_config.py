@@ -352,7 +352,11 @@ def _check(node: Any, value: Any, where: str, errors: list[str], strict: bool = 
             if isinstance(keys, tuple) and key not in keys:
                 errors.append(f"{where}.{key}: not one of {', '.join(keys)}")
             elif isinstance(keys, re.Pattern) and not keys.fullmatch(str(key)):
-                errors.append(f"{where}.{key}: not an owner/repo name")
+                errors.append(
+                    f"{where}.{key}: not an owner/repo name"
+                    if keys is REPO_SLUG
+                    else f"{where}.{key}: not a name of the form {keys.pattern}"
+                )
             elif inner is not None:
                 _check(inner, item, f"{where}.{key}", errors, strict)
     elif isinstance(node, tuple):
@@ -418,6 +422,20 @@ def validate(data: Any, where: str, layer: str, strict: bool = True) -> dict[str
             _check(SCHEMA["loop"], rest, f"{where}: loop", errors, strict)
             if not strict and isinstance(rest, dict):
                 data["loop"] = rest
+        elif key == "verifier" and isinstance(value, dict) and "angles" in value:
+            # the angles are the loop's (#5217); every other `verifier` key is the policy's
+            errors += [
+                f"{where}: verifier.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational"
+                " loop.yml"
+                for k in value
+                if k != "angles"
+            ]
+            if layer != "repo":
+                errors.append(
+                    f"{where}: verifier.angles is read only from the repo's committed .agents/loop.yml, on the PR's"
+                    " base branch: a machine's or a checkout's own file changes no angle"
+                )
+            _check(SCHEMA[key], {"angles": value["angles"]}, f"{where}: verifier", errors, strict)
         elif key in POLICY_KEYS:
             errors.append(
                 f"{where}: {key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
@@ -488,6 +506,40 @@ def _strings(where: str, value: Any) -> str | None:
     return None if ok else f"{where}: must be a list of strings"
 
 
+def _regexes(where: str, value: Any) -> str | None:
+    if bad := _strings(where, value):
+        return bad
+    for n, pattern in enumerate(value):
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            return f"{where}[{n}]: {pattern!r} is no regular expression: {exc}"
+    return None
+
+
+ANGLE_NAME = re.compile(r"(?!functional$)[a-z][a-z0-9_-]*")
+# the verifier's extra review angles (#5217), `verifier.angles.<name>`: the one `verifier` key a loop.yml holds, and only
+# the repo's committed one, which `loop.py angles-due` reads from the PR's base (validate)
+SCHEMA["verifier"] = {
+    "angles": (
+        "map",
+        ANGLE_NAME,
+        {
+            "enabled": _bool,
+            "skill": _text,
+            "triggers": {
+                "paths": _strings,
+                "diff_patterns": _regexes,
+                "labels": _strings,
+                "risk_levels": _strings,
+            },
+            "skip_label": _text,
+            "model_floor": _text,
+        },
+    )
+}
+
+
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 
 
@@ -543,6 +595,8 @@ RISK_LEVEL = Required(
     rerun=_bool,
     # what reviews the level's merge (gatekeeper.py's REVIEWERS, #4754)
     reviewed_by=("verifier", "person", "either", "none"),
+    # the verifier angles whose satisfied verdict the level's merge needs, by recorded name alone (#5217)
+    angles=_strings,
 )
 GATE_STEP = Required(
     "name",
@@ -772,8 +826,8 @@ def current_keys(data: dict[str, Any], where: str) -> dict[str, Any]:
 
 
 # operational keys: they belong in .agents/loop.yml, never in the policy file (`loop:` is both: its policy keys here,
-# its operational ones, LOOP_OPERATIONAL, there)
-OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup", "loop"))
+# its operational ones, LOOP_OPERATIONAL, there; so is `verifier:`, whose `angles` alone is the loop's)
+OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup", "loop", "verifier"))
 # keys a policy may no longer set, with what replaced each: a strict check (pre-commit, `check`) refuses one, naming
 # it; this loader's read of the base's copy lets it through, since a PR that bumps the pack can't yet change the base's
 # file, while the gatekeeper's own loader refuses it outright (its MOVED_TO_HOSTS), so the base must drop it first
@@ -784,6 +838,10 @@ HOST_QUEUE_GONE = (
 )
 GATEKEEPER_GONE: dict[str, dict[str, str]] = {
     "checks": {"cost": HOST_QUEUE_GONE},
+    "verifier": {
+        "angles": "is the loop's, not a merge rule (#5217): declare it in the repo's .agents/loop.yml; the policy only"
+        " lists the angles a level needs, in `risk.levels[].angles`"
+    },
     "loop": {
         "short_seconds": "is gone (#4757): mutate.py's short lane went with the host slots, and every check runs"
         " behind GATEKEEPER_RUN_PREFIX (see MIGRATING.md): remove it",

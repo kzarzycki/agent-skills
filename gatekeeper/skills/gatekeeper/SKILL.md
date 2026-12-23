@@ -172,6 +172,9 @@ shape (anything else in it is prose the review carries):
 - near the top, `Verifier: <family>, pass <n>`, such as `Verifier: codex/terra-6.1/med, pass
   5`.  Text after the pass
   number (`(merge of main)`) goes into the review's first line;
+- for a pass of one verifier angle, `Angle: <name>` on a line of its own, such as `Angle: security`, which records the
+  verdict under that angle ([references/verbs-records.md](references/verbs-records.md)); without it the verdict is the
+  functional one;
 - per finding, a heading `### <id> (<blocker|major|minor>) <path>:<line>: <title>`, its body
   up to the next heading outside a code fence. Any other `### ` heading is a sub-heading;
 - at the end, `Head: <sha>`, the full commit reviewed, then `VERDICT: <n> blocker, <n>

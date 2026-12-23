@@ -46,7 +46,7 @@ unchanged. Its own names for three of them, and one verb more:
 
 ```
 uv run scripts/gatekeeper.py record approval <spec|plan|merge> <n>  # `approve`, the same arguments
-    uv run scripts/gatekeeper.py record verdict <pr> <report>   # `verdict`
+    uv run scripts/gatekeeper.py record verdict <pr> <report> [--angle <name>] [--force]   # `verdict`
     uv run scripts/gatekeeper.py record checks [<pr>] [--record|--run|--status <head>|--head-proof]  # `local-ci`
-    uv run scripts/gatekeeper.py report --json <report>   # the report's facts as JSON: verifier, head, verdict, ...
+    uv run scripts/gatekeeper.py report --json <report> [--angle <name>]   # the report's facts as JSON: verifier, head, verdict, ...
 ```
