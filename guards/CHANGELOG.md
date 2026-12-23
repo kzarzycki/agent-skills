@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.165 - 2026-12-23
+
+- guards: `condense_output.py` cuts long `pytest`, `ruff` and `git diff --stat` output to its failures and keeps the whole output in a spill file (#5183).
+
 ## 0.37.164 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
