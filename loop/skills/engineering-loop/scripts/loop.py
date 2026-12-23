@@ -86,16 +86,29 @@ def valid_session_url(token: str | None) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
-def session_link() -> str | None:
-    """The lead's session link, `<server>/c/<session id>`; None where the run was given none. The first of
-    SESSION_LINK_ENVS that holds a link of the right form wins. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
+def session_links() -> list[str]:
+    """Each session link this run was given, `<server>/c/<session id>` without a trailing slash, in SESSION_LINK_ENVS
+    order: every variable that holds a link of the right form. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
     it names the root of the session tree, a manager when the lead was started under it, so a claim built on it
     would credit the manager with the lead's work (#4287)."""
-    for name in SESSION_LINK_ENVS:
-        given = os.environ.get(name, "").strip().rstrip("/")
-        if SESSION_LINK_FORM.fullmatch(given) and valid_session_url(given):
-            return given
-    return None
+    given = (os.environ.get(name, "").strip().rstrip("/") for name in SESSION_LINK_ENVS)
+    return [link for link in given if SESSION_LINK_FORM.fullmatch(link) and valid_session_url(link)]
+
+
+def session_link() -> str | None:
+    """The lead's session link, the first of session_links(); None where the run was given none."""
+    return next(iter(session_links()), None)
+
+
+def own_link(issues: list[dict[str, Any]]) -> str | None:
+    """The link this run claims under: whichever of its links already holds a claim on one of `issues`, else
+    session_link(). A runner's own `OMNIGENT_SESSION_URL` wins over the `OMNIGENT_SESSION_LINK` a lead sets, so the
+    first link alone would refuse the claiming session as another one (#5118)."""
+    links = session_links()
+    for issue in issues:
+        if (holder := claim_holder(issue)) and holder[1] in links:
+            return holder[1]
+    return session_link()
 
 
 def issue_field(number: int, name: str) -> tuple[str | None, str]:
@@ -418,7 +431,7 @@ def claim_record(issue: dict[str, Any]) -> tuple[str, str] | None:
         first = note["body"].strip().split("\n", 1)[0].strip()
         if first.startswith((ASSIGNED, HANDOVER, RELEASED)):
             session = re.search(r"^Session: (\S+)", gatekeeper.machine(note["body"]), re.MULTILINE)
-            kept.append((first, session[1] if session else ""))
+            kept.append((first, session[1].rstrip("/") if session else ""))
     if not kept or kept[-1][0].startswith(RELEASED):
         return None
     return kept[-1]
@@ -437,7 +450,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
     write GitHub refuses comes back as a Fatal line, which `claim --pr` fails on; a missing `Session` field is a
     plain line, since an account may not have one."""
     found, held = [], set()
-    link = session_link()
+    links, link = session_links(), own_link(issues)
     pinned = recorded_session_field() is not None
     if link is None and session_opted_in():
         return [
@@ -449,7 +462,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
     for issue in issues:
         number, owners = issue["number"], gatekeeper.assignees(issue)
         record = claim_record(issue)
-        if record is not None and link and record[1] not in ("", link):
+        if record is not None and link and record[1] not in ("", *links):
             held |= owners  # another session's claim: held_claims refuses it, and claim() leaves it alone
             continue
         login = (
@@ -527,7 +540,7 @@ def owner_record(pull: dict[str, Any]) -> list[str]:
     ponytail: the record is written whenever the run has a session to name, and a run with no session at all (a
     project that does not use sessions) writes none and is not refused, so a single-user project changes nothing; the
     epic left open what turns the record on, and the owner chose this reading (#2458)."""
-    link = session_link()
+    link = own_link(gatekeeper.closing_issues(pull))
     if not link:
         return []
     body = f"{OWNER}{link}\n"
@@ -630,7 +643,7 @@ def claim_holder(issue: dict[str, Any]) -> tuple[str, str] | None:
             continue
         session = re.search(r"^Session: (\S+)", gatekeeper.machine(note["body"]), re.MULTILINE)
         if first.startswith(RELEASED) or session:
-            kept.append((first, session[1] if session else ""))
+            kept.append((first, session[1].rstrip("/") if session else ""))
     if not kept or kept[-1][0].startswith(RELEASED):
         return None
     return kept[-1]
@@ -640,12 +653,12 @@ def held_claims(issues: list[dict[str, Any]]) -> list[str]:
     """`claim --pr`'s refusal, a line per issue another session holds an unreleased claim on, naming the holder.
     ponytail: only for a run that names its own session: a run with no session reads no claim and is not refused,
     so a single-user project changes nothing, and without a link there is no one to tell apart."""
-    link = session_link()
-    if not link:
+    links = session_links()
+    if not links:
         return []
     found = []
     for issue in issues:
-        if (holder := claim_holder(issue)) and holder[1] != link:
+        if (holder := claim_holder(issue)) and holder[1] not in links:
             found.append(
                 f"#{issue['number']}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
                 "ask them to `claim --release`, or take it over with `claim --takeover`"
@@ -666,6 +679,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
         return 0
     issue = gatekeeper.issue_node(number)
+    link = own_link([issue])
     if issue.get("state") == "CLOSED" and not release:
         # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
         print(f"#{number}: is closed, so there is nothing to claim: nothing written")
