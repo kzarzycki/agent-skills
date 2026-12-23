@@ -245,9 +245,10 @@ import tomllib
 # A role file is a `<role>.md` at the top of an installed skill folder whose frontmatter says `role: <role>`. Its
 # keys are all this backend knows of a role, so it names no skill that ships one:
 #   phase       the `omni.phase` label of its sessions
-#   tools       the built-in tools a Claude session of it gets, with no user MCP servers, whose schemas and listings it
-#               would otherwise re-read every turn; Omnigent's own and plugins' servers stay. The loop config's
-#               `agents.<role>.tools` names more, or `full`
+#   tools       the built-in tools the role calls. A lean role's (``LEAN_ROLES``) Claude session gets only these, with no
+#               user MCP servers, whose schemas and listings it would otherwise re-read every turn; Omnigent's own and
+#               plugins' servers stay. The loop config's `agents.<role>.tools` names more, or `full`. Any other role keeps
+#               every tool and server
 #   one-per-pr  one session of it runs per PR (#1806)
 #   reviews     it reviews a PR: `--pr` names that PR, not a report channel
 #   label-only  a `--role` name that only labels the session; the brief carries nothing of the file
@@ -323,6 +324,16 @@ def roles_with(key: str) -> tuple[str, ...]:
     return tuple(name for name, path in role_files().items() if declares(frontmatter(path), key))
 
 
+# the roles whose sessions are a PR's throwaway children: their Claude sessions launch lean, and a merge or a taken
+# result may finish them. A `tools` key alone makes no role one of them (a lead declares it and keeps everything)
+LEAN_ROLES = ("worker", "verifier")
+
+
+def lean(role: str | None) -> bool:
+    """Whether ``--role`` launches lean: a lean role whose frontmatter names its ``tools``."""
+    return bool(role) and Path(str(role)).stem in LEAN_ROLES and "tools" in role_fields(role)
+
+
 def loop_skill() -> str:
     """The name of the skill that ships the reviewing role, which briefs cite for its rules and whose cache folder
     this driver shares; this skill's own name where none is installed."""
@@ -334,7 +345,10 @@ LOOP = loop_skill()
 # Claude Code's own setting: a check that would open a permission dialog denies the call instead, with the reason the
 # agent reads. Nobody sits at a started session's terminal, so its dialog reaches the owner's UI instead (#3358).
 # Claude Code reads it from flag, user and policy settings, never a repo's; Omnigent's bridge merges it into its own.
-NO_PROMPTS = ["--settings", json.dumps({"permissions": {"denyInsteadOfPrompting": True}})]
+DENY_PROMPTS = {"permissions": {"denyInsteadOfPrompting": True}}
+NO_PROMPTS = ["--settings", json.dumps(DENY_PROMPTS)]
+# the variables that name a session's role to its hooks (guards-hooks' approve_guard reads AGENT_ROLE)
+ROLE_VARS = ("OMNIGENT_ROLE", "AGENT_ROLE")
 # the reason a declined prompt gives the child, which Claude reads as its denial message
 NO_ONE_ANSWERS = (
     "Declined: nobody answers permission prompts in this session, which runs unattended."
@@ -2416,7 +2430,9 @@ class Omnigent:
         head: str = "",
     ) -> str:
         """Create the session; return its id. A Claude session denies instead of prompting (``NO_PROMPTS``)
-        unless it is ``direct``, a lead the owner drives in person."""
+        unless it is ``direct``, a lead the owner drives in person, and one with a role (a ``--role``, or a
+        top-level lead) gets ``ROLE_VARS`` set to it. Both travel in one ``--settings``, the only environment a
+        create can carry: another harness's session gets none."""
         body: dict[str, object] = {
             "agent_id": self.agent_id(agent),
             "title": title,
@@ -2456,13 +2472,16 @@ class Omnigent:
                 body["terminal_launch_args"] = [CODEX_BYPASS]
         elif agent == "claude":
             args = ["--permission-mode", mode] if mode else []
-            if "tools" in role_fields(role):
+            if lean(role):
                 args += lean_args(str(body["workspace"]), role, self, host_id)
             # every Claude session compacts where its role's agents.<role>.autocompact (else agents.autocompact) says
             role_name = Path(role).stem if role else "lead" if top_level else ""
             args += autocompact_args(str(body["workspace"]), self, host_id, role_name)
-            if not direct:
-                args += NO_PROMPTS
+            settings: dict[str, object] = {} if direct else dict(DENY_PROMPTS)
+            if role_name:
+                settings["env"] = dict.fromkeys(ROLE_VARS, role_name)
+            if settings:
+                args += ["--settings", json.dumps(settings)]
             if args:
                 body["terminal_launch_args"] = args
         elif mode == BYPASS and agent not in AGENTS and self.harness(agent) == AGY_HARNESS:
@@ -7378,12 +7397,7 @@ def start(
             " the harness default",
             file=sys.stderr,
         )
-    if (
-        agent == "claude"
-        and host_id
-        and host_id != og.host_id
-        and (top_level or "tools" in role_fields(role))
-    ):
+    if agent == "claude" and host_id and host_id != og.host_id and (top_level or lean(role)):
         # the project's .agents/loop.yml, once, on the host the session runs on: a host that can't be read
         # stops the start here, before a session exists
         og.loop_text(workspace or os.getcwd(), host_id)
@@ -9431,14 +9445,14 @@ def withdraw(og: Omnigent, sid: str, card: str = "") -> list[str]:
 def pr_workers(og: Omnigent, pr: int | None = None) -> list[str]:
     """The live sessions labelled with a PR (``PR_LABEL``), of PR number ``pr`` when given, that a merge may
     finish: never the caller (``own_id()``, the session that ran ``land``, which the detached reap inherits through
-    its environment) and never a session whose ``omni.role`` is outside the roles with their own ``tools`` (a lead, a manager),
+    its environment) and never a session whose ``omni.role`` is outside the ``LEAN_ROLES`` (a lead, a manager),
     whatever its PR labels (#2794). A session with no role is a child and stays in."""
     page = og.call("GET", "/v1/sessions?kind=any&limit=1000")
     found = []
     caller = own_id()
     for s in page.get("data", []):
         role = str((s.get("labels") or {}).get("omni.role") or "")
-        if str(s.get("id")) == caller or role not in ("", *roles_with("tools")):
+        if str(s.get("id")) == caller or role not in ("", *LEAN_ROLES):
             continue
         labelled = pr_labels(held_by(s))
         named = getattr(pr, "repo", "")
@@ -9463,7 +9477,7 @@ def cloud_child(og: Omnigent, info: dict) -> bool:
     verifier (``omni.role``), or a child session with no role (a ``claude-cloud-run`` gate). A lead, a manager (any
     other role) and a top-level session with no role are none: they live past one result."""
     role = str((info.get("labels") or {}).get("omni.role") or "")
-    if role not in ("", *roles_with("tools")) or not (role or info.get("parent_session_id")):
+    if role not in ("", *LEAN_ROLES) or not (role or info.get("parent_session_id")):
         return False
     return cloud_session(og, info)
 
