@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.170 - 2026-12-23
 
 - `omnigent-agents`: a Claude session `start` or `run` creates with a role (a top-level lead included) gets `OMNIGENT_ROLE` and `AGENT_ROLE`, through its `--settings`; other harnesses get neither. Only `worker` and `verifier` sessions launch lean and are finished by `reap --merged`, whatever another role's `tools:` frontmatter says (#5196).
