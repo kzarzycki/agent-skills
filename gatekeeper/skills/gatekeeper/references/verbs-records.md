@@ -136,6 +136,20 @@ inline comment per finding, moved to the nearest line of the diff when its
 line is outside it and saying so, and in the review's body when its file is outside the diff. The review's body
 carries the `## Criteria` section first and each `Accepted on evidence:` line before the closing lines. Recording an
 identical verdict (same head, review body and inline findings) again posts no new review or threads (#3101).
+`record verdict` refuses a further pass of one family on a head that family already reviewed under another pass number
+(#5181): the verifier ran again on unchanged code, so push the fix and verify the new head, or post it anyway with
+`record verdict <pr> <report> --force`. Recording the same pass number again rewrites that pass, another family is a
+second opinion, and an earlier pass that only waits on the owner's steps (`Not run: <step>, owner action: <what>`)
+lets the next one through, none of which needs `--force`.
+
+The newest verdict also carries to a new head whose patch is the same where no commit-by-commit proof holds, as after a
+squash and rebase (`same_patch`). All of these must hold: `git patch-id --verbatim` of the PR's diff against its merge
+base is the same for both heads (`--stable`'s id, but whitespace counts, since an indent can change what code does),
+and so are each file's modes, status and, for a binary file, new content; every review of the newest pass on the old
+head is satisfied with no blocker or major; and the base or `loop.required_checks` names at least one check, all green
+on the new head, since a base that requires none proves nothing about the new base. `check merge` and `land` print
+``verdict on <old> carried to <head>: `git patch-id` of the PR's diff against <base> is unchanged``. It carries a
+verdict only, never the owner's go.
 
 `match-hosts` and `local-ci --place` are no longer the gatekeeper's (#4680): where a run goes is scheduling, not
 gating. A call of either exits 1 naming where it went, the agent runner's `match-hosts` and `place-gate`
