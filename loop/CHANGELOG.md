@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.156 - 2026-12-23
+
+- `loop.py claim` and `claim --pr` no longer refuse the claiming session as another one (#5118): a claim is the run's when any of `LOOP_SESSION_URL`, `OMNIGENT_SESSION_URL` or `OMNIGENT_SESSION_LINK` holds its link, not only the first that is set, and a trailing slash on the recorded link is ignored. A link no variable holds is refused as before.
+
+## 0.37.155 - 2026-12-23
+
+- loop: splitting an epic is a stage: the Practice table gains `split` (default `to-tickets`), whose output is a split manifest the lead applies as sub-issues (#617).
+
+## 0.37.154 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.153 - 2026-12-22
 
 - The `lead`, `worker`, `verifier` and `land` role files carry the frontmatter the Omnigent driver reads for a

@@ -5,6 +5,19 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- github: github.md's issue-batch protocol takes a split manifest as its input, and `scripts/issue_batch.py` validates it and prints the canonical batch (`batch_sha256`, markers), labelling every issue `ready-for-agent` unless the caller names labels (#617).
+- github: `issue_batch.py local` and `local.md` turn a manifest into numbered local ticket files, refusing, with nothing written, when files of an earlier apply would be renumbered, dropped or changed (#617).
+
+## 0.37.154 - 2026-12-22
+
+- github: `github-project-board-setup` joins the package from `utilities`, beside `github-tracker` (#616).
+
 ## 0.37.153 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

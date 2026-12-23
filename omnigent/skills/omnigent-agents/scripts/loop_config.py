@@ -241,7 +241,7 @@ def _practice_test(where: str, value: Any) -> str | None:
 
 
 # the loop's stages a `workflow.stage_skills` entry names a skill for (#4681; `.gatekeeper.yml`'s `practice:` before)
-STAGES = ("intent", "spec", "plan", "build", "review", "test", "land")
+STAGES = ("intent", "spec", "split", "plan", "build", "review", "test", "land")
 STAGE_SKILLS = {**dict.fromkeys(STAGES, _text), "test": _practice_test}
 ENTRY: dict[str, Any] = {
     "harness": HARNESSES,

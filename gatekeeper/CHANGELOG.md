@@ -5,6 +5,21 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.156 - 2026-12-23
+
+- `check build` is unchanged by #5118: it has read no claim since #4679. The refusal of the claiming session was fixed in engineering-loop's `loop.py claim`.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- A base `.gatekeeper.yml` that still holds the risk keys `risk.levels` replaced (`levels`, `risk.paths`,
+  `risk.critical_paths`, `risk.verifier`, ...) is read as those rows, so the PR that bumps the pack and converts them
+  passes its own gate; the working tree's copy stays refused. A project's CI that asks the pack whether
+  the base narrows reads it the same way, old `bot` included (#5005).
+
 ## 0.37.153 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

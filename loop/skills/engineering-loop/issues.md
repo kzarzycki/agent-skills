@@ -2,7 +2,7 @@
 
 The loop's issue conventions, the same in every project and on every tracker. How each
 is done on a tracker is its realization file, read in place: the `github-tracker` skill's github.md for
-GitHub, with the issue-batch protocol `to-tickets` and `wayfinder` publish through. The
+GitHub, with the issue-batch protocol a split manifest and `wayfinder` publish through. The
 project's `.gatekeeper.yml` names the tracker in `adapters.tracker` (`github` by default) and adds only its own facts in
 its `tracker:` section (the `gatekeeper` skill's policy.md, `tracker`: components, extra categories and labels,
 renames, board columns); what must never be posted there is `.agents/loop.md`'s `## Never on GitHub`.
