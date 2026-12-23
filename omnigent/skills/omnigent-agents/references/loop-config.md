@@ -49,6 +49,9 @@ workflow:
   max_passes: 3                    # the verifier pass budget `loop.py brief` enforces, one scoped pass past it (#4832)
   session_required: true           # loop.py's claim refuses a run with no session URL
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
+verifier:
+  angles:                          # extra verifier passes (#5217), only in the repo's committed file
+    security: {enabled: true, skill: security-review, triggers: {paths: ["**/auth/**"]}}
 ```
 
 **Allowed harnesses.** `harnesses:` lists the harnesses the developer lets this code go to: `claude` (its cloud mode
@@ -62,6 +65,11 @@ A start on another host must be allowed by that host's checkout and by the calli
 `claude-cloud-run`'s by its launch dir and the checkout it was called for, so a project's list isn't lost there; a
 workspace with none of its own follows the calling one. `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
 list, `export` carries it to a cloud VM, and the cloud verifier (`cloud_verifier.py`) applies it there.
+
+`verifier.angles.<name>` holds `enabled`, `skill`, `triggers` (`paths`, `diff_patterns`, `labels`, `risk_levels`),
+`skip_label` and `model_floor`; the loop's references/verifier-angles.md says what each does. It is the one `verifier` key
+here: the rest are `.gatekeeper.yml`'s. `loop.py angles-due` reads it from the PR's base branch, so `check` refuses it in any
+file but the committed `.agents/loop.yml`.
 
 `workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses
 `practice:` in the policy file, naming this key. Per stage the highest layer wins (`stage_skills(config)`). Where
