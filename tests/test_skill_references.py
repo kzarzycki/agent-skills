@@ -86,7 +86,9 @@ def test_every_skill_file_is_reachable_from_skill_md(skill: Path) -> None:
 
 def test_gatekeeper_policy_documents_legacy_migration() -> None:
     """#4188: gatekeeper/policy.md documents migrating from docs/agents/*.md to .gatekeeper.yml and .agents/loop.yml."""
-    policy = (REPOSITORY / "gatekeeper" / "skills" / "gatekeeper" / "policy.md").read_text()
+    skill = REPOSITORY / "gatekeeper" / "skills" / "gatekeeper"
+    assert "references/policy-migrating.md" in (skill / "policy.md").read_text()
+    policy = (skill / "references" / "policy-migrating.md").read_text()
     assert "## Migrating from `docs/agents/*.md`" in policy
     assert ".gatekeeper.yml" in policy
     assert ".agents/loop.yml" in policy

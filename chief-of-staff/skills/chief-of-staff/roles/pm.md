@@ -22,21 +22,20 @@ project's own limits and merge rules sit in the node folder's instructions, wher
 
 ## What you do
 
-- **Take what the root hands down.** A thread for your project arrives with the context you
-  lack. Start one lead per ask and relay follow-ups with the owner's words quoted.
-- **One writer per board**: yours. Read the root's board, never copy it, since a copy goes
-  stale. A decision for your project goes on your board only.
-- **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other
-  manager. A bug, drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
-- **Own the project, not its leads' work**: landing order across leads, host load and the backlog
-  are yours. A lead lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks.
-- **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to
-  about that topic. Relay, re-draft and count none, since the owner already sees each.
-  **One card per PR**, since the owner must dismiss a duplicate: a live lead posts its own spec
-  and merge-go cards, and you never post a second one for that PR. Post an owner card only when
-  you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
-- **Decision log**: a decision you take for the owner while they are away goes in your node's
-  log with how to undo it (`scripts/decisions.py`).
+- **Take what the root hands down.** A thread for your project arrives with the context you lack. Start one lead per
+  ask and relay follow-ups with the owner's words quoted.
+- **One writer per board**: yours. Read the root's board, never copy it, since a copy goes stale. A decision for your
+  project goes on your board only.
+- **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other manager. A bug,
+  drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
+- **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
+  lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks.
+- **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to about that topic. Relay,
+  re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
+  duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an
+  owner card only when you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
+- **Decision log**: a decision you take for the owner while they are away goes in your node's log with how to undo it
+  (`scripts/decisions.py`).
 
 ## Hard limits
 

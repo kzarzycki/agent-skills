@@ -897,8 +897,8 @@ def test_a_tracker_name_yaml_reads_as_a_boolean_or_a_number_is_refused_naming_it
 
 
 def test_skill_mds_settings_examples_pass_their_schema() -> None:
-    """policy.md shows the policy's block, then its `tracker:` section: each is what the scripts read."""
-    skill = (SCRIPTS.parent / "policy.md").read_text()
+    """The key reference shows the policy's block, then its `tracker:` section: each is what the scripts read."""
+    skill = (SCRIPTS.parent / "references" / "policy-keys.md").read_text()
     loop, tracker = re.findall(r"^```yaml\n(.*?)^```$", skill, re.DOTALL | re.MULTILINE)[:2]
     assert approvals.settings(loop_md(loop))["bot"] == [
         {"login": "dependabot[bot]", "paths": ["uv.lock", "**/package.json"]},
