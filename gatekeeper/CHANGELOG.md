@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.164 - 2026-12-23
 
 - `verifier.cross_family: preferred` in `.gatekeeper.yml` holds a same-family verdict at merge again, unless its `Harnesses:` record shows every other family unavailable at verifier start or an approver's go is on the head; `off` is accepted and asks nothing, and the legacy `same_family: when_unavailable` reads as `preferred` (#5171).
