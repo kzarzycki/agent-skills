@@ -154,7 +154,8 @@ Three kinds of source ship under `engineering/skills/`:
 
 - Owned skills, edited in place: `audit-third-party-software`,
   `chief-of-staff`, `context-extractor`, `demo`, `engineering-loop`, `omnigent-telemetry`,
-  `operating-omnigent`, `orchestrating-agents`, `property-testing`, `security-review`.
+  `operating-omnigent`, `orchestrating-agents`, `property-testing`, `security-review`,
+  `spec-challenger`.
 - Owned overlays under `overlays/skills/<name>/`, reproduced into
   `skills/<name>/`: every imported skill tuned for current models (listed
   under `owned_overlays` in `upstream.yml`).
