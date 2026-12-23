@@ -217,11 +217,12 @@ def max_passes() -> int:
 def unlandable_passes(pull: dict[str, Any], loop: str | None, only: set[int] | None = None) -> int:
     """How many verifier passes (#4589) the repo's family policy cannot land, which the budget does not count: a pass whose
     every verdict is the author's own family (kindred), under `verifier.cross_family: required` (legacy `same_family:
-    never`). A risk-level limit, an omitted setting and a pass of another family land as the budget counts them. With
-    `only`, just those pass numbers."""
+    never`), or under `preferred` (legacy `when_unavailable`) with no valid `Harnesses:` record showing every
+    other-family candidate unavailable at verifier start. A risk-level limit, `off` or an omitted setting and a pass of
+    another family land as the budget counts them. With `only`, just those pass numbers."""
     limit = gatekeeper.cross_family_limit(gatekeeper.settings(loop).get("verifier", {}))
     verdicts = gatekeeper.passes(pull)
-    if limit != "never" or isinstance(verdicts, str):
+    if limit not in ("never", "when_unavailable") or isinstance(verdicts, str):
         return 0
     author = gatekeeper.author_family(pull)
     by_number: dict[int, list[dict[str, str]]] = {}
@@ -230,6 +231,7 @@ def unlandable_passes(pull: dict[str, Any], loop: str | None, only: set[int] | N
             by_number.setdefault(number, []).append(lines)
     return sum(
         all(gatekeeper.kindred(lines["Family"], author) for lines in in_pass)
+        and (limit == "never" or gatekeeper.other_family_gap(in_pass, author) is not None)
         for in_pass in by_number.values()
     )
 

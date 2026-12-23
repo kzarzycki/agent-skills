@@ -156,10 +156,13 @@ def test_mixed_passes_count_only_the_landable_ones(
     assert families(monkeypatch, tmp_path, "cross_family: required\n", [OTHER] * 4) == 1
 
 
-def test_preferred_in_the_repo_policy_counts_as_omitted(
+def test_preferred_ignores_held_passes_and_counts_the_landable_ones(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert families(monkeypatch, tmp_path, "cross_family: preferred\n", [SAME] * (CAP + 1)) == 1
+    setting = "cross_family: preferred\n"
+    assert families(monkeypatch, tmp_path, setting, [SAME] * (CAP + 1)) == 0
+    proven = ("claude, same-family", "codex=unavailable (usage limit); claude=selected")
+    assert families(monkeypatch, tmp_path, setting, [proven] * (CAP + 1)) == 1
 
 
 def test_no_family_setting_counts_as_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
