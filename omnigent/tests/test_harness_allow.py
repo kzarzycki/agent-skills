@@ -625,6 +625,32 @@ def test_a_command_refuses_a_malformed_variable(tmp_path: Path, monkeypatch, com
     assert done.returncode == 2 and "$AGENTS_LOOP_YML" in done.stderr
 
 
+def test_a_start_that_reads_first_in_a_vm_is_held_to_the_exported_list(
+    og, monkeypatch, capsys
+) -> None:
+    target = seeded(monkeypatch, EXPORT.replace("[codex, claude]", "[codex]"))
+    assert start("writer") != 0  # no config command ran before it
+    assert f"harnesses:` in {target} lists codex" in capsys.readouterr().err
+    assert og.made == []
+
+
+def test_the_exported_setup_is_written_before_the_config_is_keyed(
+    og, tmp_path, monkeypatch
+) -> None:
+    seeded(monkeypatch, EXPORT)
+    first = omnigent_agent.agent_config(str(tmp_path))
+    assert (
+        omnigent_agent.agent_config(str(tmp_path)) is first
+    )  # one read, not a second for the new file
+
+
+def test_a_start_refuses_a_malformed_exported_setup(og, monkeypatch, capsys) -> None:
+    monkeypatch.setenv(LC.SNAPSHOT_VAR, "not base64!")
+    assert start("claude") != 0
+    assert "loop config: $AGENTS_LOOP_YML is not a base64" in capsys.readouterr().err
+    assert og.made == []
+
+
 # --- the invariant ---
 
 

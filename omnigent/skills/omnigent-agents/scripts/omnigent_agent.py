@@ -3420,6 +3420,10 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
     setup = SETUP_FLAG[0]
+    try:  # a seeded cloud VM's first read may be this one: written before the stamps are taken
+        LOOP_CONFIG.materialize_snapshot()
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(f"loop config: {e}") from None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
