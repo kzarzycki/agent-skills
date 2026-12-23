@@ -90,6 +90,7 @@ skills:
   research: {plane: craft}
   retro: {plane: craft}
   security-review: {plane: craft}   # the default skill of the loop's `security` verifier angle (#5217)
+  spec-challenger: {plane: craft}
   tdd: {plane: craft}
   teach: {plane: craft}
   to-spec: {plane: craft}
