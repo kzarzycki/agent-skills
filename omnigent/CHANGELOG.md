@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.159 - 2026-12-23
 
 - `operating-omnigent` runs a bounded privileged command with `osudo` (`omnigent-sudo-gate`, one tap, no password) where it is installed and allowlisted, and falls back to a session terminal only where it is not or the step needs prompts, a TUI or 2FA (#5144).
