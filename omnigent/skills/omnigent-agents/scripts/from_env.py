@@ -8,9 +8,11 @@ from collections.abc import Mapping
 
 
 def invoking_harness(env: Mapping[str, str] | None = None) -> str:
-    """`codex` under `$CODEX_THREAD_ID`, `claude` under `$CLAUDECODE`, else ''."""
+    """`codex` under `$CODEX_THREAD_ID`, `claude` under `$CLAUDECODE`, `agy` under `$ANTIGRAVITY_AGENT` (agy sets it
+    in the shells it runs), else ''."""
     env = os.environ if env is None else env
-    return "codex" if env.get("CODEX_THREAD_ID") else "claude" if env.get("CLAUDECODE") else ""
+    markers = (("CODEX_THREAD_ID", "codex"), ("CLAUDECODE", "claude"), ("ANTIGRAVITY_AGENT", "agy"))
+    return next((name for var, name in markers if env.get(var)), "")
 
 
 def seeded_setup(env: Mapping[str, str] | None = None) -> str:
