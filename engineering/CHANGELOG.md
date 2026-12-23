@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.173 - 2026-12-23
+
+- New skill `spec-challenger`: one read-only pass with web search over a drafted spec, returning 3 to 5 bullets on blind spots, prior art, boundary and YAGNI; `to-spec` pushes back on a larger enhancement's literal ask and gains a `## Framing` section (#5218).
+
 ## 0.37.172 - 2026-12-23
 
 - New skill `security-review`: Anthropic's MIT `/security-review` method restated for any coding agent, with no API key and nothing to install. It is the default skill of the loop's `security` verifier angle (#5217).

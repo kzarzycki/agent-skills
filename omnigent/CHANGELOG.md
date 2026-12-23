@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.173 - 2026-12-23
+
+- omnigent: `workflow.stage_skills` accepts `spec_challenge`, the skill that challenges a larger enhancement's spec once, or `none` (#5218).
+
 ## 0.37.172 - 2026-12-23
 
 - `omnigent-agents`: `loop_config.py check` accepts `verifier.angles` in a repo's committed `.agents/loop.yml` and refuses it in any other file, and accepts `angles` on a `.gatekeeper.yml` `risk.levels` row (#5217).
