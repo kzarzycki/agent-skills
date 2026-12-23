@@ -7276,11 +7276,10 @@ def start(
     ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
     agent = alias(agent)
     harness = agent if agent in AGENTS else og.harness(agent)
-    # `harnesses:`, on the harness the session will run on, before anything else is asked of it: a native alias
-    # whose record names none runs its own name's; a lookup that fails ends the start
+    # `harnesses:`, on the registered harness, the two aliases' too, before anything else is asked of the agent: a
+    # lookup that fails or names none ends the start
     refused = harness_refusal(
-        harness_configs(workspace or os.getcwd(), og, host_id),
-        (og.harness(agent) or agent) if agent in AGENTS else harness,
+        harness_configs(workspace or os.getcwd(), og, host_id), og.harness(agent)
     )
     if refused:
         raise Fail(refused)

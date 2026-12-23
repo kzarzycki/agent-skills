@@ -180,6 +180,15 @@ def test_an_agent_on_a_harness_no_list_can_name_says_so(og, capsys, agent) -> No
     assert "`harnesses:` can only allow claude, codex, agy" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("alias", ["claude", "codex"])
+def test_a_native_record_that_names_no_harness_is_refused(og, capsys, alias) -> None:
+    home_list(f"harnesses: [{alias}]\n")
+    og.harnesses[alias] = ""
+    assert start(alias) != 0
+    assert "harness (none named) is not allowed" in capsys.readouterr().err
+    assert og.made == []
+
+
 def test_a_top_level_start_is_checked_too(og) -> None:
     home_list("harnesses: [claude]\n")
     assert start("claude-reviewer", "--top-level") != 0
@@ -600,13 +609,15 @@ def test_a_command_refuses_a_malformed_variable(tmp_path: Path, monkeypatch, com
     invoker=st.sampled_from(["", "claude", "codex"]),
     agent=st.sampled_from(sorted(RUNS)),
     verifies=st.booleans(),
+    blank=st.sets(st.sampled_from(["claude", "codex"])),
 )
 def test_no_session_is_created_outside_the_resolved_list(
-    tmp_path_factory, allowed, invoker, agent, verifies
+    tmp_path_factory, allowed, invoker, agent, verifies, blank
 ) -> None:
     cwd = tmp_path_factory.mktemp("p")
     with pytest.MonkeyPatch.context() as mp:
         og = fake_server(mp, cwd)
+        og.harnesses.update(dict.fromkeys(blank, ""))
         invoke_from(mp, invoker)
         if allowed:
             subprocess.run(["git", "init", "-q", str(cwd)], check=True)
@@ -617,4 +628,6 @@ def test_no_session_is_created_outside_the_resolved_list(
             role = ["--role", str(cwd / "verifier.md"), "--permission-mode", "bypassPermissions"]
         omnigent_agent.main(["start", agent, "t", "b.md", "r.md", "--confirm-seconds", "0", *role])
         resolved = allowed or ([invoker] if invoker else [])
-        assert all(RUNS[made] in resolved for made in og.made)  # type: ignore[attr-defined]
+        # a record that names no harness runs no known vendor
+        runs = RUNS | dict.fromkeys(blank, "")
+        assert all(runs[made] in resolved for made in og.made)  # type: ignore[attr-defined]

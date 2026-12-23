@@ -150,7 +150,8 @@ class FakeOmnigent:
 
     def harness(self, agent: str) -> str:
         # claude-cloud is registered on its cloud harness, as on a real server (#5009: a harness-less agent is refused)
-        return self.harnesses.get(agent, "claude-sdk" if agent == "claude-cloud" else "")
+        native = {"claude": "claude-native", "codex": "codex-native", "claude-cloud": "claude-sdk"}
+        return self.harnesses.get(agent, native.get(agent, ""))
 
     def creations(self, sid: str) -> list[str]:
         return []
@@ -2468,7 +2469,10 @@ def test_start_role_land_labels_session_without_a_role_file(
             bodies.append(body or {})
             return {"id": "s1"}
         if path == "/v1/agents":
-            return [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+            return [
+                {"name": n, "id": a, "harness": f"{a}-native"}
+                for a, n in omnigent_agent.AGENTS.items()
+            ]
         if path == "/v1/agents?scope=user":
             return []
         if path == "/v1/projects":
@@ -2619,11 +2623,11 @@ def test_start_refuses_an_effort_for_antigravity(tmp_path: Path) -> None:
         ("cloud", "acp:claude-cloud", "max", None),
         ("cloud", "acp:claude-cloud", "low", None),
         ("agy", "antigravity-native", "high", "applies no effort"),
-        ("claude", "", "ultra", "runs only low, medium, high, xhigh, max"),  # its launch drops it
+        ("claude", "claude-native", "ultra", "runs only low, medium, high, xhigh, max"),  # dropped
         ("native", "claude-native", "none", "runs only low"),
-        ("claude", "", "max", None),
+        ("claude", "claude-native", "max", None),
         ("native", "claude-native", "low", None),
-        ("codex", "", "ultra", None),
+        ("codex", "codex-native", "ultra", None),
         ("gpt", "codex-native", "minimal", None),
     ],
 )
