@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.160 - 2026-12-23
+
+- `land` moves each issue a merged PR links with `Implements #n` to the board's `Sign-off` column; where no board can take it, `land` says so and still succeeds (#5139).
+
 ## 0.37.159 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
