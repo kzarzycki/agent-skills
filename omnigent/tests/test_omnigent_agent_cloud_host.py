@@ -277,7 +277,9 @@ def test_an_explicit_cloud_env_on_a_host_whose_workspace_cannot_be_listed_5089(
 
     def call(method: str, path: str, body: object = None, **_: object) -> dict:
         if "/filesystem/" in path:
-            raise omnigent_agent.Fail("GET: HTTP 503") from HTTPError(path, 503, "", Message(), None)
+            raise omnigent_agent.Fail("GET: HTTP 503") from HTTPError(
+                path, 503, "", Message(), None
+            )
         return served(method, path, body)
 
     og.call = call  # type: ignore[method-assign]
