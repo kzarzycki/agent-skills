@@ -231,6 +231,23 @@ def test_a_pattern_is_found_past_text_that_looks_like_a_diff(
     assert found["reasons"] == [f"diff pattern `verify\\s*=\\s*False` at h.txt:{lines}"]
 
 
+def test_the_answer_is_the_same_from_a_subfolder_and_under_a_persons_git_config(
+    repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "".join(f"{n}\n" for n in range(9))
+    repo.base(**{"h.py": text}).pr(
+        {"h.py": text.replace("1\n", "x\n").replace("4\n", "verify=False\n"), "auth/a.py": "x\n"}
+    )
+    before = repo.due(capsys)
+    assert before["security"]["reasons"][1].endswith("at h.py:5")
+    for key, value in (("diff.relative", "true"), ("diff.interHunkContext", "9")):
+        git(repo.work, "config", key, value)
+    (repo.work / "docs").mkdir()
+    monkeypatch.setattr(gk, "toplevel", lambda: repo.work)
+    monkeypatch.chdir(repo.work / "docs")
+    assert repo.due(capsys) == before
+
+
 def test_a_prs_gitattributes_hides_no_line(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
     repo.base().pr({".gitattributes": "*.py -diff\n", "h.py": "verify=False\n"})
     assert repo.states(capsys)["security"] == "triggered"
@@ -407,7 +424,8 @@ def test_an_angles_brief_names_its_skill_and_counts_its_own_passes(
     out = briefed(repo, capsys, "--angle", angle)
     assert "as the verifier, pass 2," in out, out
     assert f"- Angle: {angle}. Review the diff for this angle alone" in out
-    assert "- Skill: read and follow `review/sec/SKILL.md`" in out
+    base = git(repo.work, "rev-parse", "origin/main")
+    assert f"follow `review/sec/SKILL.md` as the base has it (`git show {base}:review/sec" in out
     assert f"--pass 2 --angle {angle}`" in out
     assert f"- Report: tmp/loop/pr7-{angle}-v2.md" in out
     assert f"- Previous report: tmp/loop/pr7-{angle}-v1.md" in out

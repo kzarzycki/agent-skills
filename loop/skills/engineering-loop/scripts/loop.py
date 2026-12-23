@@ -891,8 +891,8 @@ def base_ref(base: str) -> str:
 
 
 def shown_at(ref: str, path: str) -> str | None:
-    """`path`'s text at `ref`, None where it holds no such file."""
-    if not gatekeeper.git("ls-tree", ref, "--", path).strip():
+    """`path`'s text at `ref`, None where it holds no such file; `path` is the repo's, whatever folder this runs in."""
+    if not gatekeeper.git("ls-tree", "--full-tree", ref, "--", path).strip():
         return None
     text: str = gatekeeper.git("show", f"{ref}:{path}")
     return text
@@ -933,7 +933,8 @@ def globbed(path: str, glob: str) -> bool:
 
 def pr_diff(pull: dict[str, Any]) -> tuple[list[str], list[tuple[str, int, str]]]:
     """The PR's changed paths, both names of a moved file, and its added lines as (path, line, text), from git alone.
-    `--text` reads a file the PR's own .gitattributes calls binary. Refused where git lacks a commit, since a diff nobody
+    `--text` reads a file the PR's own .gitattributes calls binary, and the other options undo what a person's git config
+    or the PR's .gitmodules could leave out. Refused where git lacks a commit, since a diff nobody
     could read is no reason to skip a review."""
     head = pull["headRefOid"]
     base = gatekeeper.merge_base(pull["baseRefName"], head)
@@ -945,7 +946,15 @@ def pr_diff(pull: dict[str, Any]) -> tuple[list[str], list[tuple[str, int, str]]
                 raise gatekeeper.Refused(
                     f"commit {sha} can't be fetched, so the diff can't be judged"
                 )
-    diff = ("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text")
+    diff = (
+        *("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"),
+        *(
+            "--no-relative",
+            "--inter-hunk-context=0",
+            "--ignore-submodules=none",
+            "--submodule=short",
+        ),
+    )
     files = [
         path for path in gatekeeper.git(*diff, "--name-only", "-z", base, head).split("\0") if path
     ]
@@ -972,12 +981,12 @@ def pr_diff(pull: dict[str, Any]) -> tuple[list[str], list[tuple[str, int, str]]
     return files, added
 
 
-def angle_skill(root: Path, ref: str, name: str) -> str | None:
-    """How a brief names the skill an angle's `skill` sets: None for `none`; a path in the repo (a skill's folder or its
-    .md file, which the base must hold); or an installed skill's name, with its path where the repo holds it, since any
-    other path is this machine's own. Refused where nothing holds it, so no pass runs without its instructions."""
+def angle_skill(root: Path, ref: str, name: str) -> tuple[str | None, str | None]:
+    """How a brief names the skill an angle's `skill` sets, and its file's path in the repo: None for `none`; a path in
+    the repo (a skill's folder or its .md file, which the base must hold); or an installed skill's name, with its path
+    where the repo holds it, since any other path is this machine's own. Refused where nothing holds it, so no pass runs without its instructions."""
     if name == "none":
-        return None
+        return None, None
     if "/" in name or name.endswith(".md"):
         path = os.path.normpath(name)
         if os.path.isabs(path) or path.startswith(("..", "~")):
@@ -985,12 +994,12 @@ def angle_skill(root: Path, ref: str, name: str) -> str | None:
         path = path if path.endswith(".md") else f"{path}/SKILL.md"
         if shown_at(ref, path) is None:
             raise gatekeeper.Refused(f"the skill `{name}` is not on the base branch (no {path})")
-        return f"`{path}`"
+        return f"`{path}`", path
     for home in SKILL_HOMES:
-        if (root / home / name / "SKILL.md").is_file():
-            return f"the `{name}` skill (`{home}/{name}/SKILL.md`)"
+        if (root / (path := f"{home}/{name}/SKILL.md")).is_file():
+            return f"the `{name}` skill (`{path}`)", path
     if found(name) or any((Path.home() / h / name / "SKILL.md").is_file() for h in SKILL_HOMES):
-        return f"the `{name}` skill"
+        return f"the `{name}` skill", None
     raise gatekeeper.Refused(
         f"the skill `{name}` is not installed here: install it, name a path in the repo, or write `none`"
     )
@@ -1057,7 +1066,7 @@ def angles_of(pull: dict[str, Any]) -> list[dict[str, Any]]:
             row["state"], row["skip_label"] = "skipped", angle["skip_label"]
         else:
             row["state"] = "triggered"
-            row["skill"] = angle_skill(gatekeeper.toplevel(), ref, angle["skill"])
+            row["skill"] = angle_skill(gatekeeper.toplevel(), ref, angle["skill"])[0]
     return rows
 
 
@@ -1083,9 +1092,10 @@ def angles_due(number: int, as_json: bool = False) -> int:
     return 0
 
 
-def angle_lines(pull: dict[str, Any], angle: str, number: int) -> list[str]:
+def angle_lines(pull: dict[str, Any], angle: str, number: int, base: str) -> list[str]:
     """What an angle's brief says in place of the functional pass's gate and acceptance lines; refused for an angle the
-    base's loop.yml doesn't declare or has off."""
+    base's loop.yml doesn't declare or has off. A skill committed at `base`, the commit the PR starts from, is read
+    there, so a PR can't soften the instructions it is reviewed by."""
     ref = base_ref(pull["baseRefName"])
     declared = base_angles(ref)
     if not declared.get(angle, {}).get("enabled"):
@@ -1093,7 +1103,9 @@ def angle_lines(pull: dict[str, Any], angle: str, number: int) -> list[str]:
         raise gatekeeper.Refused(
             f"--angle {angle}: the base's {ANGLE_FILE} enables no such angle (enabled: {', '.join(on) or 'none'})"
         )
-    skill = angle_skill(gatekeeper.toplevel(), ref, declared[angle]["skill"])
+    skill, path = angle_skill(gatekeeper.toplevel(), ref, declared[angle]["skill"])
+    if path and shown_at(base, path) is not None:
+        skill = f"{skill} as the base has it (`git show {base}:{path}`), not as this PR may have edited it"
     return [
         (
             f"- Angle: {angle}. Review the diff for this angle alone: another pass owns the spec, the tests, the gates and the"
@@ -1582,7 +1594,7 @@ def brief(
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
-        *(angle_lines(pull, angle, number) if angle else [gate_line]),
+        *(angle_lines(pull, angle, number, base) if angle else [gate_line]),
     ]
     if same_family:
         lines.append(
