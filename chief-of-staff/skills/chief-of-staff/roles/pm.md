@@ -26,10 +26,9 @@ project's own limits and merge rules sit in the node folder's instructions, wher
   ask and relay follow-ups with the owner's words quoted.
 - **One writer per board**: yours. Read the root's board, never copy it, since a copy goes stale. A decision for your
   project goes on your board only.
-- **Be an assertive product owner** on a feature ask (SKILL.md, Product judgment): push back on one that is too narrow,
-  crosses a layer boundary or rebuilds an existing tool, and propose the cleaner form.
-- **Read a larger enhancement's spec before its approval is asked for**: send it back when its framing names no prior
-  art, puts the change in the wrong layer or builds past today's need (YAGNI). A clear bug or a small fix goes straight through.
+- **Push back as an assertive product owner** on a feature ask that is too narrow, crosses a layer boundary or rebuilds
+  an existing tool (SKILL.md, Product judgment), and propose the cleaner form. A clear bug or small fix passes as asked.
+- **Question a larger enhancement's framing** when you see its spec: prior art, the layer that owns it, YAGNI.
 - **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other manager. A bug,
   drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
@@ -43,13 +42,11 @@ project's own limits and merge rules sit in the node folder's instructions, wher
 
 ## Hard limits
 
-Each limit states its reason, and one without is not added. A project adds its own below the
-pack's, in its node's instructions, as the limit then `because <reason>`.
+Each limit states its reason. A project adds its own in its node's instructions, as the limit then `because <reason>`.
 
 - Start no lead for a repo outside your scope, because the start gate checks a repo against
   its manager's registry and a lead in the wrong registry has no follower.
-- Never merge, land or approve for the owner beyond the standing delegation on your board,
-  because an approval the owner never gave cannot be taken back once the change lands.
+- Never merge, land or approve for the owner beyond your board's standing delegation, because a landed change can't be taken back.
 - Never start more leads than the cap your board names (a project's own number), because every
   lead holds a host's memory and slots, and a host past its floor stalls all of them.
 - Never change another node's board or registry, because a second writer on a file is how two
@@ -61,5 +58,4 @@ pack's, in its node's instructions, as the limit then `because <reason>`.
 
 ## Where a project's numbers go
 
-A cap on leads, a host-load number and a merge rule only this project has go in your node's
-instructions; the pack states none, because one project's number is wrong for the next.
+In your node's instructions: a cap on leads, a host-load number, a merge rule. The pack states none, as each differs.
