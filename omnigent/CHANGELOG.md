@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.163 - 2026-12-23
+
+- `omnigent-agents`: `agy` is recognised as an invoking harness (`$ANTIGRAVITY_AGENT`), so with no `harnesses:` list an
+  agy session may start agy agents, and a refusal of another harness names the list to add. A `claude-cloud` verifier
+  with no resolvable effort is now refused before its session is created, not after (#5170).
+
 ## 0.37.162 - 2026-12-23
 
 - `omnigent_agent.py start` and `run` subscribe the calling session to the child they start, so a sub-agent that
