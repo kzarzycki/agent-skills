@@ -10760,7 +10760,8 @@ EXPIRES_HELP = (
 )
 
 
-def command(argv: list[str] | None, ended: dict[str, str]) -> int:
+def parser() -> argparse.ArgumentParser:
+    """The command line, apart from ``command`` so a test that runs many commands builds it once (#5156)."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -11364,6 +11365,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             "ssh",
         ):
             p.add_argument("--timeout", type=float, default=3 * 3600, help="seconds (default 3h)")
+    return ap
+
+
+def command(argv: list[str] | None, ended: dict[str, str]) -> int:
+    ap = parser()
     args = ap.parse_args(argv)
     if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
         return print_hosts(args.server, args.json)
