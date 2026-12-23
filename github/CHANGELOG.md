@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.155 - 2026-12-23
 
 - github: github.md's issue-batch protocol takes a split manifest as its input, and `scripts/issue_batch.py` validates it and prints the canonical batch (`batch_sha256`, markers), labelling every issue `ready-for-agent` unless the caller names labels (#617).
