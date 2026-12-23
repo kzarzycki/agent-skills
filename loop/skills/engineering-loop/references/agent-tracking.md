@@ -22,6 +22,14 @@ holds a `<server>/c/<id>` link (an http(s) scheme, a host, a port that parses, n
 never `OMNIGENT_RUNNER_PRIMARY_SESSION_ID`, which names a manager when the lead runs under one. A run with no link
 writes and reads no session, and nothing refuses it, so a project that does not use sessions changes nothing.
 
+A claim is this run's when **any** of the three holds the claim's link, a trailing slash ignored on both sides, and the
+run then writes that link (#5118): a runner's own `OMNIGENT_SESSION_URL` would otherwise win over the
+`OMNIGENT_SESSION_LINK` a lead sets, and refuse the lead its own claim.
+
+A claim is this run's when **any** of the three holds the claim's link, a trailing slash ignored on both sides, and the
+run then writes that link (#5118): a runner's own `OMNIGENT_SESSION_URL` would otherwise win over the
+`OMNIGENT_SESSION_LINK` a lead sets, and refuse the lead its own claim.
+
 ## Claims
 
 `claim <issue>` is the early claim, before any PR exists (lead.md step 1): an `Assigned: @<login>` record on the issue
