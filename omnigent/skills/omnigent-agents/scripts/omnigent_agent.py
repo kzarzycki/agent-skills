@@ -6930,7 +6930,8 @@ def cloud_run_route(
     argv = [
         *(["--server", server] if server else []),
         "run",
-        agent,
+        # the record checked above: `run` has its own client, which would look the name up again
+        og.agent_id(agent),
         f"claude-cloud-run {branch} {head[:8]}",
         str(brief),
         str(report),

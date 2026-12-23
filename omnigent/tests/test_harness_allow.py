@@ -697,6 +697,53 @@ def test_claude_cloud_run_is_refused_by_the_calling_checkout_before_placement(
     assert launches == [] and og.made == []
 
 
+@pytest.mark.parametrize("first", ["codex-native", "acp:agy-cloud"])
+def test_the_run_claude_cloud_run_starts_is_of_the_record_it_checked(
+    og, tmp_path, monkeypatch, first
+) -> None:
+    """The name is registered again on claude-cloud between the caller's check and `run`, whose own client reads the
+    launch dir's older list, which allows both: nothing may be created on the new record."""
+    no_git(monkeypatch)
+    name = {"codex-native": "codex", "acp:agy-cloud": "agy"}[first]
+    registry = [{"name": "worker", "id": "checked", "harness": first}]
+    here, older = tmp_path / "here", tmp_path / "launch"
+    write(here / ".agents/loop.local.yml", f"harnesses: [{name}]\ncloud: {{worker: worker}}\n")
+    write(older / ".agents/loop.local.yml", f"harnesses: [{name}, claude]\n")
+    write(older / ".claude/settings.local.json", PINNED)
+    for method in ("agent", "record", "agent_id", "harness"):
+        monkeypatch.setattr(FakeOmnigent, method, getattr(REAL, method), raising=False)
+    posted: list[str] = []
+
+    def client(*server: str) -> FakeOmnigent:
+        one = FakeOmnigent()
+        listing, create = one.call, one.create
+
+        def call(method: str, path: str, body: object = None) -> dict:
+            if path.startswith("/v1/agents"):
+                # an id stays a record of its own; the new one takes over the name
+                return {"data": registry if path == "/v1/agents" else []}
+            return listing(method, path, body)
+
+        def post(agent: str, *a: object, **k: object) -> str:
+            posted.append(one.harness(agent))
+            return create(agent, *a, **k)
+
+        one.call, one.create = call, post  # type: ignore[method-assign]
+        return one
+
+    def register_again(og: object) -> None:
+        registry.insert(1, {"name": "worker-old", "id": "checked", "harness": first})
+        registry[0] = {"name": "worker", "id": "new", "harness": "acp:claude-cloud"}
+
+    monkeypatch.setattr(omnigent_agent, "Omnigent", client)
+    monkeypatch.setattr(omnigent_agent, "cloud_placement", register_again)
+    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
+    monkeypatch.setattr(omnigent_agent, "cloud_target", lambda *a, **k: {})  # no remote here
+    with pytest.raises(omnigent_agent.Fail, match="gave no result"):
+        cloud_run(here, omnigent_agent.main)
+    assert posted == []
+
+
 def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
     no_git(monkeypatch)
 
