@@ -721,8 +721,11 @@ if "id" in args:
 else:
     repo = {}
     if args.get("prs") != "false":
+        # like GraphQL, the author comes only when the query asks for it
+        bot = os.environ.get("GH_BOT_AUTHOR") and "author { __typename login }" in args["query"]
         repo["pullRequests"] = conn(args.get("prAfter"), lambda p: {
-            "number": 100 + p, "title": "p", "isDraft": True, "updatedAt": old, "body": f"Closes #{200 + p}"})
+            "number": 100 + p, "title": "p", "isDraft": True, "updatedAt": old, "body": f"Closes #{200 + p}",
+            **({"author": {"__typename": "Bot", "login": "renovate"}} if bot else {})})
     if args.get("issues") != "false":
         repo["issues"] = conn(args.get("issueAfter"), lambda p: {
             "number": 200 + p, "title": "i", "updatedAt": old, "assignees": {"nodes": [{"login": "dev"}]}})
@@ -1075,3 +1078,54 @@ def test_watchdog_reads_the_tasks_from_the_server_or_says_it_could_not(home, ser
     routes["/v1/scheduled-tasks"] = (401, {"error": "no"})
     rep = scan(home, *need)[1]
     assert (rep["watchdog"], rep["not reached"]) == ([], ["scheduled tasks (HTTP 401)"])
+
+
+def _old_draft(number: int, **extra: object) -> dict:
+    return {"number": number, "title": "Draft", "isDraft": True, "updatedAt": "2020-01-01T00:00:00Z", **extra}
+
+
+def _flagged_drafts(home: Path, tmp_path: Path, payload: dict) -> list[int]:
+    pack, co = _setup_wip_repo(home, tmp_path, "org/app")
+    wip_file = tmp_path / "wip-authors.json"
+    wip_file.write_text(json.dumps({"org/app": payload}))
+    _, rep = scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(wip_file))
+    return [int(line.split("#")[1].split()[0]) for line in rep["wip"]]
+
+
+@pytest.mark.parametrize(
+    "author",
+    [
+        {"__typename": "Bot", "login": "some-app"},
+        {"login": "ci-helper[bot]"},
+        {"login": "app/some-app"},
+        {"login": "renovate"},
+        {"login": "dependabot"},
+    ],
+)
+def test_wip_skips_a_bot_authored_stalled_draft(home, tmp_path, author):
+    """#5138: no lead drives a bot's PR, so its draft is not drift."""
+    assert _flagged_drafts(home, tmp_path, {"pull_requests": [_old_draft(1, author=author)]}) == []
+
+
+def test_wip_still_flags_a_humans_stalled_draft_and_one_with_no_author(home, tmp_path):
+    prs = [
+        _old_draft(1, author={"__typename": "User", "login": "renovate-fan"}),
+        _old_draft(2),
+        _old_draft(3, author=None),
+    ]
+    assert _flagged_drafts(home, tmp_path, {"pull_requests": prs}) == [1, 2, 3]
+
+
+def test_wip_reads_the_author_of_a_raw_graphql_snapshot(home, tmp_path):
+    nodes = [
+        _old_draft(1, author={"__typename": "Bot", "login": "some-app"}),
+        _old_draft(2, author={"__typename": "User", "login": "someone"}),
+    ]
+    assert _flagged_drafts(home, tmp_path, {"pullRequests": {"nodes": nodes}}) == [2]
+
+
+def test_wip_asks_github_for_the_author_and_skips_a_bots_drafts_on_every_page(home, tmp_path, monkeypatch):
+    rep, _ = gh_scan(home, tmp_path, monkeypatch, pages=2, GH_BOT_AUTHOR="1")
+    assert rep["not reached"] == []
+    assert " PR #" not in "\n".join(rep["wip"])
+    assert "board item #301 " in "\n".join(rep["wip"])
