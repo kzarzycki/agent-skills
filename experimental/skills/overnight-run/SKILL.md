@@ -50,19 +50,19 @@ record their answer.
   to undo waits for the owner whatever the mandate says (chief-of-staff, Authority).
 - **Record it.** The goals that run, the end time, the mandate and the boundaries go on
   the board as the night's standing decisions, each the owner's words quoted with its
-  citation (chief-of-staff, Authority, Cite it; Handover, Standing decisions). A goal that
+  citation (chief-of-staff, Authority, Cite it; its references/handover.md, Handover, Standing decisions). A goal that
   runs by silence is your decision, recorded under yours and citing the kickoff message
   it was not struck from.
 
 ## 2. During the run
 
 - Start one lead per goal through the project's start wrapper, on the host the host
-  routing table names, within that host's capacity (chief-of-staff, Starting a lead,
+  routing table names, within that host's capacity (chief-of-staff's references/starting-leads.md, Starting a lead,
   including Host load). Its brief is the goal and its test, saying who set them: an
   owner-edited goal quoted with its citation, a goal that ran by silence marked as your
   own, citing the kickoff message (Starting a lead, Brief). The mandate, the boundaries
   and the end time go in quoted and cited.
-- Act on supervisor posts (chief-of-staff, Relaying; What a lead's turn ending means). A
+- Act on supervisor posts (chief-of-staff's references/lead-turns.md, Relaying; What a lead's turn ending means). A
   question the mandate delegates and whose answer is reversible you decide (Authority,
   Delegated decisions). Every other question, approval or step goes on the morning's
   Decide first, and the lead carries on with what does not depend on it.
@@ -85,7 +85,7 @@ record their answer.
   2. **Goals:** each goal with its test's result (done, not done, not reached) and its
      link.
   3. **Decisions taken:** the digest, each with how to undo it.
-- Archive the finished leads (chief-of-staff, What a lead's turn ending means; Handover,
+- Archive the finished leads (chief-of-staff's references/lead-turns.md, What a lead's turn ending means; references/handover.md, Handover,
   Closed) and run the project's hygiene check.
 - The night's standing decisions end at the end time: mark them ended on the board
   (Handover), and drop them once the owner has read the report.
