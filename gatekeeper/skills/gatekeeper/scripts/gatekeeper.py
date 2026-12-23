@@ -133,6 +133,11 @@ WAITING = 3
 OUTSIDE = 4
 # a verifier pass's PR review starts with this; same-family included, as `Verifier (claude, same-family), pass 2`
 PASS = re.compile(r"Verifier \((.+?)\), pass (\d+)")
+# a verdict of another verifier angle (#5217) heads its review and findings `Angle: <name> · Verifier (...)`, so nothing
+# that reads the functional verdict (PASS, matched at the start) ever takes one for it; for_angle() reads them
+FUNCTIONAL = "functional"
+ANGLE = re.compile(r"[a-z][a-z0-9_-]*")
+ANGLED = re.compile(rf"\**Angle: ({ANGLE.pattern}) · Verifier \(")
 SAME_FAMILY = re.compile(r"(?<![^\s,])same-family(?![^\s,])", re.IGNORECASE)
 # GitHub's closing keywords, plus two links that leave the issue open: `Part of` for a spec the PR builds on but
 # leaves unfinished, and `Implements` for one the owner signs off after landing (`signoff`). ponytail: same-repo `#n`
@@ -506,8 +511,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             merge=Choice(MERGE_ACTIONS),
             rerun=bool,
             reviewed_by=Choice(REVIEWERS),
+            angles=list,
             unique=("name",),
-            optional=("label", "when", "spec", "merge", "rerun", "reviewed_by"),
+            optional=("label", "when", "spec", "merge", "rerun", "reviewed_by", "angles"),
         ),
         # the account whose push of a rerun record counts as the CI's rerun
         "rerun_pusher": str,
@@ -2110,7 +2116,8 @@ def ruled(
 
 def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     """`risk.levels` as a team may write it: not empty, nothing on the lowest level that raises a change to it (its
-    `when`, its `label`), and no label on two levels, since each would then rate a change two ways."""
+    `when`, its `label`), no label on two levels, since each would then rate a change two ways, and only names in a
+    level's `angles`."""
     if rows is None:
         return
     if lowest_row := {key for key in ("when", "label") if key in rows[0]}:
@@ -2121,11 +2128,18 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     labels = [row["label"] for row in rows if row.get("label")]
     if again := sorted({label for label in labels if labels.count(label) > 1}):
         raise Refused(f"{file}'s `risk.levels` gives `{again[0]}` to more than one level")
+    for row in rows:
+        for angle in row.get("angles") or []:
+            if not ANGLE.fullmatch(angle) or angle == FUNCTIONAL:
+                raise Refused(
+                    f"{file}'s `risk.levels` level `{row['name']}` lists the angle `{angle}`: name a verifier angle"
+                    f" (lower case letters, digits, `-` and `_`), not `{FUNCTIONAL}`, which `reviewed_by` asks"
+                )
 
 
 def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
-    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun, reviewed_by}: .gatekeeper.yml's
-    `risk.levels` as written, each key it leaves out at {no label, no rule, policy, gates, no rerun, either}, else
+    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun, reviewed_by, angles}: .gatekeeper.yml's
+    `risk.levels` as written, each key it leaves out at {no label, no rule, policy, gates, no rerun, either, none}, else
     DEFAULT_LEVELS. `either` is the default since on a solo project agents share the developer's login, and GitHub
     refuses a developer's approval of their own PR, so only the verifier can review it there."""
     blank = {
@@ -2135,6 +2149,7 @@ def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
         "merge": "gates",
         "rerun": False,
         "reviewed_by": "either",
+        "angles": [],
     }
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
     return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
@@ -3985,6 +4000,7 @@ def proofs(
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
         if not unreviewed and (line := rerun_gap(pull, issues, loop)):
             found.append(line)
+        found += angle_gaps(pull, issues, loop)
     threads = pull["reviewThreads"]
     if (threads.get("totalCount") or 0) > len(threads["nodes"]):
         found.append(
@@ -4178,6 +4194,99 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     ]
     keys = [(commit, number, kin(lines["Family"])) for commit, number, lines in read]
     return [entry for i, entry in enumerate(read) if keys[i] not in keys[i + 1 :]]
+
+
+def for_angle(pull: dict[str, Any], angle: str) -> dict[str, Any]:
+    """The PR as angle `angle`'s passes see it (#5217): only that angle's verifier reviews and finding threads, headed as
+    a functional pass's are, so every reader of a verdict (passes, reviewed, previous_findings, same_family) judges an
+    angle by the rules it judges the functional pass by. The PR itself for FUNCTIONAL."""
+    if angle == FUNCTIONAL:
+        return pull
+    prefix = re.compile(rf"Angle: {re.escape(angle)} · (?=Verifier \()")
+
+    def mine(text: str | None) -> bool:
+        found = ANGLED.match(text or "")
+        return found is not None and found[1] == angle
+
+    def bare(node: dict[str, Any]) -> dict[str, Any]:
+        """A review, a thread or a comment with the angle's heading taken off its text and its comments' text."""
+        out = dict(node)
+        if "body" in out:
+            out["body"] = prefix.sub("", out["body"] or "")
+        if out.get("comments"):
+            out["comments"] = {**out["comments"], "nodes": [*map(bare, out["comments"]["nodes"])]}
+        return out
+
+    reviews, threads = pull.get("reviews") or {}, pull.get("reviewThreads") or {}
+    listed = reviews.get("nodes") or []
+    kept = [bare(review) for review in listed if mine(review.get("body"))]
+    # a PR with more reviews than one page holds stays unreadable, as passes() refuses it
+    cut = (reviews.get("totalCount") or 0) > len(listed)
+    return pull | {
+        "reviews": {"nodes": kept, "totalCount": len(kept) + cut},
+        "reviewThreads": {
+            "nodes": [
+                bare(thread)
+                for thread in threads.get("nodes") or []
+                if any(
+                    mine(n.get("body")) for n in (thread.get("comments") or {}).get("nodes") or []
+                )
+            ]
+        },
+    }
+
+
+# the line an `Approved: merge` record carries for each angle its approver waives on that head (waived_angles)
+WAIVES = "Waives angles"
+
+
+def waived_angles(pull: dict[str, Any], loop: str | None) -> set[str]:
+    """The angles an approver waived on exactly the PR's head: the ones the newest go there names (`approve merge --head
+    <sha> --waive-angle <name>`), while that go stands (go_on). A go that names none waives none, so approving a
+    merge never skips a missing angle by accident; a new head needs a new waiver."""
+    head = pull["headRefOid"].lower()
+    if go_on(pull, pull["headRefOid"], loop) != "owner":
+        return set()
+    for note in reversed(notes(pull)):
+        found = parsed(note["body"], "merge")
+        if found and found.get("head", "").lower() == head and approver_note(note):
+            return set(found.get(WAIVES.lower(), "").replace(",", " ").split())
+    return set()
+
+
+def angle_gaps(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> list[str]:
+    """One line per verifier angle the change's level asks (`risk.levels.<level>.angles`, by default none) that has no
+    satisfied `Angle: <name>` verdict covering the head, read as the functional one is: reviewed(), and
+    `verifier.cross_family` through same_family(). The gatekeeper knows an angle by its recorded name alone: what it
+    reviews, and which changes it runs on, is the loop's. An approver may waive one on the head (waived_angles)."""
+    table = levels(loop)
+    if not any(level["angles"] for level in table.values()):
+        return []
+    level = rating(pull, issues, loop).level
+    if not (asked := table[level]["angles"]):
+        return []
+    found: list[str] = []
+    waived = waived_angles(pull, loop)
+    for angle in dict.fromkeys(asked):
+        where = f"PR #{pull['number']}, angle `{angle}`"
+        if angle in waived:
+            print(f"{where}: waived by an approver on {pull['headRefOid']}")
+            continue
+        seen = for_angle(pull, angle)
+        verdicts = passes(seen)
+        if verdicts == []:
+            found.append(
+                f"{where}: no `Angle: {angle}` verdict, which `risk.levels.{level}.angles` asks: `record verdict"
+                f" {pull['number']} <report> --angle {angle}`, or an approver waives it on this head (`approve merge"
+                f" {pull['number']} --head {pull['headRefOid']} --waive-angle {angle}`)"
+            )
+            continue
+        # reviewed() leaves a pass that waits only on the owner's steps to owner_steps(), which reads no angle's
+        gaps = reviewed(where, seen, loop, verdicts) or owner_steps(seen, loop)
+        if not gaps and (why := same_family(seen, issues, loop, verdicts)):
+            gaps = [f"{where}: {why}"]
+        found += gaps
+    return found
 
 
 # a finding as verdict() posts it, in an inline comment or, outside the diff, in the review's body:
@@ -6087,11 +6196,12 @@ def refused_carry(context: str) -> str:
     return ""
 
 
-def go(number: int, head: str, withdraw: bool = False) -> int:
+def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None = None) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
-    head that moved is refused, since the approver saw the one they were asked about. Whether the go counts is
+    head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
+    they waive on it (waived_angles). Whether the go counts is
     decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
     if pull["state"] != "OPEN":
@@ -6122,6 +6232,7 @@ def go(number: int, head: str, withdraw: bool = False) -> int:
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
             f"Approved: merge\nBy: owner\nHead: {head}"
+            + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
             + (f"\n{UNSTATUSED}" if refused is not None else ""),
         ),
     )
@@ -13040,17 +13151,43 @@ def parse_report(
     return heading, heads[-1].lower(), found, closing, qualifier
 
 
-def report_check(report: Path, prior: Path | None = None) -> int:
+def report_angle(report: Path, given: str | None = None) -> str:
+    """The angle a report's verdict is recorded under (#5217): its `Angle: <name>` line, wherever it stands outside a
+    code fence, else `given` (`--angle`), else FUNCTIONAL. A line that names no angle, and a line and a `given` that
+    differ, are refused, since one angle's verdict recorded as the functional one would pass a gate nobody reviewed
+    for."""
+    if given is not None and not ANGLE.fullmatch(given):
+        raise Refused(f"--angle {given}: an angle is lower case letters, digits, `-` and `_`")
+    lines = read(report).splitlines()
+    said = {
+        found[1]
+        for line, fenced in zip(lines, _fenced(lines))
+        if not fenced and (found := re.fullmatch(r"\s*Angle:[ \t]*(.*?)\s*", line))
+    }
+    if bad := sorted(name for name in said if not ANGLE.fullmatch(name)):
+        raise Refused(
+            f"{report}: can't read `Angle: {bad[0]}`: write the angle's name alone, as its brief gives it"
+        )
+    if len(names := said | ({given} if given else set())) > 1:
+        raise Refused(
+            f"{report} names more than one angle ({', '.join(sorted(names))}), its `Angle:` lines and `--angle` counted:"
+            " a verdict is one angle's"
+        )
+    return next(iter(names), FUNCTIONAL)
+
+
+def report_check(report: Path, prior: Path | None = None, angle: str | None = None) -> int:
     """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying.
     With `prior`, the previous pass's report, a delta pass's mutants are checked against its `Mutants:` lines."""
     parse_report(report, mutants_listed([read(prior)]) if prior else None)
+    report_angle(report, angle)
     print(f"{report} reads as a verdict")
     return 0
 
 
-def report_facts(report: Path) -> dict[str, Any]:
-    """A verifier report's facts, as `verdict` reads them (parse_report, which refuses an unfinished one): the
-    verifier's family, pass and qualifier, the head it reviewed, the tally, whether it is satisfied, the risk and its
+def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
+    """A verifier report's facts, as `verdict` reads them (parse_report, which refuses an unfinished one): its angle
+    where that is not the functional one (report_angle), the verifier's family, pass and qualifier, the head it reviewed, the tally, whether it is satisfied, the risk and its
     reason, the `Logic change:` and `Scope:` lines, each finding, the `## Criteria` section and each `Accepted on evidence:` line, so
     a flow engine never parses the prose."""
     heading, head, found, closing, qualifier = parse_report(report)
@@ -13072,7 +13209,9 @@ def report_facts(report: Path) -> dict[str, Any]:
         if line.startswith(f"{HARNESSES_LINE}:")
     ]
     text = read(report)
+    angle = report_angle(report, angle)
     return {
+        **({"angle": angle} if angle != FUNCTIONAL else {}),
         "criteria": criteria(text),
         "accepted_on_evidence": [
             {"line": line, "proof": proof}
@@ -13096,10 +13235,10 @@ def report_facts(report: Path) -> dict[str, Any]:
     }
 
 
-def report_json(report: Path) -> int:
+def report_json(report: Path, angle: str | None = None) -> int:
     """`report --json`: the report's facts (report_facts) as one JSON object; an unfinished report is refused as
     `report` refuses it, with its reason and exit 1."""
-    print(json.dumps(report_facts(report), indent=2))
+    print(json.dumps(report_facts(report, angle), indent=2))
     return 0
 
 
@@ -13143,21 +13282,25 @@ def repeated_pass(pull: dict[str, Any], head: str, family: str, number: int) -> 
     return None if owner_gap([lines]) else last
 
 
-def verdict(pr: int, report: Path, force: bool = False) -> int:
+def verdict(pr: int, report: Path, force: bool = False, angle: str | None = None) -> int:
     """Post a verifier report as a PR review on the commit it reviewed: one inline comment per finding, at the nearest
     line of the diff when its line is outside it, in the review's body when its file is. Skips posting when an
     identical verdict (same head, review body and inline findings) is already on the PR (#3101). Refuses another pass
-    of one family on a head it already reviewed (repeated_pass), unless `force` (#5181)."""
+    of one family on a head it already reviewed (repeated_pass), unless `force` (#5181). A verdict of another angle than
+    the functional one (report_angle) names it in the heading, and is numbered and repeated among that angle's alone."""
     heading, head, found, closing, qualifier = parse_report(report)
+    angle = report_angle(report, angle)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
     family, number = PASS.fullmatch(heading)[1], int(PASS.fullmatch(heading)[2])  # type: ignore[index]
+    seen = for_angle(pull, angle)
+    titled = heading if angle == FUNCTIONAL else f"Angle: {angle} · {heading}"
     if number > 1:
-        check_mutants(report, found, mutants_listed(previous_findings(pull, number - 1)))
+        check_mutants(report, found, mutants_listed(previous_findings(seen, number - 1)))
     diff = diff_lines(pull["baseRefOid"], head)
     comments, outside = [], []
     for name, severity, path, line, title, body in found:
-        said = f"**{heading} · {name}** ({severity}): {title}"
+        said = f"**{titled} · {name}** ({severity}): {title}"
         if not diff.get(path):
             outside.append(f"- {said}, at `{path}:{line}`, a file outside the diff\n\n{body}")
             continue
@@ -13171,7 +13314,7 @@ def verdict(pr: int, report: Path, force: bool = False) -> int:
         comments.append(
             {"path": path, "line": at, "side": "RIGHT", "body": f"{said}\n\n{moved}{body}"}
         )
-    first = f"{heading} on {head[:7]}" + (f": {qualifier}" if qualifier else "") + "."
+    first = f"{titled} on {head[:7]}" + (f": {qualifier}" if qualifier else "") + "."
     text = read(report)
     # the criteria first, as the verifier wrote them before the worker's evidence, and each line taken on that evidence
     taken = [line.strip() for line in text.splitlines() if line.strip().startswith(ACCEPTED)]
@@ -13185,7 +13328,7 @@ def verdict(pr: int, report: Path, force: bool = False) -> int:
     )
     if _verdict_posted(pull, head, summary, comments):
         print(f"PR #{pr}: identical verdict already on {head[:7]}; nothing posted")
-    elif not force and (earlier := repeated_pass(pull, head, family, number)):
+    elif not force and (earlier := repeated_pass(seen, head, family, number)):
         raise Refused(
             f"PR #{pr}: pass {earlier} of the {kin(family)} family already reviewed {head[:7]}: one pass per head and"
             " family. Push the fix and verify the new head, or record this one anyway with `--force`"
@@ -13194,12 +13337,14 @@ def verdict(pr: int, report: Path, force: bool = False) -> int:
         post_review(
             pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments}
         )
-    report_verdict_span(pr, pull, heading, closing)
+    report_verdict_span(pr, pull, heading, closing, angle)
     hand_over(pr)
     return 0
 
 
-def report_verdict_span(pr: int, pull: dict[str, Any], heading: str, closing: list[str]) -> None:
+def report_verdict_span(
+    pr: int, pull: dict[str, Any], heading: str, closing: list[str], angle: str = FUNCTIONAL
+) -> None:
     """Send the verdict as a verifier-verdict span (verdict_otel.py) when an OTLP endpoint is configured;
     never raises, since a collector outage must not fail a recorded verdict. `reverted` is whether the PR is itself an
     exact revert (reverts): the only revert fact the forge shows when the verdict is recorded."""
@@ -13221,6 +13366,7 @@ def report_verdict_span(pr: int, pull: dict[str, Any], heading: str, closing: li
                 "family": family,
                 "repo": pull["baseRepository"]["nameWithOwner"],
                 "pr": pr,
+                **({"angle": angle} if angle != FUNCTIONAL else {}),
             }
         )
     except Exception as exc:  # noqa: BLE001 - the span is telemetry, never part of the verdict
@@ -17807,6 +17953,8 @@ def main(argv: list[str]) -> int:
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
+    # merge only: a verifier angle the approver waives on that head (waived_angles)
+    approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
     approving.add_argument("--closes")
     # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
@@ -17835,6 +17983,10 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="post a further pass of a family on a head that family already reviewed",
     )
+    posting.add_argument(
+        "--angle",
+        help=f"the verifier angle the verdict is for (default: the report's `Angle:` line, else `{FUNCTIONAL}`)",
+    )
     reading = commands.add_parser(
         "report",
         help="Check a verifier report as `record verdict` reads it; posts nothing.",
@@ -17846,6 +17998,9 @@ def main(argv: list[str]) -> int:
         "--prior",
         type=Path,
         help="the previous pass's report, whose `Mutants:` lines a delta pass may name",
+    )
+    reading.add_argument(
+        "--angle", help="the verifier angle the report is for, as for `record verdict`"
     )
     recording = records.add_parser(
         "checks",
@@ -18053,7 +18208,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if refuses_stale():
             return 1
     if args.command == "report":  # reads a local file only, so no remote needs choosing
-        return report_json(args.report) if args.json else report_check(args.report, args.prior)
+        if args.json:
+            return report_json(args.report, args.angle)
+        return report_check(args.report, args.prior, args.angle)
     if args.command == "affected-tests":
         if args.local:
             os.environ[LOCAL_VAR] = "1"
@@ -18137,10 +18294,14 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
             raise Refused("--closes belongs to `approve spec`")
+        if args.waive_angle and (args.point != "merge" or args.withdraw):
+            raise Refused("--waive-angle belongs to `approve merge`, never with --withdraw")
+        if bad := [name for name in args.waive_angle if not ANGLE.fullmatch(name)]:
+            raise Refused(f"--waive-angle {bad[0]}: no angle's name")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.withdraw)
+            go(args.number, args.head, args.withdraw, args.waive_angle)
             if args.point == "merge"
             else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
@@ -18215,7 +18376,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return overlap(args.pr, args.files or [], args.base)
     if args.command == "graduate":
         return graduate(args.epic, args.pr)
-    return verdict(args.pr, args.report, args.force)
+    return verdict(args.pr, args.report, args.force, args.angle)
 
 
 def asked_steps(args: argparse.Namespace) -> None:
