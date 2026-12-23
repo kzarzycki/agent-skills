@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.156 - 2026-12-23
+
+- `check build` is unchanged by #5118: it has read no claim since #4679. The refusal of the claiming session was fixed in engineering-loop's `loop.py claim`.
+
 ## 0.37.155 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
