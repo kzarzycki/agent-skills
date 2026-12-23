@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.161 - 2026-12-23
+
+- When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the gatekeeper sends OTLP/HTTP trace spans (`gatekeeper_otel.py`, stdlib
+  only): `gatekeeper.command` for `check`, `land` and `record`, and `gatekeeper.step` for each check it runs, with the
+  command, step, exit code and outcome, never a command line or its output. `OTEL_EXPORTER_OTLP_HEADERS` is sent with
+  them. A collector that is down changes no result and prints nothing. (#5154)
+
 ## 0.37.160 - 2026-12-23
 
 - `land` moves each issue a merged PR links with `Implements #n` to the board's `Sign-off` column; where no board can take it, `land` says so and still succeeds (#5139).
