@@ -12,7 +12,7 @@ LEAN = "Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch"
 @pytest.mark.parametrize(
     ("role", "fields"),
     [
-        ("lead", {"role": "lead", "phase": "lead"}),
+        ("lead", {"role": "lead", "phase": "lead", "tools": LEAN}),
         ("worker", {"role": "worker", "phase": "build", "tools": LEAN, "one-per-pr": "true"}),
         (
             "verifier",
