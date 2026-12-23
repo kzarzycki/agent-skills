@@ -112,6 +112,20 @@ def test_a_board_that_cannot_take_the_move_is_a_note(
     assert capsys.readouterr().out.splitlines() == [SKIPPED + why]
 
 
+def test_the_note_names_the_boards_own_column(
+    signoff_board: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    signoff_board["off"] = {3}
+    tracker = "tracker:\n  board:\n    Sign-off: In review\n"
+    monkeypatch.setattr(approvals, "project", lambda **_: (tracker, None))
+    approvals.implemented_to_signoff(merged_pr())
+    assert capsys.readouterr().out.splitlines() == [
+        "note: PR #7 merged, but #3 was not moved to the board's `In review` column: it is not on the board"
+    ]
+
+
 def test_where_github_refuses_graphql_it_is_a_note(
     signoff_board: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,

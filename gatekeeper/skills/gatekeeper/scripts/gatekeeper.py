@@ -2789,10 +2789,11 @@ def implemented_to_signoff(pull: dict[str, Any]) -> None:
     for number, kind in links(pull.get("body") or "").items():
         if kind != IMPLEMENTS:
             continue
+        column = "Sign-off"
         try:
+            column = board().mapping(project()[0]).get(column, column)
             if github._rest_only:
                 raise ValueError("GitHub refuses GraphQL here")
-            column = board().mapping(project()[0]).get("Sign-off", "Sign-off")
             repo = board().lookup(number, "Status")
             boards = repo["projectsV2"]["nodes"]
             items = repo["issueOrPullRequest"]["projectItems"]["nodes"]
@@ -2809,7 +2810,7 @@ def implemented_to_signoff(pull: dict[str, Any]) -> None:
         ) as exc:
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
             print(
-                f"note: PR #{pull['number']} merged, but #{number} was not moved to the board's `Sign-off` column: {why}"
+                f"note: PR #{pull['number']} merged, but #{number} was not moved to the board's `{column}` column: {why}"
             )
 
 
