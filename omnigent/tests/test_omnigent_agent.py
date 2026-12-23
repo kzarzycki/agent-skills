@@ -148,9 +148,6 @@ class FakeOmnigent:
         assert (method, path.split("&after=")[0]) == ("GET", SESSIONS_EVERY), path
         return {"data": [{"id": s, "title": self.titles.get(s)} for s in self.sessions]}
 
-    def agent_id(self, agent: str) -> str:
-        return agent
-
     def harness(self, agent: str) -> str:
         # claude-cloud is registered on its cloud harness, as on a real server (#5009: a harness-less agent is refused)
         native = {"claude": "claude-native", "codex": "codex-native", "claude-cloud": "claude-sdk"}

@@ -142,8 +142,9 @@ worktree's main checkout's file read right after its own. The committed `<repo>/
 commit can't know whose login sits behind a colleague's harness. With no list only the invoking harness is allowed
 (`$CODEX_THREAD_ID`, `$CLAUDECODE`; `from_env.py`), and a caller with neither is refused. `start` and `run` judge the
 harness the agent is registered on, never its name, and refuse naming the harness, the setting and the file to edit.
-A start on another host must be allowed by that host's checkout and by the calling one (the directory it runs in), so
-a project's list isn't lost there; a far checkout with none of its own follows the calling one. `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
+A start on another host must be allowed by that host's checkout and by the calling one (the directory it runs in), and
+`claude-cloud-run`'s by its launch dir and the checkout it was called for, so a project's list isn't lost there; a
+workspace with none of its own follows the calling one. `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
 list, `export` carries it to a cloud VM, and the cloud verifier (`cloud_verifier.py`) applies it there.
 
 `workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses

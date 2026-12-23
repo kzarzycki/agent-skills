@@ -3455,14 +3455,17 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     return _CONFIGS[key]
 
 
-def harness_configs(workspace: str, og: Omnigent, host_id: str | None) -> list[Any]:
+def harness_configs(
+    workspace: str, og: Omnigent, host_id: str | None, caller: str = ""
+) -> list[Any]:
     """The configs whose `harnesses:` must each allow a session of ``workspace`` on ``host_id``, the first giving the
-    verifier candidates' order. On another host the calling checkout's (this directory's) must allow it too, so a
-    project's list isn't lost there; a far checkout with none of its own follows the calling one alone."""
+    verifier candidates' order. The calling checkout's must allow it too where the workspace may not hold its list:
+    ``caller`` (``claude-cloud-run``'s, whose launch dir has a copy), else this directory's for another host. A
+    workspace with no list of its own then follows the calling one alone."""
     config = agent_config(workspace, og, host_id)
-    if not host_id or host_id == og.host_id:
+    if not caller and (not host_id or host_id == og.host_id):
         return [config]
-    here = agent_config(os.getcwd())
+    here = agent_config(caller or os.getcwd())
     return [config, here] if LOOP_CONFIG.has_project_list(config) else [here]
 
 
@@ -6901,23 +6904,13 @@ def cloud_run_route(
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
     On a host without the cloud harness the session starts on the host ``cloud_placement`` finds,
     from its launch dir there, and its report still lands here."""
-    og = Omnigent(server) if server else Omnigent()
-    config = agent_config(str(root))
-    worker, _ = config.value("cloud", "worker")
-    agent = worker or "claude-cloud"
-    # `harnesses:` of this checkout too: `run` reads the launch dir's, which has a worktree's own file only as it was
-    # when the dir was made (#4991)
-    try:
-        refused = LOOP_CONFIG.harness_refusal(config, og.harness(agent))
-    except Fail as e:
-        raise cloud_run_failed(f"claude-cloud-run: {e}", command) from e
-    if refused:
-        raise cloud_run_failed(f"claude-cloud-run: {refused}", command)
-    placed = cloud_placement(og)
+    placed = cloud_placement(Omnigent(server) if server else Omnigent())
     try:
         place = root / "tmp" / "loop" if placed else cloud_run_dir(root, branch, remote, merge)
     except Fail as e:
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
+    worker, _ = agent_config(str(root)).value("cloud", "worker")
+    agent = worker or "claude-cloud"
     named = cloud_env or configured_env(root)[0]  # --env beats the config
     if not named:
         raise cloud_run_failed(f"claude-cloud-run: {unpinned_refusal(root)}", command)
@@ -6930,8 +6923,7 @@ def cloud_run_route(
     argv = [
         *(["--server", server] if server else []),
         "run",
-        # the record checked above: `run` has its own client, which would look the name up again
-        og.agent_id(agent),
+        agent,
         f"claude-cloud-run {branch} {head[:8]}",
         str(brief),
         str(report),
@@ -6944,6 +6936,10 @@ def cloud_run_route(
         *(["--cloud-env", cloud_env] if cloud_env else []),
         "--cloud-ref",
         merge,
+        # whose `harnesses:` must allow the start too: a launch dir's copy of the list can be older
+        "--calling-checkout",
+        str(root),
+        *(["--setup", SETUP_FLAG[0]] if SETUP_FLAG[0] else []),
         "--no-keep",
         *helper_flags(helper),
         "--permission-mode",
@@ -7274,6 +7270,7 @@ def start(
     direct: bool = False,
     cloud_body: dict[str, str] | None = None,
     needs_mb: float | None = None,
+    caller: str = "",
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session unless ``subscribe`` is false (a
@@ -7291,7 +7288,7 @@ def start(
     # `harnesses:`, on the registered harness, the two aliases' too, before anything else is asked of the agent: a
     # lookup that fails or names none ends the start
     refused = harness_refusal(
-        harness_configs(workspace or os.getcwd(), og, host_id), og.harness(agent)
+        harness_configs(workspace or os.getcwd(), og, host_id, caller), og.harness(agent)
     )
     if refused:
         raise Fail(refused)
@@ -10772,6 +10769,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="worker/verifier role file the child reads first, or lead|worker|verifier for the pack's own",
         )
         p.add_argument("--confirm-seconds", type=float, default=START_CONFIRM_SECONDS)
+        if (
+            name == "run"
+        ):  # claude-cloud-run's own: the checkout whose `harnesses:` must allow the start too
+            p.add_argument("--calling-checkout", default="", help=argparse.SUPPRESS)
         p.add_argument(
             "--model",
             help="model id (default: the loop config's, else the harness default)",
@@ -12132,6 +12133,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     mcp_registry_services=args.mcp_registry_service,
                     direct=bool(getattr(args, "direct", False)),
                     cloud_body=cloud_args,
+                    caller=getattr(args, "calling_checkout", ""),
                 )
             except Fail as e:
                 if verifier and (failure := classify_harness_failure(str(e))):

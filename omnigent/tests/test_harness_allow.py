@@ -680,47 +680,35 @@ def no_git(mp: pytest.MonkeyPatch) -> None:
     mp.setattr(omnigent_agent.subprocess, "run", no_process)
 
 
-def test_claude_cloud_run_is_refused_by_the_calling_checkout_before_placement(
-    og, tmp_path, monkeypatch
-) -> None:
-    no_git(monkeypatch)
-    here = tmp_path / "here"
-    write(here / ".agents/loop.local.yml", "harnesses: [codex]\n")  # narrowed here
-    older = tmp_path / "launch"  # a cached launch dir, whose own copy still allows claude
-    write(older / ".agents/loop.local.yml", "harnesses: [claude]\n")
-    monkeypatch.setattr(omnigent_agent, "cloud_placement", lambda og: pytest.fail("placed"))
-    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
-    launches: list[list[str]] = []
-    with pytest.raises(omnigent_agent.Fail, match="acp:claude-cloud is not allowed") as refused:
-        cloud_run(here, launches.append)
-    assert str(here / ".agents/loop.local.yml") in str(refused.value)
-    assert launches == [] and og.made == []
-
-
-@pytest.mark.parametrize("first", ["codex-native", "acp:agy-cloud"])
-def test_the_run_claude_cloud_run_starts_is_of_the_record_it_checked(
-    og, tmp_path, monkeypatch, first
-) -> None:
-    """The name is registered again on claude-cloud between the caller's check and `run`, whose own client reads the
-    launch dir's older list, which allows both: nothing may be created on the new record."""
-    no_git(monkeypatch)
-    name = {"codex-native": "codex", "acp:agy-cloud": "agy"}[first]
-    registry = [{"name": "worker", "id": "checked", "harness": first}]
+def two_clients(
+    mp: pytest.MonkeyPatch,
+    tmp_path: Path,
+    registry: list[dict],
+    calling: str,
+    launch_dir: str,
+    between: Callable[[], None] = lambda: None,
+    placed: tuple[str, str] | None = None,
+) -> tuple[Path, list[str]]:
+    """``claude-cloud-run`` from the checkout ``here``, listing ``calling``, whose ``run`` is the driver's ``main`` with
+    a client of its own, over the launch dir listing ``launch_dir``. ``between`` runs after ``claude-cloud-run``'s
+    last step before ``run``; ``worker`` is its cloud agent, looked up in ``registry``. Returns ``here`` and the
+    harness of each session created."""
+    no_git(mp)
     here, older = tmp_path / "here", tmp_path / "launch"
-    write(here / ".agents/loop.local.yml", f"harnesses: [{name}]\ncloud: {{worker: worker}}\n")
-    write(older / ".agents/loop.local.yml", f"harnesses: [{name}, claude]\n")
+    write(here / ".agents/loop.local.yml", f"harnesses: {calling}\ncloud: {{worker: worker}}\n")
+    write(older / ".agents/loop.local.yml", f"harnesses: {launch_dir}\ncloud: {{worker: worker}}\n")
     write(older / ".claude/settings.local.json", PINNED)
     for method in ("agent", "record", "agent_id", "harness"):
-        monkeypatch.setattr(FakeOmnigent, method, getattr(REAL, method), raising=False)
+        mp.setattr(FakeOmnigent, method, getattr(REAL, method), raising=False)
     posted: list[str] = []
 
     def client(*server: str) -> FakeOmnigent:
         one = FakeOmnigent()
+        one.host = lambda name: name  # type: ignore[method-assign]
         listing, create = one.call, one.create
 
         def call(method: str, path: str, body: object = None) -> dict:
             if path.startswith("/v1/agents"):
-                # an id stays a record of its own; the new one takes over the name
                 return {"data": registry if path == "/v1/agents" else []}
             return listing(method, path, body)
 
@@ -731,29 +719,106 @@ def test_the_run_claude_cloud_run_starts_is_of_the_record_it_checked(
         one.call, one.create = call, post  # type: ignore[method-assign]
         return one
 
-    def register_again(og: object) -> None:
-        registry.insert(1, {"name": "worker-old", "id": "checked", "harness": first})
-        registry[0] = {"name": "worker", "id": "new", "harness": "acp:claude-cloud"}
+    def placement(og: object) -> tuple[str, str] | None:
+        between()
+        return placed
 
-    monkeypatch.setattr(omnigent_agent, "Omnigent", client)
-    monkeypatch.setattr(omnigent_agent, "cloud_placement", register_again)
-    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
-    monkeypatch.setattr(omnigent_agent, "cloud_target", lambda *a, **k: {})  # no remote here
+    mp.setattr(omnigent_agent, "Omnigent", client)
+    mp.setattr(omnigent_agent, "cloud_placement", placement)
+    mp.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
+    mp.setattr(omnigent_agent, "cloud_target", lambda *a, **k: {})  # no remote here
+    return here, posted
+
+
+# what can happen to the name's registration between `claude-cloud-run` and its `run`, each ending on claude-cloud
+def new_id(registry: list[dict]) -> None:
+    registry[:] = [{"name": "worker", "id": "new", "harness": "acp:claude-cloud"}]
+
+
+def same_id_in_place(registry: list[dict]) -> None:
+    registry[:] = [{"name": "worker", "id": "checked", "harness": "acp:claude-cloud"}]
+
+
+def old_id_as_the_new_records_name(registry: list[dict]) -> None:
+    registry[:] = [{"name": "checked", "id": "new", "harness": "acp:claude-cloud"}]
+    registry.append({"name": "worker", "id": "other", "harness": "acp:claude-cloud"})
+
+
+@pytest.mark.parametrize("change", [new_id, same_id_in_place, old_id_as_the_new_records_name])
+@pytest.mark.parametrize("first", ["codex-native", "acp:agy-cloud"])
+def test_the_run_is_judged_by_the_calling_checkouts_list_on_the_record_it_creates(
+    og, tmp_path, monkeypatch, capsys, first, change
+) -> None:
+    name = {"codex-native": "codex", "acp:agy-cloud": "agy"}[first]
+    registry = [{"name": "worker", "id": "checked", "harness": first}]
+    here, posted = two_clients(
+        monkeypatch,
+        tmp_path,
+        registry,
+        f"[{name}]",
+        f"[{name}, claude]",
+        between=lambda: change(registry),
+    )
+    with pytest.raises(omnigent_agent.Fail, match="gave no result"):
+        cloud_run(here, omnigent_agent.main)
+    assert posted == []
+    said = capsys.readouterr().err
+    assert f"`harnesses:` in {here / '.agents/loop.local.yml'} lists {name};" in said
+
+
+def claude_cloud() -> list[dict]:
+    return [{"name": "worker", "id": "w", "harness": "acp:claude-cloud"}]
+
+
+@pytest.mark.parametrize("placed", [None, ("far", "/far/launch")])
+def test_claude_cloud_run_is_refused_by_the_calling_checkouts_list_naming_its_file(
+    og, tmp_path, monkeypatch, capsys, placed
+) -> None:
+    """On this host or another, and whatever directory the process is in, whose list allows claude here."""
+    here, posted = two_clients(
+        monkeypatch, tmp_path, claude_cloud(), "[codex]", "[claude]", placed=placed
+    )
+    write(tmp_path / ".agents/loop.local.yml", "harnesses: [claude]\n")  # the process's directory
+    with pytest.raises(omnigent_agent.Fail, match="gave no result"):
+        cloud_run(here, omnigent_agent.main)
+    assert posted == []
+    assert (
+        f"`harnesses:` in {here / '.agents/loop.local.yml'} lists codex;" in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize("placed", [None, ("far", "/far/launch")])
+def test_claude_cloud_run_the_calling_checkout_allows_is_started(
+    og, tmp_path, monkeypatch, placed
+) -> None:
+    here, posted = two_clients(
+        monkeypatch, tmp_path, claude_cloud(), "[claude]", "[claude]", placed=placed
+    )
+    write(tmp_path / ".agents/loop.local.yml", "harnesses: [codex]\n")  # not the calling checkout
+    with pytest.raises(
+        omnigent_agent.Fail, match="gave no result"
+    ):  # the fake session says nothing
+        cloud_run(here, omnigent_agent.main)
+    assert posted == ["acp:claude-cloud"]
+
+
+def test_claude_cloud_runs_setup_file_reaches_its_run(og, tmp_path, monkeypatch) -> None:
+    """A list only ``--setup``'s file holds: the calling checkout has none, so ``run`` must read that file."""
+    write(tmp_path / "other.yml", "harnesses: [codex]\ncloud: {worker: worker}\n")
+    here, posted = two_clients(monkeypatch, tmp_path, claude_cloud(), "[claude]", "[claude]")
+    write(here / ".agents/loop.local.yml", "cloud: {worker: worker}\n")
+    write(tmp_path / "launch/.agents/loop.local.yml", "cloud: {worker: worker}\n")
+    monkeypatch.setattr(omnigent_agent, "SETUP_FLAG", [str(tmp_path / "other.yml")])
     with pytest.raises(omnigent_agent.Fail, match="gave no result"):
         cloud_run(here, omnigent_agent.main)
     assert posted == []
 
 
-def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
-    no_git(monkeypatch)
-
-    def down(agent: str) -> str:
-        raise omnigent_agent.Fail("registry timeout")
-
-    monkeypatch.setattr(og, "harness", down)
-    with pytest.raises(omnigent_agent.Fail, match="claude-cloud-run: registry timeout"):
-        cloud_run(tmp_path, lambda argv: 0)
-    assert og.made == []
+def test_a_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch, capsys) -> None:
+    here, posted = two_clients(monkeypatch, tmp_path, [], "[claude]", "[claude]")
+    with pytest.raises(omnigent_agent.Fail, match="gave no result"):
+        cloud_run(here, omnigent_agent.main)
+    assert posted == [] and "agent worker not registered" in capsys.readouterr().err
 
 
 # --- the invariant ---
