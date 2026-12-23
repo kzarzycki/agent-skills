@@ -124,7 +124,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | [references/starting-leads.md](references/starting-leads.md) | Splitting asks, Starting a lead (Brief, Follow, Adopted sessions, Host load) | before you start, adopt or follow a lead |
 | [references/lead-turns.md](references/lead-turns.md) | What a lead's turn ending means, Relaying, Speaking to the owner | a lead's turn ends or a notice arrives, before a relay |
 | [references/coordinators.md](references/coordinators.md) | Answering the owner's cards, A tree of coordinators | delegated answering, steward mode, or a tree of coordinators |
-| [references/handover.md](references/handover.md) | Handover, Weekly audit and planning | at start, takeover, each handover change, weekly planning |
+| [references/handover.md](references/handover.md) | Handover, Context rotation, Weekly audit and planning | at start, takeover, each handover change, before a compaction or rotation, weekly planning |
 | [references/setup-tools.md](references/setup-tools.md) | Hygiene scan, Values file, Pin updater, Start gate (run it before starting a lead), Memory (recall on each new ask) | a script, a setting, before a start, at recall or retain |
 | `roles/pm.md` | the project manager's role | read `roles/pm.md` when you start a project manager or run as one |
 

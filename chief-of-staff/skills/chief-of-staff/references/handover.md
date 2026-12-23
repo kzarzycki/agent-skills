@@ -70,6 +70,23 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   state, since that is what the file saves; read one only when a lead's notice or the
   owner's question needs it.
 
+## Context rotation
+
+For a long-lived coordinator, project manager or lead session, before it compacts or is replaced.
+The guard only answers: it never compacts, restarts or ends a session.
+
+- **`STATE.md`.** The session's compact handoff, overwritten in place, at most 8 KiB, with the
+  headings `Active Missions`, `Open Decisions` and `Next Actions` (`none` under one with nothing).
+  Check it with `python3 scripts/state_handoff.py check-state <path>`. It doesn't replace the
+  handover file above, whose shape stays.
+- **Floor.** The threshold that triggers compaction or rotation is at least 150,000 tokens, since a
+  lower one lands near what the session holds right after compaction and it compacts again and again.
+- **Headroom and cooldown.** Before compacting or rotating, run
+  `python3 scripts/state_handoff.py check-rotation --threshold <tokens> --overhead <system, tool and MCP tokens> --summary <summary budget> --last-compact-sec <seconds since the last one, or never>`.
+  It refuses when overhead plus summary leaves under 40,000 tokens below the threshold (`--margin`),
+  or the last compaction was under 1800 seconds ago (`--cooldown-sec`). On a refusal, don't compact:
+  shrink the overhead or the summary, raise the threshold, or wait out the cooldown.
+
 ## Weekly audit and planning
 
 Spawn a dedicated interactive planning thread with `start --top-level --direct` (Adopted sessions). Keep its brief short: name the target repo(s), the project manager's board path, and this 3-step ritual:
