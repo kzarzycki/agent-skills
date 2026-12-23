@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.173 - 2026-12-23
+
+- chief-of-staff: the chief of staff and the project manager act as assertive product owners on a feature ask (push back, prior art first, YAGNI), and pass a clear bug or a small fix on as asked (#5218).
+
 ## 0.37.172 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.

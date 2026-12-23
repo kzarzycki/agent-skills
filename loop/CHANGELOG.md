@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.173 - 2026-12-23
+
+- engineering-loop: the lead pushes back on a narrow, misplaced or reinvented enhancement of size M or up and checks open-source prior art before speccing it; `loop.py spec-challenge <issue>` names the skill that challenges its spec once before the approval ask, from `.agents/loop.yml`'s `workflow.stage_skills.spec_challenge` (default `spec-challenger`, `none` turns it off) (#5218).
+
 ## 0.37.172 - 2026-12-23
 
 - `engineering-loop`: a repo can declare extra, independent verifier passes in `.agents/loop.yml`'s `verifier.angles.<name>`: a skill, and the paths, diff patterns, labels or risk levels that trigger it. `loop.py angles-due <pr>` says which are due, read from the PR's base branch with no model call, and `loop.py brief` and `loop.py stamp` take `--angle <name>`. Every angle is off by default, so nothing changes until a repo turns one on (#5217).

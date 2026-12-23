@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.173 - 2026-12-23
+
+- `lint-issue`, `issue.py` and the `issue_lint` gate hold the spec of a `kind:enhancement` of `size:M` or up to a `## Framing` section naming its Prior Art / Adopt-vs-Build, Generalization & Boundary and YAGNI (FRM-001, #5218); a `kind:bug`, `size:XS`, `size:S` and every other kind are exempt. Under `issue_lint.mode: enforce` it also holds a spec approved earlier: set `issue_lint.since` to let older issues through.
+
 ## 0.37.172 - 2026-12-23
 
 - `gatekeeper`: `record verdict` and `report` take `--angle <name>`, or read the report's `Angle:` line, and keep each verifier angle's verdict apart from the functional one. A `risk.levels` row may list `angles`, whose satisfied verdict on the head `check merge` then needs; `approve merge --waive-angle <name>` waives one on that head. A policy that lists none behaves as before (#5217).
