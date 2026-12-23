@@ -255,17 +255,44 @@ def contained_passes(pull: dict[str, Any]) -> tuple[set[int], set[int]]:
     return every, kept
 
 
+def base_only_passes(pull: dict[str, Any], number: int) -> set[int]:
+    """The verifier passes (#5173), `number` (on the head) among them, whose commit only takes the base in since the pass
+    before it, by the gatekeeper's `catch_up` (a rebase `git range-diff` shows unchanged, or merges of the base with no
+    hand edit): they reviewed no new change. Anything it can't prove is not one, so the pass stays counted."""
+    verdicts = gatekeeper.passes(pull)
+    if isinstance(verdicts, str):
+        return set()
+    reviewed: dict[int, list[str]] = {}
+    for commit, n, _ in verdicts:
+        reviewed.setdefault(n, []).append(commit)
+    reviewed.setdefault(number, [pull["headRefOid"].lower()])
+    order = sorted(reviewed)
+    return {
+        n
+        for before, n in zip(order, order[1:])
+        if all(
+            gatekeeper.catch_up(pull | {"headRefOid": commit}, reviewed[before][-1])
+            for commit in reviewed[n]
+        )
+    }
+
+
 def over_budget(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass, the lead stops or redirects
     (narrow the change and file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of
     spending another pass. Passes the family policy cannot land (unlandable_passes) and passes on a commit the head
     no longer contains (a force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not
-    counted; the numbering stays as it is."""
+    counted, nor are passes on a head that only takes the base in (base_only_passes), which still needs its verdict; the
+    numbering stays as it is."""
     budget = max_passes()
     if number <= budget + 1:
         return None
     every, kept = contained_passes(pull)
-    if number - len(every - kept) - unlandable_passes(pull, loop, kept) <= budget + 1:
+    free = base_only_passes(pull, number)
+    if (
+        number - len((every - kept) | free) - unlandable_passes(pull, loop, kept - free)
+        <= budget + 1
+    ):
         return None
     return (
         f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect"
