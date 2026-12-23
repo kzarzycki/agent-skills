@@ -650,7 +650,9 @@ still applies), and `tag-pin` none only for a pin to a released tag byte for byt
 owner signs off in use after it lands: `check merge` needs the PR to link each issue it matches, or whose spec has a
 line `Sign-off: owner`, with `Implements #<n>`, which leaves it open for the sign-off, and every other issue with a
 closing keyword (`Part of` suits both); without a `signoff` section no keyword is checked and `Implements` is a link like
-`Part of`. `verifier` holds at the merge (under `spec.auto: true` too, since the verdict comes after the build) when the
+`Part of`. Once a PR merges through `land` or `auto-land`, each issue it links with `Implements` moves to the
+board's `Sign-off` column (or the one `tracker:`'s `board` maps it to); a board that can't take the move is a line, never
+a failure. `verifier` holds at the merge (under `spec.auto: true` too, since the verdict comes after the build) when the
 verifier judges the change high: the highest `Risk:` of the verifier's passes since its last `Scope: full` pass (its first pass counts as one), by
 a trusted account (passes), is `high`, any word but `low`, or missing, and the hold quotes it. A head no review covers waits for its review instead; a
 PR that needs none (exempt, an exact revert) has no judgment. A `risk:high` the gate added for that term comes with a

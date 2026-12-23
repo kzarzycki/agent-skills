@@ -2782,6 +2782,37 @@ def board_risk(number: int) -> tuple[dict[str, Any] | None, str]:
         return None, (getattr(exc, "stderr", "") or "").strip() or str(exc)
 
 
+def implemented_to_signoff(pull: dict[str, Any]) -> None:
+    """Move each issue the merged PR links with `Implements` (links) to the board's `Sign-off` column (or the one
+    `tracker:`'s `board` maps it to), where it waits, still open, for the owner's check. The merge is already done, so
+    a board that can't take the move is a line, never a failure."""
+    for number, kind in links(pull.get("body") or "").items():
+        if kind != IMPLEMENTS:
+            continue
+        try:
+            if github._rest_only:
+                raise ValueError("GitHub refuses GraphQL here")
+            column = board().mapping(project()[0]).get("Sign-off", "Sign-off")
+            repo = board().lookup(number, "Status")
+            boards = repo["projectsV2"]["nodes"]
+            items = repo["issueOrPullRequest"]["projectItems"]["nodes"]
+            if boards and all(item["project"]["id"] != boards[0]["id"] for item in items):
+                raise ValueError("it is not on the board")
+            board().set_field(number, "Status", column, repo)
+        except (
+            Refused,
+            ValueError,
+            LookupError,
+            TypeError,
+            OSError,
+            subprocess.CalledProcessError,
+        ) as exc:
+            why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
+            print(
+                f"note: PR #{pull['number']} merged, but #{number} was not moved to the board's `Sign-off` column: {why}"
+            )
+
+
 def boarded(
     pull: dict[str, Any],
     loop: str | None,
@@ -8470,6 +8501,7 @@ def auto_land(pr: int, dry_run: bool = False) -> int:
             return 0
         port("forge").merge(pr, "squash", head)
         print(f"PR #{pr}: auto-landed (squash) at {head}")
+        implemented_to_signoff(pull)
         return 0
 
 
@@ -12212,6 +12244,7 @@ def landed_comment(pull: dict[str, Any], merged: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {tree}\nGate: merge queue, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
+    implemented_to_signoff(pull)
     return posted if isinstance(posted, str) else ""
 
 
@@ -12238,6 +12271,7 @@ def mergify_landed(pull: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {commit_tree(commit)}\nGate: {MERGIFY_GATE}, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
+    implemented_to_signoff(pull)
     return posted if isinstance(posted, str) else ""
 
 
@@ -12384,6 +12418,7 @@ def merges(
             ),
         )
         mark(pull, "merged", url=posted if isinstance(posted, str) else "")
+        implemented_to_signoff(pull)
         land_ended(pull)
 
 
