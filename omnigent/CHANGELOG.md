@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.158 - 2026-12-23
+
+- omnigent-agents: `start`/`run claude-cloud --cloud-env` passes over a host that doesn't have the workspace instead of
+  placing the session there, and an explicit `--host` without it is refused before any session exists (#5089).
+
 ## 0.37.157 - 2026-12-23
 
 - **Breaking:** `omnigent_agent.py` starts a session only on a harness `harnesses:` allows (`claude`, `codex`, `agy`;
