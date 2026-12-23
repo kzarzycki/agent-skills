@@ -12,14 +12,30 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff"
 @pytest.mark.parametrize(
     ("file", "section", "phrases"),
     [
-        ("SKILL.md", "Starting a lead", ("goal under the ask", "first principles", "special case")),
-        ("SKILL.md", "Starting a lead", ("carries its thread to landed", "cross-project decision")),
+        (
+            "references/starting-leads.md",
+            "Starting a lead",
+            ("goal under the ask", "first principles", "special case"),
+        ),
+        (
+            "references/starting-leads.md",
+            "Starting a lead",
+            ("carries its thread to landed", "cross-project decision"),
+        ),
         ("roles/pm.md", "What you do", ("landing order", "host load", "backlog", "leave it alone")),
         ("SKILL.md", "Each owner message", ("design thinking", "2–3 rounds", "`--direct` lead")),
-        ("SKILL.md", "Starting a lead", ("narrowest layer", "native platform feature")),
+        (
+            "references/starting-leads.md",
+            "Starting a lead",
+            ("narrowest layer", "native platform feature"),
+        ),
         ("SKILL.md", "Authority", ("merged, not appended", "flat or shorter in net lines")),
-        ("SKILL.md", "Starting a lead", ("costs per call", "extra round trip")),
-        ("SKILL.md", "Starting a lead", ("bug, drop or inefficiency", "cannot recur", "detected")),
+        ("references/starting-leads.md", "Starting a lead", ("costs per call", "extra round trip")),
+        (
+            "references/starting-leads.md",
+            "Starting a lead",
+            ("bug, drop or inefficiency", "cannot recur", "detected"),
+        ),
         ("roles/pm.md", "What you do", ("bug, drop or inefficiency", "can't recur", "detected")),
     ],
 )

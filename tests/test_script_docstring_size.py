@@ -112,7 +112,7 @@ def test_every_place_that_states_rerun_s_exit_rule_matches_the_code():
         "check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1"
         in top
     )
-    usage = " ".join((GATEKEEPER.parent.parent / "verbs.md").read_text().split())
+    usage = " ".join(docs("verbs").split())
     assert (
         "exit 0 once it has printed a state (a missing PR or an unloadable policy exits 1)" in usage
     )
@@ -135,10 +135,18 @@ def flat_text(text):
     return " ".join(text.split())
 
 
+def docs(name):
+    """A gatekeeper doc: its index and the topic files under references/ named after it."""
+    skill = GATEKEEPER.parent.parent
+    topics = sorted(skill.glob(f"references/{name}-*.md"))
+    assert topics, name
+    return "\n".join(path.read_text() for path in [skill / f"{name}.md", *topics])
+
+
 def test_the_three_policy_source_lists_name_the_same_cases():
     """Every read of the checkout's policy is named wherever the sources are listed (#2952)."""
     skill = flat_text((GATEKEEPER.parent.parent / "SKILL.md").read_text())
-    usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
+    usage = flat_text(docs("verbs"))
     for text in (flat_text(run_help()), skill, usage):
         text = text.replace("`", "")
         assert "no origin ref" in text
@@ -163,7 +171,7 @@ def test_the_check_listing_gives_rerun_s_exit_rule():
 def test_rerun_tests_says_when_the_whole_selection_runs_in_listing_description_and_usage():
     listing = flat_text(run_help())
     description = flat_text(run_help("rerun-tests"))
-    usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
+    usage = flat_text(docs("verbs"))
     for text in (listing, description, usage):
         assert "when the change since the red reselects every failed test" in text
         assert "else the red run's whole selection in its order" in text
@@ -199,7 +207,7 @@ def test_carry_text_says_a_clean_base_merge_or_rebase_carries_with_no_setting_29
     carries = function_doc("carries")
     assert "opts in" not in carries and "why it carries nothing" not in carries
     assert "a refusal prints nothing" in carries
-    policy = flat_text((GATEKEEPER.parent.parent / "policy.md").read_text())
+    policy = flat_text(docs("policy"))
     skill = flat_text(SKILL.read_text())
     for text in (policy, skill):
         assert "carry_over_main" not in text
@@ -221,7 +229,7 @@ def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_
 def test_gate_record_says_it_finds_a_step_by_its_inputs_and_prints_a_missing_tree_alone():
     listing = flat_text(run_help())
     description = flat_text(run_help("gate-record"))
-    usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
+    usage = flat_text(docs("verbs"))
     for text in (listing, description, usage):
         assert "another tree whose configured inputs match" in text
         assert "a head with no tree or a policy refusal prints that problem alone" in text
@@ -235,14 +243,14 @@ def test_approval_help_says_breakglass_takes_a_head_even_when_withdrawn():
         "`breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md)"
         in description
     )
-    usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
+    usage = flat_text(docs("verbs"))
     assert (
         "approve breakglass <pr> --head <sha> (--reason <why>" in usage and "| --withdraw)" in usage
     )
 
 
 def test_the_review_paragraph_states_the_carry_and_cap_bounds():
-    usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
+    usage = flat_text(docs("verbs"))
     assert (
         "it holds the same tree whatever its commits, or every commit since only takes the base in"
         in usage
