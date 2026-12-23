@@ -17,6 +17,12 @@ from approvals_harness import approvals
 otel = approvals.gatekeeper_otel
 
 
+@pytest.fixture(autouse=True)
+def no_dead_collectors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One test's failed post must not stop the next test's: the set is the process's, not a test's."""
+    monkeypatch.setattr(otel, "DEAD", set())
+
+
 @pytest.fixture
 def collector():
     got: list[dict[str, Any]] = []
