@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.169 - 2026-12-23
 
 - `chief-of-staff`: `state_handoff.py` checks a `STATE.md` handoff (at most 8 KiB, three required sections) and whether a long-lived session may compact or rotate: a 150,000-token floor, post-compaction headroom and a cooldown (#5197).
