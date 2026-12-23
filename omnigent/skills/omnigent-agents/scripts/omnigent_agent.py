@@ -120,7 +120,9 @@ a prompt or fails, printing each one's id, title, that change and its last assis
 lead or chief of staff learns of a session no ``run``, ``send`` or ``wait`` is waiting on.
 ``start --top-level`` subscribes the root of the caller's session tree to the lead (Omnigent's session subscription,
 which revives a reaped runner to deliver), so its turn ends and prompts arrive as messages and nothing here has to keep
-running; ``--direct``, a lead the owner drives in its own session, may prompt and subscribes no one. A wait on a PR is
+running; ``--direct``, a lead the owner drives in its own session, may prompt and subscribes no one. Any other
+``start`` or ``run`` subscribes the calling session to its child unless that session is already the child's parent;
+``--no-subscribe`` skips it, and a failed subscribe only warns. A wait on a PR is
 Omnigent's ``sys_pr_watch`` and a wait on a time its ``sys_reminder_set``: this script runs no daemon.
 ``run``, ``wait`` and ``reap`` all finish a session through
 ``finish_delivered``, the one place a taken result archives it: never one that asked a
@@ -6960,6 +6962,7 @@ def cloud_run_route(
         str(root),
         *(["--setup", SETUP_FLAG[0]] if SETUP_FLAG[0] else []),
         "--no-keep",
+        "--no-subscribe",  # waited on here: a notice would be a second wake
         *helper_flags(helper),
         "--permission-mode",
         BYPASS,
@@ -7293,9 +7296,10 @@ def start(
     one_command: bool = False,
     caller: str = "",
 ) -> tuple[str, list[str]]:
-    """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
-    lead subscribes its starter's root session unless ``subscribe`` is false (a
-    lead the owner drives, whose ends the owner reads there).
+    """Return the confirmed session id and any abandoned sessions whose finish failed. Unless
+    ``subscribe`` is false (``--no-subscribe``, or a lead the owner drives, whose ends the owner reads
+    there), the caller is subscribed to the new session: a top-level lead to its starter's root
+    session, any other child to the caller itself, but for one the caller is already the parent of.
     With ``pr``, the child reports as a comment on that PR (``PR_PREAMBLE``), top-level or not. A
     session on another host or in the cloud is held to the capacity of the host it lands on
     (``host_id``, else this one) since #849, not to this host's load. ``files`` (local
@@ -7715,7 +7719,7 @@ def start(
         except Fail as e:
             abandon(sid)
             raise failed(f"start failed: {sid}: a --file did not reach its host: {e}") from e
-        if top_level and subscribe:
+        if subscribe and top_level:
             # A top-level lead has no parent to tell: the root of the starter's session tree hears
             # its turn ends and prompts instead, revived if its runner was reaped. Not the starter:
             # a lead's helper child goes idle or is closed long before then.
@@ -7726,6 +7730,13 @@ def start(
                     me = og.info(me).get("root_conversation_id") or me
                 except Fail as e:  # the starter, as before, rather than no one
                     print(f"no root session for {me} ({e}); subscribing it", file=sys.stderr)
+                og.subscribe(me, sid)
+            except Fail as e:
+                print(f"not subscribed to {sid} ({e}); follow it with watch", file=sys.stderr)
+        elif subscribe and (me := own_id()) and (parentless or me != parent_id()):
+            # a sub-agent's own child is its primary session's sub-agent, so Omnigent tells that one, not the caller;
+            # the parent hears its child unasked, and a second subscription would wake it twice (#5158)
+            try:
                 og.subscribe(me, sid)
             except Fail as e:
                 print(f"not subscribed to {sid} ({e}); follow it with watch", file=sys.stderr)
@@ -10922,6 +10933,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             " ends are not subscribed to this session",
         )
         p.add_argument(
+            "--no-subscribe",
+            action="store_true",
+            help="do not subscribe this session to the new one's turn ends and prompts",
+        )
+        p.add_argument(
             "--mcp-registry-service",
             action="append",
             default=[],
@@ -12150,7 +12166,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     top_level=args.top_level,
                     workspace=str(workspace),
                     host_id=host,
-                    subscribe=not args.direct,  # the owner reads a direct lead's ends there
+                    # the owner reads a direct lead's ends in its own session
+                    subscribe=not (args.direct or args.no_subscribe),
                     pr=args.pr,
                     files=args.file,
                     about=verifies,
