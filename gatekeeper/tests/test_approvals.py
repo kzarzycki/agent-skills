@@ -7709,7 +7709,7 @@ def test_in_a_cloud_session_each_command_completes_with_no_graphql_call_past_the
         ["check", "build", "7"],
         ["check", "merge", "7"],
         ["local-ci", "7"],
-        ["verdict", "7", str(report)],
+        ["verdict", "7", str(report), "--force"],  # pass 2 of a family on a reviewed head
     ):
         monkeypatch.setattr(approvals.github, "_rest_only", False)  # a new run
         cloud.calls.clear()

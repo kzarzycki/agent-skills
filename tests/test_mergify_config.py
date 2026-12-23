@@ -220,12 +220,12 @@ def test_a_batch_merges_only_once_its_test_step_ran_its_selection() -> None:
     assert ran["run"] == 'echo selection=ran >> "$GITHUB_OUTPUT"'
 
 
-def test_batches_of_three_wait_five_minutes_and_a_silent_check_times_out() -> None:
+def test_batches_of_three_wait_thirty_seconds_and_a_silent_check_times_out() -> None:
     """The spec's batch values, and a timeout so a check that never reports can't hold the queue."""
     rule = named(config()["queue_rules"], "default")
     assert (rule["batch_size"], rule["batch_max_wait_time"], rule["checks_timeout"]) == (
         3,
-        "5 minutes",
+        "30 seconds",
         "1 hour",
     )
 
@@ -240,7 +240,7 @@ def test_the_queue_action_fires_on_the_same_conditions() -> None:
 def test_the_policy_names_mergify_as_mains_queue() -> None:
     """The switch that sends this repo's landings to Mergify instead of the host batch gate, and its batching."""
     assert policy()["land"]["queue"] == "mergify"
-    assert (policy()["land"]["batch_size"], policy()["land"]["batch_wait_seconds"]) == (3, 300)
+    assert (policy()["land"]["batch_size"], policy()["land"]["batch_wait_seconds"]) == (3, 30)
 
 
 def test_the_queue_only_variant_keeps_an_ungated_lint_job() -> None:
