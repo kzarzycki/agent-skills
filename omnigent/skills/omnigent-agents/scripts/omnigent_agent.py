@@ -1267,7 +1267,10 @@ def select_verifier_harness(
         chosen = i
         break
     if chosen is None:
-        reasons = [f"{candidate_name(c)} ({reason or state})" for c, state, reason in states]
+        reasons = [  # one `harnesses:` leaves out says which file to edit; the recorded line keeps its short reason
+            f"{candidate_name(c)} ({(refusal and refusal(c['harness'])) or reason or state})"
+            for c, state, reason in states
+        ]
         raise Fail(f"no verifier harness is available: {', '.join(reasons) or 'none configured'}")
     states[chosen] = (states[chosen][0], "selected", "")
     return states[chosen][0], states

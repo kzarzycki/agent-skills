@@ -321,7 +321,16 @@ def test_verifier_choice_with_no_candidate_left_refuses(og, role_file, capsys) -
     home_list("harnesses: [agy]\n")
     candidates("agents:\n  verifier: {harness: codex, fallback: [{harness: claude}]}\n")
     assert verifier(role_file) != 0
-    assert "no verifier harness is available" in capsys.readouterr().err
+    err = capsys.readouterr().err.split("no verifier harness is available: ")[1]
+    listed = Path.home() / ".agents/loop.local.yml"
+    for harness in (
+        "codex",
+        "claude",
+    ):  # each skipped candidate with the setting and the file to edit
+        assert (
+            f"{harness} (harness {harness} is not allowed: `harnesses:` in {listed} lists agy;"
+            in err
+        )
     assert og.made == []
 
 
