@@ -26,10 +26,6 @@ A claim is this run's when **any** of the three holds the claim's link, a traili
 run then writes that link (#5118): a runner's own `OMNIGENT_SESSION_URL` would otherwise win over the
 `OMNIGENT_SESSION_LINK` a lead sets, and refuse the lead its own claim.
 
-A claim is this run's when **any** of the three holds the claim's link, a trailing slash ignored on both sides, and the
-run then writes that link (#5118): a runner's own `OMNIGENT_SESSION_URL` would otherwise win over the
-`OMNIGENT_SESSION_LINK` a lead sets, and refuse the lead its own claim.
-
 ## Claims
 
 `claim <issue>` is the early claim, before any PR exists (lead.md step 1): an `Assigned: @<login>` record on the issue
