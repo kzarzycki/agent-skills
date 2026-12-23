@@ -18,7 +18,7 @@ effective config with each leaf's source, `check` validates every file strictly,
 and where `workflow.stage_skills.test` names a property-based testing skill, that the repo's PR CI workflows keep its
 deterministic 'pr' profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
 one stderr line (#4790); `export` prints the setup file without its `host:` block or secret-looking values, with the
-resolved `harnesses:` list, for a cloud VM's `~/.agents/loop.yml`; `harnesses` prints that list. omnigent-agents' SKILL.md has the schema; the Python API is `load_config`, `resolve`,
+resolved `harnesses:` list, for a cloud VM's `~/.agents/loop.yml`; `harnesses` prints that list. omnigent-agents' references/loop-config.md has the schema; the Python API is `load_config`, `resolve`,
 `for_harness`, `cloud_env`, `stage_skills`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
 GATEKEEPER_SCHEMA, with `target_policy` resolving its `branches:` for a base branch).
 """

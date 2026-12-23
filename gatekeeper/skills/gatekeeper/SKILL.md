@@ -30,7 +30,7 @@ Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per 
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
 `check merge` only, a PR outside the loop under `land.require_trail: false` that no risk rule holds:
 the project's `loop:approvals` status maps it to success, since its author merges it their way,
-and `land` still refuses it (verbs.md, `required: false`). The
+and `land` still refuses it (references/verbs-check.md, `required: false`). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
 
 A PR carrying `needs-owner` or `loop:hold` is refused at merge, by `land` and `check merge` alike, with a line naming the
@@ -58,7 +58,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/gatekeeper_otel.py`: the timing spans sent over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (with `OTEL_EXPORTER_OTLP_HEADERS`): `gatekeeper.command` for `check`, `land` and `record`, and `gatekeeper.step` for each check the gatekeeper runs, with `gatekeeper.command`, `.step`, `.exit_code` and `.outcome`, never a command line or its output. A span joins the trace `TRACEPARENT` names. Unset, it does nothing; a collector that fails is silent, costs at most a second once per process, and changes no result. Read it to change the spans.
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
-  `Spec Verdict` record). Read it to change a rule; verbs.md's `lint-issue` has the verb.
+  `Spec Verdict` record). Read it to change a rule; references/verbs-lint-issue.md's `lint-issue` has the verb.
 - `scripts/events.py` and [events.md](events.md): a step's state written as a small git ref
   (`emit`, `read`, `wait`, `clear`), which the gatekeeper reads and the loop and a runner write.
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or
@@ -110,12 +110,12 @@ host:
 | Key | Meaning |
 |---|---|
 | `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
-| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host that no automatic match picks |
+| `capabilities` | a list of capabilities (references/policy-land-needs.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host that no automatic match picks |
 | `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
 | `max_load` | a positive number: the 1-minute load ceiling the agent runner's start check reads; the gatekeeper reads none |
 
 How many checks a host runs at once is not the gatekeeper's: it runs each check behind the caller's
-`GATEKEEPER_RUN_PREFIX` (verbs.md, `local-ci`), which the resources package's optional queue sets.
+`GATEKEEPER_RUN_PREFIX` (references/verbs-records.md, `local-ci`), which the resources package's optional queue sets.
 
 ## Policy
 
@@ -124,8 +124,8 @@ The policy is the project's `.gatekeeper.yml`, pure YAML at the repo root, and o
 the key, a section or key it doesn't know and a value of the wrong type, so a mistyped
 setting is never read as a rule nobody wrote. [policy.md](policy.md) has every key, with an
 example file, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come
-from its `tracker:` section (policy.md, `tracker`); the loop's operational settings are `.agents/loop.yml`'s
-(policy.md, Operational settings).
+from its `tracker:` section (references/policy-keys.md, `tracker`); the loop's operational settings are `.agents/loop.yml`'s
+(references/policy-land-needs.md, Operational settings).
 
 A `checks.steps` step marked `on_demand: true` is no part of the gate: `local-ci` and `local-ci --record` skip it,
 each saying so in one line, `land` reads only the other steps' records, and the gate's pass never needs it, since
@@ -178,7 +178,7 @@ shape (anything else in it is prose the review carries):
   major, <n> minor`, `SATISFIED: yes|no` and `Risk: low — <reason>` or `Risk: high —
   <reason>`;
 - where it started the independent rerun a high-risk head needs, after the `Head:` line, a line `Rerun: <commit>`, the
-  full commit of the record branch that rerun pushed ([policy.md](policy.md), Independent rerun), which the review
+  full commit of the record branch that rerun pushed ([references/policy-rerun.md](references/policy-rerun.md), Independent rerun), which the review
   carries;
 - where the verifier start wrote `<report>.harnesses` beside the report, `record
   verdict` carries that `Harnesses:` record (each candidate harness's availability) into the review's closing lines for
