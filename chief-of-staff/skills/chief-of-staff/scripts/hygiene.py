@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
 # ///
-"""The chief of staff's nightly hygiene scan (SKILL.md, "Hygiene scan").
+"""The chief of staff's nightly hygiene scan (references/setup-tools.md, "Hygiene scan").
 
 Seven checks and one list, printed as a report; the exit code is 0 only when there is nothing to
 report and no host or repo went unreached.

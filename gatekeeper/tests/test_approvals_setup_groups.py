@@ -1,4 +1,4 @@
-"""check setup's two groups of findings and the allow_auto_merge warning, one wording shared with policy.md."""
+"""check setup's two groups of findings and the allow_auto_merge warning, one wording shared with the gatekeeper's policy docs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ import github_adapter
 import pytest
 from approvals_harness import approvals, gatekeeper_md, git_in
 
-POLICY_MD = Path(__file__).parents[1] / "skills" / "gatekeeper" / "policy.md"
+POLICY_MD = (
+    Path(__file__).parents[1] / "skills" / "gatekeeper" / "references" / "policy-settings.md"
+)
 YAML_POLICY = gatekeeper_md("spec:\n  auto: true\n")
 TASK = '[tasks."loop:approvals"]\nrun = "uv run .agents/skills/engineering-loop/scripts/approvals.py check merge"\n'
 

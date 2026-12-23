@@ -6837,15 +6837,12 @@ def test_the_loop_contract_names_the_file_a_lead_reads_and_a_decisions_target_is
 ):
     repository = Path(omnigent_agent.__file__).resolve().parents[4]
     loop = repository / "loop/skills/engineering-loop"
-    for doc in (
-        loop / "SKILL.md",
-        loop / "lead.md",
-        repository / "chief-of-staff/skills/chief-of-staff/SKILL.md",
-    ):
+    chief = repository / "chief-of-staff/skills/chief-of-staff/references"
+    for doc in (loop / "SKILL.md", loop / "lead.md", chief / "lead-turns.md"):
         assert "Standing decisions:" in doc.read_text()
     # only the new text has these: the lead reads the remote copy, the chief of staff writes its own section
     assert "git show origin/<default branch>:<path>" in (loop / "lead.md").read_text()
-    cos = (repository / "chief-of-staff/skills/chief-of-staff/SKILL.md").read_text()
+    cos = (chief / "lead-turns.md").read_text()
     assert "git show origin/<default branch>:<path>" in cos
     assert "under `## Chief of staff decisions`" in cos
 
