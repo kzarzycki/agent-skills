@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.158 - 2026-12-23
 
 - `hygiene.py --wip` no longer reports a bot's draft PR (Renovate, Dependabot) as stalled with no active lead (#5138).
