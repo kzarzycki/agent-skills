@@ -12,6 +12,9 @@ agents:
     cross_family: preferred
 ```
 
+Another family needs its harness in `harnesses:` (`~/.agents/loop.local.yml`, say `[claude, codex]`): with no list
+only the harness you are using runs.
+
 Team hard gate, in `.gatekeeper.yml`: no same-family verdict lands.
 
 ```yaml

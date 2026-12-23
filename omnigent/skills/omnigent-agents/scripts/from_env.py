@@ -1,0 +1,19 @@
+"""What `loop_config.py` learns from the process it runs in: the invoking harness, and the setup a cloud environment
+carries. It is apart from that resolver, which reads no environment variable: every setting there comes from a file."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+
+
+def invoking_harness(env: Mapping[str, str] | None = None) -> str:
+    """`codex` under `$CODEX_THREAD_ID`, `claude` under `$CLAUDECODE`, else ''."""
+    env = os.environ if env is None else env
+    return "codex" if env.get("CODEX_THREAD_ID") else "claude" if env.get("CLAUDECODE") else ""
+
+
+def seeded_setup(env: Mapping[str, str] | None = None) -> str:
+    """`$AGENTS_LOOP_YML`, the setup's export in base64 a cloud environment carries, else ''."""
+    env = os.environ if env is None else env
+    return env.get("AGENTS_LOOP_YML") or ""

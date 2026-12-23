@@ -209,6 +209,7 @@ import base64
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import http.client
 import importlib.util
@@ -1137,11 +1138,13 @@ def harness_family(harness: str, model: str | None = None) -> str:
     return "unknown"
 
 
-def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, Any]]:
+def verifier_candidates(
+    resolved: dict[str, tuple[Any, str]], allowed: list[str] | None = None
+) -> list[dict[str, Any]]:
     """The loop config's verifier candidates in order, each `{harness, model, effort, source}`: `agents.verifier`'s
     harness with its model and effort, then each `fallback` entry with its own, so a model only ever runs on the
-    harness its entry names. With no harness set, DEFAULT_VERIFIER_HARNESSES in order, the first taking any model and
-    effort the config sets and the others their harness's own."""
+    harness its entry names. With no harness set, the `allowed` harnesses (`loop_config.allowed_harnesses`) in order,
+    the first taking any model and effort the config sets and the others their harness's own."""
     harness, source = resolved["harness"]
     model, effort = resolved["model"][0], resolved["effort"][0]
     found: list[dict[str, Any]] = []
@@ -1158,7 +1161,7 @@ def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, 
                     }
                 )
     else:
-        for n, name in enumerate(DEFAULT_VERIFIER_HARNESSES):
+        for n, name in enumerate(allowed or []):
             first = n == 0
             found.append(
                 {
@@ -1185,6 +1188,7 @@ def select_verifier_harness(
     can_run: Callable[[str], str] | None = None,
     model: str | None = None,
     cross_family: bool = False,
+    refusal: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
     """Pick the verifier candidate for this start, and each candidate's state at it.
 
@@ -1201,6 +1205,8 @@ def select_verifier_harness(
       `can_run(harness)` says can't run here (e.g. no agy on this host: recorded `available (skipped: <why>)`, since
       another host could run it, so the gate's `when_unavailable` is never weakened). None left is a `Fail` naming
       every candidate's reason.
+    A candidate `refusal(harness)` names a reason against (outside `harnesses:`) is skipped with one line, and a
+    `requested` one refused with that reason.
     A candidate's model is only ever its own entry's: never another harness's."""
     now = time.time() if now is None else now
     asked: int | None = None
@@ -1215,9 +1221,14 @@ def select_verifier_harness(
         if model:
             candidates = [*candidates]
             candidates[asked] = {**candidates[asked], "model": model}
+    if requested and refusal is not None and (why := refusal(requested)):
+        raise Fail(why)
     states: list[tuple[dict[str, Any], str, str]] = []
     for c in candidates:
-        if (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
+        if refusal is not None and refusal(c["harness"]):
+            print(f"verifier harness {c['harness']} skipped: not in `harnesses:`", file=sys.stderr)
+            states.append((c, "unavailable", "not in harnesses"))
+        elif (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
             states.append((c, "unavailable", format_unavailable(unavail)))
         else:
             states.append((c, "available", ""))
@@ -1256,7 +1267,10 @@ def select_verifier_harness(
         chosen = i
         break
     if chosen is None:
-        reasons = [f"{candidate_name(c)} ({reason or state})" for c, state, reason in states]
+        reasons = [  # one `harnesses:` leaves out says which file to edit; the recorded line keeps its short reason
+            f"{candidate_name(c)} ({(refusal and refusal(c['harness'])) or reason or state})"
+            for c, state, reason in states
+        ]
         raise Fail(f"no verifier harness is available: {', '.join(reasons) or 'none configured'}")
     states[chosen] = (states[chosen][0], "selected", "")
     return states[chosen][0], states
@@ -2234,15 +2248,19 @@ class Omnigent:
                     raise Fail(f"{method} {path}: {e.reason}") from e
                 raise Fail(f"{method} {path}: {type(e).__name__}: {e}") from e
 
+    def record(self, name: str) -> dict:
+        """``agent(name)``, looked up once per name, so the harness judged is that of the id posted, and a poll asks
+        at no further look."""
+        cache = self.__dict__.setdefault("_records", {})
+        if name not in cache:
+            cache[name] = self.agent(name)
+        return cache[name]
+
     def agent_id(self, name: str) -> str:
-        return str(self.agent(name)["id"])
+        return str(self.record(name)["id"])
 
     def harness(self, name: str) -> str:
-        """Agent ``name``'s harness, looked up once per name: a poll asks it at every look."""
-        cache = self.__dict__.setdefault("_harnesses", {})
-        if name not in cache:
-            cache[name] = str(self.agent(name).get("harness") or "")
-        return cache[name]
+        return str(self.record(name).get("harness") or "")
 
     def models(self, name: str, host_id: str | None = None) -> list[str]:
         """The model ids agent ``name``'s harness lists on the host it would run on: each picker
@@ -3413,6 +3431,10 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
     setup = SETUP_FLAG[0]
+    try:  # a seeded cloud VM's first read may be this one: written before the stamps are taken
+        LOOP_CONFIG.materialize_snapshot()
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(f"loop config: {e}") from None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
@@ -3439,6 +3461,26 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
         except LOOP_CONFIG.ConfigError as e:
             raise Fail(f"loop config: {e}") from None
     return _CONFIGS[key]
+
+
+def harness_configs(
+    workspace: str, og: Omnigent, host_id: str | None, caller: str = ""
+) -> list[Any]:
+    """The configs whose `harnesses:` must each allow a session of ``workspace`` on ``host_id``, the first giving the
+    verifier candidates' order. The calling checkout's must allow it too where the workspace may not hold its list:
+    ``caller`` (``claude-cloud-run``'s, whose launch dir has a copy), else this directory's for another host. A
+    workspace with no list of its own then follows the calling one alone."""
+    config = agent_config(workspace, og, host_id)
+    if not caller and (not host_id or host_id == og.host_id):
+        return [config]
+    here = agent_config(caller or os.getcwd())
+    return [config, here] if LOOP_CONFIG.has_project_list(config) else [here]
+
+
+def harness_refusal(configs: list[Any], harness: str) -> str:
+    """The first of ``harness_configs``' refusals of ``harness``, naming the file that refused; '' when all allow it."""
+    refusals = (LOOP_CONFIG.harness_refusal(config, harness) for config in configs)
+    return str(next(filter(None, refusals), ""))
 
 
 def resolve(
@@ -5291,9 +5333,6 @@ EFFORTS = {
     "codex-native": None,
 }
 AGY_HARNESS, AGY_BYPASS = "antigravity-native", "--dangerously-skip-permissions"
-# the verifier's candidate harnesses where the loop config's `agents.verifier` names none: Codex first, the other two
-# its fallback when it refuses, each on its harness's own model
-DEFAULT_VERIFIER_HARNESSES = ("codex", "agy", "claude")
 
 
 def _load_verifier_pass() -> Any:
@@ -6046,7 +6085,7 @@ def cloud_env(checkout: Path) -> str:
             f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
         )
     refuse_other_pin(Path(root), name, source)
-    # the setup's loop.yml for the VM, which a pass there writes to ~/.agents/loop.yml (loop_config.py export)
+    # the setup's loop.yml for the VM, which is written there to ~/.agents/loop.yml (loop_config.py's export)
     snapshot, dropped = LOOP_CONFIG.export(config)
     if dropped:
         print(f"cloud-env: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr)
@@ -6905,6 +6944,10 @@ def cloud_run_route(
         *(["--cloud-env", cloud_env] if cloud_env else []),
         "--cloud-ref",
         merge,
+        # whose `harnesses:` must allow the start too: a launch dir's copy of the list can be older
+        "--calling-checkout",
+        str(root),
+        *(["--setup", SETUP_FLAG[0]] if SETUP_FLAG[0] else []),
         "--no-keep",
         *helper_flags(helper),
         "--permission-mode",
@@ -7237,6 +7280,7 @@ def start(
     cloud_body: dict[str, str] | None = None,
     needs_mb: float | None = None,
     one_command: bool = False,
+    caller: str = "",
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session unless ``subscribe`` is false (a
@@ -7251,6 +7295,13 @@ def start(
     ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
     agent = alias(agent)
     harness = agent if agent in AGENTS else og.harness(agent)
+    # `harnesses:`, on the registered harness, the two aliases' too, before anything else is asked of the agent: a
+    # lookup that fails or names none ends the start
+    refused = harness_refusal(
+        harness_configs(workspace or os.getcwd(), og, host_id, caller), og.harness(agent)
+    )
+    if refused:
+        raise Fail(refused)
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
     # a session has its parent's runner, so a cloud one placed on another host (run --host) has none
@@ -10729,6 +10780,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="worker/verifier role file the child reads first, or lead|worker|verifier for the pack's own",
         )
         p.add_argument("--confirm-seconds", type=float, default=START_CONFIRM_SECONDS)
+        if (
+            name == "run"
+        ):  # claude-cloud-run's own: the checkout whose `harnesses:` must allow the start too
+            p.add_argument("--calling-checkout", default="", help=argparse.SUPPRESS)
         p.add_argument(
             "--model",
             help="model id (default: the loop config's, else the harness default)",
@@ -11696,9 +11751,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
             positional = harness_for(args.agent) if args.agent != "auto" else ""
             requested = args.harness or (positional if positional not in ("", "codex") else None)
+            configs = harness_configs(workspace_here, og, host_here)
+            allowed, _ = LOOP_CONFIG.allowed_harnesses(configs[0])
+            refusal = functools.partial(harness_refusal, configs)
+            if not allowed:  # no list and no known invoker: nothing may be chosen
+                raise Fail(refusal(requested or got["harness"][0] or "claude"))
             pick, states = select_verifier_harness(
-                verifier_candidates(got),
+                verifier_candidates(got, allowed),
                 requested,
+                refusal=refusal,
                 author=args.author,
                 model=args.model,
                 cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),
@@ -12087,6 +12148,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     mcp_registry_services=args.mcp_registry_service,
                     direct=bool(getattr(args, "direct", False)),
                     cloud_body=cloud_args,
+                    caller=getattr(args, "calling_checkout", ""),
                 )
             except Fail as e:
                 if verifier and (failure := classify_harness_failure(str(e))):
