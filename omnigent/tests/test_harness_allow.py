@@ -825,6 +825,11 @@ def test_a_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch,
 
 # --- the invariant ---
 
+# built once: scanning every installed skill and building the command line are most of what an example costs, and
+# the list under test changes neither (#5156)
+ROLE_FILES = omnigent_agent.role_files()
+PARSER = omnigent_agent.parser()
+
 
 @given(
     allowed=st.none() | st.lists(st.sampled_from(NAMES), min_size=1, unique=True),
@@ -842,6 +847,8 @@ def test_no_session_is_created_outside_the_resolved_list(
         # the list is what is under test: the checkout is found by a stub, and every process it would spawn fails
         mp.setattr(omnigent_agent, "checkout_root", lambda workspace: str(cwd))
         mp.setattr(omnigent_agent.subprocess, "run", no_process)
+        mp.setattr(omnigent_agent, "role_files", lambda: ROLE_FILES)
+        mp.setattr(omnigent_agent, "parser", lambda: PARSER)
         og.harnesses.update(dict.fromkeys(blank, ""))
         invoke_from(mp, invoker)
         if allowed:
