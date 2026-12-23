@@ -58,9 +58,14 @@ def home_list(text: str, name: str = "loop.local.yml") -> Path:
 def invoke_from(monkeypatch: pytest.MonkeyPatch, invoker: str) -> None:
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
     if invoker:
         monkeypatch.setenv(
-            *{"claude": ("CLAUDECODE", "1"), "codex": ("CODEX_THREAD_ID", "t")}[invoker]
+            *{
+                "claude": ("CLAUDECODE", "1"),
+                "codex": ("CODEX_THREAD_ID", "t"),
+                "agy": ("ANTIGRAVITY_AGENT", "1"),
+            }[invoker]
         )
 
 
@@ -161,6 +166,22 @@ def test_with_no_list_an_unknown_invoker_is_refused(og, monkeypatch, capsys, age
     assert start(agent) != 0
     assert "invoking harness can't be determined" in capsys.readouterr().err
     assert og.made == []
+
+
+@pytest.mark.parametrize("agent", ["antigravity-native-ui", "agy-cloud"])
+def test_with_no_list_an_agy_session_starts_agy_agents(og, monkeypatch, agent) -> None:
+    """#5170: agy marks its shells with `$ANTIGRAVITY_AGENT`."""
+    invoke_from(monkeypatch, "agy")
+    assert start(agent) == 0
+    assert og.made == [agent]
+
+
+def test_with_no_list_an_agy_session_is_told_how_to_allow_claude_cloud(
+    og, monkeypatch, capsys
+) -> None:
+    invoke_from(monkeypatch, "agy")
+    assert start("claude-cloud") != 0 and og.made == []
+    assert "add `harnesses: [agy, claude]`" in capsys.readouterr().err
 
 
 # --- a registered agent is judged by the harness it runs on ---

@@ -1344,8 +1344,8 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
     machine = home_dir() / LOCAL_FILE
     if not allowed:
         return (
-            f"{said}: no `harnesses:` list is set and the invoking harness can't be determined (neither"
-            f" $CODEX_THREAD_ID nor $CLAUDECODE is set); add `harnesses: [{name}]` to {machine}"
+            f"{said}: no `harnesses:` list is set and the invoking harness can't be determined (none of"
+            f" $CODEX_THREAD_ID, $CLAUDECODE and $ANTIGRAVITY_AGENT is set); add `harnesses: [{name}]` to {machine}"
         )
     return (
         f"{said}: no `harnesses:` list is set, so only the invoking harness ({allowed[0]}) is; to allow it add"

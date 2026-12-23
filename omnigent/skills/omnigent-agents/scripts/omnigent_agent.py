@@ -7476,6 +7476,13 @@ def start(
                     " so its signature would name an effort it doesn't run"
                 )
     effort = picked
+    # only claude-cloud: elsewhere the model id or the server's record can still give the effort, so the check after the
+    # create decides
+    if reviews(role) and harness == CLOUD_HARNESS and not resolve_effort(harness, model, effort)[0]:
+        raise Fail(
+            f"the verifier's effort can't be resolved on {harness}: it runs in the cloud, where no harness config is"
+            " readable from here. Pass --effort, or set agents.verifier.effort in loop.yml; no session was created"
+        )
     # its load lands on the host --host names, else this one; a cloud start's bridge runs there
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id

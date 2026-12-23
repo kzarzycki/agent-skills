@@ -140,7 +140,7 @@ too, on the same login), `codex` and `agy`. The first of `<repo>/.agents/loop.lo
 and `~/.agents/loop.yml` (or the setup file standing in for it) that sets it wins, whole, never merged, with a linked
 worktree's main checkout's file read right after its own. The committed `<repo>/.agents/loop.yml` refuses it, since a
 commit can't know whose login sits behind a colleague's harness. With no list only the invoking harness is allowed
-(`$CODEX_THREAD_ID`, `$CLAUDECODE`; `from_env.py`), and a caller with neither is refused. `start` and `run` judge the
+(`$CODEX_THREAD_ID`, `$CLAUDECODE`, `$ANTIGRAVITY_AGENT`; `from_env.py`), and a caller with none is refused. `start` and `run` judge the
 harness the agent is registered on, never its name, and refuse naming the harness, the setting and the file to edit.
 A start on another host must be allowed by that host's checkout and by the calling one (the directory it runs in), and
 `claude-cloud-run`'s by its launch dir and the checkout it was called for, so a project's list isn't lost there; a
@@ -254,7 +254,8 @@ apply, with no error, so `start` refuses one rather than sign an effort the chil
 effort for a harness other than claude-native, claude-cloud and codex-native (antigravity), and a
 Claude level (claude-native or claude-cloud) outside `low` to `max`, and a Codex level the chosen model's row in the host's model
 list doesn't name (Codex launches that one as another level). A Codex model whose row names no
-levels passes unchecked.
+levels passes unchecked. A `claude-cloud` verifier whose effort neither `--effort`, the loop config nor the model id
+gives is refused before a session is created; elsewhere the check follows the create and archives the session.
 
 **MCP registry services.** `--mcp-registry-service NAME` (repeatable) and comma-separated
 `OMNIGENT_MCP_REGISTRY_SERVICES` attach registered MCP gateway services to a started session

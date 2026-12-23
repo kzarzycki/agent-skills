@@ -17,7 +17,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "vm-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in (cv.SNAPSHOT_VAR, "CLAUDECODE", "CODEX_THREAD_ID"):
+    for var in (cv.SNAPSHOT_VAR, "CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cv, "can_write", lambda login: login == "writer")
     monkeypatch.setattr(cv, "pass_logins", lambda pr: {"author", "runner"})
