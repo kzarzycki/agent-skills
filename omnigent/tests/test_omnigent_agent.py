@@ -8471,6 +8471,7 @@ def test_a_covered_child_that_writes_a_question_wakes_its_lead_once(
     og = CloudPosting(reply="QUESTION\nWhich option should I choose: A or B?")
     calls = notify_stub(tmp_path, monkeypatch)
     monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "lead")  # so it is the child's parent
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
     report = tmp_path / "r.md"

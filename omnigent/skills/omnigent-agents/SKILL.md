@@ -471,7 +471,8 @@ In a `code-mode` session, as in a claude-cloud one, a finished background shell 
 
 **One wake per child.** Omnigent wakes a session when a child's turn ends in two cases: the child is
 a sub-agent of that session (always, and no field turns it off), or that session subscribes to it
-(`start --top-level` subscribes the root of its starter's tree). `$LOOP_NOTIFY` names the session
+(`start --top-level` subscribes the root of its starter's tree; any other `start` or `run` subscribes
+its caller unless the caller is already the parent; `--no-subscribe` skips either). `$LOOP_NOTIFY` names the session
 that ran the command, so a `run`, `send` or `wait` with `--notify` skips its line only when that
 very session is the one Omnigent tells and the command ends on the child's own turn end (exit 0,
 report in); it says `not telling $LOOP_NOTIFY` on stderr. Every other ending (a timeout, a send
