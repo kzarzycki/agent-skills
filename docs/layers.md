@@ -89,6 +89,7 @@ skills:
   prototype: {plane: craft}
   research: {plane: craft}
   retro: {plane: craft}
+  spec-challenger: {plane: craft}
   tdd: {plane: craft}
   teach: {plane: craft}
   to-spec: {plane: craft}

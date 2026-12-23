@@ -43,6 +43,7 @@ ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 workflow:
   stage_skills:                    # the skill that fills a loop stage (the loop's SKILL.md, Practice; #4681)
+    spec_challenge: none           # a skill name or path; unset: `spec-challenger` (#5218)
     plan: writing-plans            # intent, spec, split, plan, build, review, land: a skill name each
     test: [tdd, my-pbt-skill]      # a skill name, a list of them, or `none`
   stalled_after_hours: 4           # for `gatekeeper.py check stalled --stalled-after-hours`

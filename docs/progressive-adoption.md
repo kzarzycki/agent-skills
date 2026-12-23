@@ -91,6 +91,7 @@ workflow:
   stage_skills:
     intent: grilling                  # or any interviewing skill
     spec: to-spec                     # or your own spec-writing skill
+    spec_challenge: spec-challenger   # one read-only critique of a larger enhancement's spec, or `none`
     plan: writing-plans               # e.g., Superpowers / Compound Engineering
     build: tdd                        # or your preferred build methodology
     test: [tdd, property-testing]     # single skill, list of skills, or `none`

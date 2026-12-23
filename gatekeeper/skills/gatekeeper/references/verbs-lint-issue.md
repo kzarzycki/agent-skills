@@ -28,6 +28,14 @@ An issue created before `issue_lint.since` is reported exempt, `since:<date>`, i
 A `## Spec` comment is found as the gate finds it (`issue_lint.first_line`: a leading `> 🤖 AI` line with any
 words after it skipped, CRLF read as LF), so `spec_sha256` and `approve spec` always name the same text.
 
+### Framing (FRM-001)
+
+The spec of a `kind:enhancement` of `size:M`, `size:L` or `size:XL` (an epic's too) needs a `## Framing` section with
+three points, each a bullet, bold line or subsection opening with its name and saying something: `Prior Art /
+Adopt-vs-Build`, `Generalization & Boundary`, `YAGNI`. A `kind:bug` of any size, `size:XS`, `size:S` and every other
+kind are exempt. Under `mode: enforce` it also holds a spec approved before the rule: set `issue_lint.since` to let older
+issues through, since adding the section to one voids its approval.
+
 ### `issue_lint` at the gate
 
 `approve spec <n>` (before it posts `Approved: spec` or adds the label) and `check build` (on every issue the PR

@@ -12,9 +12,10 @@
     uv run scripts/loop.py record waiting <pr> --on <what> [--within 4h|2d]  # a `Waiting on:` record and its `Deadline:`; --clear ends it
     uv run scripts/loop.py session-field              # the account's `Session` issue field: a note, else its id recorded in the policy
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
+    uv run scripts/loop.py spec-challenge <issue>     # the skill that challenges its spec once, or `none (<why>)`
     uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
 
-`brief`, `deviations`, `claim`, `record`, `session-field` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
+`brief`, `deviations`, `claim`, `record`, `session-field`, `release` and `spec-challenge` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
 where the host installed that skill (`installed` below); `stamp` reads the report and the checkout. Each exits as
 gatekeeper.py does: 0 done, 1 refused with the reason.
 """
@@ -818,6 +819,36 @@ def plans_due(issues: list[dict[str, Any]], skills: dict[str, Any]) -> list[str]
     ]
 
 
+# --- The spec challenge (#5218): one read-only critique of a larger enhancement's spec before the owner is asked to
+# approve it (references/spec-challenge.md). The loop's alone: the gatekeeper asks for none.
+SPEC_CHALLENGER = "spec-challenger"
+SPEC_CHALLENGE = "## Spec challenge"
+
+
+def spec_challenger(skills: dict[str, Any]) -> str | None:
+    """The skill (a name or a path) `workflow.stage_skills.spec_challenge` gives in `skills` (stage_skills), else
+    SPEC_CHALLENGER; None where it is `none`."""
+    named = str(skills.get("spec_challenge") or SPEC_CHALLENGER).strip()
+    return None if named.lower() == "none" else named
+
+
+def spec_challenge(number: int) -> int:
+    """`spec-challenge <issue>`: print the skill to challenge issue `number`'s spec with, or `none (<why>)` where the
+    config turns it off, the spec owes no framing (issue_lint's framing_due, FRM-001's own test) or the issue already
+    has its one `## Spec challenge` comment."""
+    skill, issue = spec_challenger(stage_skills()), gatekeeper.issue_node(number)
+    if skill is None:
+        said = "none (`workflow.stage_skills.spec_challenge` is `none`)"
+    elif not gatekeeper.issue_lint.framing_due(gatekeeper.names(issue)):
+        said = f"none (#{number} is no `kind:enhancement` of size M or up)"
+    elif gatekeeper.headed(issue, SPEC_CHALLENGE) is not None:
+        said = f"none (#{number} has its `{SPEC_CHALLENGE}` comment: one pass only)"
+    else:
+        said = skill
+    print(said)
+    return 0
+
+
 def claim_pr(number: int) -> int:
     """`claim --pr <pr>`: building starts on the PR, so the loop claims its closing issues (claim()) and writes the
     PR's `Owner:` record (owner_record), once `check build` passed. Refused, writing nothing, while another session
@@ -1414,6 +1445,8 @@ def main(argv: list[str]) -> int:
     commands.add_parser("session-field")
     releasing = commands.add_parser("release")
     releasing.add_argument("issue", type=int)
+    challenging = commands.add_parser("spec-challenge")
+    challenging.add_argument("issue", type=int)
     stamping = commands.add_parser("stamp")
     stamping.add_argument("report", type=Path)
     stamping.add_argument("--pass", dest="number", type=int, required=True)
@@ -1457,6 +1490,8 @@ def main(argv: list[str]) -> int:
             return wait_on(args.pr, args.on, args.within, args.clear)
         if args.command == "session-field":
             return session_field_verb(gatekeeper.toplevel())
+        if args.command == "spec-challenge":
+            return spec_challenge(args.issue)
         return release(args.issue)
     except gatekeeper.Refused as exc:
         print(exc)

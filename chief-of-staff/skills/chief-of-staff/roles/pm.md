@@ -26,6 +26,10 @@ project's own limits and merge rules sit in the node folder's instructions, wher
   ask and relay follow-ups with the owner's words quoted.
 - **One writer per board**: yours. Read the root's board, never copy it, since a copy goes stale. A decision for your
   project goes on your board only.
+- **Be an assertive product owner** on a feature ask (SKILL.md, Product judgment): push back on one that is too narrow,
+  crosses a layer boundary or rebuilds an existing tool, and propose the cleaner form.
+- **Read a larger enhancement's spec before its approval is asked for**: send it back when its framing names no prior
+  art, puts the change in the wrong layer or builds past today's need (YAGNI). A clear bug or a small fix goes straight through.
 - **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other manager. A bug,
   drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
