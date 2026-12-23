@@ -1,5 +1,6 @@
 """approvals.py: `verifier.cross_family: preferred | required` is the opt-in way to ask for a verifier of another model
-family (#4550); omitted asks nothing, and the legacy `verifier.same_family` reads as it."""
+family (#4550); `preferred` holds a same-family verdict unless no other family could run (#5171), omitted and `off` ask
+nothing, and the legacy `verifier.same_family` reads as it."""
 
 from __future__ import annotations
 
@@ -63,13 +64,40 @@ def test_required_lands_another_family(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proofs("cross_family: required\n", "codex/terra-6.1/med", monkeypatch) == []
 
 
-@pytest.mark.parametrize("record", ["", UNAVAILABLE, AVAILABLE])
-def test_preferred_in_the_repo_policy_asks_nothing(
-    record: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("record", "said"),
+    [
+        ("", "carries no `Harnesses:` record"),
+        (AVAILABLE, "codex was available"),
+        ("claude=selected", "no candidate of another model family"),
+        ("codex=nonsense; claude=selected", "record is invalid"),
+    ],
+)
+def test_preferred_holds_a_same_family_verdict_without_proof_of_unavailability(
+    record: str, said: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#4632: `preferred` is a developer's loop.yml choice; in .gatekeeper.yml it is deprecated and adds no
-    `Harnesses:` proof, so a same-family verdict lands with or without a record."""
-    assert proofs("cross_family: preferred\n", SAME, monkeypatch, record) == []
+    found = proofs("cross_family: preferred\n", SAME, monkeypatch, record)
+    assert any("verifier.cross_family: preferred" in line and said in line for line in found)
+
+
+def test_preferred_lands_when_every_other_family_was_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert proofs("cross_family: preferred\n", SAME, monkeypatch, UNAVAILABLE) == []
+
+
+@pytest.mark.parametrize(("go", "held"), [("owner", False), ("", True), (None, True)])
+def test_preferred_is_overridden_only_by_an_approvers_go_on_the_head(
+    go: str | None, held: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(approvals, "go_on", lambda _pull, _head, _loop: go)
+    assert bool(proofs("cross_family: preferred\n", SAME, monkeypatch, AVAILABLE)) == held
+    assert proofs("cross_family: required\n", SAME, monkeypatch, AVAILABLE) != []
+
+
+@pytest.mark.parametrize("record", ["", UNAVAILABLE, AVAILABLE])
+def test_off_asks_nothing(record: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert proofs("cross_family: off\n", SAME, monkeypatch, record) == []
 
 
 def test_omitted_needs_no_harnesses_record_and_required_still_gates(
@@ -77,14 +105,6 @@ def test_omitted_needs_no_harnesses_record_and_required_still_gates(
 ) -> None:
     assert proofs("", SAME, monkeypatch, AVAILABLE) == []
     assert proofs("cross_family: required\n", SAME, monkeypatch, UNAVAILABLE) != []
-
-
-def test_preferred_in_the_repo_policy_says_where_it_went(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    approvals.DEPRECATED.clear()
-    proofs("cross_family: preferred\n", SAME, monkeypatch)
-    assert "~/.agents/loop.yml" in capsys.readouterr().err
 
 
 def test_preferred_lands_another_family_without_a_record(monkeypatch: pytest.MonkeyPatch) -> None:
