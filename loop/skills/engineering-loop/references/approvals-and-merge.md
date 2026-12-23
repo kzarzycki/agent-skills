@@ -55,6 +55,14 @@ rule: no verdict on H' until a verifier reviews it, and the go carries only on `
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
 to a merge queue's batch check where the base has one and else to the nightly (references/check-rules.md, Merge model).
 
+A verdict alone, never the go, has one more route (`same_patch`), for a head where that proof does not hold, as after a
+squash and rebase: `git patch-id --verbatim` of the PR's diff against its merge base is unchanged, the old head's newest
+pass is satisfied with no blocker or major, and the required checks are green on the new head (each condition: the
+gatekeeper skill's verbs-records.md, local-ci, records, selection and verdict).
+
+A second pass of one family on a head it already reviewed is refused by `record verdict`; `--force` posts it anyway
+(the same section).
+
 ## PRs: concerns, stacks and takeovers
 
 One concern per PR and who owns a PR: SKILL.md, One concern per PR. Beyond it:

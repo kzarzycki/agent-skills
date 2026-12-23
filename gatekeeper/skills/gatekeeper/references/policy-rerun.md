@@ -17,9 +17,11 @@ needs its selection run again where the worker has no control. The rule in input
 - **Result:** the merge passes when one such record either was pushed by the CI's app (the forge's newest push to
   its branch set it to that commit, from the app account `risk.rerun_pusher` names, by default
   `github-actions[bot]`, the workflow token), or is named by its commit on a `Rerun: <commit>` line of a verifier
-  pass on the head, or on a head of the same tree that carries its verdict (a fresh session the verifier started,
-  in a repo with no CI, pushed it; `loop.py brief` tells the verifier so there, and `report` warns on a high-risk
-  report there that names none). Otherwise `check merge` and `land` refuse, naming what is missing. A level with
+  pass on the head, or on an earlier head whose verdict the head carries (a fresh session the verifier started, in a
+  repo with no CI, pushed it; `loop.py brief` tells the verifier so there, and `report` warns on a high-risk report
+  there that names none). A named record counts only when it is of the head's tree, so a carry to another tree, as by
+  `patch-id` (verbs-records.md), needs a rerun of its own. Otherwise `check merge` and `land` refuse, naming what is
+  missing. A level with
   `rerun: false` keeps the worker's record as the proof, and so does a PR that owes no verifier pass: an exact
   revert, a bot's PR and an incubating PR that waives the verifier.
 
