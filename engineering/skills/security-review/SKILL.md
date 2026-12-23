@@ -11,7 +11,7 @@ metadata:
 
 # Security review
 
-Anthropic's open-source `/security-review` method in a form any coding agent can follow: it runs on the agent's own login, with no script, no API key and nothing to install.
+Anthropic's open-source `/security-review` method in a form any coding agent can follow: it runs on the agent's own login, with no script, no API key and nothing to install. [LICENSE](LICENSE) is that work's; nothing in it is needed for a review.
 
 Review what the diff adds or changes, not what was there before. Report a hole only when you are over 80% sure it can be exploited, since one false alarm costs more trust than a missed hardening tip. When the brief names a base and a head, use them; otherwise diff against the merge-base with the default branch.
 
