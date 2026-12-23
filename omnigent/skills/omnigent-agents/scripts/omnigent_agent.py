@@ -2244,7 +2244,7 @@ class Omnigent:
         """``agent(name)``, looked up once per name, so the harness judged is that of the id posted, and a poll asks
         at no further look."""
         cache = self.__dict__.setdefault("_records", {})
-        if (name := alias(name)) not in cache:
+        if name not in cache:
             cache[name] = self.agent(name)
         return cache[name]
 
