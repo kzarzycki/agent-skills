@@ -660,6 +660,42 @@ def test_a_start_refuses_a_malformed_exported_setup(og, monkeypatch, capsys) -> 
     assert og.made == []
 
 
+# --- claude-cloud-run ---
+
+
+def cloud_run(root: Path, launches: list) -> None:
+    omnigent_agent.cloud_run_route(
+        root, "w", "origin", "w", "a" * 40, "true", 1.0, launches.append, "", "", {}
+    )
+
+
+def test_claude_cloud_run_is_refused_by_the_calling_checkout_before_placement(
+    og, tmp_path, monkeypatch
+) -> None:
+    _, tree = checkout(tmp_path)
+    write(tree / ".agents/loop.local.yml", "harnesses: [codex]\n")  # narrowed here
+    older = tmp_path / "launch"  # a cached launch dir, whose own copy still allows claude
+    subprocess.run(["git", "init", "-q", str(older)], check=True)
+    write(older / ".agents/loop.local.yml", "harnesses: [claude]\n")
+    monkeypatch.setattr(omnigent_agent, "cloud_placement", lambda og: pytest.fail("placed"))
+    monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
+    launches: list[list[str]] = []
+    with pytest.raises(omnigent_agent.Fail, match="acp:claude-cloud is not allowed") as refused:
+        cloud_run(tree, launches)
+    assert str(tree / ".agents/loop.local.yml") in str(refused.value)
+    assert launches == [] and og.made == []
+
+
+def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
+    def down(agent: str) -> str:
+        raise omnigent_agent.Fail("registry timeout")
+
+    monkeypatch.setattr(og, "harness", down)
+    with pytest.raises(omnigent_agent.Fail, match="claude-cloud-run: registry timeout"):
+        cloud_run(tmp_path, [])
+    assert og.made == []
+
+
 # --- the invariant ---
 
 
