@@ -55,9 +55,9 @@ land:
   # runs a landing gate (#1658). GitHub's own queue needs an organisation-owned repo.
   queue: mergify
   # the batching `approvals.py queue-config` renders into `.mergify.yml` (check-fast fails on drift): up to 3 PRs per
-  # batch, each batch waiting up to 5 minutes for more
+  # batch, each batch waiting up to 30 seconds for more
   batch_size: 3
-  batch_wait_seconds: 300
+  batch_wait_seconds: 30
 
 select:
   # The files every test reads, or that select the tests: a change to one runs the whole suite (outside the merge queue;

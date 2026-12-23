@@ -5428,10 +5428,11 @@ def carried(
     pull: dict[str, Any], loop: str | None, verified: str
 ) -> tuple[str, list[str]] | str | None:
     """`verified`, the newest verdict's commit, with the line saying why, when the PR's head carries its verdict: the
-    head holds `verified`'s tree (same_tree), or only takes the base in since (catch_up). None otherwise."""
+    head holds `verified`'s tree (same_tree), only takes the base in since (catch_up), or carries the same patch over a
+    clean verdict with the required checks green (same_patch). None otherwise."""
     if tree := same_tree(pull["headRefOid"], verified):
         return verified, [same_tree_line(verified, tree)]
-    proof = catch_up(pull, verified)
+    proof = catch_up(pull, verified) or same_patch(pull, loop, verified)
     return (
         (verified, [f"verdict on {verified} carried to {pull['headRefOid']}: {proof}"])
         if proof
@@ -5543,6 +5544,77 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     return None
+
+
+def patch_fingerprint(base: str, head: str) -> tuple[str, str] | None:
+    """What `head` changes over `base`, or None where it changes nothing: `git patch-id --verbatim` of the diff (the
+    `--stable` id, but whitespace counts, since an indent can change what code does), and its `--raw` rows without the
+    old blobs, so a mode, a file's status or a binary file's new content, which the patch-id may skip, counts too."""
+    flags = (
+        "--no-renames",
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+    )
+    diff = subprocess.run(
+        ["git", "diff", "--no-color", "--full-index", *flags, base, head],
+        check=True,
+        capture_output=True,
+    ).stdout
+    found = subprocess.run(
+        ["git", "patch-id", "--verbatim"], input=diff, check=True, capture_output=True
+    ).stdout.split()
+    if not found:
+        return None
+    binary = {
+        row.split("\t", 2)[2]
+        for row in git("diff", "--numstat", *flags, base, head).splitlines()
+        if row.startswith("-\t-\t")
+    }
+    rows = []
+    for row in git("diff", "--raw", "--abbrev=64", *flags, base, head).splitlines():
+        meta, path = row.split("\t", 1)
+        old_mode, new_mode, _, new_blob, status = meta.lstrip(":").split()
+        blob = new_blob if path in binary else ""
+        rows.append(f"{old_mode} {new_mode} {status} {blob} {path}")
+    return found[0].decode(), "\n".join(rows)
+
+
+def same_patch(pull: dict[str, Any], loop: str | None, old: str) -> str | None:
+    """What shows that the PR's head changes its base exactly as `old`, an earlier head with a clean verdict, did
+    (patch_fingerprint, each against its own merge base), where catch_up's commit-by-commit proof does not hold, as
+    after a squash and rebase; or None, and the head needs a delta pass. Only for a verdict carried(), never a go: the
+    newest pass on `old` is satisfied with no blocker or major (held), and the base or the policy requires checks that
+    are all green on the head (ran), since a base that requires none proves nothing about the new base. Fail-closed."""
+    head, old, tip = pull["headRefOid"].lower(), old.lower(), pull["baseRefOid"].lower()
+    base = pull["baseRefName"]
+    verdicts = passes(pull)
+    if head == old or isinstance(verdicts, str):
+        return None
+    on_old = [(number, lines) for commit, number, lines in verdicts if commit == old]
+    if not on_old:
+        return None
+    last = max(number for number, _ in on_old)
+    if not all(held(lines) for number, lines in on_old if number == last):
+        return None
+    if not all(map(fetched, (head, old, tip))):
+        return None
+    try:
+        before, after = (
+            patch_fingerprint(git("merge-base", commit, tip).strip(), commit)
+            for commit in (old, head)
+        )
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+    if before is None or before != after:
+        return None
+    if not (required_checks(base) - OWN) | listed_checks(loop) or ran(pull, loop):
+        return None
+    return (
+        f"`git patch-id` of the PR's diff against {base} is unchanged ({before[0][:12]}) and its required checks "
+        "are green"
+    )
 
 
 def same_tree_line(old: str, tree: str) -> str:
@@ -13053,14 +13125,34 @@ def _verdict_posted(
     return all(public(note["body"]).replace("\r\n", "\n").strip() in posted for note in comments)
 
 
-def verdict(pr: int, report: Path) -> int:
+def repeated_pass(pull: dict[str, Any], head: str, family: str, number: int) -> int | None:
+    """The number of an earlier pass of `family` (kin) already on `head`, which makes pass `number` there a repeat of
+    a verifier run on unchanged code, or None. The same pass number is a rewrite of that pass (passes), another family
+    is a second opinion, and a pass that only waits on the owner's steps (owner_gap) asks for the next one."""
+    verdicts = passes(pull)
+    if isinstance(verdicts, str):
+        return None
+    earlier = [
+        (found, lines)
+        for commit, found, lines in verdicts
+        if commit == head and found != number and kin(lines["Family"]) == kin(family)
+    ]
+    if not earlier:
+        return None
+    last, lines = max(earlier, key=lambda entry: entry[0])
+    return None if owner_gap([lines]) else last
+
+
+def verdict(pr: int, report: Path, force: bool = False) -> int:
     """Post a verifier report as a PR review on the commit it reviewed: one inline comment per finding, at the nearest
     line of the diff when its line is outside it, in the review's body when its file is. Skips posting when an
-    identical verdict (same head, review body and inline findings) is already on the PR (#3101)."""
+    identical verdict (same head, review body and inline findings) is already on the PR (#3101). Refuses another pass
+    of one family on a head it already reviewed (repeated_pass), unless `force` (#5181)."""
     heading, head, found, closing, qualifier = parse_report(report)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
-    if (number := int(PASS.fullmatch(heading)[2])) > 1:  # type: ignore[index]
+    family, number = PASS.fullmatch(heading)[1], int(PASS.fullmatch(heading)[2])  # type: ignore[index]
+    if number > 1:
         check_mutants(report, found, mutants_listed(previous_findings(pull, number - 1)))
     diff = diff_lines(pull["baseRefOid"], head)
     comments, outside = [], []
@@ -13093,6 +13185,11 @@ def verdict(pr: int, report: Path) -> int:
     )
     if _verdict_posted(pull, head, summary, comments):
         print(f"PR #{pr}: identical verdict already on {head[:7]}; nothing posted")
+    elif not force and (earlier := repeated_pass(pull, head, family, number)):
+        raise Refused(
+            f"PR #{pr}: pass {earlier} of the {kin(family)} family already reviewed {head[:7]}: one pass per head and"
+            " family. Push the fix and verify the new head, or record this one anyway with `--force`"
+        )
     else:
         post_review(
             pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments}
@@ -17733,6 +17830,11 @@ def main(argv: list[str]) -> int:
     )
     posting.add_argument("pr", type=int)
     posting.add_argument("report", type=Path)
+    posting.add_argument(
+        "--force",
+        action="store_true",
+        help="post a further pass of a family on a head that family already reviewed",
+    )
     reading = commands.add_parser(
         "report",
         help="Check a verifier report as `record verdict` reads it; posts nothing.",
@@ -18113,7 +18215,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return overlap(args.pr, args.files or [], args.base)
     if args.command == "graduate":
         return graduate(args.epic, args.pr)
-    return verdict(args.pr, args.report)
+    return verdict(args.pr, args.report, args.force)
 
 
 def asked_steps(args: argparse.Namespace) -> None:
