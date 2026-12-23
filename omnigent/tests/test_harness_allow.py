@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 from test_omnigent_agent import PINNED, FakeOmnigent, omnigent_agent
 
@@ -699,9 +699,10 @@ def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, m
 # --- the invariant ---
 
 
-@settings(
-    deadline=None, max_examples=60, suppress_health_check=[HealthCheck.function_scoped_fixture]
-)
+def no_process(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(cmd, 1, "", "")
+
+
 @given(
     allowed=st.none() | st.lists(st.sampled_from(NAMES), min_size=1, unique=True),
     invoker=st.sampled_from(["", "claude", "codex"]),
@@ -715,10 +716,12 @@ def test_no_session_is_created_outside_the_resolved_list(
     cwd = tmp_path_factory.mktemp("p")
     with pytest.MonkeyPatch.context() as mp:
         og = fake_server(mp, cwd)
+        # the list is what is under test: the checkout is found by a stub, and every process it would spawn fails
+        mp.setattr(omnigent_agent, "checkout_root", lambda workspace: str(cwd))
+        mp.setattr(omnigent_agent.subprocess, "run", no_process)
         og.harnesses.update(dict.fromkeys(blank, ""))
         invoke_from(mp, invoker)
         if allowed:
-            subprocess.run(["git", "init", "-q", str(cwd)], check=True)
             write(cwd / ".agents/loop.local.yml", f"harnesses: [{', '.join(allowed)}]\n")
         role = []
         if verifies:
