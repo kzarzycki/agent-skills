@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.157 - 2026-12-23
+
+- **Breaking:** `cloud_verifier.py` refuses a harness outside `harnesses:` (with no list, any but the invoking one)
+  before it launches anything. See MIGRATING.md (#5009).
+- A cloud lead starts its verifier only on a harness `loop_config.py harnesses` prints (#5009).
+
 ## 0.37.156 - 2026-12-23
 
 - `loop.py claim` and `claim --pr` no longer refuse the claiming session as another one (#5118): a claim is the run's when any of `LOOP_SESSION_URL`, `OMNIGENT_SESSION_URL` or `OMNIGENT_SESSION_LINK` holds its link, not only the first that is set, and a trailing slash on the recorded link is ignored. A link no variable holds is refused as before.
