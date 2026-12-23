@@ -200,3 +200,32 @@ def test_an_unreadable_log_exits_2(tmp_path):
     )
     assert result.returncode == 2
     assert result.stderr.startswith(b"condense_output:")
+
+
+def test_colour_and_crlf_are_removed_before_reading(tmp_path):
+    text = "x\n" * 5000 + "\x1b[1mpkg/a.py:3:1: \x1b[31mE501\x1b[0m Line too long\r\n"
+    out = condensed(text, tmp_path)
+    assert out.splitlines()[0] == "pkg/a.py:3:1: E501 Line too long"
+
+
+def test_a_long_assertion_diff_is_capped(tmp_path):
+    body = ["> assert a == b", *[f"E   {n}" for n in range(20)], "t.py:1: AssertionError"]
+    assert condense_output.pytest_block("__ t __", body) == [
+        "__ t __",
+        "> assert a == b",
+        *[f"E   {n}" for n in range(8)],
+        "E   ... 12 more lines",
+        "t.py:1: AssertionError",
+    ]
+
+
+def test_a_recognized_last_line_is_printed_once_and_long_lines_are_cut(tmp_path):
+    text = "x\n" * 5000 + "pkg/a.py:3:1: E501 " + "y" * 1000 + "\nFound 1 error.\n"
+    out = condensed(text, tmp_path)
+    assert out.count("Found 1 error.") == 1
+    assert max(map(len, out.splitlines()[:-1])) == condense_output.LINE_CHARS + 4
+
+
+def test_a_diff_stat_ends_with_no_last_lines_section(tmp_path):
+    rows = "".join(f" f{n}.py | {n} +\n" for n in range(1, 1000))
+    assert "last lines" not in condensed(rows + " 999 files changed\n", tmp_path)
