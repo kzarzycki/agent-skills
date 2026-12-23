@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.157 - 2026-12-23
+
+- **Breaking:** `omnigent_agent.py` starts a session only on a harness `harnesses:` allows (`claude`, `codex`, `agy`;
+  `loop.local.yml` or `~/.agents/loop.yml`, never the committed file), else only on the invoking harness. A verifier
+  with none configured takes the list in its order, not `codex`, `agy`, `claude`. `loop_config.py harnesses` prints the
+  list. See MIGRATING.md (#5009).
+- A cloud VM's `$AGENTS_LOOP_YML` is written to `~/.agents/loop.yml` by `loop_config.py show`, `harnesses` and `export` too, not only by a
+  `cloud_verifier.py` pass, so a cloud lead sees the developer's list (#5009).
+
 ## 0.37.156 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
