@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.172 - 2026-12-23
+
+- `gatekeeper`: `record verdict` and `report` take `--angle <name>`, or read the report's `Angle:` line, and keep each verifier angle's verdict apart from the functional one. A `risk.levels` row may list `angles`, whose satisfied verdict on the head `check merge` then needs; `approve merge --waive-angle <name>` waives one on that head. A policy that lists none behaves as before (#5217).
+
 ## 0.37.171 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.

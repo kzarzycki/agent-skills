@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.172 - 2026-12-23
+
+- `engineering-loop`: a repo can declare extra, independent verifier passes in `.agents/loop.yml`'s `verifier.angles.<name>`: a skill, and the paths, diff patterns, labels or risk levels that trigger it. `loop.py angles-due <pr>` says which are due, read from the PR's base branch with no model call, and `loop.py brief` and `loop.py stamp` take `--angle <name>`. Every angle is off by default, so nothing changes until a repo turns one on (#5217).
+
 ## 0.37.171 - 2026-12-23
 
 - `engineering-loop`: `loop.py brief` no longer counts a pass whose head only takes the base in since the pass before it (a rebase with every commit unchanged, or a clean merge of the base) toward `workflow.max_passes`; that head still needs its verdict (#5173).
