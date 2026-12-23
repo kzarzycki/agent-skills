@@ -6671,13 +6671,24 @@ def far_json(og: Omnigent, host_id: str, path: str, what: str, bad: type[Fail] =
     return data if isinstance(data, dict) else {}
 
 
-def check_far_workspace(og: Omnigent, host_id: str, row: dict, workspace: Path) -> None:
+def check_far_workspace(
+    og: Omnigent, host_id: str, row: dict, workspace: Path, explicit_env: bool = False
+) -> None:
     """What a cloud session on another host needs of ``workspace`` (#838), read through the host's
-    file API and a live session there: it is on the host, ``SETTINGS`` sets
+    file API and a live session there: it is on the host (#5089), and ``SETTINGS`` sets
     ``remote.defaultEnvironmentId`` (else the session lands in the account's default environment
-    without the repository's tools). ``Fail``
-    when it is wrong or not JSON, ``Unverified`` when a file can't be read."""
+    without the repository's tools), which ``explicit_env`` (``--cloud-env`` names the environment,
+    #3500) makes unneeded. ``Fail`` when it is wrong or not JSON, ``Unverified`` when a file or the
+    folder can't be read."""
     host, what = host_name(og, host_id), "cloud workspace check"
+    if explicit_env:
+        try:
+            host_listing(og, host_id, str(workspace), what)
+        except Gone as e:
+            raise Fail(f"workspace {workspace} is not on host {host}") from e
+        except Fail as e:
+            raise Unverified(str(e)) from e
+        return
     try:
         listed = SETTINGS.name in host_listing(og, host_id, str(workspace / SETTINGS.parent), what)
     except Gone:
@@ -6710,7 +6721,7 @@ def pick_cloud_host(
     far host is tried with ``workspace`` and then with each launch dir ``far_launch_dirs`` finds
     there, since the launcher's own path (``/Users/<me>/<repo>``, a gate's temporary dir) is
     seldom on the bridge host. With ``explicit_env`` (``--cloud-env`` names the environment, #3500)
-    the workspace's pin is not needed, so ``check_far_workspace`` is skipped. A host that fails or can't be verified is skipped with the reason
+    the workspace needs no pin, only to be on the host. A host that fails or can't be verified is skipped with the reason
     printed. None, so the start stays here, when none qualifies or the hosts call fails, but a
     ``Fail`` naming each reason when this host is known to offer no cloud harness, since a start
     here would only be the server's 412. The choice is printed."""
@@ -6729,8 +6740,8 @@ def pick_cloud_host(
             continue
         for place in cloud_places(og, host, workspace, mapped and host != og.host_id):
             try:
-                if host != og.host_id and harness == CLOUD_HARNESS and not explicit_env:
-                    check_far_workspace(og, host, row, place)
+                if host != og.host_id and harness == CLOUD_HARNESS:
+                    check_far_workspace(og, host, row, place, explicit_env)
             except Fail as e:
                 why.append(f"host {name}: {e}")
                 print(f"host {name} skipped for a cloud child: {e}", file=sys.stderr)
@@ -6797,8 +6808,8 @@ def refuse_unfit_cloud_host(
 ) -> None:
     """Before a cloud session is created on host ``host_id`` (#838): refuse a host whose configured
     harnesses lack ``harness``, and for ``CLOUD_HARNESS`` on another host than this one a workspace
-    that fails ``check_far_workspace``, unless ``explicit_env`` (``--cloud-env`` names the environment,
-    so the workspace needs no pin, #3500). What can't be verified is refused too, saying how to go on."""
+    that fails ``check_far_workspace``; with ``explicit_env`` (``--cloud-env`` names the environment,
+    #3500) the workspace needs no pin, only to be there. What can't be verified is refused too, saying how to go on."""
     row = next((h for h in og.call("GET", "/v1/hosts")["hosts"] if h["host_id"] == host_id), {})
     host = str(row.get("name") or host_id)
     if configures_cloud(row, harness) is False:
@@ -6807,10 +6818,10 @@ def refuse_unfit_cloud_host(
             f"host {host} configures no {harness} (it has: {', '.join(have) or 'none'}):"
             " pick another with --host"
         )
-    if host_id == og.host_id or harness != CLOUD_HARNESS or explicit_env:
+    if host_id == og.host_id or harness != CLOUD_HARNESS:
         return
     try:
-        check_far_workspace(og, host_id, row, workspace)
+        check_far_workspace(og, host_id, row, workspace, explicit_env)
     except Unverified as e:
         raise Fail(
             f"{e}: start any session on {host} so the file can be read, or omit --host to"

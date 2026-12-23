@@ -705,6 +705,8 @@ def two_clients(
     def client(*server: str) -> FakeOmnigent:
         one = FakeOmnigent()
         one.host = lambda name: name  # type: ignore[method-assign]
+        if placed:  # a placement only names a dir that is on that host (#5089)
+            one.procs[placed[0]] = {f"{placed[1]}/x": ""}
         listing, create = one.call, one.create
 
         def call(method: str, path: str, body: object = None) -> dict:
