@@ -663,44 +663,53 @@ def test_a_start_refuses_a_malformed_exported_setup(og, monkeypatch, capsys) -> 
 # --- claude-cloud-run ---
 
 
-def cloud_run(root: Path, launches: list) -> None:
+def no_process(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(cmd, 1, "", "")
+
+
+def cloud_run(root: Path, launch: Callable[[list[str]], object]) -> None:
+    helper = {"model": (None, ""), "effort": (None, "")}
     omnigent_agent.cloud_run_route(
-        root, "w", "origin", "w", "a" * 40, "true", 1.0, launches.append, "", "", {}
+        root, "w", "origin", "w", "a" * 40, "true", 1.0, launch, "", "env_1", helper
     )
+
+
+def no_git(mp: pytest.MonkeyPatch) -> None:
+    """Every directory is its own checkout, and every process the driver would spawn fails."""
+    mp.setattr(omnigent_agent, "checkout_root", lambda workspace: str(workspace))
+    mp.setattr(omnigent_agent.subprocess, "run", no_process)
 
 
 def test_claude_cloud_run_is_refused_by_the_calling_checkout_before_placement(
     og, tmp_path, monkeypatch
 ) -> None:
-    _, tree = checkout(tmp_path)
-    write(tree / ".agents/loop.local.yml", "harnesses: [codex]\n")  # narrowed here
+    no_git(monkeypatch)
+    here = tmp_path / "here"
+    write(here / ".agents/loop.local.yml", "harnesses: [codex]\n")  # narrowed here
     older = tmp_path / "launch"  # a cached launch dir, whose own copy still allows claude
-    subprocess.run(["git", "init", "-q", str(older)], check=True)
     write(older / ".agents/loop.local.yml", "harnesses: [claude]\n")
     monkeypatch.setattr(omnigent_agent, "cloud_placement", lambda og: pytest.fail("placed"))
     monkeypatch.setattr(omnigent_agent, "cloud_run_dir", lambda *a: older)
     launches: list[list[str]] = []
     with pytest.raises(omnigent_agent.Fail, match="acp:claude-cloud is not allowed") as refused:
-        cloud_run(tree, launches)
-    assert str(tree / ".agents/loop.local.yml") in str(refused.value)
+        cloud_run(here, launches.append)
+    assert str(here / ".agents/loop.local.yml") in str(refused.value)
     assert launches == [] and og.made == []
 
 
 def test_claude_cloud_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch) -> None:
+    no_git(monkeypatch)
+
     def down(agent: str) -> str:
         raise omnigent_agent.Fail("registry timeout")
 
     monkeypatch.setattr(og, "harness", down)
     with pytest.raises(omnigent_agent.Fail, match="claude-cloud-run: registry timeout"):
-        cloud_run(tmp_path, [])
+        cloud_run(tmp_path, lambda argv: 0)
     assert og.made == []
 
 
 # --- the invariant ---
-
-
-def no_process(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(cmd, 1, "", "")
 
 
 @given(
