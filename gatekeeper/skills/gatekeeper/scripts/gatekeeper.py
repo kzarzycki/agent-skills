@@ -6903,6 +6903,7 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 verdict_otel = sibling("verdict_otel")
+gatekeeper_otel = sibling("gatekeeper_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
 issue_lint = sibling("issue_lint")
@@ -10823,7 +10824,8 @@ def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand 
     if not fetched(head):
         return None
     try:
-        code, output = run_check(
+        code, output = traced_check(
+            "pre_land",
             words,
             cwd=work,
             env=os.environ | sets | {"LAND_HEAD": head, "LAND_BASE": tip},
@@ -13545,7 +13547,8 @@ def non_product_run(
             continue
         try:
             deadline = deadline or time.monotonic() + budget
-            code, spent = run_check(
+            code, spent = traced_check(
+                "select.checks",
                 words,
                 env=env | sets,
                 budget=max(deadline - time.monotonic(), 0.001),
@@ -13694,7 +13697,7 @@ def affected_tests(
         )
     try:
         started = time.monotonic()
-        code, spent = run_check(words, env=env | sets, budget=budget, cwd=root)
+        code, spent = traced_check("affected-tests", words, env=env | sets, budget=budget, cwd=root)
     except OSError as exc:
         raise Refused(f"`{words[0]}` can't run: {exc}") from None
     if estimate is not None:  # no estimate, nothing to compare, and no file to dirty a checkout
@@ -14178,7 +14181,7 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
     words = [*words, *items]
     try:
         began = time.monotonic()
-        code = run_check(words, env=gate_env({"sets": env}), cwd=toplevel())[0]
+        code = traced_check("shard", words, env=gate_env({"sets": env}), cwd=toplevel())[0]
     except OSError as exc:
         raise Refused(f"`{words[0]}` can't run: {exc}") from None
     if code != 0:
@@ -14656,7 +14659,7 @@ def ran_step(
         with repeating(beat) if beat else contextlib.nullcontext():
             if beat:
                 beat()
-            code = run_check(step["words"], env=gate_env(step), **where)[0]
+            code = traced_check(step["name"], step["words"], env=gate_env(step), **where)[0]
     except OSError as exc:
         what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
         raise Refused(f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}") from None
@@ -15075,6 +15078,16 @@ def run_check(
                 step.wait()
             raise
     return step.returncode, output
+
+
+def traced_check(step: str, words: Sequence[str], **how: Any) -> tuple[int, Any]:
+    """run_check as a `gatekeeper.step` span named `step`, a name from the policy or a fixed one, never the command."""
+    with gatekeeper_otel.span(gatekeeper_otel.STEP_SPAN, step=step) as span:
+        code, output = run_check(words, **how)
+        span.exit_code = code
+        if output is SPENT:
+            span.outcome = "timeout"
+    return code, output
 
 
 # how often a long wait says it still waits: wait-for kills a run whose log is silent for 300 s
@@ -17477,6 +17490,11 @@ def refuses_stale() -> bool:
 
 # `record <kind>`: the verb each kind was before #614, which the code below names
 RECORDS = {"approval": "approve", "verdict": "verdict", "checks": "local-ci"}
+TRACED = (
+    "check",
+    "land",
+    "record",
+)  # the commands timed as a `gatekeeper.command` span (gatekeeper_otel.py)
 # today's verbs, kept for one release line (approvals.py's), and the gatekeeper's words for each
 ALIASES = {verb: ["record", kind] for kind, verb in RECORDS.items()}
 
@@ -17767,8 +17785,19 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--check", action="store_true")
     timing_how.add_argument("--json", action="store_true")
     args = parser.parse_args(aliased(argv))
+    traced = args.command if args.command in TRACED else None
+    point = args.kind if traced == "record" else getattr(args, "point", None)
     if args.command == "record":  # each kind runs as the verb it was before #614
         args.command = RECORDS[args.kind]
+    if traced is None:
+        return run_verb(args, argv, parser)
+    with gatekeeper_otel.span(gatekeeper_otel.COMMAND_SPAN, traced, point) as span:
+        span.exit_code = code = run_verb(args, argv, parser)
+    return code
+
+
+def run_verb(args: argparse.Namespace, argv: list[str], parser: argparse.ArgumentParser) -> int:
+    """dispatch() for one command line, a refusal printed and exit 1, the run's state cleared after."""
     global running, using
     running, using = True, None
     try:

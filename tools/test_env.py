@@ -56,6 +56,11 @@ RUNNER = (
     "RESOURCES_MEMINFO",
     "RESOURCES_SELF_CGROUP",
     "RESOURCES_CGROUP_ROOT",
+    # a host's collector and the trace it runs in: gatekeeper_otel.py sends spans when the endpoint is set (#5154)
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "TRACEPARENT",
 )
 RUNNER += GIT_REPO
 
