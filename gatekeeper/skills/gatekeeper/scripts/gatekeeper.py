@@ -110,7 +110,7 @@ RERUN_VAR = "LOOP_RERUN"
 RERUN_LINE = "Rerun"
 # the candidate record the launcher writes at verifier start (`<report>.harnesses`): each harness (and model) of the
 # loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
-# the verdict's `Harnesses:` line is the launcher's record only: nothing in the gate reads it (#4632)
+# `verifier.cross_family: preferred` checks which other-family candidates could not run (#3132, #4038, #5171)
 HARNESSES_LINE = "Harnesses"
 VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy")
 # the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `risk.rerun_pusher` names another:
@@ -444,12 +444,14 @@ SAME_FAMILY_LIMITS = (
     "when_unavailable",
     "allow",
 )
-# `verifier.cross_family` (#4550), the way a team's hard merge gate asks for a verifier of another model family:
-# `required` lands no same-family verdict; omitted asks nothing, and `preferred` is a developer's own loop.yml choice
-# (#4632), deprecated here with the same effect as omitted. The legacy `verifier.same_family` reads as it: never ->
-# required, when_unavailable and allow -> omitted (`low` and `high` stay risk limits with no cross_family name)
-CROSS_FAMILY = ("preferred", "required")
-CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": None, "allow": None}
+# `verifier.cross_family` (#4550), the way a team's merge gate asks for a verifier of another model family: `preferred`
+# holds a same-family verdict unless its `Harnesses:` record shows every other family unavailable at verifier start, or
+# an approver's go is on the head (#5171); `required` lands none; `off`, like omitted, asks nothing. The legacy
+# `verifier.same_family` reads as it: never -> required, when_unavailable -> preferred, allow -> off (`low` and `high`
+# stay risk limits with no cross_family name)
+CROSS_FAMILY = ("preferred", "required", "off")
+CROSS_FAMILY_LIMITS = {"preferred": "when_unavailable", "required": "never", "off": None}
+CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": "preferred", "allow": None}
 # the body/spec requirements `bot_lanes.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
 # what `bot_lanes.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
@@ -1280,28 +1282,20 @@ def verifier_family(section: dict[str, Any], file: str) -> None:
         instead = CROSS_FAMILY_OF_LEGACY[legacy]
         deprecated(
             f"verifier.same_family: {legacy}",
-            "write `verifier.cross_family: required`"
-            if instead == "required"
+            f"write `verifier.cross_family: {instead}`"
+            if instead
             else "drop it: omitting `cross_family` asks nothing",
-        )
-    if section.get("cross_family") == "preferred":
-        deprecated(
-            "verifier.cross_family: preferred in .gatekeeper.yml (#4632)",
-            "it asks nothing here now: keep `required` for a hard team gate, and set `agents.verifier.cross_family:"
-            " preferred` in your own ~/.agents/loop.yml for a personal opt-in",
         )
 
 
 def cross_family_limit(verifier: dict[str, Any]) -> str | None:
     """What `verifier`'s settings ask of a same-family verdict (#4550), as same_family() reads it: None when nothing is
-    asked (neither key set, `preferred`, or the legacy `allow` or `when_unavailable`), `never` for `cross_family:
-    required` (and its legacy name), or the legacy risk limit `low` or `high`."""
+    asked (neither key set, `off`, or the legacy `allow`), `never` or `when_unavailable` for `cross_family: required` or
+    `preferred` (and their legacy names), or the legacy risk limit `low` or `high`."""
     if (given := verifier.get("cross_family")) is not None:
-        return (
-            "never" if given == "required" else None
-        )  # `preferred` is a developer's loop.yml choice (#4632)
+        return CROSS_FAMILY_LIMITS[given]
     legacy = verifier.get("same_family")
-    return None if legacy in (None, "allow", "when_unavailable") else str(legacy)
+    return None if legacy in (None, "allow") else str(legacy)
 
 
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
@@ -4395,6 +4389,91 @@ def harness_word(name: str | None) -> str:
     return ""
 
 
+CANDIDATE_ENTRY = re.compile(r"^([\w.:/\[\]-]+)\s*=\s*([a-z]+)(?:\s*\(([^)]*)\))?$", re.IGNORECASE)
+CANDIDATE_STATES = ("selected", "available", "unavailable")
+
+
+def parse_harness_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
+    """Parse a verdict's `Harnesses:` value (`codex=unavailable (usage limit); agy/gemini-x=selected; claude=available`),
+    each entry a candidate of `agents.verifier` as `<harness>` or `<harness>/<model>`, into
+    `({candidate: (state, reason)}, None)`. Returns `(None, None)` when absent or empty, or `(None, error)` when an entry
+    is malformed or duplicated, or names a harness other than VERIFIER_HARNESSES or an unknown state."""
+    if text is None or not text.strip():
+        return None, None
+    record: dict[str, tuple[str, str]] = {}
+    for part in text.split(";"):
+        item = part.strip()
+        if not item:
+            return None, "empty entry"
+        match = CANDIDATE_ENTRY.fullmatch(item)
+        if not match:
+            return None, f"unparseable entry {item!r}"
+        name, state, reason = match[1], match[2].lower(), (match[3] or "").strip()
+        if name.split("/", 1)[0].lower() not in VERIFIER_HARNESSES:
+            return (
+                None,
+                f"unknown harness in {name!r}; expected one of {', '.join(VERIFIER_HARNESSES)}",
+            )
+        if state not in CANDIDATE_STATES:
+            return None, f"unknown state {state!r} for {name}"
+        if name in record:
+            return None, f"duplicate candidate {name!r}"
+        record[name] = (state, reason)
+    return record, None
+
+
+def available_other_candidates(
+    verdicts_in_pass: list[dict[str, str]],
+    author: str | None,
+) -> tuple[list[str], bool, str | None]:
+    """For a same-family pass under `verifier.cross_family: preferred`, check every verdict's `Harnesses:`
+    record (the launcher's, from `agents.verifier`'s harness and fallback) and return
+    `(available_candidates, has_record, invalid_reason)`:
+    - every verdict in `verdicts_in_pass` must carry a valid record, with exactly one candidate `selected`, on the
+      verdict's own harness;
+    - every other candidate whose model family (kin: `agy/gemini-...` is `gemini`, a bare `agy` is unknown) is not
+      the author's must be `unavailable`: one of another or an unknown family that was available holds the pass;
+    - and the record must name at least one such candidate: a record of the author's family alone (a repo's own
+      `.agents/loop.yml` can name only Claude candidates) shows no other family unavailable, so it holds the pass too."""
+    available: list[str] = []
+    missing = False
+    invalid: str | None = None
+    for lines in verdicts_in_pass:
+        rec, err = parse_harness_record(lines.get(HARNESSES_LINE))
+        if err is not None:
+            invalid = invalid or err
+            continue
+        if rec is None:
+            missing = True
+            continue
+        selected = [name for name, (state, _) in rec.items() if state == "selected"]
+        if len(selected) != 1:
+            invalid = invalid or f"{len(selected)} candidates are marked `selected`, not one"
+            continue
+        if harness_word(selected[0]) != harness_word(lines["Family"]):
+            invalid = invalid or (
+                f"the selected candidate {selected[0]!r} is not the verdict's harness ({lines['Family']})"
+            )
+            continue
+        others = 0
+        for name, (state, _) in rec.items():
+            family = kin(name)
+            if name == selected[0] or not (family in ("", "?", "unknown") or family != author):
+                continue
+            others += 1
+            if state != "unavailable" and name not in available:
+                available.append(name)
+        if not others:
+            invalid = invalid or (
+                "it names no candidate of another model family, so none is shown unavailable"
+            )
+    if available:
+        return available, True, invalid
+    if invalid is not None:
+        return [], True, invalid
+    return [], not missing, None
+
+
 def kindred(family: str, author: str | None) -> bool:
     """Whether a verdict's heading family is the author's own: it names `same-family`, its harness word (kin) is the
     author's (the PR body's last `Impl:` signature, `cc/sonnet-5.5/?` being `claude`), or it names no family
@@ -4418,6 +4497,27 @@ def author_family(pull: dict[str, Any]) -> str | None:
     return "?" if word in ("", "?", "unknown") else word
 
 
+def other_family_gap(in_pass: list[dict[str, str]], author: str | None) -> str | None:
+    """Why `preferred` holds this same-family pass, or None when every verdict's `Harnesses:` record shows every other
+    family unavailable at verifier start (available_other_candidates)."""
+    avail, has_record, invalid = available_other_candidates(in_pass, author)
+    if avail:
+        verb, noun = ("was", "candidate") if len(avail) == 1 else ("were", "candidates")
+        harness = avail[0].split("/", 1)[0]
+        return (
+            f"but other-family {noun} {', '.join(avail)} {verb} available at verifier start:"
+            f" run a verifier on {harness} (--harness {harness})"
+        )
+    if invalid is not None:
+        return f"but its `{HARNESSES_LINE}:` record is invalid ({invalid})"
+    if not has_record:
+        return (
+            f"but the verdict carries no `{HARNESSES_LINE}:` record showing every other-family candidate harness was"
+            " unavailable at verifier start"
+        )
+    return None
+
+
 def same_family(
     pull: dict[str, Any],
     issues: list[dict[str, Any]],
@@ -4425,9 +4525,12 @@ def same_family(
     verdicts: list[tuple[str, int, dict[str, str]]] | str,
 ) -> str | None:
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
-    PR, or None: .gatekeeper.yml's `verifier.cross_family` (#4550; omitted, nothing is asked), or its legacy
-    `verifier.same_family` (`never`, `low`, `high` or `allow`): `required` is `never`; for a risk level, the highest
-    level (LEVELS) at which such a verdict lands. A pass with a verdict of another family is never held (#609)."""
+    PR, or None: .gatekeeper.yml's `verifier.cross_family` (#4550; omitted or `off`, nothing is asked), or its legacy
+    `verifier.same_family` (`never`, `low`, `high`, `when_unavailable` or `allow`): `required` is `never`, `preferred`
+    is `when_unavailable`; for a risk level, the highest level (LEVELS) at which such a verdict lands; for
+    `when_unavailable`, it lands at any risk level only when the verdict's `Harnesses:` record shows every other-family
+    candidate unavailable at verifier start (#3132), or an approver's go is on the head (go_on, #5171). A pass with a
+    verdict of another family is never held (#609)."""
     limit = cross_family_limit(settings(loop).get("verifier", {}))
     if limit is None or isinstance(verdicts, str) or not verdicts:
         return None
@@ -4438,6 +4541,20 @@ def same_family(
     in_pass = [lines for number, lines in on_head if number == last]
     if not all(kindred(lines["Family"], author) for lines in in_pass):
         return None
+    if limit == "when_unavailable":
+        why = other_family_gap(in_pass, author)
+        head_now = pull["headRefOid"]
+        if why is None or go_on(pull, head_now, loop) == "owner":
+            return None
+        named = (
+            "verifier.cross_family: preferred"
+            if "cross_family" in settings(loop).get("verifier", {})
+            else "verifier.same_family: when_unavailable"
+        )
+        return (
+            f"its newest verdict is from the author's own family under `{named}`, {why}"
+            f" (or an approver's go on the head: `approve merge {pull['number']} --head {head_now}`)"
+        )
     order = (
         "never",
         *levels(loop),
