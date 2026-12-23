@@ -293,3 +293,28 @@ def test_agy_is_not_offered(world, capsys) -> None:
         world.start("agy")
     with pytest.raises(backend.Refused, match="claude or codex"):
         backend.launch_command("agy")
+
+
+def test_a_stop_job_py_refuses_keeps_the_agent_listed(world, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("STUB", "hang")
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    host = world.home / ".agents/host.md"
+    host.write_text("Protected: codex\n")
+    assert backend.main(["close", agent, "--timeout", "0.2"]) == 1
+    assert "was not stopped" in capsys.readouterr().err
+    backend.main(["list"])
+    assert f"{agent} running" in capsys.readouterr().out
+    host.unlink()
+
+
+def test_a_job_record_that_cannot_be_read_is_an_error_not_an_ended_run(world, capsys) -> None:
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    assert backend.main(["wait", agent]) == 0
+    record = world.home / backend.STATE / agent / "job.json"
+    kept = record.read_text()
+    record.write_text("")
+    assert backend.main(["wait", agent]) == 1
+    assert "invalid record" in capsys.readouterr().err
+    record.write_text(kept)
