@@ -33,6 +33,9 @@ command and pushes one empty commit whose message is ``exit <code>`` and the out
 polls, prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
 remote does not hold, never pushing for the user. ``check`` reports whether ``run`` can run, and changes nothing.
 
+``start`` and ``run`` send the checkout to Claude, so they refuse first where ``harnesses:`` leaves ``claude`` out, and
+``check`` reports it (``refuse_unlisted``).
+
 ``start``, ``run`` and ``check`` find the environment with ``resolve``; ``start`` and ``run`` pin the checkout to it. With
 none they refuse, since an unpinned ``claude --cloud`` would start in another project's.
 
@@ -59,16 +62,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 
-def _load_environments():
-    path = Path(__file__).resolve().with_name("claude_environments.py")
-    spec = importlib.util.spec_from_file_location(f"{__name__}_claude_environments", path)
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-ENVS = _load_environments()
+ENVS = _load("claude_environments", Path(__file__).resolve().with_name("claude_environments.py"))
+INSTALLED = _load("installed", Path(__file__).resolve().with_name("_installed.py"))
 Refused = ENVS.Refused
 SETTINGS = Path(".claude") / "settings.local.json"
 PROFILE = "claude-cloud"  # the fnox profile holding a project's registry tokens
@@ -250,6 +253,30 @@ def checkout(path: str = ".") -> Path:
     if done.returncode:
         raise Refused(f"{path} is not inside a git checkout")
     return Path(done.stdout.strip())
+
+
+def refuse_unlisted(root: Path, say: Out) -> None:
+    """Refuse where ``root``'s ``harnesses:`` leaves ``claude`` out, as the omnigent-agents skill's ``loop_config.py``,
+    its one reader, decides. That skill may not be installed, since cloud-run depends on nothing: then the list is not
+    checked, and one line says so."""
+    scripts = INSTALLED.found("omnigent-agents")
+    if scripts is None:
+        say(
+            "claude-cloud: `harnesses:` not checked: the omnigent-agents skill, which reads it, is not installed",
+            err=True,
+        )
+        return
+    reader = _load("loop_config", scripts / "loop_config.py")
+    try:
+        config = reader.load_config(root)
+    except reader.ConfigError as e:
+        raise NotAllowed(f"loop config: {e}") from None
+    if why := reader.harness_refusal(config, "claude"):
+        raise NotAllowed(why)
+
+
+class NotAllowed(Refused):
+    """``harnesses:`` leaves ``claude`` out, or the config that says so can't be read."""
 
 
 def repo_name(root: Path) -> str:
@@ -561,6 +588,7 @@ def run_command(
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root, say)
         ensure_pin(root, run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch == "HEAD":
@@ -583,7 +611,9 @@ def run_command(
         )
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         say(f"claude-cloud run: the cloud route failed: {e}", err=True)
-        say(f"claude-cloud run: run it on this host instead: {command}", err=True)
+        # cloud_run_guard sends a heavy run here, so without its prefix it would refuse the fallback again
+        host = "LOOP_HOST_RUN=harness-not-allowed " if isinstance(e, NotAllowed) else ""
+        say(f"claude-cloud run: run it on this host instead: {host}{command}", err=True)
         return RUN_FAILED
     first, _, rest = message.partition("\n")
     found = RUN_EXIT.match(first.strip())
@@ -602,6 +632,7 @@ def check(path: str = ".", say: Out | None = None) -> int:
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root, say)
         env, found = resolve(root, _run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
@@ -702,6 +733,7 @@ def start(
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root, say)
         branch = (
             branch
             or _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from test_omnigent_agent import PINNED, FakeOmnigent, omnigent_agent
+from test_omnigent_agent import PINNED, Clock, FakeOmnigent, omnigent_agent
 
 WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 READS_HARNESSES = True  # no list but the ones a test writes (conftest.py)
@@ -705,6 +705,9 @@ def two_clients(
     def client(*server: str) -> FakeOmnigent:
         one = FakeOmnigent()
         one.host = lambda name: name  # type: ignore[method-assign]
+        # on another host (`placed`) the launch dir's list is read there
+        files = {".agents/loop.local.yml": f"harnesses: {launch_dir}\n"}
+        one.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")  # type: ignore[method-assign]
         listing, create = one.call, one.create
 
         def call(method: str, path: str, body: object = None) -> dict:
@@ -791,6 +794,7 @@ def test_claude_cloud_run_is_refused_by_the_calling_checkouts_list_naming_its_fi
 def test_claude_cloud_run_the_calling_checkout_allows_is_started(
     og, tmp_path, monkeypatch, placed
 ) -> None:
+    Clock(monkeypatch, step=60)  # the run's wait for a report passes no real time
     here, posted = two_clients(
         monkeypatch, tmp_path, claude_cloud(), "[claude]", "[claude]", placed=placed
     )
@@ -800,6 +804,24 @@ def test_claude_cloud_run_the_calling_checkout_allows_is_started(
     ):  # the fake session says nothing
         cloud_run(here, omnigent_agent.main)
     assert posted == ["acp:claude-cloud"]
+
+
+@pytest.mark.parametrize("placed", [None, ("far", "/far/launch")])
+def test_claude_cloud_run_is_refused_by_the_launch_dirs_list_naming_its_file(
+    og, tmp_path, monkeypatch, capsys, placed
+) -> None:
+    """The launch dir's list can be older or narrower than the calling checkout's, and holds too."""
+    here, posted = two_clients(
+        monkeypatch, tmp_path, claude_cloud(), "[claude]", "[codex]", placed=placed
+    )
+    with pytest.raises(omnigent_agent.Fail, match="gave no result"):
+        cloud_run(here, omnigent_agent.main)
+    assert posted == []
+    launch = Path(placed[1]) if placed else tmp_path / "launch"
+    assert (
+        f"`harnesses:` in {launch / '.agents/loop.local.yml'} lists codex;"
+        in capsys.readouterr().err
+    )
 
 
 def test_claude_cloud_runs_setup_file_reaches_its_run(og, tmp_path, monkeypatch) -> None:

@@ -169,6 +169,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.delenv("FNOX_AGE_KEY_FILE", raising=False)
     monkeypatch.setenv("FAKE_FNOX_TOKEN", TOKEN)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(
+        "CLAUDECODE", "1"
+    )  # the invoking harness, so with no `harnesses:` list claude is allowed
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     for who in ("AUTHOR", "COMMITTER"):  # the fake session commits
         monkeypatch.setenv(f"GIT_{who}_NAME", "t")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@example.com")
@@ -754,3 +758,83 @@ def test_start_time_limit_kills_the_started_process_in_the_callers_own_group() -
         assert proc.wait(10) == -signal.SIGKILL
     finally:
         proc.kill()
+
+
+def listed(text: str) -> Path:
+    path = Path.home() / ".agents/loop.local.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def pinned_repo(tmp_path: Path) -> tuple[Path, Path]:
+    root = make_repo(tmp_path)
+    (root / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_x"}}'
+    )
+    git("checkout", "-q", "-b", "unpushed", cwd=root)
+    task = tmp_path / "task.md"
+    task.write_text("do it\n")
+    return root, task
+
+
+def assert_nothing_launched(tmp_path: Path, world: World) -> None:
+    assert not (world.log / "claude-args").exists()  # type: ignore[attr-defined]
+    assert git("branch", "--list", "unpushed", cwd=tmp_path / "origin/widget.git") == ""
+    assert world.requests == []
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+@pytest.mark.parametrize(
+    "listing, invoker, said",
+    [
+        ("harnesses: [codex]\n", "CLAUDECODE", "harness claude is not allowed"),
+        ("", "CODEX_THREAD_ID", "only the invoking harness (codex) is"),
+        ("", "", "invoking harness can't be determined"),
+        ("harnesses: [claude\n", "CLAUDECODE", "loop config:"),
+    ],
+)
+def test_start_and_run_launch_nothing_where_claude_is_not_allowed(
+    tmp_path: Path,
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    cmd: str,
+    listing: str,
+    invoker: str,
+    said: str,
+) -> None:
+    root, task = pinned_repo(tmp_path)
+    monkeypatch.delenv("CLAUDECODE")
+    if invoker:
+        monkeypatch.setenv(invoker, "1")
+    if listing:
+        listed(listing)
+    monkeypatch.chdir(root)
+    argv = ["start", str(task)] if cmd == "start" else ["run", "--", "mise", "run", "test"]
+    assert cc.main(argv) == (1 if cmd == "start" else 125)
+    err = capfd.readouterr().err
+    assert said in err
+    # the guard hook would send a bare host run back here
+    assert ("LOOP_HOST_RUN=harness-not-allowed mise run test" in err) == (cmd == "run")
+    assert_nothing_launched(tmp_path, world)
+
+
+def test_check_says_that_run_would_refuse_an_unlisted_claude(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = pinned_repo(tmp_path)
+    path = listed("harnesses: [codex]\n")
+    assert cc.check(str(root)) == 1
+    assert str(path) in capfd.readouterr().err
+
+
+@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
+def test_start_without_the_lists_reader_installed_says_the_list_was_not_checked(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    root, task = pinned_repo(tmp_path)
+    listed("harnesses: [codex]\n")
+    monkeypatch.setattr(cc.INSTALLED, "found", lambda _skill: None)
+    assert cc.start(str(task), path=str(root)) == 0
+    assert "`harnesses:` not checked" in capfd.readouterr().err
