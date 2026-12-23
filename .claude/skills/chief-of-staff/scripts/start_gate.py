@@ -20,7 +20,7 @@ the setup's ``server``. It refuses:
   checkout live), any ``verifier`` role start, and any ``agy`` / ``antigravity`` start whose role is not a
   manager's (``cos``, ``pm``, ``manager``);
 * a repo in a manager's ``scope`` without that manager's registry (except a manager start): the lead must be
-  recorded in the registry the manager's supervisor follows, so ``--registry`` must name it.
+  recorded in the manager's registry, so ``--registry`` must name it.
 
 A setup with no ``server`` and no ``--hosts-json``, or a host the registry does not list, gets no host rule. The
 gate does not measure the host: the capacity check (``omnigent_agent.py capacity``) stays the one place that
