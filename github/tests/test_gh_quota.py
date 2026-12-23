@@ -8,8 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +42,7 @@ def setup(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "HOME": str(tmp_path),
         "GH_QUOTA_LOG": str(log),
         "OMNIGENT_SESSION_ID": "s1",
-        "SECRET_ENV": "never-logged",
+        "SECRET_ENV": "never-logged",  # pragma: allowlist secret
     }
     assert gq.install(shims, env["PATH"]) == 0
     return env, log
@@ -377,7 +379,7 @@ def test_a_token_past_the_parent_cut_leaves_no_part_of_itself(
         check=False,
         capture_output=True,
     )
-    assert "0123456789abcdef0123" not in log.read_text()
+    assert "0123456789abcdef0123" not in log.read_text()  # pragma: allowlist secret
 
 
 def test_spent_counts_nothing_for_a_step_back_to_an_earlier_window() -> None:
@@ -438,6 +440,21 @@ def test_a_long_interpreter_path_keeps_the_script_name(
         ["python3", str(script), "land", "--wait"], env=env, check=False, capture_output=True
     )
     assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land --wait"
+
+
+def test_a_macos_framework_python_is_logged_as_python3(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = setup
+    framework = tmp_path / "Python.app" / "Contents" / "MacOS"
+    framework.mkdir(parents=True)
+    (framework / "Python").symlink_to(sys.executable)
+    script = tmp_path / "approvals.py"
+    script.write_text("import subprocess; subprocess.run(['gh', 'x'])\n")
+    subprocess.run(
+        [str(framework / "Python"), str(script), "land"], env=env, check=False, capture_output=True
+    )
+    assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land"
 
 
 @pytest.mark.parametrize(
@@ -576,7 +593,9 @@ def test_install_warns_when_a_version_manager_shim_is_ahead(
     assert capsys.readouterr().err == ""
 
 
-def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path) -> None:
+def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(  # pragma: allowlist secret
+    tmp_path: Path,
+) -> None:
     real = tmp_path / "real"
     mise = tmp_path / "mise" / "shims"
     linked = tmp_path / "linked"
@@ -591,3 +610,108 @@ def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path
     binary.chmod(0o755)
     (linked / "gh").symlink_to(binary)
     assert gq.real_ghs(f"{mise}:{linked}:{real}") == [real / "gh"]
+
+
+# `gh api rate_limit` answers from a counter the headers of a real call disagree with (#4963). Each call reads the next
+# `used remaining reset` line of its bucket's file, the last one again once they run out.
+HEADERS_GH = """#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >>"$here/calls"
+case "$*" in
+"api rate_limit") echo '{"resources":{"core":{"limit":5000,"used":254,"remaining":4746,"reset":9}}}'; exit 0 ;;
+"api -i user") bucket=core ;;
+"api graphql -i "*) bucket=graphql ;;
+*) exit 1 ;;
+esac
+n=$(($(cat "$here/$bucket.n" 2>/dev/null || echo 0) + 1))
+echo $n >"$here/$bucket.n"
+line=$(sed -n "${n}p" "$here/$bucket")
+[ -n "$line" ] || line=$(tail -n 1 "$here/$bucket")
+set -- $line
+[ "$1" = none ] && { echo 'connect: refused' >&2; exit 1; }
+status='200 OK'
+code=0
+[ "$2" = 0 ] && { status='403 Forbidden'; code=1; }
+printf 'HTTP/2.0 %s\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\n' "$status" "$2"
+printf 'X-Ratelimit-Reset: %s\r\nx-ratelimit-used: %s\r\n\r\n{}\n' "$3" "$1"
+exit $code
+"""
+
+
+def headers_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **buckets: list[str]) -> Path:
+    (tmp_path / "gh").write_text(HEADERS_GH)
+    (tmp_path / "gh").chmod(0o755)
+    for bucket, lines in buckets.items():
+        (tmp_path / bucket).write_text("".join(f"{line}\n" for line in lines))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    return tmp_path / "calls"
+
+
+def run_rate(monkeypatch: pytest.MonkeyPatch, samples: int, bucket: str = "core") -> int:
+    """`rate` over exactly `samples` samples: a fake clock that each sleep moves a minute on."""
+    now = [0.0]
+    # the module's own `time`, never the real module's functions: another thread's sleep would move the clock
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr(gq, "time", clock)
+    return gq.main(["rate", "--minutes", str(samples - 1), "--every", "60", "--bucket", bucket])
+
+
+def test_rate_reads_the_headers_of_a_refused_call_not_rate_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls_made = headers_gh(tmp_path, monkeypatch, core=["5000 0 9"])
+    assert run_rate(monkeypatch, 2) == 0
+    out = capsys.readouterr().out
+    assert "core used 5000/5000, 0 left" in out and "4746" not in out
+    assert "core: 0 calls" in out
+    assert calls_made.read_text().splitlines() == ["api -i user", "api -i user"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "total"),
+    [
+        (
+            ["100 4900 9", "111 4889 9", "112 4888 9"],
+            10,
+        ),  # each answered sample's own call is left out
+        (
+            ["100 4900 9", "5000 0 9"],
+            4900,
+        ),  # a refused call is not counted by GitHub, so nothing to leave out
+        (
+            ["100 4900 9", "41 4959 99"],
+            40,
+        ),  # after a reset the new window's count holds the sample's call too
+    ],
+)
+def test_rate_leaves_its_own_calls_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lines: list[str],
+    total: int,
+) -> None:
+    headers_gh(tmp_path, monkeypatch, core=lines)
+    assert run_rate(monkeypatch, len(lines)) == 0
+    assert f"core: {total} calls" in capsys.readouterr().out
+
+
+def test_rate_samples_graphql_with_a_graphql_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls_made = headers_gh(tmp_path, monkeypatch, graphql=["10 4990 9", "31 4969 9"])
+    assert run_rate(monkeypatch, 2, "graphql") == 0
+    assert "graphql: 20 calls" in capsys.readouterr().out
+    assert all(call.startswith("api graphql -i ") for call in calls_made.read_text().splitlines())
+
+
+def test_rate_skips_a_reply_without_the_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    headers_gh(tmp_path, monkeypatch, core=["none", "100 4900 9"])
+    assert run_rate(monkeypatch, 2) == 1
+    err = capsys.readouterr().err
+    assert "core not read" in err and "connect: refused" in err
+    assert "too few" in err

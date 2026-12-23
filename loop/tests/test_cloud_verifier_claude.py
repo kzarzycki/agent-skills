@@ -105,8 +105,30 @@ def test_a_claude_pass_that_exits_1_fails_and_posts_nothing(claude, capsys) -> N
 def test_claude_with_an_effort_exits_2_before_any_checkout(claude, monkeypatch, capsys) -> None:
     work, _, brief, posted, _, _, call = claude
     calls: list[tuple] = []
-    monkeypatch.setattr(cv, "run", lambda *cmd, **kw: calls.append(cmd))
-    argv = ["verify", "--pr", "7", "--brief", str(brief), "--harness", "claude", "--effort", "high"]
+    real = cv.run
+
+    def run(*cmd: str, **kw: object):
+        if cmd[1:3] == (
+            "rev-parse",
+            "--show-toplevel",
+        ):  # where the loop config is read, before the refusal
+            return real(*cmd, **kw)
+        calls.append(cmd)
+
+    monkeypatch.setattr(cv, "run", run)
+    argv = [
+        "verify",
+        "--model",
+        "m-test",
+        "--pr",
+        "7",
+        "--brief",
+        str(brief),
+        "--harness",
+        "claude",
+        "--effort",
+        "high",
+    ]
     assert cv.command(argv) == 2
     assert calls == [] and call() == {} and posted == []
     assert "--effort" in capsys.readouterr().err
@@ -115,11 +137,11 @@ def test_claude_with_an_effort_exits_2_before_any_checkout(claude, monkeypatch, 
 
 def test_verify_without_a_harness_still_runs_codex(checkout) -> None:  # noqa: F811
     _, _, brief, posted, seen = checkout
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
+    assert cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 0
     assert seen["cmd"][:2] == ["codex", "exec"] and posted == [
         cv.folded_report("final\nSATISFIED: yes\n")
     ]
-    assert seen["brief"].startswith("AGENT_SIGNATURE=codex/?/?\n")
+    assert seen["brief"].startswith("AGENT_SIGNATURE=codex/m-test/?\n")
 
 
 def test_the_signature_names_a_claude_model_as_the_launcher_does() -> None:

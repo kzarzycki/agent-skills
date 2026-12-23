@@ -12,7 +12,6 @@ import pytest
 import test_omnigent_agent as base
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     FakeOmnigent,
-    no_model,
     no_sleep,
     trusted_folders,
 )
@@ -257,11 +256,45 @@ def test_the_pick_with_an_explicit_cloud_env_places_on_an_unpinned_far_host_3500
     assert omnigent_agent.pick_cloud_host(og, Path(WORK), explicit_env=True) is None
 
 
+def test_the_pick_with_an_explicit_cloud_env_skips_a_host_without_the_workspace_5089(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    og = Hosts([row("here", 100, CLOUD), row("far", 9000, CLOUD)], {})  # no folder on far
+    assert omnigent_agent.pick_cloud_host(og, Path(WORK), explicit_env=True) == ("here", Path(WORK))
+    assert f"host FAR skipped for a cloud child: workspace {WORK} is not on host FAR" in (
+        capsys.readouterr().err
+    )
+    og = Hosts([row("there", 900, CLOUD)], {})
+    with pytest.raises(omnigent_agent.Fail, match=f"workspace {WORK} is not on host THERE"):
+        omnigent_agent.refuse_unfit_cloud_host(og, "there", Path(WORK), explicit_env=True)
+
+
+def test_an_explicit_cloud_env_on_a_host_whose_workspace_cannot_be_listed_5089(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    og = Hosts([row("here", 100, CLOUD), row("far", 9000, CLOUD)], {f"{WORK}/x": ""})
+    served = og.call
+
+    def call(method: str, path: str, body: object = None, **_: object) -> dict:
+        if "/filesystem/" in path:
+            raise omnigent_agent.Fail("GET: HTTP 503") from HTTPError(
+                path, 503, "", Message(), None
+            )
+        return served(method, path, body)
+
+    og.call = call  # type: ignore[method-assign]
+    assert omnigent_agent.pick_cloud_host(og, Path(WORK), explicit_env=True) == ("here", Path(WORK))
+    assert "host FAR skipped for a cloud child" in capsys.readouterr().err
+    with pytest.raises(omnigent_agent.Fail, match="unreadable at.*start any session on FAR"):
+        omnigent_agent.refuse_unfit_cloud_host(og, "far", Path(WORK), explicit_env=True)
+
+
 def test_start_with_cloud_env_on_an_unpinned_far_host_creates_the_session_3500(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
     og.procs["far"].pop("/there/repo/.claude/settings.local.json")
+    og.procs["far"]["/there/repo/x"] = ""  # the folder is there, unpinned
     assert started(og, "/there/repo", "--host", "far", report=str(tmp_path / "r.md")) == 1
     assert og.sessions == {}  # no env: the pin is still required
     argv = ["--host", "far", "--cloud-env", "env_abc"]

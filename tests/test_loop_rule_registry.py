@@ -74,15 +74,33 @@ RULES: dict[str, tuple[Any, ...]] = {
     # A bare pytest pass took 4,895 s against 223 s through the task (waste audit, finding 2).
     "project-test-task": ({"worker", "verifier"}, ("bare runner", "`pytest`")),
     "proof-log-head": ({"worker", "verifier"}, ("`git rev-parse HEAD`",)),
+    # Network fakes never silently bypass local OS persistence/entitlements (#4150).
+    "no-silent-seam-bypass": (
+        {"worker", "verifier"},
+        ("entitlement",),
+        {
+            "worker.md": (
+                "never silently switch local OS persistence",
+                "relaunch/reload round-trip",
+                "flagless smoke check",
+            ),
+            "verifier.md": (
+                "`#if DEBUG`",
+                "`inMemory`",
+                "**major**",
+                "shipped signing/entitlement",
+            ),
+        },
+    ),
     "mutation-one-at-a-time": ({"worker", "verifier"}, ("condition, branch or value", "mutate.py")),
     "spec-deviations": ({"worker", "lead"}, ("Spec deviations:",)),
     "how-not-whether": ({"worker", "lead"}, ("never whether",)),
     # A cloud worker's brief (PR_PREAMBLE) tells it the branch; a host worker never needs the line.
     "cloud-push-own-branch": ({"worker@cloud", "lead"}, ("`claude/…`",)),
-    # A host worker's runs take its lead's lock (HOST_RUN_NOTE), so the lead's parallel workers hold one heavy slot (#497).
+    # A host worker's runs take its lead's lock (HOST_RUN_NOTE), so the lead's parallel workers run one heavy step (#497).
     "lead-heavy-lock": (
         {"worker@host"},
-        ("`LOOP_HEAVY_LOCK=<path>`", "approvals.py heavy", "affected-tests"),
+        ("`LOOP_HEAVY_LOCK=<path>", "$GATEKEEPER_RUN_PREFIX", "test:changed"),
     ),
     # Resolving a thread is GraphQL, which answers 403 in a cloud session (PR_PREAMBLE).
     "cloud-thread-resolution": ({"worker@cloud"}, ("review thread", "leave it to the lead")),
@@ -116,7 +134,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "owner-question-card": ({"lead"}, ("`sys_ask_user_question`", "question card")),
     "read-answer-before-acting": ({"lead"}, ("`sys_read_answer`", "`answered`")),
     # The claim runs at take-up, before any PR, so the dashboard links the session (#2825).
-    "claim-issue": ({"lead"}, ("approvals.py claim <issue>",)),
+    "claim-issue": ({"lead"}, ("loop.py claim <issue>",)),
     "token-and-impl-lines": ({"lead"}, ("Token estimate:", "Impl:")),
     # The verifier's priority checks are written once, pasted into worker briefs as text, never a verdict.
     "priorities-file": (
@@ -138,7 +156,10 @@ RULES: dict[str, tuple[Any, ...]] = {
     "land-only": ({"lead"}, ("approvals.py land <pr> --wait", "gh pr merge")),
     "hold-label": ({"lead"}, ("`loop:hold`",)),
     "revert-first": ({"lead"}, ("git revert", "Reverts #<pr>")),
-    "waits-line": ({"lead"}, ("Waits:", "end-on")),
+    "waits-line": (
+        {"lead"},
+        ("sys_session_subscribe", "sys_pr_watch", "loop:dequeued", "sys_reminder_set"),
+    ),
     # The check rule, stated once with its exceptions (#2174, #2301).
     "check-rule-exceptions": (
         {"lead"},
@@ -190,11 +211,11 @@ RULES: dict[str, tuple[Any, ...]] = {
     "r6-queue-cross-change": ({"lead"}, ("`approvals.py queue-select`", "floor", "is refused")),
     # Step 9 reads the queue's run instead of waiting on a push run that tests nothing.
     "r7-after-merge-untested": ({"lead"}, ("the queue tested",)),
-    # gatekeeper.md levels.<level>.rerun, off by default.
-    "independent-rerun": ({"lead"}, ("`levels.<level>.rerun`",)),
+    # gatekeeper.md risk.levels[].rerun, off by default.
+    "independent-rerun": ({"lead"}, ("`risk.levels[].rerun`",)),
     # A clean catch-up carries the verdict and the go with no setting (#2966).
     "carried-verdict": ({"lead"}, ("Carried verdicts",)),
-    "cap-line": ({"lead"}, ("`Cap: #<follow-up>`", "passes by default")),
+    "cap-line": ({"lead"}, ("`workflow.max_passes`", "3 passes by default")),
     # Every run goes to the cloud first, one rule in one place (#1119, #2469); the report says where each went.
     "placement": ({"lead"}, ("cloud", "host")),
     # A lead's own run is one claude-cloud-run call; LOOP_HOST_RUN only past it (#1233).
@@ -248,7 +269,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "run-notes": ({"lead"}, ("scratchpad", "session id")),
     # A detached run never wakes a claude-cloud session, so it waits in the foreground (#2593, #2611).
     "cloud-foreground-wait": ({"lead@cloud", "worker@cloud"}, ("foreground", "detached run")),
-    "verifier-routes": ({"lead"}, ("references/placement.md", "Verifier routes")),
+    "verifier-harnesses": ({"lead"}, ("references/placement.md", "Verifier harnesses")),
     # A verifier beats its wait ref often enough that a long run never reads as dead.
     "verifier-beat": ({"verifier"}, ("half your longest wait",)),
 }
@@ -321,7 +342,7 @@ def test_a_brief_inlines_each_file_a_role_loads(
         cloud, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), "", inline_role=True
     )
     for name in loads:
-        assert oa.bare(files()[name]) in brief, name
+        assert oa.bare(oa.FRONTMATTER.sub("", files()[name], count=1)) in brief, name
     assert not MARKER.search(brief)
     if not cloud:
         assert "# Cloud lead" not in brief

@@ -115,3 +115,71 @@
   skill: wizard
   decision: ported
   note: "template.sh fixes taken whole (readline ask, EOF failure, single-quoted .env values written through symlinks at 0600, tput clear fallback, opener warning, run_wizard wrapper); SKILL.md says to keep stages inside run_wizard and the last line as is; unlike upstream, a value holding ' and none of \" \\ $ ` is written double-quoted, since dotenv parsers cut the shell escape short"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: ask-matt
+  decision: ported
+  note: "Each /implement run needs only its ticket and the spec, and starts fresh from both; the three on-ramps were already listed"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: code-review
+  decision: ported
+  note: "Diff with git diff --merge-base plus untracked files (uncommitted work was already in); drop the 400-word cap on both reviewers' reports"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: domain-modeling
+  decision: ported
+  note: "Link bounded context to Fowler; drop ADR Status frontmatter for a new ADR plus deleting the old one when the code moves on; bold other glossary terms inside definitions"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: grilling
+  decision: ported
+  note: "Look facts up before putting the round to the user rather than asking the rest of the frontier meanwhile; done means every fact looked up"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: handoff
+  decision: ported
+  note: "Date the document and tell the next agent its claims may be stale, so it checks state before acting"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: implement
+  decision: ported
+  note: "Fetch the ticket's spec with the ticket; commit first, then review every commit of the session and commit the fixes on top"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: implement-spec
+  decision: ported
+  note: "Rewrite the draft PR's body keeping its closing references and comment the code review's reports on it before marking ready; declined delegating all hands-on work, since delegation stays the model's judgment (tuning contract)"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: improve-codebase-architecture
+  decision: ported
+  note: "Load grilling and domain-modeling before walking the decision tree; the codebase-design skill was already named without a slash"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: prototype
+  decision: ported
+  note: "The branch pointers only say to read LOGIC.md or UI.md, without summaries, so the agent reads the branch file"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: retro
+  decision: declined
+  note: "Already carried: the overlay scopes writing-for-agents to agent-facing writing"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: tdd
+  decision: ported
+  note: "Mock drift: a boundary mock's behaviour comes from an independent source (recorded response, docs or types, contract test)"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: teach
+  decision: ported
+  note: "Drop the orphaned GLOSSARY.md and its format file, as upstream did; cite only URLs opened this session"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: to-tickets
+  decision: ported
+  note: "The Parent section is optional and names the parent issue's title before its reference"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: wayfinder
+  decision: ported
+  note: "A resolved decision goes under the map's ## Decisions so far heading; the prototype skill defines prototype tickets"
+- upstream: 4cf254eb8ad1036500595515332f8b3030c25cce
+  skill: wizard
+  decision: ported
+  note: "template.sh survives terminals without tput dim (ANSI fallback) and other missing capabilities"
+- upstream: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  skill: wayfinder
+  decision: ported
+  note: "A research ticket always blocks the grilling ticket that discusses its findings; with the frontier empty, ask how to turn Not yet specified into tickets"
+- upstream: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  skill: wizard
+  decision: ported
+  note: "template.sh re-prompts on a saved .env value it can't decode instead of letting a bare Enter wipe it"

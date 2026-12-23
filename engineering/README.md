@@ -2,7 +2,7 @@
 
 Project-scoped engineering workflows for coding agents. The package combines
 reviewed upstream skills with repository-owned skills and ships the same
-skill inventory to Claude Code and Codex.
+skill inventory to Claude Code, Codex and Antigravity (APM's target `antigravity`).
 
 ## Install with APM
 
@@ -12,7 +12,7 @@ APM is the project installer. Add one dependency to the consuming repository:
 dependencies:
   apm:
     - git: kzarzycki/agent-skills/engineering
-      ref: ^0.36.69
+      ref: ^0.37.165
 ```
 
 Then run:
@@ -28,9 +28,9 @@ the same inventory to `.agents/skills/`. Those paths are generated; edit the
 package sources: tuned skills under `engineering/overlays/skills/`, owned skills
 under `engineering/skills/`.
 
-Ignore Python caches as `__pycache__/`, with the slash. Each skill's `scripts/` ships a file
-named `__pycache__` that stops Python writing bytecode there; a bare `__pycache__` line
-ignores that file too, so a fresh clone lacks it and `apm install --frozen` rewrites the lock.
+Each skill's `scripts/` ships a `.gitignore` holding `__pycache__/`, so the bytecode a script
+run or an import writes into an installed skill stays out of the consumer's `git status`; apm
+leaves it out of the lock too, so `apm install --frozen` stays clean (#428, #3786).
 
 ## Turn on the engineering loop
 
@@ -43,19 +43,22 @@ in its `AGENTS.md`, for example "Every change that lands as a PR runs the
   the `check:` parts that CI and the merge queue run, and `loop:approvals
   <build|merge> [pr]`, the proofs (`scripts/approvals.py check`), run by the loop
   and CI;
-- `docs/agents/loop.md`: the owner, how to prove a change, acceptance
-  references, the skill for each stage it changes, where a person must approve
-  too, the worktree command, the ledger path;
-- `docs/agents/issue-tracker.md`: the line `Tracker: GitHub (engineering-loop's
-  github.md)`, its components, what must never reach the tracker;
-- `docs/agents/coding-standards.md`: the domain's facts.
+- `.gatekeeper.yml`: the gatekeeping policy, pure YAML at the root: its check
+  commands (`checks`), the skill for each stage it changes, where a person must
+  approve too, its tracker's components (`tracker`);
+- `.agents/loop.yml`: the loop's operational config: the orchestration backend,
+  harnesses and models, cloud workers, placement, the ledger path;
+- `.agents/loop.md`: prose for agents: the owner, how to prove a change,
+  acceptance references, the worktree command, what must never reach the
+  tracker;
+- `docs/coding-standards.md`: the domain's facts.
 
 The files the loop runs on (CI, git hooks, mise tasks, the ruleset) come
 from kzarzycki/project-templates; the skill's § Adopting the loop lists them.
 
-Each developer picks how agents run (the `orchestrating-agents` skill) with one line in their personal
-instructions, `Orchestration backend: <native|omnigent|herdr-link>`; no line
-means native subagents. The verifier comes from the other model family when the
+Each developer picks how agents run (the `orchestrating-agents` skill) with
+`backend: <native|omnigent|herdr-link>` in the loop config (`.agents/loop.yml`, or
+their own gitignored `.agents/loop.local.yml`); unset means native subagents. The verifier comes from the other model family when the
 backend can start it (Omnigent can; native starts only its own harness's subagents);
 otherwise the PR body says `verifier: same family`.
 
@@ -75,7 +78,7 @@ Without one, every session you start is a lead, as before.
   reading that file alone.
 - A project can span sibling repos: name them to it. It starts a lead for a
   change across them in their parent directory, so the lead can work in all of
-  them, and each PR still follows its own repo's `docs/agents/` files.
+  them, and each PR still follows its own repo's `.gatekeeper.yml` and `.agents/` files.
 - Start it through Omnigent in that directory, in Claude or Codex,
   and ask it to act as the project's chief of staff (`/chief-of-staff` in Claude
   Code). Each lead it starts is a top-level session in either harness, which you
@@ -95,7 +98,7 @@ that precedes the tag.
 
 Take the first rung that holds:
 
-1. **Fill a fact** in the repo's `docs/agents/` files.
+1. **Fill a fact** in the repo's `.gatekeeper.yml`, `.agents/loop.yml` or `.agents/loop.md`.
 2. **Extend:** a project skill under `.apm/skills/` with a different name that
    says "follow `<skill>` with these differences". It keeps receiving pack fixes.
 3. **Fork: not supported yet.** A same-name copy in `.apm/skills/` replaces
@@ -111,11 +114,11 @@ Take the first rung that holds:
 
 ## Upgrading the pack
 
-A bump can break every loop step while the repo's own `mise run check` stays green, because the loop's scripts read the repo's `docs/agents/` and its mise tasks and workflows. Before a bump to 0.29 or later, land one migration PR on the base, then the bump:
+A bump can break every loop step while the repo's own `mise run check` stays green, because the loop's scripts read the repo's `.gatekeeper.yml` and its mise tasks and workflows. Before a bump to 0.29 or later, land one migration PR on the base, then the bump:
 
-- **Policy as a fenced block.** The gatekeeper reads its policy only from a fenced `yaml` block (gatekeeper.md under `## Policy`, or loop.md and issue-tracker.md under `## Settings`) and refuses the bullet form. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: the migration lands first. Versions 0.21 to 0.23 read bullets only but ignore a fenced block next to them, so a repo on one of them can add the block, keep the bullets until the bump, and delete them after.
+- **Policy in `.gatekeeper.yml`.** The gatekeeper reads its policy only from `.gatekeeper.yml` at the repo root, pure YAML (the gatekeeper skill's policy.md has every key): what an older pack read from `docs/agents/gatekeeper.md`'s block, issue-tracker.md's settings (now `tracker:`) and loop.md's check lines (now `checks:`). The loop's operational lines go to `.agents/loop.yml` (omnigent-agents' references/loop-config.md, Model and effort) and loop.md's prose to `.agents/loop.md`. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: land `.gatekeeper.yml` first, which an older pack ignores, then the bump, which deletes the old files.
 - **`uv run` for the scripts.** From 0.29.0, `approvals.py` and `labels.py` are `uv run --script` scripts that import PyYAML. Call them with `uv run <script>` (never `python3 <script>`), and let the approvals workflow install uv: `install_args: uv` on `jdx/mise-action`, not `install: false`.
-- **The bump branch.** Push a bump to `claude/ready-pack-bump-<tag>` (a cloud session may push only `claude/ready-*` branches), and name that prefix in the policy's `bot.pack-bump` section: `branch: claude/ready-pack-bump-`, with `paths` for `apm.yml`, the lock and the generated agent files. The gatekeeper then needs no verifier review and no spec approval for a bump whose `apm.yml` changes only `ref:` lines of its `kzarzycki/agent-skills/<pack>` dependencies (one or several), each to a release of its own pack (a version, a range of one, or that pack's own `<pack>-v<ver>` tag including `-dev` and legacy `-next`, never a branch, a commit, or another pack's tag), whoever's cloud worker committed it. The policy change lands on the base before the bump, as the policy migration above does.
+- **The bump branch.** Push a bump to `claude/ready-pack-bump-<tag>` (a cloud session may push only `claude/ready-*` branches), and name that prefix in the policy's `bot_lanes.pack-bump` section: `branch: claude/ready-pack-bump-`, with `paths` for `apm.yml`, the lock and the generated agent files. The gatekeeper then needs no verifier review and no spec approval for a bump whose `apm.yml` changes only `ref:` lines of its `kzarzycki/agent-skills/<pack>` dependencies (one or several), each to a release of its own pack (a version, a range of one, or that pack's own `<pack>-v<ver>` tag including `-dev` and legacy `-next`, never a branch, a commit, or another pack's tag), whoever's cloud worker committed it. The policy change lands on the base before the bump, as the policy migration above does.
 - **The gate step.** `uv run --python '>=3.11' .agents/skills/engineering-loop/scripts/approvals.py check setup` (no PR, no GitHub) reads the policy as the loop does and scans the repo's mise config and workflows for the two mistakes above. Put it in the repo's `check` task, so the next bump fails its own gate, not every loop step.
 
 - **Pull the bump, per consumer.** Instead of a lead session, a repository can call this repository's reusable [bump-pack.yml](https://github.com/kzarzycki/agent-skills/blob/main/.github/workflows/bump-pack.yml) on a schedule. The consumer owns its schedule, token, PR and merge; this repository knows no consumer and needs no App, secret or variable of its own. The caller:
@@ -151,7 +154,7 @@ Three kinds of source ship under `engineering/skills/`:
 
 - Owned skills, edited in place: `audit-third-party-software`,
   `chief-of-staff`, `context-extractor`, `demo`, `engineering-loop`, `omnigent-telemetry`,
-  `operating-omnigent`, `orchestrating-agents`.
+  `operating-omnigent`, `orchestrating-agents`, `property-testing`.
 - Owned overlays under `overlays/skills/<name>/`, reproduced into
   `skills/<name>/`: every imported skill tuned for current models (listed
   under `owned_overlays` in `upstream.yml`).
@@ -167,7 +170,7 @@ mise run vendor-engineering
 ### Tuned skills and upstream intake
 
 A tuned skill keeps only what a strong model would not do unprompted (the
-contract is in `CLAUDE.md`), so its text drifts too far from upstream for a
+contract is in `AGENTS.md`), so its text drifts too far from upstream for a
 textual patch to survive. The intake still syncs upstream and records its raw
 hashes in `provenance.yml`. When upstream changes a tuned skill,
 `mise run vendor-engineering` stops with exit 5 and saves each delta, commit
@@ -206,35 +209,28 @@ mise run test-engineering-package
 ## Maintenance routine
 
 [ROUTINE.md](ROUTINE.md) keeps the package current when an agent host runs it on a
-schedule. No schedule is configured yet. Each run:
+schedule: the `vendoring` skill's routine with this repository's values. Each run:
 
 - It pulls upstream `main`, ports or declines each change to a tuned skill, and
   tunes any new upstream skill.
-- A reviewer with a fresh context checks every port before anything lands.
-- It merges its own PR once the required `qualify` check passes and, when a shipped
-  skill changed, tags `engineering-vX.Y.Z`. The tag check re-qualifies the release, and the
-  consumer-sync workflow opens a ready PR on `claude/ready-pack-bump-<tag>` bumping this
-  repository's own APM ref, closing any older bump PR, which the next run merges. It waits on
-  `release-check` alone, so a suite that is red for an unrelated reason does not skip the bump.
+- A verifier with a fresh context checks every port before anything lands.
+- It lands its own PR through `approvals.py land` and the merge queue, with a
+  `changelog.d/` entry; the Release workflow releases and tags it like any other merge
+  ([RELEASING.md](RELEASING.md)), so a red tag check or release never stops intake.
 - It stops and opens an `engineering-routine:blocked` issue instead of landing
-  when upstream removes a skill, the upstream licence changes, the gates fail, or
-  the reviewer still objects after two revisions. Later runs stop until a person
-  closes that issue.
+  when upstream removes a skill, the upstream licence changes, the gates fail for a
+  reason the change caused, or the verifier still finds a blocker at the cap. Later runs
+  stop until a person closes that issue.
 
 To schedule it, point an agent host at this repository with the prompt "Run the
 maintenance routine in `engineering/ROUTINE.md`." The host needs:
 
 - `mise`, with network access to the tools it installs (Python, Node, uv, `vendir`,
   `apm`) and to PyPI;
-- `git` and `gh` credentials that can push branches and tags, merge PRs and open
-  issues here.
+- `git` and `gh` credentials that can push a branch, open PRs and issues and add labels
+  here. A cloud session, which may push only `claude/` branches, can run it.
 
-A tag pushed with GitHub Actions' own `GITHUB_TOKEN` starts no workflow, so the tag
-check needs a user or App credential. A claude.ai cloud session's GitHub proxy may
-allow pushes only to the session's working branch, which would refuse the tag push.
-One manual run that pushes a throwaway tag settles it.
-
-Consumer sync uses the GitHub App credentials in the
+The tag check's consumer-sync PR is not the routine's: it uses the GitHub App credentials in the
 `engineering-updater-publish` environment (`UPDATER_APP_ID`,
 `UPDATER_APP_PRIVATE_KEY`). The App is installed only on this repository, with
 metadata read, contents write and pull requests write.

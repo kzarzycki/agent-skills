@@ -1,5 +1,5 @@
-"""approvals.py: risk is a rating, and gatekeeper.md's `levels` says what each level asks of the spec and the merge
-(#1154). Without `levels` the defaults reproduce the rule before it, which the rest of the suite holds."""
+"""approvals.py: risk is a rating, and .gatekeeper.yml's `risk.levels` says what each level asks of the spec and the
+merge (#1154). Without `risk.levels` the defaults are low, high and critical, which the rest of the suite holds."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from approvals_harness import (
     specced,
     status,
 )
+from test_approvals import put_policy, risk_rows
 
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 
@@ -32,14 +33,14 @@ GO_ON_MAIN = (
     " `approved:merge` is no go), since it is "
 )
 OWNER_ONLY = (
-    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`; `approved:merge` is"
-    " no go), since "
+    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`;"
+    " `approved:merge` is no go), since "
 )
 
 
 def policy(settings: str) -> None:
     """The checkout's policy: `settings`, YAML."""
-    Path("docs/agents/loop.md").write_text(loop_md(settings))
+    put_policy(Path(), loop_md(settings))
 
 
 def check_merge(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str], list[str]]:
@@ -70,16 +71,16 @@ def authored(pr: dict[str, Any]) -> dict[str, Any]:
 def test_high_risk_lands_on_the_gates_where_its_level_says_so_and_the_rating_still_shows(
     gating: Gate, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`levels: {high: {merge: gates}}`: a `risk:high` PR with a green gate and a satisfied default-tier verdict
+    """A `high` level with `merge: gates`: a `risk:high` PR with a green gate and a satisfied default-tier verdict
     merges with no go, and the rating is printed beside the action."""
     state, _ = gating
-    policy("risk:\n  verifier: true\nlevels:\n  high:\n    merge: gates\n")
+    policy(risk_rows(high_when="verifier: true", high="merge: gates"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     code, out, err = check_merge(capsys)
     assert (code, out) == (0, [])
     assert "PR #7: risk: high (`risk:high` is on PR #7); merge: gates" in err
     # the same PR under the defaults waits for the go
-    policy("risk:\n  verifier: true\n")
+    policy(risk_rows(high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     code, out, err = check_merge(capsys)
     assert (code, out) == (approvals.WAITING, [GO_ON_MAIN + "high risk: `risk:high` is on PR #7"])
@@ -91,7 +92,7 @@ def test_a_high_level_on_the_gates_still_flags_a_rule_match(
 ) -> None:
     """The rating stays tied to the label, whatever the merge action says."""
     state, _ = gating
-    policy("risk:\n  paths:\n    - app.py\nlevels:\n  high:\n    merge: gates\n")
+    policy(risk_rows(high_when="paths: [app.py]", high="merge: gates"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, _, err = check_merge(capsys)
     assert code == 0
@@ -103,7 +104,7 @@ def test_a_low_change_waits_for_a_go_where_the_low_level_asks_one(
     gating: Gate, capsys: pytest.CaptureFixture[str], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     state, _ = gating
-    policy("risk:\n  verifier: true\nlevels:\n  low:\n    merge: go\n")
+    policy(risk_rows(high_when="verifier: true", low="merge: go"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, err = check_merge(capsys)
     assert (code, out) == (
@@ -123,10 +124,10 @@ def test_a_low_level_asking_an_approvers_own_go_takes_no_label(
     """With `owner` asked of a level other than `critical`, the merge waits for a go on the head and `approved:merge`
     is no go in any branch; a low PR under the same policy for `high` is the gates' alone."""
     state, _ = gating
-    policy("levels:\n  low:\n    merge: approval\n")
+    policy(risk_rows(low="merge: approval"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, _ = check_merge(capsys)
-    why = "nothing rates it above low, and `levels.low.merge` is `approval`"
+    why = "nothing rates it above low, and `risk.levels.low.merge` is `approval`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
     state["pull"]["baseRefName"] = "feature"
     state["pull"]["labels"]["nodes"].append({"name": "approved:merge"})
@@ -137,10 +138,10 @@ def test_a_high_level_asking_an_approvers_own_go_waits_for_it(
     gating: Gate, capsys: pytest.CaptureFixture[str], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     state, _ = gating
-    policy("levels:\n  high:\n    merge: approval\n")
+    policy(risk_rows(high="merge: approval"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     code, out, err = check_merge(capsys)
-    why = "`risk:high` is on PR #7, and `levels.high.merge` is `approval`"
+    why = "`risk:high` is on PR #7, and `risk.levels.high.merge` is `approval`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
     assert "PR #7: risk: high (`risk:high` is on PR #7); merge: approval" in err
     # a low PR under the same policy is the gates' alone
@@ -153,18 +154,16 @@ def test_the_strictest_action_and_the_highest_level_are_what_the_rating_reports(
 ) -> None:
     """A PR rated high by its label and critical by a path: the level is critical, and the merge takes the
     strictest action any term asks, with the reason of the first term that asks it."""
-    policy(
-        "risk:\n  critical_paths:\n    - app.py\nlevels:\n  high:\n    merge: approval\n  critical:\n    merge: go\n"
-    )
-    loop = Path("docs/agents/loop.md").read_text()
+    policy(risk_rows(high="merge: approval", critical="merge: go", critical_when="paths: [app.py]"))
+    loop = Path(".gatekeeper.yml").read_text()
     pr = judged_pr(judging("low — fine"), labels=("risk:high",))
     rated = approvals.rating(pr, [], loop)
     assert rated == approvals.Rated(
         "critical",
-        "it touches `app.py`, which `risk.critical_paths` names (`app.py`)",
+        "it matches a risk rule (path `app.py`)",
         "approval",
         "high",
-        "`risk:high` is on PR #7, and `levels.high.merge` is `approval`",
+        "`risk:high` is on PR #7, and `risk.levels.high.merge` is `approval`",
     )
 
 
@@ -172,10 +171,10 @@ def test_a_critical_level_asking_only_a_go_takes_an_approvers_go(
     gating: Gate, capsys: pytest.CaptureFixture[str], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     state, _ = gating
-    policy("risk:\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: go\n")
+    policy(risk_rows(critical="merge: go", critical_when="paths: [app.py]"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, err = check_merge(capsys)
-    why = "it touches `app.py`, which `risk.critical_paths` names (`app.py`)"
+    why = "it matches a risk rule (path `app.py`)"
     assert (code, out) == (approvals.WAITING, [GO_ON_MAIN + f"critical risk: {why}"])
     assert f"PR #7: risk: critical ({why}); merge: go" in err
     given_go(state["pull"], hub)
@@ -185,111 +184,84 @@ def test_a_critical_level_asking_only_a_go_takes_an_approvers_go(
     # the files it can't read hold for a person, not only the owner
     unread = judged_pr(judging("low — fine"))
     unread["files"]["totalCount"] = 101
-    assert approvals.critical(unread, Path("docs/agents/loop.md").read_text()) == (
-        "the gate can't read every file the PR changes, so `risk.critical_paths` holds until a person judges them"
+    assert approvals.rating(unread, [], Path(".gatekeeper.yml").read_text()).because == (
+        "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
     )
 
 
-# --- critical_paths and its deprecated name ---
+# --- a path rule on the top level ---
 
 
-@pytest.mark.parametrize("key", ["critical_paths", "merge_paths"])
-def test_a_critical_path_waits_for_an_approvers_go_under_either_name(
-    key: str,
-    gating: Gate,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_critical_path_waits_for_an_approvers_go(
+    gating: Gate, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(approvals, "DEPRECATED", set())
     state, _ = gating
-    policy(f"risk:\n  {key}:\n    - app.py\n")
+    policy(risk_rows(critical_when="paths: [app.py]"))
     state["pull"] = judged_pr(judging("low — fine"))
-    code, out, err = check_merge(capsys)
+    code, out, _ = check_merge(capsys)
     assert code == approvals.WAITING
     assert out == [
         OWNER_ONLY
-        + f"it touches `app.py`, which `risk.{key}` names (`app.py`), so only an approver approves its merge"
+        + "it matches a risk rule (path `app.py`), and `risk.levels.critical.merge` is `approval`"
     ]
-    deprecated = [line for line in err if line.startswith("deprecated:")]
-    if key == "merge_paths":
-        assert deprecated == [
-            "deprecated: risk.merge_paths goes in the next release; name its globs `risk.critical_paths`"
-        ]
-    else:
-        assert deprecated == []
-
-
-def test_both_names_of_the_critical_paths_are_refused_naming_them() -> None:
-    loop = loop_md("risk:\n  critical_paths:\n    - a/**\n  merge_paths:\n    - b/**\n")
-    with pytest.raises(approvals.Refused) as refused:
-        approvals.settings(loop)
-    assert str(refused.value) == (
-        "loop.md's `risk` sets both `critical_paths` and `merge_paths`, its deprecated name: keep `critical_paths`"
-    )
 
 
 @pytest.mark.parametrize(
-    ("levels", "said"),
+    ("row", "said"),
     [
-        (
-            "  high:\n    merge: auto\n",
-            "loop.md's `levels.high.merge` must be one of gates, go, approval, not 'auto'",
-        ),
-        (
-            "  low:\n    spec: auto\n",
-            "loop.md's `levels.low.spec` must be one of policy, approval, not 'auto'",
-        ),
+        ("merge: auto", "merge' must be one of gates, go, approval, not 'auto'"),
+        ("spec: auto", "spec' must be one of policy, approval, not 'auto'"),
     ],
     ids=["merge", "spec"],
 )
-def test_an_unknown_level_or_action_is_refused_naming_the_key(levels: str, said: str) -> None:
-    with pytest.raises(approvals.Refused) as refused:
-        approvals.settings(loop_md(f"levels:\n{levels}"))
-    assert str(refused.value) == said
+def test_an_unknown_action_is_refused_naming_the_key(row: str, said: str) -> None:
+    with pytest.raises(approvals.Refused, match=said.replace("'", ".*")):
+        approvals.settings(
+            loop_md(f"risk:\n  levels:\n    - name: low\n    - name: high\n      {row}\n")
+        )
 
 
-def test_the_defaults_are_the_rule_before_levels() -> None:
-    assert approvals.levels(loop_md()) == {
-        "low": {"spec": "policy", "merge": "gates", "rerun": False},
-        "high": {"spec": "policy", "merge": "go", "rerun": False},
-        "critical": {"spec": "policy", "merge": "approval", "rerun": False},
+def test_the_defaults_are_low_high_and_critical() -> None:
+    blank = {"label": None, "when": {}, "rerun": False, "reviewed_by": "either"}
+    expected = {
+        "low": {**blank, "spec": "policy", "merge": "gates"},
+        "high": {**blank, "label": "risk:high", "spec": "policy", "merge": "go"},
+        "critical": {**blank, "label": "risk:critical", "spec": "policy", "merge": "approval"},
     }
-    assert approvals.levels(loop_md("spec:\n  auto: true\n"))["high"] == {
-        "spec": "approval",
-        "merge": "gates",
-        "rerun": False,
-    }
-    # a level the policy names keeps the defaults of the keys it leaves out
-    assert approvals.levels(loop_md("spec:\n  auto: true\nlevels:\n  high:\n    merge: go\n"))[
-        "high"
-    ] == {
-        "spec": "approval",
-        "merge": "go",
-        "rerun": False,
-    }
+    assert approvals.levels(loop_md()) == expected
+    # `spec.auto: true` changes no level's requirements
+    assert approvals.levels(loop_md("spec:\n  auto: true\n")) == expected
+    # a row keeps the defaults of the keys it leaves out: `policy` for the spec, the gates for the merge
+    named = approvals.levels(loop_md("risk:\n  levels:\n    - name: low\n    - name: high\n"))
+    assert named["high"] == {**blank, "spec": "policy", "merge": "gates"}
 
 
 # --- spec.auto: true and the rating after the spec ---
 
-AUTO_VERIFIER = "spec:\n  auto: true\nrisk:\n  verifier: true\n"
+AUTO_VERIFIER = "spec:\n  auto: true\n" + risk_rows(
+    high_when="verifier: true", high="spec: approval, merge: gates"
+)
 
 
 def test_under_spec_auto_a_verifier_rating_waits_for_the_go_unless_its_level_lands_on_the_gates(
     gating: Gate, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A rating the spec never saw takes `go` where the level's spec is `owner` and its merge `gates` (the default
-    under `spec.auto: true`); `{spec: policy, merge: gates}` lands it on the gates."""
+    """A rating the spec never saw takes `go` where the level's spec is `approval` and its merge `gates`;
+    `{spec: policy, merge: gates}` lands it on the gates."""
     monkeypatch.setattr(approvals, "writer", lambda _login: True)
     state, _ = gating
     policy(AUTO_VERIFIER)
     state["pull"] = authored(judged_pr(judging("high — it changes the gate")))
     code, out, _ = check_merge(capsys)
     why = (
-        f"it matches a risk rule's `verifier` term: the verifier's pass 1 on {HEAD[:7]} says"
+        f"it matches a risk rule (verifier): the verifier's pass 1 on {HEAD[:7]} says"
         " `Risk: high — it changes the gate`"
     )
     assert (code, out) == (approvals.WAITING, [GO_ON_MAIN + f"high risk: {why}"])
-    policy(AUTO_VERIFIER + "levels:\n  high:\n    spec: policy\n    merge: gates\n")
+    policy(
+        "spec:\n  auto: true\n"
+        + risk_rows(high_when="verifier: true", high="spec: policy, merge: gates")
+    )
     state["pull"] = authored(judged_pr(judging("high — it changes the gate")))
     code, out, err = check_merge(capsys)
     assert (code, out) == (0, [])
@@ -312,15 +284,20 @@ def test_a_high_level_on_policy_lets_spec_auto_approve_a_spec_a_rule_matches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(approvals, "writer", lambda _login: True)
-    rule = "spec:\n  auto: true\nrisk:\n  paths:\n    - billing/**\n"
+    rule = "spec:\n  auto: true\n" + risk_rows(
+        high_when="paths: [billing/**]", high="spec: approval, merge: gates"
+    )
     owned = by("worker", specced(5, "kind:enhancement"))
     pr = pull(reviews=(judging("low — fine"),), files=("billing/pay.py",))
     held = approvals.proofs("build", pr, [owned], loop_md(rule))
     assert "#5 lacks the `approved:spec` label" in held
-    loop = loop_md(rule + "levels:\n  high:\n    spec: policy\n")
+    loop = loop_md(
+        "spec:\n  auto: true\n"
+        + risk_rows(high_when="paths: [billing/**]", high="spec: policy, merge: gates")
+    )
     assert approvals.proofs("build", pr, [owned], loop) == []
     assert approvals.holds(pr, [owned], loop) == []
-    # its merge then takes the level's `merge`, under `spec.auto: true` the gates by default
+    # its merge then takes the level's `merge`
     assert approvals.rating(pr, [owned], loop).merge == "gates"
 
 
@@ -330,13 +307,16 @@ def test_a_critical_level_asking_the_owners_spec_holds_a_spec_the_policy_covers(
 ) -> None:
     monkeypatch.setattr(approvals, "writer", lambda _login: True)
     loop = loop_md(
-        f"spec:\n  auto: {auto}\nrisk:\n  critical_paths:\n    - src/orders/**\nlevels:\n  critical:\n    spec: approval\n"
+        f"spec:\n  auto: {auto}\n"
+        + risk_rows(
+            critical_when="paths: [src/orders/**]", critical="spec: approval, merge: approval"
+        )
     )
     bug = by("worker", specced(5, "kind:bug"))
     pr = pull(reviews=(judging("low — fine"),), files=("src/orders/place.py",))
     found = approvals.proofs("build", pr, [bug], loop)
     assert "#5 lacks the `approved:spec` label" in found
-    why = "it touches `src/orders/place.py`, which `risk.critical_paths` names (`src/orders/**`), so only an approver"
+    why = "it matches a risk rule (path `src/orders/**`)"
     lines = approvals.holds(pr, [bug], loop)
     assert len(lines) == 1 and why in lines[0]
     assert (
@@ -352,15 +332,21 @@ def test_a_low_level_asking_the_owners_spec_holds_every_spec_nothing_raises(
     auto: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(approvals, "writer", lambda _login: True)
-    rule = f"spec:\n  auto: {auto}\nrisk:\n  paths:\n    - billing/**\n  critical_paths:\n    - src/orders/**\n"
-    loop = loop_md(rule + "levels:\n  low:\n    spec: approval\n  high:\n    spec: policy\n")
+    loop = loop_md(
+        f"spec:\n  auto: {auto}\n"
+        + risk_rows(
+            low="spec: approval",
+            high_when="paths: [billing/**]",
+            critical_when="paths: [src/orders/**]",
+        )
+    )
     bug = by("worker", specced(5, "kind:bug"))
     low = pull(reviews=(judging("low — fine"),), files=("app.py",))
     assert "#5 lacks the `approved:spec` label" in approvals.proofs("build", low, [bug], loop)
     lines = approvals.holds(low, [bug], loop)
     assert len(lines) == 1
     assert lines[0].endswith(
-        "nothing rates it above low, and `levels.low.spec` is `approval`; it still awaits their approval"
+        "nothing rates it above low, and `risk.levels.low.spec` is `approval`; it still awaits their approval"
     )
     # a spec rated high or critical takes that level's `policy`
     for path in ("billing/pay.py", "src/orders/place.py"):
@@ -373,7 +359,7 @@ def test_without_spec_auto_a_kinds_issue_no_level_holds_needs_no_line(
 ) -> None:
     """`holds` names an issue a kind covers only where its rating takes it from the policy."""
     monkeypatch.setattr(approvals, "writer", lambda _login: True)
-    loop = loop_md("spec:\n  auto:\n    - bug\nlevels:\n  low:\n    spec: approval\n")
+    loop = loop_md("spec:\n  auto:\n    - bug\n" + risk_rows(low="spec: approval"))
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
     epic = issue(6, "kind:enhancement")
     wayfinder = by("worker", specced(8, "kind:bug", "wayfinder:map"))
@@ -388,17 +374,19 @@ def test_without_spec_auto_a_kinds_issue_no_level_holds_needs_no_line(
         approvals.holds(
             pr,
             [by("worker", specced(5, "kind:bug"))],
-            loop_md("levels:\n  low:\n    spec: approval\n"),
+            loop_md(risk_rows(low="spec: approval")),
         )
         == []
     )
 
 
 def test_the_label_is_raised_for_a_rule_match_except_one_the_owners_spec_answered() -> None:
-    """risk() is the rating the label shows: under `spec.auto: true` by default a rule's paths held the spec and its
-    merge is the gates', so no label; once the level asks a go of every term alike, the label shows it."""
+    """risk() is the rating the label shows: where a rule's level asks the owner's spec and merges on the gates, a rule's
+    paths held the spec, so no label; once the level asks a go of every term alike, the label shows it."""
     pr = pull(reviews=(judging("low — fine"),), files=("billing/pay.py",))
-    rule = "spec:\n  auto: true\nrisk:\n  paths:\n    - billing/**\n"
+    rule = "spec:\n  auto: true\n" + risk_rows(
+        high_when="paths: [billing/**]", high="spec: approval, merge: gates"
+    )
     assert approvals.risk(pr, [approved(1)], loop_md(rule)) is None
     assert approvals.rating(pr, [approved(1)], loop_md(rule)) == approvals.Rated(
         "high",
@@ -407,7 +395,10 @@ def test_the_label_is_raised_for_a_rule_match_except_one_the_owners_spec_answere
         "high",
         "it matches a risk rule (path `billing/**`)",
     )
-    flagged = loop_md(rule + "levels:\n  high:\n    merge: go\n")
+    flagged = loop_md(
+        "spec:\n  auto: true\n"
+        + risk_rows(high_when="paths: [billing/**]", high="spec: approval, merge: go")
+    )
     assert (
         approvals.risk(pr, [approved(1)], flagged) == "it matches a risk rule (path `billing/**`)"
     )
@@ -423,10 +414,8 @@ def test_land_prints_the_rating_and_the_action_it_applied(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(approvals, "label", lambda *args, **kwargs: None)
-    loop = lands["work"] / "docs" / "agents" / "loop.md"
-    loop.write_text(
-        loop.read_text().replace("risk:\n", "levels:\n  high:\n    merge: gates\nrisk:\n", 1)
-    )
+    loop = lands["work"] / ".gatekeeper.yml"
+    loop.write_text(risk_rows(high="merge: gates", high_when="paths: [.github/**]"))
     head = lands["open"](7, {".github/ci.yml": "ci\n"})
     lands["pulls"][7]["files"] = {"nodes": [{"path": ".github/ci.yml"}]}
     code = approvals.main(["land", "7"])
@@ -447,7 +436,7 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
     monkeypatch.setattr(
         approvals, "reverted", lambda n: f"`risk:high` is on #{n}, which it reverts"
     )
-    loop = loop_md("levels:\n  high:\n    merge: approval\n")
+    loop = loop_md(risk_rows(high="merge: approval"))
     monkeypatch.setattr(approvals, "reverts", lambda _pull: (1, []))
     revert = pull(reviews=(judging("low — fine"),), files=("app.py",))
     assert approvals.rated_issues(revert) == []
@@ -456,7 +445,7 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
         "`risk:high` is on #1, which it reverts",
     )
     assert approvals.rating(revert, approvals.rated_issues(revert), loop).because == (
-        "`risk:high` is on #1, which it reverts, and `levels.high.merge` is `approval`"
+        "`risk:high` is on #1, which it reverts, and `risk.levels.high.merge` is `approval`"
     )
     monkeypatch.setattr(approvals, "reverts", lambda _pull: (None, []))
     plain = pull(reviews=(judging("low — fine"),), files=("app.py",))
@@ -464,21 +453,23 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
     assert "named" not in plain
     assert approvals.rating(plain, approvals.rated_issues(plain), loop).merge == "gates"
     assert approvals.rating(plain, [issue(3, "risk:high")], loop).because == (
-        "`risk:high` is on #3, and `levels.high.merge` is `approval`"
+        "`risk:high` is on #3, and `risk.levels.high.merge` is `approval`"
     )
 
 
 def test_under_spec_auto_a_revert_rates_after_the_spec_and_asks_a_go() -> None:
     """An exact revert of a high-risk change is not read by the spec's hold, so under the default `high` of
-    `spec.auto: true` ({owner, gates}) it asks a go."""
+    a `high` of {spec: approval, merge: gates} it asks a go."""
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
     pr["reverted"] = "`risk:high` is on #1, which it reverts"
-    rated = approvals.rating(pr, [], loop_md("spec:\n  auto: true\n"))
+    rated = approvals.rating(
+        pr, [], loop_md("spec:\n  auto: true\n" + risk_rows(high="spec: approval, merge: gates"))
+    )
     assert (rated.level, rated.merge) == ("high", "go")
 
 
 def test_a_critical_path_asking_only_a_go_takes_the_label_into_a_feature_branch() -> None:
-    loop = loop_md("risk:\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: go\n")
+    loop = loop_md(risk_rows(critical="merge: go", critical_when="paths: [app.py]"))
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
     assert approvals.rating(pr, [], loop).merge == "go"
 
@@ -486,7 +477,7 @@ def test_a_critical_path_asking_only_a_go_takes_the_label_into_a_feature_branch(
 def test_into_a_feature_branch_the_wait_names_the_level_that_asks_the_go() -> None:
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
     pr["baseRefName"] = "stream"
-    assert approvals.owner_waits(pr, [], loop_md("levels:\n  low:\n    merge: go\n")) == [
+    assert approvals.owner_waits(pr, [], loop_md(risk_rows(low="merge: go"))) == [
         (
             f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`, or"
             " `approved:merge`), since it is low risk: nothing rates it above low"
@@ -501,19 +492,22 @@ def test_the_gate_raises_no_label_that_would_ask_more_than_the_level_it_shows(
     as a `high` rating would wait for a go the policy never asked of a critical change."""
     state, _ = gating
     policy(
-        "risk:\n  verifier: true\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: gates\n"
+        risk_rows(
+            high_when="verifier: true", critical="merge: gates", critical_when="paths: [app.py]"
+        )
     )
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, err = check_merge(capsys)
     assert (code, out, added) == (0, [], [])
-    assert (
-        "PR #7: risk: critical (it touches `app.py`, which `risk.critical_paths` names (`app.py`)); merge: gates"
-        in err
-    )
+    assert "PR #7: risk: critical (it matches a risk rule (path `app.py`)); merge: gates" in err
     # where `high` asks no more than the gates, the label shows the rating
     policy(
-        "risk:\n  verifier: true\n  critical_paths:\n    - app.py\nlevels:\n  high:\n    merge: gates\n"
-        "  critical:\n    merge: gates\n"
+        risk_rows(
+            high_when="verifier: true",
+            high="merge: gates",
+            critical="merge: gates",
+            critical_when="paths: [app.py]",
+        )
     )
     state["pull"] = judged_pr(judging("low — fine"))
     assert check_merge(capsys)[0] == 0

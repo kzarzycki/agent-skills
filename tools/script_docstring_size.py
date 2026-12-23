@@ -22,9 +22,14 @@ CAP = 4096  # bytes of the module docstring
 ALLOWED = {
     "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py": 29364,
     "loop/skills/engineering-loop/scripts/cloud_verifier.py": 8407,
-    "loop/skills/engineering-loop/scripts/mutate.py": 5023,
 }
-GLOBS = ("*/skills/*/scripts/*.py", "tools/*.py", "tools/*/*.py", "engineering-hooks/hooks/*.py")
+GLOBS = (
+    "*/skills/*/scripts/*.py",
+    "tools/*.py",
+    "tools/*/*.py",
+    "guards-hooks/hooks/*.py",
+    "cloud-run-hooks/hooks/*.py",
+)
 HOME = (
     "say what the script is and point to its docs; a rule belongs in policy.md (or the skill's docs), "
     "in the subcommand's help= and in a function's docstring, with a test"

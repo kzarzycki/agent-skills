@@ -5,15 +5,8 @@ from pathlib import Path
 
 import pytest
 from test_omnigent_agent import (
-    CLOUD_RECORD,
     CloudFake,
-    Lead,
-    ending,
-    following,
     omnigent_agent,
-    skewed,
-    supervised,
-    told,
 )
 
 DETACH_LINE = "A long or locked run is detached"
@@ -61,55 +54,6 @@ def test_the_cloud_nudges_name_the_restart_and_the_host_nudge_keeps_polling() ->
     assert "Poll any long run you started detached" in omnigent_agent.NUDGE
 
 
-def test_the_supervisor_nudge_of_a_cloud_lead_names_the_restart(tmp_path, monkeypatch) -> None:
-    registry = following(tmp_path)
-    offset = skewed(monkeypatch)
-    monkeypatch.setattr(omnigent_agent, "triage", lambda event, decisions: ("act", "stalled"))
-    og = Lead(told("brief", 60), ending("STILL WORKING: waiting on my background run", 0))
-    og.snap = dict(CLOUD_RECORD)
-    og.harnesses = {"claude-cloud": omnigent_agent.CLOUD_HARNESS}
-    at = {1: 301.0, 2: 302.0}
-    supervised(
-        og,
-        registry,
-        monkeypatch,
-        3,
-        lambda p: offset.__setitem__(0, at[p]),
-        notify="cos",
-        console=True,
-    )
-    assert [t for s, t in og.inbox if s == "a"] == [omnigent_agent.LEAD_NUDGE_CLOUD]
-    assert "restart it only if it did not" in omnigent_agent.LEAD_NUDGE_CLOUD
-
-
-@pytest.mark.parametrize(
-    ("ending", "own"),
-    [
-        ("STILL WORKING: waiting on my gate. Report: r.md", True),
-        ("STILL WORKING: waiting on my background run. Report: r.md", True),
-        ("STILL WORKING: waiting on the verifier background session. Report: r.md", False),
-        ("STILL WORKING: waiting on the verifier and my background gate. Report: r.md", False),
-        ("STILL WORKING: waiting on the agent and my gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my agent and gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my verifier and gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my tests and gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my deployment and gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my gate, the verifier. Report: r.md", False),
-        ("STILL WORKING: waiting on my gate (the verifier). Report: r.md", False),
-        ("STILL WORKING: waiting on my tests and my gate. Report: r.md", False),
-        ("STILL WORKING: waiting on the deployment and my gate. Report: r.md", False),
-        ("STILL WORKING: waiting on my own test run (14 min). Report: r.md", True),
-        ("STILL WORKING: waiting on my own gate run (14 min). Report: r.md", True),
-        ("STILL WORKING: waiting on my tests. Report: r.md", True),
-        ("STILL WORKING: waiting on my background tests. Report: r.md", True),
-        ("STILL WORKING: waiting on the background run. Report: r.md", True),
-        ("STILL WORKING: waiting on the verifier. Report: r.md", False),
-    ],
-)
-def test_only_a_wait_naming_nothing_but_its_own_run_counts_as_lost(ending: str, own: bool) -> None:
-    assert omnigent_agent.own_run_only(ending) is own
-
-
 def test_wait_for_prints_the_last_log_lines_with_still_running(tmp_path, capsys) -> None:
     run = subprocess.Popen(["sleep", "30"])  # a live run of the test's own, stopped below
     try:
@@ -126,10 +70,7 @@ def test_wait_for_prints_the_last_log_lines_with_still_running(tmp_path, capsys)
 
 def test_no_nudge_or_help_teaches_a_loop_of_short_waits() -> None:
     """Every text the tool sends or prints names one tracked wait as long as the run (waste audit, finding 1)."""
-    texts = {
-        name: getattr(omnigent_agent, name)
-        for name in ("CLOUD_RUN_NUDGE", "LEAD_NUDGE_CLOUD", "LEAD_UNTRACKED", "CLOUD_RUN_LINE")
-    }
+    texts = {name: getattr(omnigent_agent, name) for name in ("CLOUD_RUN_NUDGE", "CLOUD_RUN_LINE")}
     for name, text in texts.items():
         assert "looping on" not in text, name
         # a cloud text names one foreground wait at the tool's limit (#2593); the host's, one as long as the run
@@ -145,7 +86,8 @@ def test_no_nudge_or_help_teaches_a_loop_of_short_waits() -> None:
         check=True,
     ).stdout
     assert "the run's expected length for a background call" in " ".join(usage.split())
-    skill = " ".join((Path(omnigent_agent.__file__).parents[1] / "SKILL.md").read_text().split())
+    watching = Path(omnigent_agent.__file__).parents[1] / "references" / "watching.md"
+    skill = " ".join(watching.read_text().split())
     assert (
         "pass the run's expected length only where a finished background call wakes the session"
         in skill
@@ -165,9 +107,6 @@ def test_no_pack_text_tells_a_cloud_session_a_background_task_wakes_it() -> None
             continue
         flat = " ".join(path.read_text().split())
         assert "harness tracks" not in flat, path
-    # the nudge every lead gets, a cloud one included, names no tracked background wait either
-    assert "harness-tracked" not in omnigent_agent.LEAD_UNTRACKED
-    assert "in the foreground" in omnigent_agent.LEAD_UNTRACKED
 
 
 def test_a_cloud_lead_brief_has_the_foreground_wait_rule_a_host_lead_brief_lacks() -> None:

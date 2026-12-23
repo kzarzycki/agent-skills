@@ -14,6 +14,7 @@ from approvals_harness import (
     verdict_on,
     writers,  # noqa: F401
 )
+from test_approvals import risk_rows
 
 
 def _merge_proofs(
@@ -24,7 +25,10 @@ def _merge_proofs(
 ) -> list[str]:
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
     judged = add(
-        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        loop_md(
+            "spec:\n  auto: true\n"
+            + risk_rows(high_when="verifier: true", high="spec: approval, merge: gates")
+        ),
         "verifier",
         "same_family: never\n",
     )
@@ -96,7 +100,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     # 3. agy/gemini author verified by agy/gemini -> same family (refused)
     found_gem = _merge_proofs(
         "agy/gemini-4-neon-high/high",
-        "agy/gemini-4-hydrogen-medium/med",
+        "agy/gemini-helium-medium/med",
         monkeypatch,
     )
     assert any("verifier.same_family: never" in line for line in found_gem)
@@ -104,7 +108,7 @@ def test_four_required_family_pairs_in_check_merge(monkeypatch: pytest.MonkeyPat
     assert (
         _merge_proofs(
             "codex/terra-6.1/med",
-            "agy/gemini-4-hydrogen-medium/med",
+            "agy/gemini-helium-medium/med",
             monkeypatch,
         )
         == []
@@ -124,9 +128,10 @@ def test_unknown_or_missing_agy_model_counts_as_kindred(
     assert any("verifier.same_family: never" in line for line in found_author)
 
 
-def test_route_for_family_distinguishes_agy_models() -> None:
-    assert approvals.route_for_family("agy/gemini-4-neon-high/high") == "gemini"
-    assert approvals.route_for_family("agy/claude-opus-5-5/high") == "claude"
-    assert approvals.route_for_family("agy/codex-1/med") == "codex"
-    assert approvals.route_for_family("agy/mystery-1/high") == ""
-    assert approvals.route_for_family("agy") == ""
+def test_kin_distinguishes_agy_models_for_a_harness_record() -> None:
+    """A `Harnesses:` candidate on agy is of its model's family (#4038): `gemini` stays the Gemini model family."""
+    assert approvals.kin("agy/gemini-4-neon-high/high") == "gemini"
+    assert approvals.kin("agy/claude-opus-5-5/high") == "claude"
+    assert approvals.kin("agy/codex-1/med") == "codex"
+    assert approvals.kin("agy/mystery-1/high") == "unknown"
+    assert approvals.kin("agy") == "unknown"

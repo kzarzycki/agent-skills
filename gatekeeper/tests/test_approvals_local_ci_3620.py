@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from approvals_harness import SCRIPTS, add, approvals, git_in
-from test_approvals import ENV_LOOP, HEAD_PROOF, caller, gate_faked, polled
+from test_approvals import ENV_LOOP, HEAD_PROOF, caller, gate_faked, polled, put_policy
 
 
 def _write_step_repo(tmp_path: Path) -> tuple[Path, str, dict[str, str]]:
@@ -35,24 +35,30 @@ def _write_step_repo(tmp_path: Path) -> tuple[Path, str, dict[str, str]]:
     step_b.chmod(0o755)
 
     policy = (
-        "# Gatekeeper\n\n## Policy\n\n```yaml\n"
-        "loop:\n"
-        "  gate_steps:\n"
+        "checks:\n"
+        "  steps:\n"
         "    - name: step_a\n"
         f"      command: {step_a}\n"
         "      where: any\n"
         "    - name: step_b\n"
         f"      command: {step_b}\n"
         "      where: any\n"
-        "```\n"
     )
-    (repo / "docs" / "agents").mkdir(parents=True, exist_ok=True)
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(policy)
+    put_policy(repo, policy)
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", "gate_steps")
     head = git_in(repo, "rev-parse", "HEAD").strip()
-    env = {**env, "GATEKEEPER_POLICY_FROM_WORKING_TREE": "1", "GATE_SLOTS": "2"}
+    env = {**env, "GATEKEEPER_POLICY_FROM_WORKING_TREE": "1"}
     return repo, head, env
+
+
+def holder(pid_file: Path) -> dict:
+    """The pid file's run, or {} while the file is absent, empty or half-written: its writer truncates and
+    rewrites it in place, since the flock is on that file (#5027)."""
+    try:
+        return json.loads(pid_file.read_text())
+    except FileNotFoundError, ValueError:
+        return {}
 
 
 def test_waiting_behind_other_args_names_args_pid_and_stop_command_and_recovers_after_kill(
@@ -62,9 +68,11 @@ def test_waiting_behind_other_args_names_args_pid_and_stop_command_and_recovers_
     and `kill -- -<pid>`; after killing that process group, the next call starts without moving state files."""
     repo, head, env = gate_faked(tmp_path, held=True)
     # Also allow --head-proof so a second call has distinct argv on the same head
-    (repo / "docs" / "agents").mkdir(parents=True, exist_ok=True)
-    (repo / "docs" / "agents" / "loop.md").write_text(
-        add(add(ENV_LOOP, "loop", "gate: GATE_UI_TESTS=0 mise run check:all\n"), "loop", HEAD_PROOF)
+    put_policy(
+        repo,
+        add(
+            add(ENV_LOOP, "loop", "gate: GATE_UI_TESTS=0 mise run check:all\n"), "loop", HEAD_PROOF
+        ),
     )
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", "head-proof")
@@ -79,8 +87,8 @@ def test_waiting_behind_other_args_names_args_pid_and_stop_command_and_recovers_
     second = None
     detached_pid: int | None = None
     try:
-        polled(lambda: pid_file.exists() and pid_file.read_text())
-        info = json.loads(pid_file.read_text())
+        polled(lambda: holder(pid_file))
+        info = holder(pid_file)
         detached_pid = int(info["pid"])
 
         # Second call with different arguments waits behind the live run and prints args, pid, and kill command
@@ -104,19 +112,14 @@ def test_waiting_behind_other_args_names_args_pid_and_stop_command_and_recovers_
         out2, err2 = second.communicate(timeout=60)
         assert second.returncode == 0, out2 + err2
         first.communicate(timeout=60)
-        pid2 = int(json.loads(pid_file.read_text())["pid"])
+        pid2 = int(holder(pid_file)["pid"])
 
         # And a fresh third call after another killed run starts immediately without touching state files
         (tmp_path / "release").unlink()
         third = caller(repo, env, "--record")
         try:
-            polled(
-                lambda: (
-                    pid_file.exists()
-                    and json.loads(pid_file.read_text()).get("pid") not in {detached_pid, pid2}
-                )
-            )
-            pid3 = int(json.loads(pid_file.read_text())["pid"])
+            polled(lambda: holder(pid_file).get("pid") not in {None, detached_pid, pid2})
+            pid3 = int(holder(pid_file)["pid"])
             os.killpg(pid3, signal.SIGKILL)
             third.communicate(timeout=60)
             # Wait for process to vanish/become zombie

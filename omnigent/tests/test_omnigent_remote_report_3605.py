@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import (  # noqa: F401
-    no_model,
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     no_sleep,
     omnigent_agent,
     this_repo,
@@ -19,6 +18,10 @@ from test_omnigent_agent_cloud_host import CLOUD, cloud_far, row
 def test_placed_cloud_start_refuses_report_inside_nonexistent_remote_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a remote --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
     remote_ws = "/nonexistent-remote-host/dev/project-cloud"
     og.procs["far"][f"{remote_ws}/.claude/settings.local.json"] = base.PINNED
@@ -50,6 +53,10 @@ def test_placed_cloud_start_refuses_report_inside_nonexistent_remote_workspace(
 def test_placed_cloud_start_accepts_local_report_path_with_remote_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a remote --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
     remote_ws = "/nonexistent-remote-host/dev/project-cloud"
     og.procs["far"][f"{remote_ws}/.claude/settings.local.json"] = base.PINNED
@@ -170,6 +177,10 @@ def test_placed_cloud_start_allows_report_when_remote_workspace_also_exists_loca
 ) -> None:
     """Two hosts sharing the same path layout: when the remote --workspace also exists locally,
     putting report inside it succeeds (`rc == 0`) rather than tripping the non-local refusal (#3653)."""
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a remote --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
     shared_ws = tmp_path / "shared-cloud"
     shared_ws.mkdir()

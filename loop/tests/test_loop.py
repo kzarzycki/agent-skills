@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -42,6 +40,10 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gk, "one_repo", lambda: None)
     monkeypatch.setattr(gk, "viewer", lambda: "loop")
     monkeypatch.setattr(gk, "toplevel", Path.cwd)
+    for name in (
+        loop.SESSION_LINK_ENVS
+    ):  # a test that wants a session sets its own; the runner's must not leak in
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -117,50 +119,23 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
     assigned: list[tuple[Any, ...]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`release` writes the `Released:` record, so another session's `check build` (held_claims) no longer refuses (#2591)."""
+    """`release` writes the `Released:` record, so another session's `claim --pr` (held_claims) no longer refuses (#2591)."""
     server, mine, theirs = "https://example.test", "lead", "other"
-    monkeypatch.setenv("RUNNER_SERVER_URL", server)
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     claim = note(gk.fold("Assigned: @ann", details=f"By: claim\nSession: {server}/c/{mine}"))
     posted: list[str] = []
     monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
     monkeypatch.setattr(gk, "issue_node", lambda n: issue(n, comments=(claim,)))
-    assert (
-        gk.held_claims([issue(1, comments=(claim,))], None) == []
-    )  # the holder itself is not refused
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
-    assert len(gk.held_claims([issue(1, comments=(claim,))], None)) == 1  # before parking: refused
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    assert loop.held_claims([issue(1, comments=(claim,))]) == []  # the holder itself is not refused
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
+    assert len(loop.held_claims([issue(1, comments=(claim,))])) == 1  # before parking: refused
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     assert loop.main(["release", "1"]) == 0
     assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
     after = issue(1, comments=(claim, note(posted[0])))
-    assert gk.held_claims([after], None) == []  # after parking: passes
+    assert loop.held_claims([after]) == []  # after parking: passes
     assert "#1: released" in capsys.readouterr().out
-
-
-def test_the_loop_states_the_gatekeepers_default_cap() -> None:
-    """The gatekeeper's SKILL.md holds the default; any number the loop's SKILL.md names is the same, so the two never
-    disagree (the cap's rule reaching the lead is tests/test_loop_rule_registry.py's cap-line)."""
-    skill = " ".join((Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text().split())
-    assert set(re.findall(r"(\d+) passes by default", skill)) == {str(gk.cap(None))}
-
-
-def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """When gatekeeper.md sets `loop.cap`, `brief` passes that Policy to `over_cap` even after replacing `loop` with loop.md."""
-    monkeypatch.chdir(tmp_path)
-    reviews = tuple(verdict_on("c" * 40, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
-    pr = pull(body="Closes #12.\nSpec deviations: none\n", reviews=reviews)
-    policy = gk.Policy(gatekeeper_md("loop:\n  cap: 1\n"))
-    monkeypatch.setattr(gk, "pull_request", lambda _n: pr)
-    monkeypatch.setattr(gk, "policy_from", lambda _ref: contextlib.nullcontext())
-    monkeypatch.setattr(gk, "project", lambda: (None, policy))
-    monkeypatch.setattr(gk, "conflicted", lambda _pr, _ref, _head: [])
-    monkeypatch.setattr(gk, "merge_base", lambda _base, _head: BASE)
-    assert loop.main(["brief", "7"]) == 1
-    assert "pass 3 is past the cap (1)" in capsys.readouterr().out
 
 
 def test_repeat_counts_matches_origin_case_insensitively() -> None:
@@ -211,3 +186,20 @@ def test_repeat_counts_origin_id_must_end_at_a_word_boundary() -> None:
         ],
     }
     assert loop.repeat_counts(pr, 2) == {"F1": 1}
+
+
+def test_release_keeps_an_assignment_the_account_held_before_the_build(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`check build` over an issue already assigned writes a `Preassigned:` record, which release never undoes (#4287)."""
+    record = note(
+        gk.fold("Assigned: @ann", details="By: claim\nPreassigned: yes\nPR: #7"),
+    )
+    monkeypatch.setattr(gk, "comment", lambda _n, _body: None)
+    found = held(issue(1, comments=(record,)), "ann", events=(assigned_event("ann", PUSHED),))
+    monkeypatch.setattr(gk, "issue_node", lambda _n: found)
+    assert loop.main(["release", "1"]) == 0
+    assert assigned == []
+    assert "#1: kept @ann" in capsys.readouterr().out

@@ -1,5 +1,5 @@
-"""The engineering loop is method: a project's facts live in its own docs/agents/ files, never in the skill, nor in
-the gatekeeper and GitHub skills that came out of it."""
+"""The engineering loop is method: a project's facts live in its own files (.gatekeeper.yml, .agents/), never in the
+skill, nor in the gatekeeper and GitHub skills that came out of it."""
 
 from __future__ import annotations
 
@@ -39,11 +39,11 @@ def test_the_check_catches_each_term_but_not_a_lookalike(tmp_path: Path) -> None
 
 
 def loop_sections() -> list[str]:
-    """Section names in SKILL.md's docs/agents/loop.md row, up to the sentence on optional lines."""
+    """Section names in SKILL.md's .agents/loop.md row, up to the sentence after them."""
     row = next(
         line
         for line in (LOOP / "SKILL.md").read_text().splitlines()
-        if line.startswith("| `docs/agents/loop.md` |")
+        if line.startswith("| `.agents/loop.md` |")
     )
     cell = row.split("|")[2].split(". ")[0]
     return [re.sub(r"\(.*?\)", "", part).split(",")[0].strip() for part in cell.split(";")]
@@ -97,25 +97,28 @@ def section_of(text: str, heading: str) -> str:
 
 
 def test_the_cloud_is_the_default_and_none_opts_out() -> None:
-    """No line means claude-cloud with the policy's gate; `none` means host workers (#1119)."""
-    skill = (LOOP / "SKILL.md").read_text()
+    """No `cloud.worker` means claude-cloud with the policy's gate; `none` means host workers (#1119)."""
+    skill = (LOOP / "SKILL.md").read_text().splitlines()
     section = section_of((LOOP / "references/cloud-worker.md").read_text(), "Cloud worker")
-    assert section.startswith("With the loop.md line `Cloud worker: <agent>, gate <task>`")
-    assert (
-        "Without the line the same holds with `claude-cloud` as the agent and the policy's `gate`"
-        " as the gate" in section
+    assert section.startswith(
+        "With `.agents/loop.yml`'s `cloud.worker: <agent>` (and optionally `cloud.gate: <task>`)"
     )
-    assert "Without the line nothing" not in section  # the opt-in it replaced
     assert (
-        "A line that opens `Cloud worker: none`, with the project's reason after it, keeps workers on hosts"
+        "Without `cloud.worker` the same holds with `claude-cloud` as the agent and the policy's"
+        " `checks.full` as the gate" in section
+    )
+    assert "Without `cloud.worker` nothing" not in section  # the opt-in it replaced
+    assert (
+        "`cloud.worker: none`, with the project's reason in a comment beside it, keeps workers on hosts"
         in section
     )
-    assert "A project that has the line keeps its meaning" in section
-    assert "`Cloud worker: <agent>, gate <task>, env <name>`" in section
+    assert "`cloud.env: <name>` names the project's cloud environment" in section
     assert "`omnigent_agent.py cloud-env <checkout>`" in section
-    row = next(line for line in skill.splitlines() if line.startswith("| `docs/agents/loop.md` |"))
-    # the keys and their old lines are stated in policy.md, Loop settings, only: the row points there
-    assert "policy.md, Loop settings," in row
+    # the policy's keys are stated in policy.md only: the .gatekeeper.yml row points there, the runbook's row is prose
+    policy = next(line for line in skill if line.startswith("| `.gatekeeper.yml` |"))
+    assert "the gatekeeper skill's policy.md has every key" in policy
+    row = next(line for line in skill if line.startswith("| `.agents/loop.md` |"))
+    assert "Prose only" in row
     assert "`Cloud worker:" not in row and "loop-migrate" not in row and "Gate cost" not in row
 
 
@@ -177,7 +180,7 @@ def test_no_verifier_line_widens_a_selection_into_the_suite() -> None:
 
 def test_no_loop_file_sorts_work_into_heavy_and_light_runs() -> None:
     """One placement rule, no classification: no heavy or light run, no old section name (#2469)."""
-    # ponytail: the host gate slot ("heavy" step, approvals.py heavy) and heavy_run_guard.py
+    # ponytail: the host queue (resources' heavy, behind GATEKEEPER_RUN_PREFIX) and cloud_run_guard.py
     # with its LOOP_HOST_RUN escape keep their names; only the "heavy run" definition goes.
     old_name = "Where heavy " + "steps run"
     for path in sorted(LOOP.parents[1].rglob("*")):
@@ -189,3 +192,34 @@ def test_no_loop_file_sorts_work_into_heavy_and_light_runs() -> None:
         assert old_name not in text, path
         assert "A heavy run is any of these" not in text, path
         assert "The light work stays where the lead is" not in text, path
+
+
+def test_one_shot_verifier_flags_silent_test_mode_seam_bypasses() -> None:
+    """#4150: one-shot verifier checklist also flags production test-mode bypasses as P1."""
+    text = " ".join((LOOP / "one-shot-verifier.md").read_text().split())
+    assert "`#if DEBUG`" in text
+    assert "`inMemory`" in text
+    assert "P1" in text
+    assert "shipped signing/entitlement profile" in text
+
+
+def test_practice_test_and_pbt_role_hooks() -> None:
+    """#4227: engineering-loop wires Test stage to workflow.stage_skills.test (practice.test before #4681) and keeps PBT
+    role hooks skill-agnostic."""
+    skill = " ".join((LOOP / "SKILL.md").read_text().split())
+    lead = " ".join((LOOP / "lead.md").read_text().split())
+    standards = " ".join((LOOP / "coding-standards.md").read_text().split())
+    worker = " ".join((LOOP / "worker.md").read_text().split())
+    verifier = " ".join((LOOP / "verifier.md").read_text().split())
+
+    assert "workflow.stage_skills.test" in skill and "| Test," in skill
+    assert "financial/math/aggregation" in lead and "sync/merge/idempotency" in lead
+    assert "priorities-<pr>.md" in lead and "critical spec invariants" in lead
+    assert "checks.changed" in standards and "timeouts.test_budget" in standards
+    assert "shrunk counterexample" in standards
+    assert "workflow.stage_skills" in worker and "`pr` profile" in worker and "mutate.py" in worker
+    assert "spec-declared invariant" in verifier and "`verify` profile" in verifier
+    for name in ("SKILL.md", "lead.md", "coding-standards.md", "worker.md", "verifier.md"):
+        body = (LOOP / name).read_text().lower()
+        for tool in ("hypothesis", "fast-check", "swiftcheck"):
+            assert tool not in body, f"{name} must stay skill-agnostic (found {tool})"

@@ -199,7 +199,7 @@ def test_a_policy_with_a_removed_key_is_ignored_saying_an_approval_is_the_label(
     assert name not in read and read == approvals.settings(LOOP)
     approvals.settings(loop)  # a second read in the same run says nothing more
     assert capsys.readouterr().err.splitlines() == [
-        f"ignored: loop.md's `loop.{name}` is gone (#3181): {approvals.APPROVERS_WHY}"
+        f"ignored: .gatekeeper.yml's `loop.{name}` is gone (#3181): {approvals.APPROVERS_WHY}"
     ]
 
 
@@ -224,17 +224,15 @@ def test_a_strict_read_refuses_a_removed_key_saying_an_approval_is_the_label(key
 
 
 def setup_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str, tree: str) -> int:
-    """`check setup` where the base's policy (project()'s) is `base` and the working tree's loop.md is `tree`."""
+    """`check setup` where the base's policy (project()'s) is `base` and the working tree's .gatekeeper.yml is `tree`."""
 
     def project(**_k: Any) -> Any:
-        return None, approvals.chosen(base, None)
+        return None, approvals.chosen(base)
 
-    (tmp_path / approvals.LOOP).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / approvals.LOOP).write_text(tree)
+    (tmp_path / approvals.POLICY).write_text(tree)
     monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
     monkeypatch.setattr(approvals, "project", project)
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
-    monkeypatch.setattr(approvals, "session_notice", list)
     return approvals.setup()
 
 
@@ -261,7 +259,7 @@ def test_check_setup_passes_a_tree_that_deletes_a_key_the_base_still_sets(
     captured = capsys.readouterr()
     assert code == 0, captured.out
     assert "is gone" not in captured.out
-    assert "ignored: loop.md's `loop.delegate` is gone (#3181)" in captured.err
+    assert "ignored: .gatekeeper.yml's `loop.delegate` is gone (#3181)" in captured.err
 
 
 def test_check_setup_lists_no_refusal_of_the_trees_but_a_removal(
@@ -269,31 +267,23 @@ def test_check_setup_lists_no_refusal_of_the_trees_but_a_removal(
 ) -> None:
     """The loop steps read the base's policy, so a working tree off its schema is no problem for `check setup`; only
     a removed key or value there is."""
-    assert setup_on(tmp_path, monkeypatch, LOOP, add(LOOP, "loop", "cap: many\n")) == 0
-    assert "loop.cap" not in capsys.readouterr().out
+    assert setup_on(tmp_path, monkeypatch, LOOP, add(LOOP, "checks", "not_ready_exit: many\n")) == 0
+    assert "checks.not_ready_exit" not in capsys.readouterr().out
 
 
-OFF_SCHEMA = "loop:\n  cap: many\n"  # refused by typed(), which once stopped the strict read before a removal
+OFF_SCHEMA = "checks:\n  not_ready_exit: many\n"  # refused by typed(), which once stopped the strict read before a removal
 
 
 @pytest.mark.parametrize(
     ("tree", "named"),
     [
-        (
-            OFF_SCHEMA + "levels:\n  low:\n    spec: owner\n",
-            "`levels.low.spec` is `owner`, which is gone (#3181)",
-        ),
         (OFF_SCHEMA + "land:\n  where: host\n", "`land.where` is gone (#3133)"),
         (
             OFF_SCHEMA + "carry_over_main:\n  except: [mise.toml]\n",
             "`carry_over_main` is gone (#654)",
         ),
-        (
-            "levels:\n  low:\n    merge: owner\n" + OFF_SCHEMA,
-            "`levels.low.merge` is `owner`, which is gone (#3181)",
-        ),
     ],
-    ids=["value-after", "key-after", "section-after", "removal-first"],
+    ids=["key-after", "section-after"],
 )
 def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_any_order(
     tree: str,
@@ -305,19 +295,18 @@ def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_an
     assert setup_on(tmp_path, monkeypatch, LOOP, loop_md(tree)) == 1
     out = capsys.readouterr().out
     assert out.count(named) == 1, out
-    assert "loop.cap" not in out  # a tree only off its schema still adds nothing
+    assert "checks.not_ready_exit" not in out  # a tree only off its schema still adds nothing
 
 
 def test_check_setup_names_every_removal_in_the_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    tree = loop_md("loop:\n  delegate: all\n  owner: octocat\nlevels:\n  high:\n    spec: owner\n")
+    tree = loop_md("loop:\n  delegate: all\n  owner: octocat\n")
     assert setup_on(tmp_path, monkeypatch, LOOP, tree) == 1
     out = capsys.readouterr().out
     for named in (
         "`loop.delegate` is gone",
         "`loop.owner` is gone",
-        "`levels.high.spec` is `owner`",
     ):
         assert out.count(named) == 1, out
 
@@ -326,7 +315,7 @@ def test_a_strict_read_refuses_a_removal_before_a_setting_off_its_schema() -> No
     with pytest.raises(approvals.Gone, match="`land.where` is gone"):
         approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"), strict=True)
     with pytest.raises(
-        approvals.Refused, match="`loop.cap` must be"
+        approvals.Refused, match="`checks.not_ready_exit` must be"
     ):  # the default read: the schema's refusal
         approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"))
 
@@ -337,17 +326,20 @@ def test_check_setup_still_lists_the_bases_refusals_that_are_no_removal(
     """A base off its schema still stops every loop step, so `check setup` still lists it."""
 
     def project(**_k: Any) -> Any:
-        raise approvals.Refused("loop.md's `loop.cap` must be a whole number, not 'x'")
+        raise approvals.Refused(
+            ".gatekeeper.yml's `checks.not_ready_exit` must be a whole number, not 'x'"
+        )
 
     setup_on(tmp_path, monkeypatch, LOOP, LOOP)
     monkeypatch.setattr(approvals, "project", project)
     assert approvals.setup() == 1
-    assert "`loop.cap` must be a whole number" in capsys.readouterr().out
+    assert "`checks.not_ready_exit` must be a whole number" in capsys.readouterr().out
 
 
 def test_approve_takes_no_by_and_the_delegate_verb_is_gone(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(approvals, "project", lambda *_args, **_kwargs: (None, LOOP))
     for argv in (
         ["approve", "merge", "7", "--head", HEAD, "--by", "owner"],
         ["approve", "merge", "7", "--head", HEAD, "--by", "delegate"],
@@ -362,40 +354,6 @@ def test_approve_takes_no_by_and_the_delegate_verb_is_gone(
     assert not hasattr(approvals, "DELEGATE") and not hasattr(approvals, "delegation")
     assert not hasattr(approvals, "team_members") and not hasattr(approvals, "approver_entries")
     assert TRACKER
-
-
-@pytest.mark.parametrize("level", ["spec", "merge"])
-def test_a_removed_level_value_reads_as_its_replacement(
-    level: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(approvals, "DEPRECATED", set())
-    owned = approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))
-    assert (
-        owned["levels"]
-        == approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"))["levels"]
-    )
-    assert owned["levels"]["low"][level] == "approval"
-    approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))  # said once per run
-    err = capsys.readouterr().err.splitlines()
-    assert err == [
-        (
-            f"ignored: loop.md's `levels.low.{level}` is `owner`, which is gone (#3181): "
-            f"{approvals.OWNER_RENAMED}; read as `approval`"
-        )
-    ]
-
-
-@pytest.mark.parametrize("level", ["spec", "merge"])
-def test_the_owner_value_of_a_level_is_refused_in_a_strict_read_saying_rename_it_to_approval(
-    level: str,
-) -> None:
-    with pytest.raises(approvals.Gone) as refused:
-        approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"), strict=True)
-    assert "`levels.low." + level + "` is `owner`, which is gone (#3181)" in str(refused.value)
-    assert "rename `owner` to `approval`" in str(refused.value)
-    assert approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"), strict=True)[
-        "levels"
-    ]
 
 
 # --- a record a bot wrote as a comment (`records`, the one lookup every reader shares) ---

@@ -5,22 +5,35 @@ author: kzarzycki
 targets:
 - claude
 - codex
+- antigravity
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/engineering
-    ref: engineering-v0.36.30-dev
+    ref: engineering-v0.37.154-dev
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.36.30-dev
+    ref: gatekeeper-v0.37.154-dev
+    skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
-    ref: loop-v0.36.30-dev
+    ref: loop-v0.37.154-dev
   - git: kzarzycki/agent-skills/github
-    ref: github-v0.36.30-dev
+    ref: github-v0.37.154-dev
   - git: kzarzycki/agent-skills/chief-of-staff
-    ref: chief-of-staff-v0.36.30-dev
+    ref: chief-of-staff-v0.37.154-dev
   - git: kzarzycki/agent-skills/omnigent
-    ref: omnigent-v0.36.30-dev
-  - git: kzarzycki/agent-skills/engineering-hooks
-    ref: engineering-hooks-v0.36.30-dev
+    ref: omnigent-v0.37.154-dev
+  - git: kzarzycki/agent-skills/guards
+    ref: guards-v0.37.154-dev
+    skills: [guards]
+  - git: kzarzycki/agent-skills/guards-hooks
+    ref: guards-hooks-v0.37.154-dev
+  - git: kzarzycki/agent-skills/resources
+    ref: resources-v0.37.154-dev
+    skills: [agent-limits]
+  - git: kzarzycki/agent-skills/cloud-run
+    ref: cloud-run-v0.37.154-dev
+    skills: [cloud-run]
+  - git: kzarzycki/agent-skills/cloud-run-hooks
+    ref: cloud-run-hooks-v0.37.154-dev
   mcp: []
 includes:
 - .apm/instructions/**/*.md

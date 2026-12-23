@@ -2,17 +2,17 @@
 
     uv run python -m tools.cross_change_tests [--unkeyed-out <file>] [<base>]
 
-stdout is one pytest target per line; `--unkeyed-out` gets one command per line, the checks gatekeeper.md's
+stdout is one pytest target per line; `--unkeyed-out` gets one command per line, the checks .gatekeeper.yml's
 `select.unkeyed` lists (gate_plan's unkeyed steps), whose pass is never reused, so every batch runs them. The targets:
 
 - for each PR of the batch, the tests that both its diff and the rest of the merge reach (`targets(diff) ∩
   targets(rest)`), the rest being the base's commits since the PR's branch point plus the other PRs' diffs;
 - the floor: every test the diff of a PR with no record for its head's tree reaches, since the cross-change set is
   safe only when each PR's own tests passed on its head. A record is a run of that PR's selected tests: the
-  gatekeeper's pass record (`loop-gate/<tree>-<key>`, as narrowed `local-ci --record` pushes it) of loop.md's
-  `Affected tests:` command against the PR's branch point, the one `affected-tests --record` pushes on the worker's
+  gatekeeper's pass record (`loop-gate/<tree>-<key>`, as narrowed `local-ci --record` pushes it) of .gatekeeper.yml's
+  `checks.changed` command against the PR's branch point, the one `affected-tests --record` pushes on the worker's
   final head, read as `gate-record <head> -- <that command>` reads it.
-  A record of the `gate` alone proves no test, so it never counts, and without an `Affected tests:` line no PR has a
+  A record of the `gate` alone proves no test, so it never counts, and without a `checks.changed` no PR has a
   record, so every PR's own tests run.
 
 The PR split, the record read, the unkeyed checks and the refusal are the pack's (`approvals.py queue-select`, which
@@ -71,7 +71,7 @@ def gatekeeper():
 
 
 def recorded(head: str, point: str) -> tuple[bool, str]:
-    """The pack's queue_recorded: a pass record of loop.md's `Affected tests:` run on `head`'s tree against `point`."""
+    """The pack's queue_recorded: a pass record of .gatekeeper.yml's `checks.changed` run on `head`'s tree against `point`."""
     try:
         return gatekeeper().queue_recorded(head, point)
     except Exception as exc:  # noqa: BLE001 -- a gatekeeper that won't load is no record, so the PR's tests run
@@ -79,7 +79,7 @@ def recorded(head: str, point: str) -> tuple[bool, str]:
 
 
 def unkeyed_checks() -> list[str]:
-    """The pack's queue_unkeyed: the gate's steps gatekeeper.md's `select.unkeyed` lists."""
+    """The pack's queue_unkeyed: the gate's steps .gatekeeper.yml's `select.unkeyed` lists."""
     return gatekeeper().queue_unkeyed()
 
 
@@ -91,13 +91,14 @@ def select(
     pr_head: bool = False,
 ) -> tuple[list[str], list[str]]:
     """The batch's unkeyed checks and its test targets; Refused when both are empty and a PR has no record.
-    `pr_head`: the run is loop.md's `Affected tests:` on a PR head (`check-affected`), not a queue batch. A plain head
+    `pr_head`: the run is .gatekeeper.yml's `checks.changed` on a PR head (`check-affected`), not a queue batch. A plain head
     doesn't split into PRs, and an empty selection there is a pass of that PR's selected tests (there are none), so
     it is no refusal and `affected-tests --record` can record it (#2719)."""
     checks = unkeyed()
     say(f"{len(checks)} unkeyed checks (select.unkeyed){': ' if checks else ''}{'; '.join(checks)}")
     g = gatekeeper()
-    pulls = g.queue_pulls(base)
+    # a PR head is never a merge-queue batch: its own `(#<n>)` subject must not read as a squash commit (#4064)
+    pulls = "a PR head is one change, not a batch" if pr_head else g.queue_pulls(base)
     if isinstance(pulls, str):
         say(f"fallback to the batch's affected tests: the commits don't split into PRs ({pulls})")
         picked = a.targets(a.changed(base), base)
@@ -162,7 +163,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--pr-head",
         action="store_true",
-        help="a PR head's `Affected tests:` run (check-affected), not a queue batch: an empty selection passes",
+        help="a PR head's `checks.changed` run (check-affected), not a queue batch: an empty selection passes",
     )
     args = parser.parse_args(argv)
     try:

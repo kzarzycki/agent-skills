@@ -8,14 +8,16 @@ import pytest
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     CloudFake,
     FakeOmnigent,
-    no_model,
     no_sleep,
     omnigent_agent,
     this_repo,
     trusted_folders,
 )
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
 FAILED = omnigent_agent.CLOUD_RUN_FAILED
+REAL_CAPACITY = omnigent_agent.capacity  # before conftest's fixture that always finds room
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -48,8 +50,12 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     for name in ("CLAUDE_CODE_REMOTE", "LOOP_DENY_LIST"):
         monkeypatch.delenv(name, raising=False)
-    (Path.home() / ".agents").mkdir(exist_ok=True)  # the setup's helper: a cheap model
-    (Path.home() / ".agents" / "agents.yml").write_text("helper:\n  model: haiku\n  effort: low\n")
+    (Path.home() / ".agents").mkdir(
+        exist_ok=True
+    )  # the setup's helper: a cheap model; its cloud environment
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\ncloud:\n  env: the-env\n"
+    )
     return work
 
 
@@ -171,6 +177,7 @@ def test_it_runs_the_command_with_the_helper_model_auto_and_no_keep_and_exits_wi
     brief = omnigent_agent.text_of(og.sessions["s0"][1])
     assert f"git checkout --detach {head}" in brief and "```sh\nuv run pytest -q\n```" in brief
     assert "`EXIT: <n>`" in brief
+    assert omnigent_agent.PACK_URL in brief and omnigent_agent.POLICY_CHECK not in brief  # #5085
     assert og.overrides["s0"] == "haiku" and og.archived == ["s0"]  # finished: --no-keep
     out = capsys.readouterr().out
     report = Path(run[4])
@@ -212,12 +219,81 @@ def test_a_failed_launch_exits_with_its_own_code_and_prints_the_host_fallback(
     assert "LOOP_HOST_RUN=<reason> mise run check" in err
 
 
-def test_the_projects_agents_yml_names_another_helper_model(
+def test_cloud_run_capacity_message_names_the_retry_and_no_host_fallback(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *a, **k: (False, "pressure"))
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    assert cloud_run(checkout, "mise run check") == FAILED
+    err = capsys.readouterr().err
+    assert "wait a few minutes and run the same claude-cloud-run again" in err
+    assert "LOOP_HOST_RUN" not in err
+    assert og.sessions == {}
+
+
+def test_needs_mb_flag_reaches_the_cloud_run_start(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(omnigent_agent, "capacity", REAL_CAPACITY)
+    monkeypatch.setattr(omnigent_agent, "local_mac_sample", lambda: None)
+    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 1000.0)
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(checkout),
+        "--needs-mb",
+        "1000001",
+        "--",
+        "pytest",
+    ]
+    assert omnigent_agent.main(argv) == FAILED
+    assert "needs 1000001 MB, 1000 MB available" in capsys.readouterr().err
+    assert og.sessions == {}
+
+
+def test_needs_mb_flag_and_the_retry_line_hold_on_the_second_attempt(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    for check in ("delivered", "started_late"):  # the first brief misses
+        monkeypatch.setattr(omnigent_agent, check, lambda *_a: False)
+    needs: list[object] = []
+
+    def room(*_a: object, needs_mb: float | None = None, **_k: object) -> tuple[bool, str]:
+        needs.append(needs_mb)
+        return len(needs) == 1, f"needs {needs_mb} MB, 100 MB available"
+
+    monkeypatch.setattr(omnigent_agent, "host_capacity", room)
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--needs-mb", "700", "--", "pytest"]
+    assert omnigent_agent.main(argv) == FAILED
+    err = capsys.readouterr().err
+    assert needs == [700, 700]
+    assert "wait a few minutes and run the same claude-cloud-run again" in err
+    assert "LOOP_HOST_RUN" not in err
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "512.5", "1" * 310])
+@pytest.mark.parametrize("command", ["claude-cloud-run", "start", "run"])
+def test_needs_mb_flag_takes_whole_megabytes_only(
+    command: str, value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rest = ["--", "pytest"] if command == "claude-cloud-run" else ["claude", "t", "b", "r.md"]
+    with pytest.raises(SystemExit) as stop:
+        omnigent_agent.main([command, f"--needs-mb={value}", *rest])
+    assert stop.value.code == 2
+    assert "--needs-mb" in capsys.readouterr().err
+
+
+def test_the_repos_loop_yml_names_another_helper_model(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = cloud(monkeypatch, "REPORT\nEXIT: 0")
     (checkout / ".agents").mkdir()
-    (checkout / ".agents" / "agents.yml").write_text("helper:\n  model: sonnet\n")
+    (checkout / ".agents" / "loop.yml").write_text("agents:\n  helper:\n    model: sonnet\n")
     assert cloud_run(checkout, "pytest") == 0
     assert og.overrides["s0"] == "sonnet"
 
@@ -392,3 +468,208 @@ def test_a_host_row_without_harnesses_is_read_from_the_callers_own_session_recor
     launched = launched_argv(monkeypatch)
     assert cloud_run(checkout, "pytest") == 0
     assert "--host" not in launched[1]
+
+
+def test_the_env_flag_names_the_runs_environment_over_the_loop_configs(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4037: `--env` (or `--cloud-env`) beats the setup's `cloud.env` (`the-env` here) for the run's session."""
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(
+        omnigent_agent, "resolve_environment", lambda env, repo: (f"env_{env}", env)
+    )
+    launched = launched_argv(monkeypatch)
+    assert cloud_run(checkout, "pytest") == 0
+    assert launched[1][launched[1].index("--cloud-env") + 1] == "env_the-env"
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(checkout),
+        "--timeout",
+        "30",
+        "--env",
+        "flagged",
+        "--",
+        "pytest",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert launched[-1][launched[-1].index("--cloud-env") + 1] == "env_flagged"
+
+
+LOG_LINES = 'FAILED tests/test_a.py::test_x - assert 1 == 2\n  | a line with `ticks` and "quotes" {braces}\nE   AssertionError'
+
+
+def test_the_log_tail_in_the_report_comes_back_verbatim_next_to_the_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4337: the failing output reaches the caller as the session copied it, not as a summary of it."""
+    og = cloud(monkeypatch, f"REPORT\nEXIT: 1\nLOG-TAIL-BEGIN\n{LOG_LINES}\nLOG-TAIL-END\nnote")
+    assert cloud_run(checkout, "uv run pytest -q") == 1
+    out = capsys.readouterr().out
+    assert LOG_LINES in out
+    assert out.index(LOG_LINES) < out.index("exited 1 on")  # the exit line follows the log
+    brief = omnigent_agent.text_of(og.sessions["s0"][1])
+    assert "LOG-TAIL-BEGIN" in brief and "LOG-TAIL-END" in brief
+    assert f"last {omnigent_agent.CLOUD_RUN_TAIL} lines" in brief
+
+
+def test_a_report_with_no_log_tail_says_so_and_keeps_the_commands_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 2\n3 passed, 1 failed")
+    assert cloud_run(checkout, "pytest") == 2
+    captured = capsys.readouterr()
+    assert "carries no LOG-TAIL block" in captured.err and "LOG-TAIL" not in captured.out
+
+
+def test_the_last_log_tail_block_wins_when_a_report_holds_two(tmp_path: Path) -> None:
+    report = tmp_path / "r.md"
+    assert omnigent_agent.cloud_run_log(report) is None
+    report.write_text(
+        "EXIT: 1\nLOG-TAIL-BEGIN\nold\nLOG-TAIL-END\nLOG-TAIL-BEGIN\nnew\nLOG-TAIL-END\n"
+    )
+    assert omnigent_agent.cloud_run_log(report) == "new\n"
+
+
+RECORD = "uv run gatekeeper.py affected-tests --record"
+
+
+def run_at(checkout: Path, command: str, *model: str) -> int:
+    """``claude-cloud-run`` of ``command`` on ``checkout``, with ``--model <model>`` when one is given."""
+    flags = ["--model", model[0]] if model else []
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--timeout", "30", *flags]
+    return omnigent_agent.main([*argv, "--", command])
+
+
+def with_worker(model: str = "big") -> None:
+    """The setup's helper stays the small ``haiku``; its worker runs ``model``."""
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\n"
+        f"  worker:\n    model: {model}\n    effort: high\ncloud:\n  env: the-env\n"
+    )
+
+
+def test_record_model_a_recording_run_takes_the_workers_model_over_a_small_helper(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4482: a setup's helper may be its small model, which refuses a record (#4377), so the worker's runs it."""
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "big"
+    assert "ignored" not in capsys.readouterr().err
+
+
+def test_record_model_a_run_that_records_nothing_still_takes_the_helper(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, "uv run pytest -q") == 0
+    assert og.overrides["s0"] == "haiku"
+
+
+def test_record_model_a_larger_model_than_the_helper_is_kept_for_a_recording_run(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4482: an explicit --model is never replaced by a smaller one on a recording run."""
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD, "largest") == 0
+    assert og.overrides["s0"] == "largest" and "ignored" not in capsys.readouterr().err
+
+
+def test_record_model_the_helpers_own_model_named_by_model_gives_way_to_the_worker_with_one_warning(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4377: a caller that passes the helper's small model to a recording run gets the worker's, and a warning."""
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD, "haiku") == 0
+    assert og.overrides["s0"] == "big"
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if "--model haiku ignored" in line
+    ]
+    assert len(warnings) == 1 and "big" in warnings[0]
+
+
+def test_record_model_a_worker_on_another_harness_lends_its_claude_fallback(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n  worker:\n    harness: codex\n    model: other\n"
+        "    fallback:\n      - harness: claude-cloud\n        model: big\ncloud:\n  env: the-env\n"
+    )
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "big"
+
+
+def test_record_model_with_no_worker_model_a_recording_run_keeps_the_helper(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "haiku"
+
+
+def test_record_model_a_run_that_records_nothing_keeps_the_callers_model(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert (
+        omnigent_agent.main(
+            [
+                "claude-cloud-run",
+                "--checkout",
+                str(checkout),
+                "--timeout",
+                "30",
+                "--model",
+                "tiny",
+                "--",
+                "pytest",
+            ]
+        )
+        == 0
+    )
+    assert og.overrides["s0"] == "tiny" and "ignored" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "records"),
+    [
+        ("uv run gatekeeper.py affected-tests --record", True),
+        ("uv run approvals.py local-ci --record", True),
+        ("uv run gatekeeper.py record checks 5", True),
+        ("uv run pytest -q", False),
+        ("uv run approvals.py verdict 3 record.md", False),
+        ("gatekeeper.py check build 1 && echo record", False),
+    ],
+)
+def test_record_model_which_commands_write_a_gate_record(command: str, records: bool) -> None:
+    assert omnigent_agent.cloud_run_records(command) is records
+
+
+def test_no_exit_shows_report_a_refusal_with_no_exit_line_is_printed_under_the_failure(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4377: the refusal reaches the caller, so it does not read "result unknown" as a flaky route and retry."""
+    refusal = (
+        "I won't run this: it writes a gate record to the forge, which needs your confirmation."
+    )
+    cloud(monkeypatch, f"REPORT\n{refusal}")
+    assert cloud_run(checkout, "uv run gatekeeper.py affected-tests --record") == FAILED
+    err = capsys.readouterr().err
+    assert "names no `EXIT: <n>` line" in err and refusal in err
+    assert err.index("names no `EXIT: <n>` line") < err.index(refusal)
+
+
+def test_no_exit_shows_report_only_its_last_lines_and_says_when_there_is_none(
+    tmp_path: Path,
+) -> None:
+    report = tmp_path / "r.md"
+    assert omnigent_agent.cloud_run_report_tail(report) == "(no report was written)"
+    report.write_text("\n".join(f"line {i}" for i in range(50)) + "\n")
+    tail = omnigent_agent.cloud_run_report_tail(report).splitlines()
+    assert len(tail) == omnigent_agent.CLOUD_RUN_REPORT_TAIL and tail[-1] == "line 49"

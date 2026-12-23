@@ -1,0 +1,32 @@
+# Creates and updates the labels .gatekeeper.yml lists once a push to main changes it, so a component or risk label a PR
+# adds exists without a manual run (#4891). `labels.py --create-only` never renames, folds or deletes: those rewrite
+# issues' labels, so they stay a deliberate manual `labels.py` run.
+name: labels create-only
+
+on:
+  push:
+    branches: [main]
+    paths: [.gatekeeper.yml]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: labels-create-only
+  cancel-in-progress: false
+
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Create and update the listed labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run github/skills/github-tracker/scripts/labels.py --create-only

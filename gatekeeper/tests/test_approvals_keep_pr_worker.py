@@ -1,9 +1,10 @@
-"""approvals.py: land finishes the kept --pr worker sessions of each PR it merged, detached (#943)."""
+"""approvals.py: land starts no agent runner command; a merged PR's `ok` land event is what the runner's supervisor
+finishes its kept --pr workers on (#943, #4682)."""
 
 from __future__ import annotations
 
+import re
 import subprocess
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,78 +14,39 @@ from approvals_harness import (
 )
 
 
-def test_a_land_that_merged_the_pr_finishes_its_workers(
+def test_a_land_that_merged_the_pr_ends_its_event_and_starts_no_runner_command(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lands["open"](7, {"7.txt": "7\n"})
-    finished: list[int] = []
-    monkeypatch.setattr(approvals, "archive_workers", finished.append)
+    ended: list[int] = []
+    started: list[str] = []
+    real_ended, real_popen = approvals.land_ended, subprocess.Popen
+
+    def ends(pull: dict[str, Any]) -> None:
+        ended.append(pull["number"])
+        real_ended(pull)
+
+    def popen(argv: Any, *a: Any, **k: Any) -> Any:
+        started.append(" ".join(map(str, argv)) if isinstance(argv, (list, tuple)) else str(argv))
+        return real_popen(argv, *a, **k)
+
+    monkeypatch.setattr(approvals, "land_ended", ends)
+    monkeypatch.setattr(approvals.subprocess, "Popen", popen)
     code, lines = lands["land"]("7")
     assert code == 0, lines
-    assert lands["merged"]() == ["7"] and finished == [7]
+    assert lands["merged"]() == ["7"] and ended == [7]
+    # the runner verbs land used to start (`own-pr`, `reap --merged`) are its supervisor's now
+    assert started and not [cmd for cmd in started if re.search(r"\s(own-pr|reap)(\s|$)", cmd)]
 
 
-def test_a_land_that_merged_nothing_finishes_no_worker(
+def test_a_land_that_merged_nothing_ends_no_event(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lands["open"](7, {"7.txt": "7\n"})
-    finished: list[int] = []
-    monkeypatch.setattr(approvals, "archive_workers", finished.append)
+    ended: list[int] = []
+    monkeypatch.setattr(approvals, "land_ended", lambda pull: ended.append(pull["number"]))
     monkeypatch.setattr(
         approvals, "landable", lambda *_: approvals.Verdict((approvals.WAITING, True))
     )
     assert lands["land"]("7")[0] == approvals.WAITING
-    assert finished == []
-
-
-def test_archive_workers_starts_reap_merged_detached_and_does_not_wait(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    started: list[tuple[list[str], dict[str, Any]]] = []
-
-    class Slow:
-        def __init__(self, cmd: list[str], **kw: Any) -> None:
-            started.append((cmd, kw))
-
-        def wait(self, *_: Any, **__: Any) -> int:
-            raise AssertionError("land waited on the archive")
-
-        communicate = poll = wait
-
-    monkeypatch.setattr(approvals.subprocess, "Popen", Slow)
-    approvals.archive_workers(7)
-    ((cmd, kw),) = started
-    assert cmd[2:] == ["reap", "--merged", "--pr", "7"]
-    assert cmd[1].endswith("omnigent-agents/scripts/omnigent_agent.py")
-    assert kw["start_new_session"] is True and kw["stdin"] == subprocess.DEVNULL
-    assert kw.get("env") is None  # inherited: the caller's session id reaches the reap (#2794)
-    out = capsys.readouterr().out
-    assert "PR #7: finishing its worker sessions in the background, log " in out
-    log = Path(out.rsplit("log ", 1)[1].strip())
-    assert log.is_file()
-    log.unlink()
-
-
-def test_a_start_that_fails_is_a_printed_line_only(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def refuse(*_: Any, **__: Any) -> None:
-        raise OSError("no python")
-
-    monkeypatch.setattr(approvals.subprocess, "Popen", refuse)
-    approvals.archive_workers(7)  # raises nothing
-    assert "PR #7: worker sessions not finished: no python" in capsys.readouterr().out
-
-
-def test_a_checkout_without_the_script_prints_that_and_starts_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def never(*_: Any, **__: Any) -> None:
-        raise AssertionError("started")
-
-    monkeypatch.setattr(approvals.subprocess, "Popen", never)
-    monkeypatch.setattr(approvals.Path, "is_file", lambda self: False)
-    approvals.archive_workers(7)
-    assert "PR #7: no worker sessions finished: omnigent_agent.py is not installed" in (
-        capsys.readouterr().out
-    )
+    assert ended == []

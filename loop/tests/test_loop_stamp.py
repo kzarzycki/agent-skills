@@ -209,3 +209,13 @@ def test_a_host_without_the_driver_is_told_to_pass_the_signature(
     monkeypatch.setattr(loop, "installed", missing)
     with pytest.raises(loop.gatekeeper.Refused, match="--signature .*AGENT_SIGNATURE"):
         stamped(tmp_path, signature="")
+
+
+@pytest.mark.parametrize("bad", ["?/?/?", "agy/?/med", "cc/opus-5.5/?", "?/x/high, same-family"])
+def test_a_signature_with_a_question_mark_part_is_refused_3784(tmp_path: Path, bad: str) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(BODY.format(closing=""))
+    before = report.read_text()
+    with pytest.raises(loop.gatekeeper.Refused, match=r"--signature.*AGENT_SIGNATURE="):
+        loop.stamp(report, 1, signature=bad)
+    assert report.read_text() == before

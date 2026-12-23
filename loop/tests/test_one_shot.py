@@ -24,7 +24,7 @@ H = "a" * 40
 GATE = (0, "recorded: tree t, as refs/loop/records/x", "RAW_GATE_OUTPUT: lint ok, 12 passed")
 INPUTS = ["pyproject.toml", "tools/affected_tests.py"]
 DIFF = "diff --git a/x.py b/x.py\n+1\n"
-POLICY = (ROOT / "docs/agents/gatekeeper.md").read_text()
+POLICY = (ROOT / ".gatekeeper.yml").read_text()
 
 
 def build(diff=DIFF, paths=("x.py",), gate=GATE, inputs=INPUTS, **kw):
@@ -38,7 +38,7 @@ def test_low_risk_paths_get_gates_only_with_a_reason() -> None:
 
 
 def test_gate_policy_edits_always_get_a_review_even_under_a_low_risk_glob() -> None:
-    assert os_.tier(["docs/agents/gatekeeper.md"], ["docs/*"])["review"] is True
+    assert os_.tier([".gatekeeper.yml"], ["*.yml"])["review"] is True
     assert os_.tier(["tools/affected_tests.py"], ["tools/*"])["review"] is True
 
 
@@ -59,7 +59,7 @@ def test_a_build_input_only_in_the_policy_forces_review_and_a_finding_quoted_or_
 
 
 def test_gate_config_edit_gets_a_finding_including_test_selection() -> None:
-    for path in ("pyproject.toml", "tools/affected_tests.py", "docs/agents/gatekeeper.md"):
+    for path in ("pyproject.toml", "tools/affected_tests.py", ".gatekeeper.yml"):
         assert f"FINDING (gate config): {path}" in build(paths=[path])
 
 
@@ -288,21 +288,11 @@ def test_the_briefs_example_is_accepted_by_the_verdict_cli_and_blank_fields_are_
         assert not Path(f"{report}.question").exists(), field
 
 
-STEP_PY = """import fcntl, os, pathlib, subprocess, sys
+STEP_PY = """import os, pathlib, subprocess, sys
 
 name = sys.argv[1]
-held = os.environ.get("LOOP_GATE_SLOT_HELD", "")
-if held:
-    # a second open file description: the parent's exclusive lock on the slot refuses this one while it is held
-    probe = os.open(held, os.O_WRONLY)
-    try:
-        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        slot = "free"
-    except BlockingIOError:
-        slot = "locked"
-else:
-    slot = "none"
-print(f"CHILD:{name} mode={os.environ.get('PROBE_GATE_MODE', 'missing')} base={os.environ.get('GATE_BASE', 'filtered')} slot={slot}")
+prefix = os.environ.get("PROBE_PREFIX", "none")
+print(f"CHILD:{name} mode={os.environ.get('PROBE_GATE_MODE', 'missing')} base={os.environ.get('GATE_BASE', 'filtered')} prefix={prefix}")
 pathlib.Path("MARKERS/ran-" + name).write_text("ran")
 action = os.environ.get("PROBE_" + name.upper(), "")
 if action == "rewrite":
@@ -314,18 +304,14 @@ if action == "commit":
 if action == "fail":
     sys.exit(3)
 """
-POLICY_STEPS = """## Policy
-
-```yaml
-loop:
-  gate_steps:
+POLICY_STEPS = """checks:
+  steps:
     - name: first
       command: PROBE_GATE_MODE=strict python3 step.py first
       where: any
     - name: second
       command: PROBE_GATE_MODE=strict python3 step.py second
       where: any
-```
 """
 
 
@@ -335,8 +321,7 @@ def _gate_checkout(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     git = _repo(repo)
-    (repo / "docs/agents").mkdir(parents=True)
-    (repo / "docs/agents/gatekeeper.md").write_text(POLICY_STEPS)
+    (repo / ".gatekeeper.yml").write_text(POLICY_STEPS)
     markers = tmp_path / "markers"
     markers.mkdir()
     (repo / "step.py").write_text(STEP_PY.replace('"MARKERS/ran-"', f"{str(markers) + '/ran-'!r}"))
@@ -351,13 +336,11 @@ def _gate_checkout(tmp_path, monkeypatch):
     (tmp_path / "spec.md").write_text("spec")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("GATE_BASE", "ambient-leak")
-    # an isolated slot directory with locking on, whatever this host's own settings are
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("GATE_SLOTS", "2")
-    monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
+    # a run prefix of the test's own, whatever this host's own settings are: the step runs behind it
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "env PROBE_PREFIX=on")
     monkeypatch.setattr(os_, "trusted_gate", lambda h: (0, "recorded"))
     argv = ["bundle", "--head", head, "--spec", str(tmp_path / "spec.md")]
-    argv += ["--policy", "docs/agents/gatekeeper.md", "--against", base]
+    argv += ["--policy", ".gatekeeper.yml", "--against", base]
     return repo, git, markers, argv
 
 
@@ -365,16 +348,15 @@ def _ran(markers):
     return sorted(p.name for p in markers.iterdir())
 
 
-def test_the_bundle_cli_runs_each_step_in_the_gatekeepers_env_holding_a_locked_slot(
+def test_the_bundle_cli_runs_each_step_in_the_gatekeepers_env_behind_the_run_prefix(
     tmp_path, monkeypatch, capsys
 ) -> None:
     _, _, markers, argv = _gate_checkout(tmp_path, monkeypatch)
     assert os_.main(argv) == 0
     text = capsys.readouterr().out
-    # the child's own lines: the step's variable set, the ambient gate base filtered out, and the slot's lock refusing
-    # a second open of it (a slot named but not locked reads `free`)
+    # the child's own lines: the step's variable set, the ambient gate base filtered out, and the run prefix around it
     for name in ("first", "second"):
-        assert f"\nCHILD:{name} mode=strict base=filtered slot=locked\n" in text
+        assert f"\nCHILD:{name} mode=strict base=filtered prefix=on\n" in text
     assert "[exit 0]" in text and _ran(markers) == ["ran-first", "ran-second"]
 
 
@@ -466,7 +448,7 @@ def test_a_p1_finding_with_no_breaks_is_refused_by_the_report_parser(tmp_path) -
 def test_bundle_includes_the_brief_and_schema_from_one_shot_verifier_md(tmp_path) -> None:
     doc = ROOT / "loop/skills/engineering-loop/one-shot-verifier.md"
     doc_text = doc.read_text()
-    assert "AGENT_SKILLS_CHECKOUT=1" in doc_text
+    assert "run it from an `agent-skills` checkout" in doc_text
     expected_brief = doc_text.split("\n## The brief\n", 1)[1].split("\n## ", 1)[0].strip()
     out = build()
     brief_section = out.split("## Brief\n", 1)[1].split("\n\n## Cuts\n", 1)[0]

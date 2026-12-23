@@ -1,5 +1,5 @@
 """approvals.py: a rerun record that no workflow can push reads as a setup problem, not a wait (#2473). With
-`levels.<level>.rerun` on and CI on, `check merge`, `land` and `check setup` name the missing rerun workflow."""
+`risk.levels.<level>.rerun` on and CI on, `check merge`, `land` and `check setup` name the missing rerun workflow."""
 
 from __future__ import annotations
 
@@ -17,16 +17,16 @@ from approvals_harness import (  # noqa: F401
     judging,
     loop_md,
 )
-from test_approvals import gatekeeper_md, github, reviewing  # noqa: F401
+from test_approvals import gatekeeper_md, github, reviewing, risk_rows  # noqa: F401
 from test_approvals_rerun import ASKED, GATES, check_merge, forge, policy  # noqa: F401
 from test_approvals_setup_check import POLICY, repo_with, run_setup
 
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 
 MISSING = (
-    "`levels.high.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
+    "`risk.levels.high.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
     " `local-ci --record --rerun` (directly or through a mise task), so the rerun record can't come: add a rerun"
-    " workflow, or set `levels.high.rerun: false` in docs/agents/gatekeeper.md"
+    " workflow, or set `risk.levels.high.rerun: false` in .gatekeeper.yml"
 )
 RERUN_FLOW = ".github/workflows/rerun.yml"
 STEP = "uv run scripts/approvals.py local-ci --record --rerun"
@@ -113,22 +113,22 @@ def test_check_setup_warns_for_each_level_with_rerun_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # `rerun` is off by default (#2472), so the repo turns it on for the two levels that warn
-    on = "levels:\n  high:\n    rerun: true\n  critical:\n    rerun: true\n"
+    on = risk_rows(high="merge: go, rerun: true", critical="merge: approval, rerun: true")
     repo = repo_with(tmp_path, monkeypatch, {POLICY: gatekeeper_md(on)})
     code, out = run_setup(capsys)
-    assert code == 0 and MISSING in out and "`levels.critical.rerun`" in out
+    assert code == 0 and MISSING in out and "`risk.levels.critical.rerun`" in out
     (repo / RERUN_FLOW).parent.mkdir(parents=True)
     (repo / RERUN_FLOW).write_text(DIRECT)
     code, out = run_setup(capsys)
     assert code == 0 and "can't come" not in out, out
     (repo / RERUN_FLOW).unlink()
-    off = "levels:\n  high:\n    rerun: false\n  critical:\n    rerun: false\n"
+    off = risk_rows(high="merge: go, rerun: false", critical="merge: approval, rerun: false")
     (repo / POLICY).write_text(gatekeeper_md(off))
     code, out = run_setup(capsys)
     assert code == 0 and "can't come" not in out, out
 
 
-ON = loop_md("levels:\n  high:\n    rerun: true\n")
+ON = loop_md(risk_rows(high="merge: go, rerun: true"))
 
 
 def origin_with(tmp_path: Path, files: dict[str, str]) -> Path:

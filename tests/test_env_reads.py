@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tools import test_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +61,12 @@ def env_reads(source: str) -> set[str]:
 def product_files() -> list[Path]:
     """The code a test runs against: `tools/` and each package's skill `scripts/`, never their tests."""
     files = [*(ROOT / "tools").rglob("*.py"), *ROOT.glob("*/skills/*/scripts/**/*.py")]
-    return sorted(f for f in files if "tests" not in f.relative_to(ROOT).parts)
+    return sorted(
+        f
+        for f in files
+        if "tests" not in f.relative_to(ROOT).parts
+        and not f.relative_to(ROOT).parts[0].startswith(".")
+    )
 
 
 def uncovered(runner: tuple[str, ...] = test_env.RUNNER) -> dict[str, list[str]]:
@@ -101,6 +108,54 @@ def test_the_runner_variables_the_queue_sets_are_cleared() -> None:
     )
 
 
+GIT_REPO_VARIABLES = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_WORK_TREE",
+)
+
+
+def test_git_repo_variables_are_gone_inside_a_test() -> None:
+    """Run by the next test with a hook's variables set; alone it proves nothing."""
+    assert [v for v in GIT_REPO_VARIABLES if v in os.environ] == []
+
+
+def test_a_test_started_by_a_git_hook_does_not_see_the_hooks_repository(tmp_path: Path) -> None:
+    """#4355: a pre-push hook in a linked worktree exports GIT_DIR and GIT_INDEX_FILE; a test that ran `git commit` in
+    its temp repo then committed into the pushing repo. The same one test, started with those variables set, sees none."""
+    outer = tmp_path / "outer"
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    env = {
+        **os.environ,
+        "GIT_DIR": str(outer / ".git"),
+        "GIT_INDEX_FILE": str(outer / ".git" / "index"),
+    }
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            f"{__file__}::test_git_repo_variables_are_gone_inside_a_test",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-1500:]
+    assert set(GIT_REPO_VARIABLES) <= set(test_env.RUNNER)
+
+
+# slow: a nested pytest of the selector's two whole test files (72 tests, serial), so its time is theirs: 31-38 s alone
+# (#4087), 12 s since test_affected_tests.py parses each source once (#4202), over 60 s on a loaded nightly before
+@pytest.mark.slow
 def test_the_selector_tests_pass_in_the_queues_environment() -> None:
     """#2449: the same two files, run with the queue's variables set, as the queue's CI runs them."""
     env = {**os.environ, "GITHUB_HEAD_REF": "mergify/merge-queue/abc", "GATE_IN_QUEUE": "1"}

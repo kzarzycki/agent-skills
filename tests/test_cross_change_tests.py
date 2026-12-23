@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from approvals_harness import approvals, git_in
 from test_approvals_select import (  # noqa: F401  (the fixture, by name)
     SELECT,
@@ -197,10 +198,50 @@ def test_a_pr_head_that_reaches_no_test_passes_where_a_queue_batch_is_refused(
         c.select(tip, records(), list)  # the queue's run, with no flag, still refuses
 
 
-def test_a_split_batch_with_an_unrecorded_pr_is_still_refused_when_the_flag_is_set(mapped) -> None:
+@pytest.fixture
+def pr_on_origin(mapped, tmp_path):
+    """A one-commit PR whose subject ends `(#<n>)` and whose head is `refs/pull/<n>/head` on origin, as GitHub keeps it."""
+    origin = tmp_path.parent / f"{tmp_path.name}-origin.git"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("init", "-q", "-b", "main")
+    commit("seed.py")
+    git("remote", "add", "origin", str(origin))
+    tip = git("rev-parse", "HEAD")
+
+    def pr(number: int, name: str) -> str:
+        git("checkout", "-q", "-b", f"pr{number}", tip)
+        Path(name).write_text("1\n")
+        git("add", ".")
+        git("commit", "-qm", f"change (#{number})")
+        git("push", "-q", "origin", f"pr{number}:refs/pull/{number}/head")
+        return git("rev-parse", "HEAD")
+
+    return tip, pr
+
+
+def test_a_recorded_one_commit_pr_head_still_selects_its_tests_when_its_subject_names_it(
+    pr_on_origin,
+) -> None:
+    """`--pr-head` never reads a head as a squash-queue batch, so the PR's own record doesn't empty its selection (#4064)."""
+    tip, pr = pr_on_origin
+    head = pr(4065, "x.py")
+    assert c.select(tip, records(head), list, pr_head=True) == ([], ["t_x"])
+
+
+def test_an_unrecorded_one_commit_pr_head_reaching_no_test_passes_when_its_subject_names_it(
+    pr_on_origin,
+) -> None:
+    tip, pr = pr_on_origin
+    pr(4066, "docs.md")
+    assert c.select(tip, records(), list, pr_head=True) == ([], [])
+
+
+def test_the_flag_never_splits_a_batch_but_the_queue_run_still_refuses_it(mapped) -> None:
+    """`--pr-head` runs on one PR's head, so it reads no batch (#4064); the queue's run, without it, splits and refuses."""
     tip, _ = draft((1, "a.txt"), (2, "b.txt"))
+    assert c.select(tip, records(), list, pr_head=True) == ([], [])
     with pytest.raises(c.Refused, match="has no record for its head's tree"):
-        c.select(tip, records(), list, pr_head=True)
+        c.select(tip, records(), list)
 
 
 def test_the_command_writes_the_unkeyed_checks_and_prints_the_targets(
@@ -224,10 +265,23 @@ def push_record(head: str, command: str, env: dict[str, str]) -> None:
     git("push", "-q", "origin", f"{record}:{g.RECORD_BRANCH.format(g.record_name(tree, command))}")
 
 
+def set_checks(**given: object) -> None:
+    """Set `checks:` keys of the working tree's .gatekeeper.yml (None drops one), keeping the rest of the file."""
+    path = Path(".gatekeeper.yml")
+    policy = yaml.safe_load(path.read_text()) if path.exists() else {}
+    checks = policy.setdefault("checks", {})
+    for key, value in given.items():
+        if value is None:
+            checks.pop(key, None)
+        else:
+            checks[key] = value
+    path.write_text(yaml.safe_dump(policy, sort_keys=False))
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    """A clone of a bare origin whose main holds a policy (`gate: mise run check-land`) and loop.md's `Affected
-    tests: mise run check-fast`, as this repo's do; the real gatekeeper reads them."""
+    """A clone of a bare origin whose main holds a .gatekeeper.yml (`checks.full: mise run check-land`, `checks.changed:
+    mise run check-fast`), as this repo's does; the real gatekeeper reads it."""
     origin = tmp_path / "origin.git"
     git("init", "-q", "--bare", "-b", "main", str(origin))
     work = tmp_path / "work"
@@ -236,11 +290,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "load_map", lambda: ("a" * 40, object()))
     monkeypatch.setattr(a, "targets", fake_targets)
     git("init", "-q", "-b", "main")
-    Path("docs/agents").mkdir(parents=True)
-    Path("docs/agents/gatekeeper.md").write_text(
-        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate: mise run check-land\n```\n"
-    )
-    Path("docs/agents/loop.md").write_text("# Loop\n\nAffected tests: mise run check-fast\n")
+    set_checks(full="mise run check-land", changed="mise run check-fast")
     git("remote", "add", "origin", str(origin))
     commit("seed.py")
     git("push", "-q", "-u", "origin", "main")
@@ -248,7 +298,7 @@ def project(tmp_path, monkeypatch):
 
 
 def test_only_a_record_of_the_affected_tests_command_drops_a_prs_own_tests(project, capsys) -> None:
-    """#1 has a record of loop.md's `Affected tests:` command against its branch point, #2 only one of the `gate`
+    """#1 has a record of `checks.changed`'s command against its branch point, #2 only one of the `gate`
     (another command, which proves no test), #3 none: only #1's own tests leave the batch."""
     tip, heads = draft((1, "x.py"), (2, "y.py"), (3, "z.py"))
     for head in heads.values():
@@ -269,22 +319,25 @@ def test_only_a_record_of_the_affected_tests_command_drops_a_prs_own_tests(proje
 
 def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
     tip, heads = draft((1, "x.py"))
-    Path("docs/agents/loop.md").write_text("# Loop\n")
+    set_checks(changed=None)
     commit("loop-line-gone.py")
     git("push", "-q", "origin", "main")
     push_record(heads[1], f"GATE_BASE={tip} mise run check-fast (narrowed)", {"GATE_BASE": tip})
     assert c.recorded(heads[1], tip) == (
         False,
-        "loop.md has no `Affected tests:` line, so no record of a PR's tests exists",
+        ".gatekeeper.yml has no `checks.changed`, so no record of a PR's tests exists",
     )
 
 
 def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project) -> None:
-    """With `gate_steps`, the narrowed gate never runs (each step narrows by its `paths`), so a step's pass on the
-    head proves no run of the `Affected tests:` command."""
-    Path("docs/agents/gatekeeper.md").write_text(
-        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: mise run check-fast\n      where: any\n```\n"
+    """With two `checks.steps` steps that are not `on_demand`, the narrowed gate never runs (each step narrows by its
+    `paths`), so a step's pass on the head proves no run of the `checks.changed` command (#4060)."""
+    set_checks(
+        full=None,
+        steps=[
+            {"name": "fast", "command": "mise run check-fast", "where": "any"},
+            {"name": "slow", "command": "mise run check-slow", "where": "any"},
+        ],
     )
     commit("steps.py")
     git("push", "-q", "origin", "main")
@@ -292,7 +345,10 @@ def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project)
     push_record(heads[1], "mise run check-fast", {})
     assert c.recorded(heads[1], tip) == (
         False,
-        "the gate has `gate_steps`, which never run the `Affected tests:` command",
+        (
+            "the gate's `checks.steps` hold two or more steps without `on_demand`, so the `checks.changed`"
+            " command never runs as the gate"
+        ),
     )
 
 
@@ -324,16 +380,15 @@ def test_the_unkeyed_checks_are_the_gate_steps_select_unkeyed_lists(monkeypatch)
 
 @pytest.fixture
 def worker_head(project, monkeypatch):
-    """A worker's head on a branch off main, with loop.md's `Affected tests:` line set by `affected(<command>)`; the
+    """A worker's head on a branch off main, with `checks.changed` set by `affected(<command>)`; the
     gatekeeper reads no PR (no forge here) and writes no commit status."""
     g = c.gatekeeper()
     monkeypatch.setattr(g, "open_pulls", list)
     monkeypatch.setattr(g, "shown", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("GATE_SLOTS", "off")
     monkeypatch.delenv("GATE_BASE", raising=False)
 
     def affected(command: str) -> tuple[str, str]:
-        Path("docs/agents/loop.md").write_text(f"# Loop\n\nAffected tests: {command}\n")
+        set_checks(changed=command)
         commit("loop-line.py")
         git("push", "-q", "origin", "main")
         point = git("rev-parse", "HEAD")
@@ -397,15 +452,19 @@ def test_without_record_a_passing_run_records_nothing(worker_head) -> None:
 def test_with_gate_steps_affected_tests_record_records_nothing_and_says_so(
     worker_head, capsys
 ) -> None:
-    """With `gate_steps` the narrowed gate never runs, so `--record` would record the steps under the narrowed name."""
+    """With two `gate_steps` steps that are not `on_demand` the narrowed gate never runs, so `--record` would record
+    the steps under the narrowed name (#4060)."""
     g, affected = worker_head
-    Path("docs/agents/gatekeeper.md").write_text(
-        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: 'true'\n      where: any\n```\n"
+    set_checks(
+        full=None,
+        steps=[
+            {"name": "fast", "command": "true", "where": "any"},
+            {"name": "slow", "command": "echo", "where": "any"},
+        ],
     )
     _point, head = affected("true")
     assert g.main(["affected-tests", "--record"]) == 0
-    assert "the gate has `gate_steps`" in capsys.readouterr().err
+    assert "steps without `on_demand` (fast, slow)" in capsys.readouterr().err
     assert g.main(["gate-record", head, "--", "true"]) == 1
 
 
@@ -420,14 +479,12 @@ def test_the_floor_finds_a_select_prs_record_from_a_batch_checkout(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Under gatekeeper.md's `select`, the floor keys a PR's record by the PR's head, not by the batch: the batch
+    """Under .gatekeeper.yml's `select`, the floor keys a PR's record by the PR's head, not by the batch: the batch
     holds another PR's code change, so its diff has a build input that a docs or pack-bump PR's record doesn't.
-    The run takes no host gate slot (#2339): a bare run on a host whose slots are all held must pass, so the test
-    sets `GATE_SLOTS=off` and leaves no slot file in a cache of its own."""
+    The run takes no host queue of its own (#2339, #4757): it runs bare, with no prefix and a cache of its own."""
     cache = tmp_path / "cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
-    monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
-    monkeypatch.setenv("GATE_SLOTS", "off")
+    monkeypatch.delenv("GATEKEEPER_RUN_PREFIX", raising=False)
     worker["start"](SELECT)
     worker["commit"](*paths)
     point = base_of_work()

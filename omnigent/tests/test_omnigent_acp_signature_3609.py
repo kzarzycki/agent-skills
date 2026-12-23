@@ -6,14 +6,18 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import FakeOmnigent, no_model, no_sleep, omnigent_agent  # noqa: F401
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    FakeOmnigent,
+    no_sleep,
+    omnigent_agent,
+)
 
 
 @pytest.mark.parametrize(
     ("harness", "model", "effort", "agent_name", "expected"),
     [
-        ("acp:agy-cloud", "gemini-4-hydrogen-medium", None, "", "agy/gemini-4-hydrogen-medium/med"),
-        ("acp", "gemini-4-hydrogen-medium", None, "agy-cloud", "agy/gemini-4-hydrogen-medium/med"),
+        ("acp:agy-cloud", "gemini-helium-medium", None, "", "agy/gemini-helium-medium/med"),
+        ("acp", "gemini-helium-medium", None, "agy-cloud", "agy/gemini-helium-medium/med"),
         ("acp", "gemini-4-neon-high", None, "agy", "agy/gemini-4-neon-high/high"),
         ("acp", "claude-opus-5-5", "high", "claude-cloud", "cc/opus-5.5/high"),
         ("acp:claude-cloud", "claude-opus-5-5", "high", "", "cc/opus-5.5/high"),
@@ -71,10 +75,10 @@ def test_running_signature_uses_agent_name_for_acp_sessions(tmp_path: Path) -> N
     assert omnigent_agent.running_signature({}, tmp_path, codex_session) == "codex/sol-6.1/med"
 
 
-def test_agy_session_and_route_for_session_recognize_agy_cloud() -> None:
+def test_agy_session_and_harness_of_session_recognize_agy_cloud() -> None:
     info = {"harness": "acp", "agent_name": "agy-cloud"}
     assert omnigent_agent.agy_session(info) is True
-    assert omnigent_agent.route_for_session(info) == "gemini"
+    assert omnigent_agent.harness_of_session(info) == "agy"
     assert omnigent_agent.agy_session({"harness": "acp", "agent_name": "strategy-bot"}) is False
 
 
@@ -108,61 +112,12 @@ def test_start_signs_agy_cloud_and_acp_sessions_with_family_prefix(
     assert sid == "s0"
     assert "AGENT_SIGNATURE=agy/gemini-4-neon-high/high\n" in "\n".join(sent)
 
-    # Also verify a transport-only `acp` harness resolved via session/agent name
-    og2 = FakeOmnigent()
-    og2.harnesses = {"agy-cloud": "acp"}
-    sent2: list[str] = []
-    orig_send2 = og2.send
-
-    def capture2(sid: str, text: str) -> None:
-        sent2.append(text)
-        orig_send2(sid, text)
-
-    monkeypatch.setattr(og2, "send", capture2)
-    sid2, _ = omnigent_agent.start(
-        og2,
-        "agy-cloud",
-        "verifier-title-acp",
-        "review PR",
-        tmp_path / "r2.md",
-        role_file("verifier.md"),
-        0,
-        model="gemini-4-hydrogen-medium",
+    # A transport-only `acp` harness signs from the server's recorded `agent_name` (F3). No start reaches a registry
+    # record naming bare `acp`, which `harnesses:` refuses since it names no vendor (#5009)
+    sig = omnigent_agent.signature(
+        "acp", "gemini-helium-medium", None, None, agent_name="agy-cloud"
     )
-    assert sid2 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n" in "\n".join(sent2)
-
-    # Server's recorded `agent_name` takes precedence over a generic alias passed to start() (F3)
-    og3 = FakeOmnigent()
-    og3.harnesses = {"custom-alias": "acp"}
-    orig_info = og3.info
-
-    def info_with_agent_name(sid: str) -> dict:
-        data = dict(orig_info(sid))
-        data["agent_name"] = "agy-cloud"
-        return data
-
-    monkeypatch.setattr(og3, "info", info_with_agent_name)
-    sent3: list[str] = []
-    orig_send3 = og3.send
-
-    def capture3(sid: str, text: str) -> None:
-        sent3.append(text)
-        orig_send3(sid, text)
-
-    monkeypatch.setattr(og3, "send", capture3)
-    sid3, _ = omnigent_agent.start(
-        og3,
-        "custom-alias",
-        "verifier-title-alias",
-        "review PR",
-        tmp_path / "r3.md",
-        role_file("verifier.md"),
-        0,
-        model="gemini-4-hydrogen-medium",
-    )
-    assert sid3 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n" in "\n".join(sent3)
+    assert sig == "agy/gemini-helium-medium/med"
 
 
 def test_start_agy_cloud_verifier_missing_effort_hints_model_id(
@@ -185,3 +140,39 @@ def test_start_agy_cloud_verifier_missing_effort_hints_model_id(
             0,
             model="gemini-4-plain",
         )
+
+
+def test_running_signature_reads_an_agy_record_with_only_model_3784(tmp_path: Path) -> None:
+    agy_session = {"harness": "antigravity-native", "model": "gemini-4-neon-medium"}
+    sig = omnigent_agent.running_signature({}, tmp_path, agy_session)
+    assert sig == "agy/gemini-4-neon-medium/med"
+    assert "?" not in sig
+
+
+_AGY_OPTIONS = [
+    {"id": "gemini-4-neon", "model": "gemini-4-neon", "displayName": "Gemini 4 Neon"},
+    {"id": "gemini-helium", "model": "gemini-helium", "displayName": "Gemini Helium"},
+]
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (
+            {"llm_model": "Gemini 4 Neon (Medium)", "model_override": "gemini-4-neon-medium"},
+            "agy/gemini-4-neon-medium/med",
+        ),
+        ({"llm_model": "Gemini 4 Neon (Medium)"}, "agy/gemini-4-neon-medium/med"),
+        ({"llm_model": "Gemini Helium (High)"}, "agy/gemini-helium-high/high"),
+    ],
+)
+def test_running_signature_reads_a_live_agy_record_3784(
+    tmp_path: Path, extra: dict[str, str], expected: str
+) -> None:
+    record = {"harness": "antigravity-native", "model_options": _AGY_OPTIONS, **extra}
+    assert omnigent_agent.running_signature({}, tmp_path, record) == expected
+
+
+def test_a_record_naming_no_family_falls_back_to_the_harness_files_3784(tmp_path: Path) -> None:
+    record = {"harness": "", "agent_name": "", "model": "some-model"}
+    assert omnigent_agent.running_signature({}, tmp_path, record) == "?/?/?"

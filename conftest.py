@@ -12,20 +12,26 @@ from typing import Any
 # the same to the scripts the tests run as subprocesses (#1022).
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-# The pack's own tests run its scripts from this checkout, which the installed-copy resolver otherwise never
-# searches (#2485); tests/test_installed_pack.py unsets it to prove that.
-os.environ["AGENT_SKILLS_CHECKOUT"] = "1"
 
 import pytest
 
 from tools import test_env
+
+# A git hook's repository variables (#4355): dropped on import, before any fixture or collection runs `git`, so no test
+# reaches the pushing repo (a session fixture runs before the per-test clearing of test_env.RUNNER below).
+for _var in test_env.GIT_REPO:
+    os.environ.pop(_var, None)
 from tools.gh_trap import install_trap, without_trap
+from tools.pbt_plugin import register_profiles
+
+register_profiles()
 
 # the gatekeeper's test harness, whose fixtures every package's tests run under, and the Omnigent driver's tests
 for package in (
     "gatekeeper",
     "omnigent",
     "loop",
+    "cloud-run",
 ):  # a test imports the fixtures of another package's tests by module name
     sys.path.insert(0, str(Path(__file__).resolve().parent / package / "tests"))
 
@@ -46,7 +52,7 @@ from approvals_harness import (  # noqa: F401
     repo_template,
     required,
     reran,
-    session_fields,
+    unborn_dir,
 )
 
 # No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed
@@ -91,11 +97,7 @@ class StaleHead:
         ):  # trunk starts from main, so main's tip is in trunk's history
             if branch == "trunk":
                 self.git(seed, "switch", "-qc", "trunk")
-            policy = seed / "docs" / "agents" / "gatekeeper.md"
-            policy.parent.mkdir(parents=True, exist_ok=True)
-            policy.write_text(
-                f"# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate: echo {branch}\n```\n"
-            )
+            (seed / ".gatekeeper.yml").write_text(f"checks:\n  full: echo {branch}\n")
             self.git(seed, "add", "-A")
             self.git(seed, "commit", "-qm", f"{branch}'s gate")
             self.git(seed, "push", "-q", str(self.origin), branch)
@@ -360,34 +362,6 @@ def _no_cold_start_wait(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(module, "COLD_START_SECONDS", 0)
 
 
-# The modules that read loop events from a real bare remote on purpose; every other omnigent_agent test gets none.
-READS_LOOP_EVENTS = {"test_omnigent_agent_events", "test_lead_event"}
-
-
-@pytest.fixture(autouse=True)
-def _no_loop_events_read(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The supervisor's loop-event read is an `ls-remote origin` of the real checkout, one per poll: 0.5 s on a quiet
-    host, a minute and a timeout where the proxy is slow (#1610). A module that imports its fixtures by name from
-    test_omnigent_agent (as the traffic one does) misses that module's `no_loop_events`, so this applies it to all."""
-    module = sys.modules.get("omnigent_agent")
-    if module and request.module.__name__ not in READS_LOOP_EVENTS:
-        monkeypatch.setattr(module, "read_loop_events", lambda cwd=None: None)
-
-
-# The one module that runs land's `own-pr` start for real, against a fake script.
-STARTS_OWN_PR = {"test_approvals_own_prs"}
-
-
-@pytest.fixture(autouse=True)
-def _no_own_pr_start(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """land starts omnigent_agent.py `own-pr` for each PR it names (#2161): a test of land starts none."""
-    if request.module.__name__ in STARTS_OWN_PR:
-        return
-    from approvals_harness import approvals
-
-    monkeypatch.setattr(approvals, "own_prs", lambda pulls: None)
-
-
 @pytest.fixture(autouse=True)
 def _outside_omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests run as if outside an Omnigent session; one that needs a session sets it."""
@@ -400,36 +374,58 @@ def _outside_omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _own_gate_slot(
+def _own_cache(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    """approvals.py's gate steps take the host gate slot: its tests take one of their own, since the host's may be
-    held by a gate running above this suite (#940)."""
+    """approvals.py's tests keep a cache and config home of their own, so a host's never changes what they check
+    (#940)."""
     if request.module.__name__.startswith("test_approvals"):
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
-        monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
-        monkeypatch.setenv("GATE_SLOTS", "1")  # one slot, so a held slot 1 is a full host (#1138)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(unborn_dir(tmp_path_factory, "cache")))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(unborn_dir(tmp_path_factory, "config")))
 
 
 @pytest.fixture(autouse=True)
-def _no_heavy_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Heavy steps run unwrapped, as under a wrapped run, so a host's own heavy wrapper file never wraps a test's
-    step; test_approvals_heavy_wrapper.py clears it and fakes the host's config home."""
-    monkeypatch.setenv("LOOP_HEAVY_WRAPPED", "1")
+def _no_run_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks run bare, so a developer's own GATEKEEPER_RUN_PREFIX (the resources queue) never wraps a test's step;
+    the tests of the prefix set it themselves."""
+    monkeypatch.delenv("GATEKEEPER_RUN_PREFIX", raising=False)
+
+
+@pytest.fixture(scope="session")
+def shared_git_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """One read-only folder per worker holding what every test's git reads and none writes: an empty global config and
+    a template directory with an empty `hooks/` and `info/exclude` (so `git init` copies none of the 14 sample hooks). Read-only, so a test that
+    writes through git's global config fails loudly instead of leaking into the next test (#4748)."""
+    root = tmp_path_factory.mktemp("shared-git")
+    # no reflogs (one `logs/` tree per repo), no auto-gc, no `.rev` file beside a pack, refs in one reftable instead of a
+    # file per ref (an older git ignores that), and fetched or pushed objects stay in one pack instead of one file each:
+    # a test's repo costs fewer paths and no test reads these (#4748)
+    (root / "gitconfig").write_text(
+        "[core]\n\tlogAllRefUpdates = false\n[gc]\n\tauto = 0\n[transfer]\n\tunpackLimit = 1\n[pack]\n\twriteReverseIndex = false\n[maintenance]\n\tauto = false\n[init]\n\tdefaultRefFormat = reftable\n"
+    )
+    templates = root / "templates"
+    (templates / "hooks").mkdir(parents=True)  # tests write their hooks here
+    (templates / "info").mkdir()
+    (templates / "info/exclude").touch()
+    shared = (root / "gitconfig", templates / "info/exclude")
+    for path in shared:
+        path.chmod(0o444)
+    # read-only, so a test can't edit the shared copy; git makes its own writable copy in each repo
+    for folder in (templates / "hooks", templates / "info", templates, root):
+        folder.chmod(0o555)
+    yield root
+    for folder in (root, templates, templates / "hooks", templates / "info"):
+        folder.chmod(0o755)
 
 
 @pytest.fixture(autouse=True)
-def _no_user_git_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch, shared_git_env: Path) -> None:
     """Git reads no global or system config, so a host's signing program or identity can't change a test's outcome."""
-    empty = tmp_path_factory.mktemp("git-config") / "gitconfig"
-    empty.touch()
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(shared_git_env / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(shared_git_env / "templates"))
 
 
 @pytest.fixture(autouse=True)
@@ -498,3 +494,22 @@ def role_file(tmp_path: Path) -> Callable[[str], str]:
         return str(path)
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _own_checkout_policy_is_heads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that reads this checkout's own policy reads the commit under test (`HEAD`), not `origin/<base>`, which a PR
+    that renames a policy key can't change yet: the base keeps the old keys until the PR lands, and every such test
+    would refuse them. Tests that build their own repos read their own refs as before."""
+    from approvals_harness import approvals
+
+    real = approvals.policy_base
+    here = str(Path(__file__).resolve().parent)
+
+    def policy_base(root: str, base: str | None = None) -> tuple[str, str] | None:
+        found = real(root, base)
+        if found is not None and Path(root).resolve().is_relative_to(here):
+            return found[0], "HEAD"
+        return found
+
+    monkeypatch.setattr(approvals, "policy_base", policy_base)

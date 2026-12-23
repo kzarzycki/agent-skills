@@ -12,6 +12,7 @@ from approvals_harness import (
     gatekeeper_md,
     git_in,
 )
+from test_approvals import put_policy
 
 OLD = gatekeeper_md("loop:\n  gate: mise run check\n")
 NEW = gatekeeper_md(
@@ -40,9 +41,9 @@ def checkout(repo: Path) -> None:
 
 
 def policy(repo: Path, text: str, message: str) -> str:
-    agents = repo / "docs" / "agents"
+    agents = repo
     agents.mkdir(parents=True, exist_ok=True)
-    (agents / "gatekeeper.md").write_text(text)
+    put_policy(agents, text)
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", message)
     return git_in(repo, "rev-parse", "HEAD").strip()
@@ -65,7 +66,7 @@ def test_a_checkout_behind_its_base_gates_under_the_bases_steps(
     monkeypatch.chdir(repo)
     assert [step["name"] for step in approvals.gate_plan()] == ["lint", "unit"]
     assert capsys.readouterr().err == (
-        f"approvals.py: docs/agents/gatekeeper.md in the working tree (at {old}) differs from origin/main's"
+        f"approvals.py: .gatekeeper.yml in the working tree (at {old}) differs from origin/main's"
         f" (at {new}): using origin/main's\n"
     )
     approvals.gate_plan()
@@ -78,7 +79,7 @@ def test_a_checkout_without_origin_reads_the_working_tree_and_says_so(
     repo = tmp_path / "repo"
     checkout(repo)
     policy(repo, OLD, "one gate")
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(NEW)  # uncommitted, and still read
+    put_policy(repo, NEW)  # uncommitted, and still read
     monkeypatch.chdir(repo)
     assert [step["name"] for step in approvals.gate_plan()] == ["lint", "unit"]
     assert capsys.readouterr().err == UNBASED
@@ -174,7 +175,12 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     monkeypatch.setattr(
         approvals,
         "locked",
-        lambda *_a: based["push"](gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")) or True,
+        lambda *_a: (
+            based["push"](
+                gatekeeper_md("loop:\n  gate: echo newer\nland:\n  pre_land: echo newer\n")
+            )
+            or True
+        ),
     )
     monkeypatch.setattr(approvals, "unlock", lambda *_a: subprocess.CompletedProcess([], 0, "", ""))
     judged: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
@@ -187,7 +193,7 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     )
     assert approvals.landing(7) == (0, False)
     [(named, policy)] = judged
-    assert (policy["gate"], policy.get("cap")) == ("echo newer", 5)
+    assert (policy["gate"], policy.get("pre_land")) == ("echo newer", "echo newer")
     assert "verdict" not in named[0]
 
 
@@ -277,7 +283,7 @@ def test_where_a_land_runs_is_its_bases_policy(
         assert approvals.landing(7) == (0, False)
 
 
-OWNED = gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")
+OWNED = gatekeeper_md("loop:\n  gate: echo newer\nland:\n  pre_land: echo newer\n")
 
 
 def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
@@ -291,13 +297,13 @@ def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
     seen: list[Any] = []
 
     def readied(named: list[dict[str, Any]], required: set[str], tracker: Any, loop: Any) -> Any:
-        seen.append(approvals.settings(loop).get("cap"))
+        seen.append(approvals.settings(loop).get("pre_land"))
         raise approvals.Refused("readied")
 
     monkeypatch.setattr(approvals, "readied", readied)
     with pytest.raises(approvals.Refused, match="readied"):
         approvals.landing(7)
-    assert seen == [5]
+    assert seen == ["echo newer"]
 
 
 @pytest.mark.parametrize(
@@ -335,7 +341,7 @@ def test_a_draft_readied_before_the_lock_wait_goes_back_to_draft_when_the_new_po
     def landable(pull: dict[str, Any], _tracker: Any, loop: Any, *_a: Any, **_kw: Any) -> Any:
         judging.append(pull["number"])
         assert pull["isDraft"]
-        if approvals.settings(loop).get("cap"):
+        if approvals.settings(loop).get("pre_land"):
             return approvals.Verdict((approvals.WAITING, False), issues=[])
         return approvals.Verdict(None, draft=True, issues=[])
 

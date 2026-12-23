@@ -1,0 +1,31 @@
+spec:
+  auto:
+    - bug
+    - follow-up
+    - sub-issue
+
+risk:
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        labels: [size:L, size:XL, area:api]
+        paths: [billing/**, .github/**]
+      merge: go
+    - name: critical
+      label: risk:critical
+      merge: approval
+
+tracker:
+  # every issue carries at least one component: where the change lands
+  components:
+    api: the HTTP service.
+    web: the browser UI and its e2e suite, not `api`.
+    agents: the loop, skills and CI.
+
+  labels:
+    triaged-by-bot: classifies only.
+
+  categories:
+    ops: an operational outcome with no code change.

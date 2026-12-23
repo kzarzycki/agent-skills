@@ -1,4 +1,4 @@
-source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 source_tag: null
 stable_baseline_tag: v1.2.3
 included_skills:
@@ -31,7 +31,7 @@ excluded_skills:
 - setup-matt-pocock-skills
 owned_overlays:
 - path: overlays/skills/ask-matt/SKILL.md
-  sha256: f9bcd307d112b35c0220b347134861d4c1320397b9b01fa1e549cf844d442475
+  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
   mode: '100644'
 - path: overlays/skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -43,7 +43,7 @@ owned_overlays:
   sha256: 2308a672978864633286fb9f0792b08657e501426b3f7883fc418d5d2eac5eb0
   mode: '100644'
 - path: overlays/skills/code-review/SKILL.md
-  sha256: 3fab3a8d1e53ea4b8fdf61f720b705bb31f81da3f10e2f2cda58655d406e2e5d
+  sha256: bdd77297ddff80d9e98ca4794894ccbf17035216c3651e2fc3809bce76d65eb4
   mode: '100644'
 - path: overlays/skills/code-review/agents/openai.yaml
   sha256: 8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352
@@ -67,13 +67,13 @@ owned_overlays:
   sha256: 35103539fc36873eea36074769ad454f9379d6fc8b2dc0e26ce987fd3bfe5503
   mode: '100644'
 - path: overlays/skills/domain-modeling/ADR-FORMAT.md
-  sha256: 0960e6473d479783f1bc3abfc609b4be22531a9270df1234d9b7c1a53803e494
+  sha256: 78bce240485724eba57fd37b3e112734169845d0fd41b3ef112c2e6a158cdd21
   mode: '100644'
 - path: overlays/skills/domain-modeling/GLOSSARY-FORMAT.md
-  sha256: a881be42e0c9feae0f686373ecb66fe9c5700e7fac09007d2a5325c41c2cf507
+  sha256: 5be897ab64e5dcf20ccffaab7fb6f0cb4dc0415d88fca6bc80032531b72ec59c
   mode: '100644'
 - path: overlays/skills/domain-modeling/SKILL.md
-  sha256: 024c8668c5d0255d2bacb01bfaba45d8977c15ea1c05f1e3582db90c90b77b35
+  sha256: 441124987fa4075d9a55959d1b9a64f3e7bc0322ad8989508f1e15aeb185c968
   mode: '100644'
 - path: overlays/skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -85,31 +85,31 @@ owned_overlays:
   sha256: 94cd0ab161fb468a836349f5ed482ba58ce8e709a05c57ce533d739dbd35cca9
   mode: '100644'
 - path: overlays/skills/grilling/SKILL.md
-  sha256: 8d3bce0cf9eb146c7355d982273aeba79e51f362b5be5124f452af19d03d67cb
+  sha256: 558a20ca2f1fd12aa88e20959219e6cd3adbbb37dc32963282144cbdfa8869a0
   mode: '100644'
 - path: overlays/skills/grilling/agents/openai.yaml
   sha256: 1411d7df7d99b7e621a1ff8283c8133cc2464be63d064e52d8ce169c6800ee9b
   mode: '100644'
 - path: overlays/skills/handoff/SKILL.md
-  sha256: c4f72a2434997d7806e0dc04fdc760c8ef485cfdbd2f382396d6dcce41097139
+  sha256: f707b02ff84b27c133c27dbf327f70968dd51cfa8e81eb881e770d868eaee8bd
   mode: '100644'
 - path: overlays/skills/handoff/agents/openai.yaml
   sha256: 5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28
   mode: '100644'
 - path: overlays/skills/implement-spec/SKILL.md
-  sha256: 3d855e3e2f1e909803ea7879086814f2c42a059278462f447fc84230f5a1f902
+  sha256: cb0a45a9a9c18ec3319b7a6ea76c4c07e0ae1dcd16b14d58f0803f5189825c54
   mode: '100644'
 - path: overlays/skills/implement-spec/agents/openai.yaml
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
   mode: '100644'
 - path: overlays/skills/implement/SKILL.md
-  sha256: 67f221f1a2c229676bc9cb379e76c17f8d17c93cdf9372fcbae549e475bf00d6
+  sha256: e9ac63d8aa9737faae9269d763560871d2d4e02f7a9d99b9e30a2da48757d3c1
   mode: '100644'
 - path: overlays/skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: overlays/skills/improve-codebase-architecture/SKILL.md
-  sha256: d5ea838df5a9f1b9534f90044480d03e10e8f56a77e6bb8d79d69c2107306bf0
+  sha256: a9daf780abecd5bb2013cd34aa72fa7f6b752e7bb434157e32299270b2219fac
   mode: '100644'
 - path: overlays/skills/improve-codebase-architecture/agents/openai.yaml
   sha256: c8cb20f68ebf0edb4e497bc11ae5fcaa196004e661cd189015b04f4109ced7f1
@@ -124,7 +124,7 @@ owned_overlays:
   sha256: ac9da0b1f2814a47b4a64c9588675e6f7aeff868d91d5ed795173253060a330b
   mode: '100644'
 - path: overlays/skills/pr/SKILL.md
-  sha256: f92c28a76fd33976c30217db41ab4f48e27debf90f037a4e1de56ce0a68d8601
+  sha256: 8d4ec0d03a04dcffde1de47a87e09ecc8784868bfdbb8fa99c8ef6faaf4148df
   mode: '100644'
 - path: overlays/skills/pr/agents/openai.yaml
   sha256: 2295b586624db4ef546f3fd4695492f039d941a46d8a1593a702ce3ca511b8ad
@@ -133,7 +133,7 @@ owned_overlays:
   sha256: 74913de90cd82f678cb8fcd8a8bdb69e33e161395af9c223febe4cba5023015f
   mode: '100644'
 - path: overlays/skills/prototype/SKILL.md
-  sha256: bd46b45be77aef4e95e055fb37d6c8fb7121bcfa4eae6df84558de076977f178
+  sha256: f834130feed250b90256d9d7e128233830e9190850b95f77cb7c27c0d91d087f
   mode: '100644'
 - path: overlays/skills/prototype/UI.md
   sha256: 4f49367cc843ff3b5cf73f0515e15e455ca8c028b9da5e86a7dbbf1aaadea28c
@@ -154,16 +154,13 @@ owned_overlays:
   sha256: cb6fb9d7e6b4be5975f41f6def1dd00a1255bad5d9b02696b124c924a8b8745c
   mode: '100644'
 - path: overlays/skills/tdd/SKILL.md
-  sha256: ecf9383919f30d6da82f158c8cc03d659a7ef916ecb6e40bab8727f26b8c8a02
+  sha256: aaab06adc6c7b141d9226c3db2bee5d471965a5b46a0905f939ed0728a94c35b
   mode: '100644'
 - path: overlays/skills/tdd/agents/openai.yaml
   sha256: ea6f01cf1b8c06a4b0f5b649d74b1b8ce8685e72af1b38d70d877693e092af0b
   mode: '100644'
-- path: overlays/skills/teach/GLOSSARY-FORMAT.md
-  sha256: 883378b04d2fc3a7245eaf8eb8b725daaf9a99dea74a6a02cd7a2901c4a5b715
-  mode: '100644'
 - path: overlays/skills/teach/LEARNING-RECORD-FORMAT.md
-  sha256: 928a39f4aa0bcad493b14ce3abbdd66bc209bd15439e81fa72ef01f3663fdaf1
+  sha256: ade4fbe765ccadacd426fd772be6cfba08aca2e1240da3119de964a5a48fc443
   mode: '100644'
 - path: overlays/skills/teach/MISSION-FORMAT.md
   sha256: 64976b1e2564b99e88285f0a5d2270b9cdbe229f762a22394a060dc9ed182660
@@ -172,19 +169,19 @@ owned_overlays:
   sha256: 2d98f5e126f80a8f383375f7153db64b2a26724d81c1ec907403f21afcb977a4
   mode: '100644'
 - path: overlays/skills/teach/SKILL.md
-  sha256: b9ec98f91415acb355a0ae1971b95a03959bc10f5f42585cf1956aa665b49b34
+  sha256: de2df09bedbe3d5fa318ab0e8d11f67545b735865cc787c8818e7ff91df02641
   mode: '100644'
 - path: overlays/skills/teach/agents/openai.yaml
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: overlays/skills/to-spec/SKILL.md
-  sha256: 050683d8ca34d5fa80411682d3215c460efa266cf6c00a00bcbee08bf2b4cd0b
+  sha256: 85b54eba6c12b220673c27f099c644e2035625790918ee4940794d93382aafa6
   mode: '100644'
 - path: overlays/skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
   mode: '100644'
 - path: overlays/skills/to-tickets/SKILL.md
-  sha256: 45cac3136763d069aa99678c3e0ba2bc4fae8a55c7f99a9a49f7c8e952c84816
+  sha256: 2be12c06ff4fdac3b4528b56bcafe25441c48c3a5e78093deb94297168bb06a0
   mode: '100644'
 - path: overlays/skills/to-tickets/agents/openai.yaml
   sha256: 21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090
@@ -196,7 +193,7 @@ owned_overlays:
   sha256: 141d874a78f80a5c23f70c5f25ef8542025a7d4d030f408d0dd6a5755452785e
   mode: '100644'
 - path: overlays/skills/triage/SKILL.md
-  sha256: 55a2844cf3c65113b69405525bfd055e99c641bffaf8c27a0bbdc4791b1a8320
+  sha256: 3ef62d08bbda1ad76b729eace17bf6a39ebd6ad5107e8bdf5c4f2385f6d57884
   mode: '100644'
 - path: overlays/skills/triage/agents/openai.yaml
   sha256: 2e683717720cf456d165d0bb1a68bb600d0b6a8ccb61841c172e50d26f95351c
@@ -208,7 +205,7 @@ owned_overlays:
   sha256: b41faadf741d51e4ea184148b2d1854d93f947aaf754c7844f70a00f04194999
   mode: '100644'
 - path: overlays/skills/wayfinder/SKILL.md
-  sha256: 3b02daf6dc92c5d8ff761ba0e57e4980e4671d3cced59499408a53e393dfc9c1
+  sha256: a3a94fbe249d9b85e5232e5ca48020219e1d039899bc3362f32cf6afaa4d0490
   mode: '100644'
 - path: overlays/skills/wayfinder/agents/openai.yaml
   sha256: 88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073
@@ -220,107 +217,107 @@ owned_overlays:
   sha256: 98f44d682d58e262f160dc59a8befc365e0aa65820dd0261864af26aa8e59d83
   mode: '100644'
 - path: overlays/skills/wizard/template.sh
-  sha256: 2b9bceab14f71bf05d54847155b37c466065f2e86d83b348a70dacc0bff0a01f
+  sha256: ebf67ff1337a2e3ea09d64c8c7bb6659739e6a1a33685db0b38c25dc6c6caff0
   mode: '100644'
 source_mappings:
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/ask-matt
   destination_path: skills/ask-matt
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/in-progress/claude-handoff
   destination_path: skills/claude-handoff
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/code-review
   destination_path: skills/code-review
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/codebase-design
   destination_path: skills/codebase-design
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/diagnosing-bugs
   destination_path: skills/diagnosing-bugs
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/domain-modeling
   destination_path: skills/domain-modeling
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/grill-with-docs
   destination_path: skills/grill-with-docs
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/productivity/grilling
   destination_path: skills/grilling
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/productivity/handoff
   destination_path: skills/handoff
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/implement
   destination_path: skills/implement
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/implement-spec
   destination_path: skills/implement-spec
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/improve-codebase-architecture
   destination_path: skills/improve-codebase-architecture
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/in-progress/loop-me
   destination_path: skills/loop-me
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/pr
   destination_path: skills/pr
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/prototype
   destination_path: skills/prototype
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/research
   destination_path: skills/research
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/retro
   destination_path: skills/retro
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/tdd
   destination_path: skills/tdd
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/productivity/teach
   destination_path: skills/teach
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/to-spec
   destination_path: skills/to-spec
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/to-tickets
   destination_path: skills/to-tickets
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/triage
   destination_path: skills/triage
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/productivity/wait-what
   destination_path: skills/wait-what
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/wayfinder
   destination_path: skills/wayfinder
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 5863806dd4e15c63174bee4e7515a4256792ecfa
+  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
   source_path: skills/engineering/wizard
   destination_path: skills/wizard
 source_files:
@@ -328,7 +325,7 @@ source_files:
   sha256: a8aa20158609ef39e2b308b6ba0660c91066838d07a867202e63a7744a88a3ed
   mode: '100644'
 - path: skills/ask-matt/SKILL.md
-  sha256: 1371f5ce005de0992a44b137748bfb960a56948aa9871b405fe9d90b24332e3c
+  sha256: e2256c5fe1e7a0e674eb7eb3fb5e0c70462d09cfd6ceb3dbe0afcaecc1cdbfbe
   mode: '100644'
 - path: skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -340,7 +337,7 @@ source_files:
   sha256: 2308a672978864633286fb9f0792b08657e501426b3f7883fc418d5d2eac5eb0
   mode: '100644'
 - path: skills/code-review/SKILL.md
-  sha256: 9c921a8d88138a41401d8897ca1bb852088ab1b7b605cdd04edc13e3e8aab6dd
+  sha256: a3f74e069e9f8fc81fd11471dd16f4002f81bd7abb84c4879a4461b5f17bba81
   mode: '100644'
 - path: skills/code-review/agents/openai.yaml
   sha256: 8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352
@@ -367,13 +364,13 @@ source_files:
   sha256: 35103539fc36873eea36074769ad454f9379d6fc8b2dc0e26ce987fd3bfe5503
   mode: '100644'
 - path: skills/domain-modeling/ADR-FORMAT.md
-  sha256: 944c92aa790e8fbdc9199640b170979abb8a34ba8d0fe18c2a01a63bce140ca0
+  sha256: 76f8be226ec34c6dbc298f6cdecade75f012b30001ff13cf0ca3a620761656b4
   mode: '100644'
 - path: skills/domain-modeling/GLOSSARY-FORMAT.md
-  sha256: 21dcc40cdec8e151a829b98ab1517c1867bc444e3665134a98c6983411996801
+  sha256: 479bb4d9cae0ef5cca8fa23ffb5ed5b1b93b41490878315551ceb0c727146cb6
   mode: '100644'
 - path: skills/domain-modeling/SKILL.md
-  sha256: 7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3
+  sha256: d0ad21ef16c6d77ef309b24916c4a0fa38f54fed61b9ec07d31e6f26ac967092
   mode: '100644'
 - path: skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -385,34 +382,34 @@ source_files:
   sha256: 94cd0ab161fb468a836349f5ed482ba58ce8e709a05c57ce533d739dbd35cca9
   mode: '100644'
 - path: skills/grilling/SKILL.md
-  sha256: a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2
+  sha256: f0596f6b01bf15857a2f237f1243cb70e38663d6bf44f13955c83fb0263ca5bb
   mode: '100644'
 - path: skills/grilling/agents/openai.yaml
   sha256: 1411d7df7d99b7e621a1ff8283c8133cc2464be63d064e52d8ce169c6800ee9b
   mode: '100644'
 - path: skills/handoff/SKILL.md
-  sha256: 4cbb043950dad2ffd3662ff1a5a0b51ae676004b5cae10e3787e8ee7a4ee69d3
+  sha256: b6976f8159ee2d55c4810f955bbf6e16183c80ffcaff6f9627c0d7b6fa96fb05
   mode: '100644'
 - path: skills/handoff/agents/openai.yaml
   sha256: 5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28
   mode: '100644'
 - path: skills/implement-spec/SKILL.md
-  sha256: 1993a473cec40ac85d081c112cdffdc63ec3267c2e412055ad09e013a2f623d1
+  sha256: 345e208863ad4a5404e0a323b2db3b1d974993e1e9f1c49b3044e835a75d3db0
   mode: '100644'
 - path: skills/implement-spec/agents/openai.yaml
   sha256: fd41efb42c60c96320d6531be7e4bf15cbf5518cd652d57dff27ccffa46988e9
   mode: '100644'
 - path: skills/implement/SKILL.md
-  sha256: 483bdc4ccf4ac31d86ac7beeaa0d0db80313e71e120bb8c59b3196ae5decd53d
+  sha256: 8985000d99a4634448f5c82000ef67e65aee9502355a9b90d0b4bc45207b3edb
   mode: '100644'
 - path: skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: skills/improve-codebase-architecture/HTML-REPORT.md
-  sha256: 581e8bb5a521e46bbda8ca7e19b15948bed882187108092ebb90c62513b77528
+  sha256: deb066baae18bfb513f42895e3a805e3937720cb7966b4f41923055f69abc6b4
   mode: '100644'
 - path: skills/improve-codebase-architecture/SKILL.md
-  sha256: 35b03a3db61e0f5aa333ea59b54963e45a3d2ace6649b2ef4f9576603e2582a6
+  sha256: 8617e4fe3fcbf5d5bcdd21999165cf72573c25b61e545779c84acdd76c8309f2
   mode: '100644'
 - path: skills/improve-codebase-architecture/agents/openai.yaml
   sha256: c8cb20f68ebf0edb4e497bc11ae5fcaa196004e661cd189015b04f4109ced7f1
@@ -436,7 +433,7 @@ source_files:
   sha256: f61c7d249e786a79ef289018901c348271e1798dd0b0bc5607b5c6f4d4a01ab9
   mode: '100644'
 - path: skills/prototype/SKILL.md
-  sha256: 714de632d116bb73f65cdb5a882db15b9369a6713b9a47c0fad827848f0bfbe3
+  sha256: 04a5df3294f0af9d45607555c356cb80853ae13c6e93cfa5eb7eb8f8e22aff7a
   mode: '100644'
 - path: skills/prototype/UI.md
   sha256: 723211e878acbc7b6ff09755263f3295cde724ba902ff0064da41eed51d45ad3
@@ -451,13 +448,13 @@ source_files:
   sha256: 9b4c470d63221c1f68f22df70b83e2f12401b317babe0d1b7b5f24a974474d0d
   mode: '100644'
 - path: skills/retro/SKILL.md
-  sha256: 33fbc28568e3146f20fd908b12998bc0ab30aa4f4c87288199a40793efa94696
+  sha256: 627dbb53d8d985bac9c0b13013e0f343ae975edd8ab0a213f6a18c649f2ff0e1
   mode: '100644'
 - path: skills/retro/agents/openai.yaml
   sha256: cb6fb9d7e6b4be5975f41f6def1dd00a1255bad5d9b02696b124c924a8b8745c
   mode: '100644'
 - path: skills/tdd/SKILL.md
-  sha256: 5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0
+  sha256: b180fc844c93498d5b159496f6b6a8c70c91fcf758119b3a1d3137d67c3c55de
   mode: '100644'
 - path: skills/tdd/agents/openai.yaml
   sha256: ea6f01cf1b8c06a4b0f5b649d74b1b8ce8685e72af1b38d70d877693e092af0b
@@ -468,11 +465,8 @@ source_files:
 - path: skills/tdd/tests.md
   sha256: 859f9e592c188fda4fc7277dd180e4ce9c7a2e13f6efe1f6f29eccc9d28c106a
   mode: '100644'
-- path: skills/teach/GLOSSARY-FORMAT.md
-  sha256: 9b99859ec28437668130d8f2ce5a342938970f8a1ed4fd38c3eab4f4b5fff210
-  mode: '100644'
 - path: skills/teach/LEARNING-RECORD-FORMAT.md
-  sha256: 701fa34b6748aa89e6c960ffb815257f481a7d77fb2900f9028f7edf3fdd6052
+  sha256: 30873a44cb8cb5475617b166b0c9dbdc0bdb146289c6f273d9b3338ed5bacddf
   mode: '100644'
 - path: skills/teach/MISSION-FORMAT.md
   sha256: 8cacbb3c0644d3ae0ea4965564797099401a6930a23f7cf462918576587f2418
@@ -481,7 +475,7 @@ source_files:
   sha256: e9cacf34026e11a8d1c8f9de88abe5bcbf654f4ebdb25cae8c0de0d5f48f44ec
   mode: '100644'
 - path: skills/teach/SKILL.md
-  sha256: 550482c2d674b085c9043b87bfdc14a8f2ec453c736119e7fcbb1e9332bffeba
+  sha256: daddaa2b6bfad40135e2b422be1b9a6e8b240552d39177264c56ead9b3284add
   mode: '100644'
 - path: skills/teach/agents/openai.yaml
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
@@ -493,7 +487,7 @@ source_files:
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
   mode: '100644'
 - path: skills/to-tickets/SKILL.md
-  sha256: 56ec23c5b2782785d4e65bff9e315b6d3aeb4ef977c174a219e99489fada1995
+  sha256: d952e2e773ace0bf72e06356d37e375f06e7e89c6071668699b3f6dffb3543c1
   mode: '100644'
 - path: skills/to-tickets/agents/openai.yaml
   sha256: 21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090
@@ -517,7 +511,7 @@ source_files:
   sha256: b41faadf741d51e4ea184148b2d1854d93f947aaf754c7844f70a00f04194999
   mode: '100644'
 - path: skills/wayfinder/SKILL.md
-  sha256: 0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f
+  sha256: b607096a028c2c22e51d332beca34f31ae03c51a52d2e4c6aed3a2e7561ac514
   mode: '100644'
 - path: skills/wayfinder/agents/openai.yaml
   sha256: 88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073
@@ -529,7 +523,7 @@ source_files:
   sha256: 98f44d682d58e262f160dc59a8befc365e0aa65820dd0261864af26aa8e59d83
   mode: '100644'
 - path: skills/wizard/template.sh
-  sha256: 6566f147299bc6f1d941e64591ed04385416d543e11f96f564c7228f5018d0ed
+  sha256: 50acbae873cab02ded55e61be817275b83fad4e7f562b2aea49719fe2920dd64
   mode: '100644'
 patch_files: []
 license_files:
@@ -538,7 +532,7 @@ license_files:
   mode: '100644'
 output_files:
 - path: skills/ask-matt/SKILL.md
-  sha256: f9bcd307d112b35c0220b347134861d4c1320397b9b01fa1e549cf844d442475
+  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
   mode: '100644'
 - path: skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -550,7 +544,7 @@ output_files:
   sha256: 2308a672978864633286fb9f0792b08657e501426b3f7883fc418d5d2eac5eb0
   mode: '100644'
 - path: skills/code-review/SKILL.md
-  sha256: 3fab3a8d1e53ea4b8fdf61f720b705bb31f81da3f10e2f2cda58655d406e2e5d
+  sha256: bdd77297ddff80d9e98ca4794894ccbf17035216c3651e2fc3809bce76d65eb4
   mode: '100644'
 - path: skills/code-review/agents/openai.yaml
   sha256: 8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352
@@ -574,13 +568,13 @@ output_files:
   sha256: 35103539fc36873eea36074769ad454f9379d6fc8b2dc0e26ce987fd3bfe5503
   mode: '100644'
 - path: skills/domain-modeling/ADR-FORMAT.md
-  sha256: 0960e6473d479783f1bc3abfc609b4be22531a9270df1234d9b7c1a53803e494
+  sha256: 78bce240485724eba57fd37b3e112734169845d0fd41b3ef112c2e6a158cdd21
   mode: '100644'
 - path: skills/domain-modeling/GLOSSARY-FORMAT.md
-  sha256: a881be42e0c9feae0f686373ecb66fe9c5700e7fac09007d2a5325c41c2cf507
+  sha256: 5be897ab64e5dcf20ccffaab7fb6f0cb4dc0415d88fca6bc80032531b72ec59c
   mode: '100644'
 - path: skills/domain-modeling/SKILL.md
-  sha256: 024c8668c5d0255d2bacb01bfaba45d8977c15ea1c05f1e3582db90c90b77b35
+  sha256: 441124987fa4075d9a55959d1b9a64f3e7bc0322ad8989508f1e15aeb185c968
   mode: '100644'
 - path: skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -592,31 +586,31 @@ output_files:
   sha256: 94cd0ab161fb468a836349f5ed482ba58ce8e709a05c57ce533d739dbd35cca9
   mode: '100644'
 - path: skills/grilling/SKILL.md
-  sha256: 8d3bce0cf9eb146c7355d982273aeba79e51f362b5be5124f452af19d03d67cb
+  sha256: 558a20ca2f1fd12aa88e20959219e6cd3adbbb37dc32963282144cbdfa8869a0
   mode: '100644'
 - path: skills/grilling/agents/openai.yaml
   sha256: 1411d7df7d99b7e621a1ff8283c8133cc2464be63d064e52d8ce169c6800ee9b
   mode: '100644'
 - path: skills/handoff/SKILL.md
-  sha256: c4f72a2434997d7806e0dc04fdc760c8ef485cfdbd2f382396d6dcce41097139
+  sha256: f707b02ff84b27c133c27dbf327f70968dd51cfa8e81eb881e770d868eaee8bd
   mode: '100644'
 - path: skills/handoff/agents/openai.yaml
   sha256: 5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28
   mode: '100644'
 - path: skills/implement-spec/SKILL.md
-  sha256: 3d855e3e2f1e909803ea7879086814f2c42a059278462f447fc84230f5a1f902
+  sha256: cb0a45a9a9c18ec3319b7a6ea76c4c07e0ae1dcd16b14d58f0803f5189825c54
   mode: '100644'
 - path: skills/implement-spec/agents/openai.yaml
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
   mode: '100644'
 - path: skills/implement/SKILL.md
-  sha256: 67f221f1a2c229676bc9cb379e76c17f8d17c93cdf9372fcbae549e475bf00d6
+  sha256: e9ac63d8aa9737faae9269d763560871d2d4e02f7a9d99b9e30a2da48757d3c1
   mode: '100644'
 - path: skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: skills/improve-codebase-architecture/SKILL.md
-  sha256: d5ea838df5a9f1b9534f90044480d03e10e8f56a77e6bb8d79d69c2107306bf0
+  sha256: a9daf780abecd5bb2013cd34aa72fa7f6b752e7bb434157e32299270b2219fac
   mode: '100644'
 - path: skills/improve-codebase-architecture/agents/openai.yaml
   sha256: c8cb20f68ebf0edb4e497bc11ae5fcaa196004e661cd189015b04f4109ced7f1
@@ -631,7 +625,7 @@ output_files:
   sha256: ac9da0b1f2814a47b4a64c9588675e6f7aeff868d91d5ed795173253060a330b
   mode: '100644'
 - path: skills/pr/SKILL.md
-  sha256: f92c28a76fd33976c30217db41ab4f48e27debf90f037a4e1de56ce0a68d8601
+  sha256: 8d4ec0d03a04dcffde1de47a87e09ecc8784868bfdbb8fa99c8ef6faaf4148df
   mode: '100644'
 - path: skills/pr/agents/openai.yaml
   sha256: 2295b586624db4ef546f3fd4695492f039d941a46d8a1593a702ce3ca511b8ad
@@ -640,7 +634,7 @@ output_files:
   sha256: 74913de90cd82f678cb8fcd8a8bdb69e33e161395af9c223febe4cba5023015f
   mode: '100644'
 - path: skills/prototype/SKILL.md
-  sha256: bd46b45be77aef4e95e055fb37d6c8fb7121bcfa4eae6df84558de076977f178
+  sha256: f834130feed250b90256d9d7e128233830e9190850b95f77cb7c27c0d91d087f
   mode: '100644'
 - path: skills/prototype/UI.md
   sha256: 4f49367cc843ff3b5cf73f0515e15e455ca8c028b9da5e86a7dbbf1aaadea28c
@@ -661,16 +655,13 @@ output_files:
   sha256: cb6fb9d7e6b4be5975f41f6def1dd00a1255bad5d9b02696b124c924a8b8745c
   mode: '100644'
 - path: skills/tdd/SKILL.md
-  sha256: ecf9383919f30d6da82f158c8cc03d659a7ef916ecb6e40bab8727f26b8c8a02
+  sha256: aaab06adc6c7b141d9226c3db2bee5d471965a5b46a0905f939ed0728a94c35b
   mode: '100644'
 - path: skills/tdd/agents/openai.yaml
   sha256: ea6f01cf1b8c06a4b0f5b649d74b1b8ce8685e72af1b38d70d877693e092af0b
   mode: '100644'
-- path: skills/teach/GLOSSARY-FORMAT.md
-  sha256: 883378b04d2fc3a7245eaf8eb8b725daaf9a99dea74a6a02cd7a2901c4a5b715
-  mode: '100644'
 - path: skills/teach/LEARNING-RECORD-FORMAT.md
-  sha256: 928a39f4aa0bcad493b14ce3abbdd66bc209bd15439e81fa72ef01f3663fdaf1
+  sha256: ade4fbe765ccadacd426fd772be6cfba08aca2e1240da3119de964a5a48fc443
   mode: '100644'
 - path: skills/teach/MISSION-FORMAT.md
   sha256: 64976b1e2564b99e88285f0a5d2270b9cdbe229f762a22394a060dc9ed182660
@@ -679,19 +670,19 @@ output_files:
   sha256: 2d98f5e126f80a8f383375f7153db64b2a26724d81c1ec907403f21afcb977a4
   mode: '100644'
 - path: skills/teach/SKILL.md
-  sha256: b9ec98f91415acb355a0ae1971b95a03959bc10f5f42585cf1956aa665b49b34
+  sha256: de2df09bedbe3d5fa318ab0e8d11f67545b735865cc787c8818e7ff91df02641
   mode: '100644'
 - path: skills/teach/agents/openai.yaml
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: skills/to-spec/SKILL.md
-  sha256: 050683d8ca34d5fa80411682d3215c460efa266cf6c00a00bcbee08bf2b4cd0b
+  sha256: 85b54eba6c12b220673c27f099c644e2035625790918ee4940794d93382aafa6
   mode: '100644'
 - path: skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
   mode: '100644'
 - path: skills/to-tickets/SKILL.md
-  sha256: 45cac3136763d069aa99678c3e0ba2bc4fae8a55c7f99a9a49f7c8e952c84816
+  sha256: 2be12c06ff4fdac3b4528b56bcafe25441c48c3a5e78093deb94297168bb06a0
   mode: '100644'
 - path: skills/to-tickets/agents/openai.yaml
   sha256: 21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090
@@ -703,7 +694,7 @@ output_files:
   sha256: 141d874a78f80a5c23f70c5f25ef8542025a7d4d030f408d0dd6a5755452785e
   mode: '100644'
 - path: skills/triage/SKILL.md
-  sha256: 55a2844cf3c65113b69405525bfd055e99c641bffaf8c27a0bbdc4791b1a8320
+  sha256: 3ef62d08bbda1ad76b729eace17bf6a39ebd6ad5107e8bdf5c4f2385f6d57884
   mode: '100644'
 - path: skills/triage/agents/openai.yaml
   sha256: 2e683717720cf456d165d0bb1a68bb600d0b6a8ccb61841c172e50d26f95351c
@@ -715,7 +706,7 @@ output_files:
   sha256: b41faadf741d51e4ea184148b2d1854d93f947aaf754c7844f70a00f04194999
   mode: '100644'
 - path: skills/wayfinder/SKILL.md
-  sha256: 3b02daf6dc92c5d8ff761ba0e57e4980e4671d3cced59499408a53e393dfc9c1
+  sha256: a3a94fbe249d9b85e5232e5ca48020219e1d039899bc3362f32cf6afaa4d0490
   mode: '100644'
 - path: skills/wayfinder/agents/openai.yaml
   sha256: 88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073
@@ -727,5 +718,5 @@ output_files:
   sha256: 98f44d682d58e262f160dc59a8befc365e0aa65820dd0261864af26aa8e59d83
   mode: '100644'
 - path: skills/wizard/template.sh
-  sha256: 2b9bceab14f71bf05d54847155b37c466065f2e86d83b348a70dacc0bff0a01f
+  sha256: ebf67ff1337a2e3ea09d64c8c7bb6659739e6a1a33685db0b38c25dc6c6caff0
   mode: '100644'

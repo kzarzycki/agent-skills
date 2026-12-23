@@ -6,8 +6,8 @@ from pathlib import Path
 
 row = next(
     line
-    for line in Path("gatekeeper/skills/gatekeeper/policy.md").read_text().splitlines()
-    if line.startswith("| `bot.<login>` |")
+    for line in Path("gatekeeper/skills/gatekeeper/references/policy-keys.md").read_text().splitlines()
+    if line.startswith("| `bot_lanes.<login>` |")
 )
 assert "kzarzycki/agent-skills/<pack>" in row, row
 assert "<pack>-v<ver>" in row, row

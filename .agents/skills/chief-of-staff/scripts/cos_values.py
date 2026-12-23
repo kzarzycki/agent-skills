@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The chief-of-staff setup's values file and the one loader every pack script uses.
 
 A setup (one chief of staff and its home folder) keeps its own settings in one YAML file,
-``cos-values.yml``, in that home folder, never in a project repo: a project repo holds no
+``cos.yml``, in that home folder, never in a project repo: a project repo holds no
 coordinator instructions (SKILL.md, "A tree of coordinators"). A setup with no file gets the pack
 defaults below. The file holds only what differs from them; the owner edits it by hand.
 
@@ -24,10 +28,15 @@ Interface (stable; a change is announced in the pack's changelog):
 * ``ValuesError``: one error naming every missing, unknown or wrongly typed key (``.keys``).
 * ``KEYS``: the key table (``Key``), the one place a key, its default and its kind are written.
 
-The file's keys are nested as the dotted names read (``hosts.table`` is ``hosts:`` then
-``table:``). A key the table does not list is an error naming it, with the nearest key, because a
-typo would otherwise look like a default. Defaults hold no private name, host or secret: this
-repo is public.
+The file's keys are nested as the dotted names read (``decisions.file`` is ``decisions:`` then
+``file:``). A key the table does not list is an error naming it, with the nearest key, because a
+typo would otherwise look like a default. A key that moved to another layer (``REMOVED``) is an error
+naming where it lives now: agent models are loop.yml ``agents:`` entries (``loop_config.py`` resolves
+them), and host capabilities, ``placement: manual`` and ``max_load`` are Omnigent's host registry's
+(``GET /v1/hosts``, ``omnigent_hosts.py``).
+
+An older ``cos-values.yml`` still loads when named (``--file`` or ``$COS_VALUES``); only the default name
+changed. Defaults hold no private name, host or secret: this repo is public.
 
 A YAML date (``until: 2030-01-31``) arrives as a ``datetime.date``, not a string; ``budget`` and
 ``parked`` hold free-form entries the loader does not check.
@@ -55,8 +64,14 @@ except ImportError:  # run as `python3 cos_values.py` where PyYAML isn't install
         f"{Path(sys.argv[0]).name} needs PyYAML: run it with `uv run {sys.argv[0]}`, which installs it"
     )
 
-FILE_NAME = "cos-values.yml"
+FILE_NAME = "cos.yml"
 ENV_VAR = "COS_VALUES"
+# Keys (and whole groups) that left this file for another layer: the loader refuses each with where it lives now.
+REMOVED = {
+    "models.tiers": "agent models live in loop.yml `agents:` (resolve with loop_config.py)",
+    "hosts": "host capabilities, `placement: manual` and `max_load` live in Omnigent's host registry"
+    " (GET /v1/hosts)",
+}
 
 
 class ValuesError(ValueError):
@@ -91,7 +106,6 @@ OWNER_ONLY = (
     "risk-critical-paths",
     "owner-own-list",
 )
-JOBS = ("lead", "worker", "mechanical", "verifier", "scheduled")
 
 F, S = "first", "second"
 
@@ -103,7 +117,7 @@ def _keys() -> dict[str, Key]:
             "cos_session",
             "str",
             None,
-            "Session for supervisor posts and relays; None: the CoS's own",
+            "Session that notices and relays go to; None: the CoS's own",
             (S, F),
         ),
         Key(
@@ -116,27 +130,6 @@ def _keys() -> dict[str, Key]:
         ),
         Key("board", "str", "tmp/loop/chief-of-staff.md", "Handover board path", (F,), base="home"),
         Key("reports_dir", "str", "tmp/loop", "Folder for leads' reports", (F, S), base="home"),
-        Key(
-            "hosts.table",
-            "map",
-            {},
-            "Repo -> hosts it may run on; empty: any host that offers the harness",
-            (F,),
-        ),
-        Key(
-            "hosts.owner_requested_only",
-            "strs",
-            [],
-            "Hosts that take only starts the owner asked for",
-            (F,),
-        ),
-        Key(
-            "hosts.orchestration",
-            "str",
-            None,
-            "The orchestration host (where registries, reports and the coordinator checkout live); None: unset",
-            (F,),
-        ),
         Key(
             "managers",
             "managers",
@@ -153,13 +146,6 @@ def _keys() -> dict[str, Key]:
             "What delegation never covers (the file adds to it)",
             (S, F),
             extend=True,
-        ),
-        Key(
-            "models.tiers",
-            "tiers",
-            {},
-            "Model per job (lead, worker, mechanical, verifier, scheduled), each with an optional `until` date",
-            (S, F),
         ),
         Key(
             "budget",
@@ -225,15 +211,36 @@ def _keys() -> dict[str, Key]:
         Key(
             "direct_idle_minutes",
             "nonneg",
-            10,
-            "Minutes a direct session sits idle before waking the coordinator once per idle stretch (0 turns it off)",
+            240,
+            "Read by nothing since the supervisor was retired (#4290); accepted so a file that sets it still loads",
+            (),
+        ),
+        Key(
+            "verifier_host",
+            "str",
+            None,
+            "Host a cloud lead's verifier runs on: its capability tags go in the brief's `Verifier needs:` line; None: the verifier runs in the lead's worker's VM",
+            (),
+        ),
+        Key(
+            "verifier_checkout",
+            "str",
+            None,
+            "Absolute path of a clone of the repo on the verifier host: the brief's `Verifier workspace:` line; None: the verifier runs in the lead's worker's VM",
+            (),
+        ),
+        Key(
+            "verifier_local_checkout",
+            "str",
+            None,
+            "Read by nothing since the supervisor was retired (#4290); accepted so a file that sets it still loads",
             (),
         ),
         Key(
             "queue_duty",
             "strs",
             None,
-            "Repos (owner/name) this coordinator watches repo-wide: queue and PR stalls, red nightly, approved specs with no build, unowned dequeues; any other repo raises only its own leads' PRs. None: every watched repo",
+            "Repos (owner/name) `intake_dispatcher.py` watches: unclaimed bugs and approved specs, dequeued or red PRs with no live lead. beside those of `hygiene.repos`",
             (),
         ),
     ]
@@ -242,7 +249,13 @@ def _keys() -> dict[str, Key]:
 
 KEYS: dict[str, Key] = _keys()
 _GROUPS = {".".join(n.split(".")[:i]) for n in KEYS for i in range(1, n.count(".") + 1)}
+# a group that holds only a removed key (``models`` of ``models.tiers``): walked, so the removed key is named
+_REMOVED_GROUPS = {
+    ".".join(n.split(".")[:i]) for n in REMOVED for i in range(1, n.count(".") + 1)
+} - _GROUPS
 _MANAGER_FIELDS = {"scope": "strs", "registry": "str", "board": "str"}
+_MANAGER_OPTIONAL = {"session": "str"}
+_MANAGER_ALL = {**_MANAGER_FIELDS, **_MANAGER_OPTIONAL}
 
 
 class _Loader(yaml.SafeLoader):
@@ -312,11 +325,11 @@ def _check_key(key: Key, v: Any, errors: list[tuple[str, str]]) -> None:
                 bad(at, "a mapping with scope, registry and board")
                 continue
             for f in m:
-                if f not in _MANAGER_FIELDS:
+                if f not in _MANAGER_ALL:
                     errors.append(
                         (
                             f"{at}.{f}",
-                            f"{at}.{f}: unknown key; a manager has {', '.join(_MANAGER_FIELDS)}",
+                            f"{at}.{f}: unknown key; a manager has {', '.join(_MANAGER_ALL)}",
                         )
                     )
             for f, kind in _MANAGER_FIELDS.items():
@@ -324,23 +337,9 @@ def _check_key(key: Key, v: Any, errors: list[tuple[str, str]]) -> None:
                     errors.append((f"{at}.{f}", f"{at}.{f}: missing"))
                 elif (why := _check_kind(kind, m[f])) is not None:
                     bad(f"{at}.{f}", why)
-        return
-    if key.kind == "tiers":
-        if not isinstance(v, dict):
-            return bad(key.name, "a mapping job -> model")
-        for job, spec in v.items():
-            at = f"{key.name}.{job}"
-            if job not in JOBS:
-                errors.append((at, f"{at}: unknown job; the jobs are {', '.join(JOBS)}"))
-            elif (
-                _is_str(spec)
-                or isinstance(spec, dict)
-                and _is_str(spec.get("model"))
-                and set(spec) <= {"model", "until"}
-            ):
-                continue
-            else:
-                bad(at, "a model name, or a mapping with model and an optional until")
+            for f, kind in _MANAGER_OPTIONAL.items():
+                if f in m and (why := _check_kind(kind, m[f])) is not None:
+                    bad(f"{at}.{f}", why)
         return
     if (why := _check_kind(key.kind, v)) is not None:
         return bad(key.name, why)
@@ -348,6 +347,19 @@ def _check_key(key: Key, v: Any, errors: list[tuple[str, str]]) -> None:
         for c in v.values() if isinstance(v, dict) else v if isinstance(v, list) else [v]:
             if c not in key.choices:
                 bad(key.name, f"one of {', '.join(key.choices)} (got {c!r})")
+
+
+def removed_hint(name: str) -> str | None:
+    """Where a key that left this file lives now, or None for a key that never was one of its."""
+    return next((h for r, h in REMOVED.items() if name == r or name.startswith(f"{r}.")), None)
+
+
+def _removed(name: str, v: Any, errors: list[tuple[str, str]]) -> None:
+    """One error per removed key the file sets: each leaf of a removed group (``hosts.table``), else the key."""
+    hint = REMOVED[name]
+    subs = list(v) if "." not in name and isinstance(v, dict) and v else []
+    for at in [f"{name}.{s}" for s in subs] or [name]:
+        errors.append((at, f"{at}: removed; {hint}"))
 
 
 def _near(name: str) -> str:
@@ -364,12 +376,19 @@ def _walk(node: Any, prefix: str, out: dict[str, Any], errors: list[tuple[str, s
         return
     for k, v in node.items():
         name = f"{prefix}{k}"
-        if name in KEYS:
+        if name in REMOVED:
+            _removed(name, v, errors)
+        elif name in KEYS:
             n = len(errors)
             _check_key(KEYS[name], v, errors)
             if len(errors) == n:
                 out[name] = v
-        elif name in _GROUPS:
+        elif name in _REMOVED_GROUPS and not (isinstance(v, dict) and v):
+            # an empty (or unset) group of removed keys (`models: {}`) is refused as its removed key is, not read
+            # as nothing set
+            gone = min(r for r in REMOVED if r.startswith(f"{name}."))
+            errors.append((name, f"{name}: removed; {REMOVED[gone]}"))
+        elif name in _GROUPS or name in _REMOVED_GROUPS:
             _walk(v, f"{name}.", out, errors)
         else:
             errors.append((name, f"{name}: unknown key{_near(name)}"))
@@ -378,9 +397,10 @@ def _walk(node: Any, prefix: str, out: dict[str, Any], errors: list[tuple[str, s
 def find(
     path: str | os.PathLike | None = None, *, home: str | os.PathLike | None = None
 ) -> Path | None:
-    """The values file: ``path``, else ``$COS_VALUES``, else ``cos-values.yml`` in ``home`` (the
-    current folder by default). A named file that is missing is an error; the home's own absent
-    file is not (the setup then runs on the pack defaults)."""
+    """The values file: ``path``, else ``$COS_VALUES``, else ``cos.yml`` in ``home`` (the
+    current folder by default); a named older ``cos-values.yml`` loads like any other path. A named file
+    that is missing is an error; the home's own absent file is not (the setup then runs on the pack
+    defaults)."""
     named = path or os.environ.get(ENV_VAR)
     if named:
         p = Path(named).expanduser()
@@ -398,6 +418,8 @@ class Values:
         self.home = home
 
     def _key(self, key: str) -> Key:
+        if (hint := removed_hint(key)) is not None:
+            raise ValuesError(f"{key}: removed; {hint}", (key,))
         if key not in KEYS:
             raise ValuesError(f"{key}: unknown key{_near(key)}", (key,))
         return KEYS[key]

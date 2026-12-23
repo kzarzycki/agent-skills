@@ -1,0 +1,54 @@
+# Changelog
+
+## Unreleased
+
+New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
+them here.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- vendoring: the first release. The `vendoring` skill holds the capability-pack tool (`scripts/capability_pack/`, formerly `tools/capability_pack/`) and the method of the maintenance routine (`ROUTINE.md`); `update-delta-audit` joins it from `experimental`. The tool holds a pack to the upstream its `upstream.yml` declares, not to one built-in repository, and reads the upstream skills folder from its `skills_path`, so a fork can vendor a package from this repository by lock and keep its own overlays; `scripts/vendor.py` runs the tool with its own Python and PyYAML through `uv run`, so an installed copy needs no Python project around it (#616).

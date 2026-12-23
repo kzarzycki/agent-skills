@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, loop_md, pull
-from test_approvals import BOTS, LOOP, UNREVIEWED, add, authored, issue
+from test_approvals import BOTS, LOOP, UNREVIEWED, add, authored, issue, risk_rows
 
 PACK_BUMP = add(
     LOOP,
@@ -227,7 +227,10 @@ def test_a_mechanical_pack_bump_on_a_risk_path_is_no_spec_hold_under_spec_auto_t
     not, and a bump with any other `apm.yml` change still is."""
     monkeypatch.setattr(approvals, "writer", lambda login: True)
     loop = add(
-        loop_md("spec:\n  auto: true\nrisk:\n  paths:\n    - apm.yml\n"),
+        loop_md(
+            "spec:\n  auto: true\n"
+            + risk_rows(high_when="paths: [apm.yml]", high="spec: approval, merge: gates")
+        ),
         "bot",
         "pack-bump:\n  branch: claude/ready-pack-bump-\n  paths:\n    - apm.yml\n    - apm.lock.yaml\n",
     )
@@ -287,25 +290,25 @@ MULTI_BUMP = (
     "   - git: kzarzycki/agent-skills/gatekeeper\n"
     "-    ref: gatekeeper-v0.1.22-next\n"
     "+    ref: gatekeeper-v0.1.23-dev\n"
-    "   - git: kzarzycki/agent-skills/omnigent\n"
-    "-    ref: omnigent-v0.1.33-dev\n"
-    "+    ref: omnigent-v0.1.34-dev\n"
+    "   - git: kzarzycki/agent-skills/github\n"
+    "-    ref: github-v0.1.33-dev\n"
+    "+    ref: github-v0.1.34-dev\n"
     "   - git: someone/other-pack\n"
     "     ref: ^1.0.0\n"
     "   mcp: []"
 )
 DEV_BUMP = REF_BUMP.replace(
-    "kzarzycki/agent-skills/engineering", "kzarzycki/agent-skills/omnigent"
+    "kzarzycki/agent-skills/engineering", "kzarzycki/agent-skills/github"
 ).replace(
     "-    ref: ^0.35.1\n+    ref: ^0.36.0",
-    "-    ref: omnigent-v0.1.33-dev\n+    ref: omnigent-v0.1.34-dev",
+    "-    ref: github-v0.1.33-dev\n+    ref: github-v0.1.34-dev",
 )
 
 
 def test_a_bump_to_a_dev_tag_of_any_pack_skips_the_spec_gate() -> None:
     """#2926: a `-dev` tag of the pack's own, or a stable one, is a release of any pack of this repository."""
     assert gate(cloud_bump(*FILES, patch=DEV_BUMP)) == []
-    stable = DEV_BUMP.replace("omnigent-v0.1.34-dev", "omnigent-v0.1.34")
+    stable = DEV_BUMP.replace("github-v0.1.34-dev", "github-v0.1.34")
     assert gate(cloud_bump(*FILES, patch=stable)) == []
 
 
@@ -323,15 +326,15 @@ def test_a_bump_moving_several_packs_skips_the_spec_gate() -> None:
     [
         (
             "another pack's tag on the pack",
-            DEV_BUMP.replace("+    ref: omnigent-v0.1.34-dev", "+    ref: gatekeeper-v0.1.23-dev"),
+            DEV_BUMP.replace("+    ref: github-v0.1.34-dev", "+    ref: gatekeeper-v0.1.23-dev"),
         ),
         (
             "a dev tag with a suffix",
             DEV_BUMP.replace("v0.1.34-dev", "v0.1.34-dev-evil"),
         ),
-        ("a dev branch name", DEV_BUMP.replace("omnigent-v0.1.34-dev", "dev")),
+        ("a dev branch name", DEV_BUMP.replace("github-v0.1.34-dev", "dev")),
         ("another suffix", DEV_BUMP.replace("v0.1.34-dev", "v0.1.34-rc")),
-        ("a commit", DEV_BUMP.replace("omnigent-v0.1.34-dev", "0123abcd" * 5)),
+        ("a commit", DEV_BUMP.replace("github-v0.1.34-dev", "0123abcd" * 5)),
         (
             "a ref of a dependency outside this repository moved beside a pack",
             MULTI_BUMP.replace("     ref: ^1.0.0", "-    ref: ^1.0.0\n+    ref: ^2.0.0"),
@@ -342,11 +345,11 @@ def test_a_bump_moving_several_packs_skips_the_spec_gate() -> None:
         ),
         (
             "a ref outside the pack repository moved to a pack tag",
-            DEV_BUMP.replace("kzarzycki/agent-skills/omnigent", "someone/omnigent"),
+            DEV_BUMP.replace("kzarzycki/agent-skills/github", "someone/github"),
         ),
         (
             "one of two moved refs a branch",
-            MULTI_BUMP.replace("+    ref: omnigent-v0.1.34-dev", "+    ref: main"),
+            MULTI_BUMP.replace("+    ref: github-v0.1.34-dev", "+    ref: main"),
         ),
     ],
 )

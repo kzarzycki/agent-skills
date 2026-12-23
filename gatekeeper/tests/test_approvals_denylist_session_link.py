@@ -1,4 +1,4 @@
-"""The deny list lets an Omnigent session link through and still refuses its term anywhere else (#2571)."""
+"""The deny list lets a chat link through and still refuses its term anywhere else (#2571)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def deny(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return listed
 
 
-def test_a_listed_host_inside_a_session_link_is_accepted(
+def test_a_listed_host_inside_a_chat_link_is_accepted(
     deny: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[list[str]] = []
@@ -37,12 +37,12 @@ def test_a_listed_host_inside_a_session_link_is_accepted(
     [
         ("Ran on build-host.local\n", 1),
         (f"Session: {LINK}\nbut also build-host.local here\n", 2),
-        (f"{LINK} and {LINK.replace('/c/', '/x/')}\n", 1),  # not a session link: no /c/<id>
+        (f"{LINK} and {LINK.replace('/c/', '/x/')}\n", 1),  # not a chat link: no /c/<id>
         (f"{LINK}/../build-host.local\n", 1),
-        ("https://build-host.local:8443/c/abc123\n", 1),  # a short id is no session link
+        ("https://build-host.local:8443/c/abc123\n", 1),  # a short id is no chat link
     ],
 )
-def test_the_same_host_outside_a_session_link_is_refused(
+def test_the_same_host_outside_a_chat_link_is_refused(
     deny: Path, monkeypatch: pytest.MonkeyPatch, body: str, line: int
 ) -> None:
     calls: list[list[str]] = []

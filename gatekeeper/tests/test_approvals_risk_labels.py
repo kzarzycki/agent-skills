@@ -29,7 +29,7 @@ def test_an_inherited_risk_high_replaces_risk_low_and_names_the_issue(
     assert len(comments) == 1
     assert comments[0][0] == pr["number"]
     assert "#3" in comments[0][1]
-    assert not comments[0][1].startswith(approvals.FLAGGED)
+    assert not comments[0][1].startswith(approvals.flagged_note(None))
 
 
 def test_a_refused_label_removal_or_comment_is_a_line_not_a_failure(

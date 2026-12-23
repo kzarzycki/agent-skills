@@ -1,0 +1,204 @@
+# Changelog
+
+## Unreleased
+
+New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
+them here.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.145 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.144 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.143 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.142 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.141 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.140 - 2026-12-22
+
+- `claude_cloud.py start` and `run` no longer wait out the 5-minute limit in a repository Claude Code does not trust: they
+  stop `claude` at its trust dialog and exit 125 naming the repository. No trust setting is written (#4987).
+
+## 0.37.139 - 2026-12-22
+
+- `claude_cloud.py run` and `check` work in a new worktree: with no pin of its own they use the main checkout's, then the
+  account's environment with the `name` in the committed `.claude/claude-cloud-environment.json` (the repository's name
+  when it gives none), and `run` writes the pin. `start` looks up by the same rule, where it knew only the repository's
+  name. A failed lookup names its cause (no login, two environments of one name) (#4986).
+
+## 0.37.138 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.137 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.136 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.135 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.134 - 2026-12-22
+
+- `claude_cloud.py` no longer waits for ever on a `claude --cloud` that starts no session: after 5 minutes it stops
+  it and everything it started, prints its last lines and fails (`run` exits 125). The session URL now prints as soon
+  as it appears (#4972).
+
+## 0.37.133 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.132 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.131 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.130 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.129 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.128 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.127 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.126 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.125 - 2026-12-21
+
+- Install as plain skills on apm 0.39 too: the package gains a `.apm/` directory, without which apm 0.39 read its empty dependency list as no APM package and deployed it as a native plugin that worktrees and `claude -p` runs do not load (#4922).
+
+## 0.37.124 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.123 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.122 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.121 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.120 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.119 - 2026-12-21
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.118 - 2026-12-21
+
+- New `cloud-run` package (adapters plane) with the `cloud-run` skill: `claude_cloud.py run [--checkout DIR] [--timeout S] -- <command>` runs a command in a Claude cloud session on the pushed head and exits with its code (125 when the cloud route itself fails), `check` reports whether the checkout can run one, and `setup` and `start` come with it from omnigent-agents; none needs the loop or Omnigent. The `cloud_run_guard` hook (package `cloud-run-hooks`, from guards-hooks' `heavy_run_guard`) sends a heavy test run there, switched by `guard` in `.agents/cloud-run.yml`, not by the loop (#4758).

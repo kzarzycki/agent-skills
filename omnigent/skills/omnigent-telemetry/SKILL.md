@@ -11,7 +11,7 @@ python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions 
 
 `scripts/omnigent_telemetry.py` is relative to this skill's folder; `scripts/activity_telemetry.py`
 holds the opt-in activity classifier, local item cache, time/cost attributor, and text/HTML
-renderers (read it when tuning classification rules or activity flag thresholds). `scripts/__pycache__` is a file, not a folder, so running it leaves no bytecode in an installed copy. The window is the last
+renderers (read it when tuning classification rules or activity flag thresholds). `scripts/.gitignore` holds `__pycache__/`, so the bytecode a run writes stays out of a consumer's git. The window is the last
 `N` UTC days, today included (default 7), counted as `GET /v1/usage` counts its 7 and 30; each request carries the window, so the server builds only that, and the report waits up to 180 s for it.
 Outside an Omnigent session on a machine with several logins,
 `--server URL` names the server the API sections are read from; without it they are left out

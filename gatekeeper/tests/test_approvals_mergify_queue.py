@@ -26,7 +26,7 @@ from test_approvals_github_queue import labels_of, notes_on, queue, run  # noqa:
 def mergify(queue: dict[str, Any]) -> dict[str, Any]:
     """`queue` on a base whose rules require `qualify` and no GitHub merge queue, the policy naming Mergify."""
     queue["rules"] = approvals.github.Required({"qualify"})
-    loop = queue["work"] / "docs" / "agents" / "loop.md"
+    loop = queue["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "queue: mergify\n"))
     return queue
 
@@ -77,7 +77,7 @@ def test_land_queues_a_head_whose_qualify_ran_only_cheap_checks(
     untouched(mergify)
 
 
-def test_a_pr_body_keeps_its_session_link_when_it_is_handed_to_mergify(
+def test_a_pr_body_keeps_its_chat_link_when_it_is_handed_to_mergify(
     mergify: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     """A cloud session's link line may stay on GitHub, so land edits no PR body before the hand-over."""
@@ -196,7 +196,7 @@ def test_cloud_land_queues_for_mergify(
     """In a cloud session with no signing key, the Mergify path queues over REST."""
     cloud_queue["rules"] = approvals.github.Required({"qualify"})
     head = cloud_queue["opened"](7)
-    loop = cloud_queue["work"] / "docs" / "agents" / "loop.md"
+    loop = cloud_queue["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "queue: mergify\n"))
     code, lines = cloud_queue["land"]("7")
     assert code == 0, lines
@@ -208,7 +208,7 @@ def test_cloud_land_queues_for_mergify(
 
 def test_mergify_refuses_signed_squash(mergify: dict[str, Any]) -> None:
     mergify["opened"](7)
-    loop = mergify["work"] / "docs" / "agents" / "loop.md"
+    loop = mergify["work"] / ".gatekeeper.yml"
     loop.write_text(
         add(loop.read_text(), "land", "signed_squash_to: main\nallowed_signers: signers\n")
     )
@@ -222,7 +222,7 @@ def test_mergify_refuses_signed_squash(mergify: dict[str, Any]) -> None:
 
 def test_an_unknown_queue_is_refused(mergify: dict[str, Any]) -> None:
     mergify["opened"](7)
-    loop = mergify["work"] / "docs" / "agents" / "loop.md"
+    loop = mergify["work"] / ".gatekeeper.yml"
     loop.write_text(loop.read_text().replace("queue: mergify", "queue: bors"))
     code, lines = mergify["land"]("7")
     assert code == 1 and any("land.queue" in line for line in lines), lines
@@ -316,10 +316,14 @@ def test_a_refused_queue_command_is_posted_by_the_next_land(
             raise approvals.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
         comment(number, body)
 
+    slept: list[float] = []
     with monkeypatch.context() as down:
         down.setattr(approvals, "comment", refusing)
+        # the 502 is tried again after each HAND_OVER_BACKOFF wait: faked, so the test waits no real 42 s (#4087)
+        down.setattr(approvals.time, "sleep", slept.append)
         code, lines = clocked["land"]("7")
     assert code == 1, lines
+    assert slept == list(approvals.HAND_OVER_BACKOFF)
     assert any("GitHub refused the `@mergifyio queue` command" in line for line in lines), lines
     assert "loop:queued" in labels_of(clocked, 7)
     assert notes_on(clocked, 7, approvals.REQUEUE) == []

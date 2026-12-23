@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 
 omnigent_agent = base.omnigent_agent
 VERIFIER = "/x/engineering-loop/verifier.md"
@@ -131,3 +133,25 @@ def test_two_starts_within_a_second_leave_one_session(
     with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
         begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
     assert og.archived == ["s0"]  # the later one was abandoned
+
+
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize("harness", ["claude", "claude-native", "claude-cloud"])
+def test_an_earlier_claude_verifier_session_does_not_refuse_a_codex_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archived: bool, harness: str
+) -> None:
+    """A same-family fallback pass on the head leaves the cross-family Codex pass free to start (#4566)."""
+    og = base.Posting()
+    listing(og, earlier(archived=archived, harness=harness))
+    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0]
+
+
+def test_an_earlier_codex_session_still_refuses_beside_a_claude_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.Posting()
+    claude = {**earlier(harness="claude"), "id": "claude-first"}
+    codex = {**earlier(harness="codex"), "id": "codex-first"}
+    listing(og, claude, codex)
+    with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/codex-first"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)

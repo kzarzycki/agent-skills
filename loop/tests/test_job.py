@@ -29,6 +29,9 @@ def load_job_module() -> Any:
     return mod
 
 
+JOB = load_job_module()
+
+
 def run_job(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(JOB_SCRIPT), *args],
@@ -51,13 +54,8 @@ def wait_for_file(path: Path, timeout: float = 5.0) -> str:
 
 
 def pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    """Whether pid runs: a zombie the guardian has not reaped yet has ended (#3867)."""
+    return any(p.pid == pid for p in JOB.list_processes())
 
 
 def is_locked(lock_path: Path) -> bool:
@@ -569,3 +567,85 @@ def test_bsd_process_start_id_fallback_uses_ps_lstart(monkeypatch: pytest.Monkey
         ),
     )
     assert job.process_start_id(12345) == "lstart:Sat Nov 28 22:52:28 2026"
+
+
+def test_the_job_gets_sigterm_at_its_default(tmp_path: Path) -> None:
+    """The guardian shrugs off SIGTERM while the job runs, but the job itself must not inherit that:
+    an ignored signal survives exec, and a job ignoring SIGTERM outlives every terminate (#3867)."""
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+    seen = tmp_path / "term"
+    script = f"import signal; open({str(seen)!r}, 'w').write(str(signal.getsignal(signal.SIGTERM)))"
+    started = run_job(
+        "start",
+        "--record",
+        str(tmp_path / "job.json"),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script,
+    )
+    assert started.returncode == 0, started.stderr
+    assert wait_for_file(seen) == str(signal.SIG_DFL)
+
+
+def _start_and_wait_exit(
+    tmp_path: Path, env: dict[str, str], *extra: str, code: int
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    record = tmp_path / "job.json"
+    log = tmp_path / "job.log"
+    done = subprocess.run(
+        [
+            sys.executable, str(JOB_SCRIPT), "start", "--record", str(record), "--log", str(log),
+            *extra, "--", "sh", "-c", f"exit {code}",
+        ],
+        capture_output=True, text=True, check=False, env=env,
+    )  # fmt: skip
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        data = json.loads(record.read_text()) if record.is_file() else {}
+        if data.get("status") == "exited":
+            break
+        time.sleep(0.05)
+    return done, log
+
+
+def _notify_env(tmp_path: Path, *, set_notify: bool) -> tuple[dict[str, str], Path]:
+    out = tmp_path / "notified"
+    env = {k: v for k, v in os.environ.items() if k != "LOOP_NOTIFY"}
+    if set_notify:
+        env["LOOP_NOTIFY"] = f"sh -c 'echo \"$0\" >> {out}'"
+    return env, out
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_start_without_on_exit_runs_loop_notify_with_code_and_log(
+    tmp_path: Path, code: int
+) -> None:
+    env, out = _notify_env(tmp_path, set_notify=True)
+    done, log = _start_and_wait_exit(tmp_path, env, code=code)
+    assert done.returncode == 0
+    assert "nothing wakes" not in done.stderr
+    assert wait_for_file(out) == f"exit {code}: {log}"
+
+
+def test_start_with_neither_prints_one_warning(tmp_path: Path) -> None:
+    env, out = _notify_env(tmp_path, set_notify=False)
+    done, _ = _start_and_wait_exit(tmp_path, env, code=0)
+    assert done.returncode == 0
+    warnings = [line for line in done.stderr.splitlines() if "nothing wakes" in line]
+    assert len(warnings) == 1
+    time.sleep(0.3)
+    assert not out.exists()
+
+
+def test_explicit_on_exit_wins_over_loop_notify(tmp_path: Path) -> None:
+    env, out = _notify_env(tmp_path, set_notify=True)
+    mine = tmp_path / "mine"
+    done, _ = _start_and_wait_exit(tmp_path, env, "--on-exit", f"echo hi > {mine}", code=1)
+    assert "nothing wakes" not in done.stderr
+    assert wait_for_file(mine) == "hi"
+    time.sleep(0.3)
+    assert not out.exists()

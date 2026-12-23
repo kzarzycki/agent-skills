@@ -97,14 +97,14 @@ def test_a_run_on_xdist_without_apm_stops_the_same_way_and_no_worker_crashes(
         "--dist",
         "loadfile",
         "engineering/tests/test_consumer_e2e.py",
-        "engineering/tests/test_heavy_run_guard.py",
+        "cloud-run/tests/test_cloud_run_guard.py",
     )
     assert stops(run, "apm"), run.stdout + run.stderr
     assert "INTERNALERROR" not in run.stdout + run.stderr
     assert "passed" not in run.stdout and "failed" not in run.stdout
 
 
-PACKAGE_TESTS = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
+PACKAGE_TESTS = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent", "guards")
 
 
 def at(test: str) -> str:
@@ -112,6 +112,7 @@ def at(test: str) -> str:
     home = {
         "test_omnigent_agent.py": "omnigent",
         "test_approvals.py": "gatekeeper",
+        "test_approvals_land_batch.py": "gatekeeper",
         "test_board.py": "github",
     }
     return f"{home.get(test.split('::')[0], 'engineering')}/tests/{test}"
@@ -135,7 +136,7 @@ NEEDING = [
     # through the `signing` fixture
     (
         "ssh-keygen",
-        "test_approvals.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
+        "test_approvals_land_batch.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
     ),
     # through the `cloud_land` fixture
     ("ssh-keygen", "test_approvals.py::test_a_cloud_land_refuses_a_section_naming_no_key_variable"),
@@ -180,7 +181,7 @@ def test_deselecting_the_tests_that_need_a_tool_runs_the_rest(tmp_path: Path) ->
     """`-m "not needs_tool"` leaves out a test that needs a tool through a fixture, too."""
     run = run_tests(
         path_without(tmp_path, "ssh-keygen"),
-        "gatekeeper/tests/test_approvals.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
+        "gatekeeper/tests/test_approvals_land_batch.py::test_land_with_the_line_refuses_a_checkout_that_signs_nothing",
         "gatekeeper/tests/test_approvals.py::test_the_label_rule_is_the_loops_fixed_set_plus_the_tracker_files_sections",
         "-m",
         "not needs_tool",
@@ -212,6 +213,7 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
     apm = ("apm",)
     uv = ("uv",)
     assert marked == {
+        "e2e/test_static_discovery.py::test_antigravity_target_alone_receives_complete_inventory": apm,
         "e2e/test_static_discovery.py::test_apm_targets_receive_complete_canonical_inventory": apm,
         "e2e/test_static_discovery.py::test_complete_inventory_rejects_symmetric_target_mutation": apm,
         "e2e/test_static_discovery.py::test_deployed_relative_references_and_packaged_scripts_resolve": apm,
@@ -224,5 +226,8 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         "test_consumer_e2e.py::test_local_package_packs_and_installs_for_claude_and_codex": apm,
         "test_consumer_e2e.py::test_virtual_subdirectory_release_installs_and_replays_frozen": apm,
         "test_hook_move_upgrade.py::test_one_install_across_the_hook_move_leaves_bash_working": uv,
+        "test_native_plugin_4922.py::test_the_leaf_packs_install_as_plain_skills_without_a_native_plugin": uv,
+        "test_two_target_install.py::test_a_codex_only_project_gets_a_working_pre_push_guard": apm,
         "test_two_target_install.py::test_engineering_installs_into_a_two_target_project": uv,
+        "test_two_target_install.py::test_engineering_installs_into_a_three_target_project": apm,
     }

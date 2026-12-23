@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from approvals_harness import approvals, git_in, lands  # noqa: F401
 
-LOOP = "docs/agents/loop.md"
+LOOP = ".gatekeeper.yml"
 REAL_SCRIPTS = Path(approvals.__file__).parent  # before the fixture moves the running script
 REAL = approvals.judge_with_base  # the shared fixtures replace it per test
 
@@ -45,7 +45,7 @@ def judging(monkeypatch: pytest.MonkeyPatch, lands: dict[str, Any], pushed: None
 
 def edit(work: Path, name: str) -> None:
     """The checkout's own copy of `name`, as a PR's branch would carry it."""
-    (work / name).write_text((work / name).read_text() + "\n<!-- a PR's own edit -->\n")
+    (work / name).write_text((work / name).read_text() + "\n# a PR's own edit\n")
 
 
 def pr_by_number(monkeypatch: pytest.MonkeyPatch, lands: dict[str, Any], number: int) -> None:
@@ -61,8 +61,8 @@ def test_the_comparison_is_empty_when_the_checkout_holds_the_bases_files(
 
 @pytest.mark.parametrize(
     "name",
-    [LOOP, "docs/agents/issue-tracker.md", "scripts/approvals.py"],
-    ids=["loop.md", "the tracker file", "the running approvals.py"],
+    [LOOP, "scripts/approvals.py"],
+    ids=["the policy", "the running approvals.py"],
 )
 def test_the_comparison_names_each_file_that_differs_from_the_base(
     judging: dict[str, Any], name: str
@@ -71,7 +71,7 @@ def test_the_comparison_names_each_file_that_differs_from_the_base(
     assert approvals.base_drift("main") == [name]
 
 
-def test_a_land_from_a_checkout_whose_loop_md_differs_refuses_naming_it_and_merges_nothing(
+def test_a_land_from_a_checkout_whose_policy_differs_refuses_naming_it_and_merges_nothing(
     judging: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     judging["open"](7, {"7.txt": "7\n"})
@@ -102,18 +102,15 @@ def test_a_land_from_the_bases_files_merges(judging: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    [LOOP, "docs/agents/gatekeeper.md", "scripts/approvals.py"],
-    ids=["loop.md", "gatekeeper.md", "approvals.py"],
+    [LOOP, "scripts/approvals.py"],
+    ids=["the policy", "approvals.py"],
 )
 def test_check_merge_refuses_a_differing_file_naming_it(
     judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     judging["open"](7, {"7.txt": "7\n"})
     pr_by_number(monkeypatch, judging, 7)
-    if (judging["work"] / name).exists():
-        edit(judging["work"], name)
-    else:  # a policy file the base has none of
-        (judging["work"] / name).write_text("a PR's own rules\n")
+    edit(judging["work"], name)
     with pytest.raises(approvals.Refused, match=name):
         approvals.check("merge", 7)
 
@@ -235,6 +232,79 @@ def test_a_script_installed_outside_the_checkout_has_nothing_to_compare(
     assert approvals.base_drift("main") == []
 
 
+def ignored_install(judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The running script as an APM install: inside the checkout, git-ignored, tracked by neither the base nor HEAD."""
+    work = judging["work"]
+    (work / "apm.lock.yaml").write_text("lock: 1\n")
+    (work / "apm.yml").write_text("name: x\n")
+    (work / ".gitignore").write_text(".agents/\n")
+    git_in(work, "add", "-A")
+    git_in(work, "commit", "-qm", "the lock")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    installed = work / ".agents" / "skills" / "approvals.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text((work / "scripts" / "approvals.py").read_text())
+    running_at(monkeypatch, installed)
+    return installed
+
+
+def test_an_ignored_install_with_the_bases_lock_has_nothing_to_compare(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored_install(judging, monkeypatch)
+    assert approvals.base_drift("main") == []
+
+
+def test_an_ignored_install_lock_drift_names_the_lock(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored_install(judging, monkeypatch)
+    (judging["work"] / "apm.lock.yaml").write_text("lock: 2\n")
+    assert approvals.base_drift("main") == ["apm.lock.yaml"]
+
+
+def test_an_ignored_install_with_a_manifest_that_differs_names_it(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored_install(judging, monkeypatch)
+    (judging["work"] / "apm.yml").write_text("name: y\n")
+    assert approvals.base_drift("main") == ["apm.yml"]
+
+
+def test_a_script_the_base_tracks_and_the_checkout_untracks_and_ignores_still_differs(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a script neither the base nor HEAD tracks is an install: a PR that untracks and ignores the judging script is
+    still judged by the base's copy."""
+    work = judging["work"]
+    script = work / "scripts" / "approvals.py"
+    (work / ".gitignore").write_text("scripts/\n")
+    git_in(work, "rm", "-q", "--cached", "scripts/approvals.py")
+    script.write_text(script.read_text() + "\n# a PR's own edit\n")
+    assert approvals.base_drift("main") == ["scripts/approvals.py"]
+
+
+def test_an_ignored_policy_file_the_base_lacks_still_differs(judging: dict[str, Any]) -> None:
+    """The policy is compared, never skipped as an install, even where the checkout ignores it and the base has none."""
+    work = judging["work"]
+    git_in(work, "rm", "-q", LOOP)
+    git_in(work, "commit", "-qm", "drop the policy")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    (work / ".gitignore").write_text(LOOP + "\n")
+    (work / LOOP).write_text("a: 1\n")
+    assert approvals.base_drift("main") == [LOOP]
+
+
+def test_a_tracked_copy_the_pr_adds_still_differs_though_the_lock_is_the_bases(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = ignored_install(judging, monkeypatch)
+    git_in(judging["work"], "add", "-f", str(installed))
+    assert approvals.base_drift("main") == [installed.relative_to(judging["work"]).as_posix()]
+
+
 def test_check_merge_stops_when_it_cannot_fetch_the_base_naming_the_ref(
     judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -287,7 +357,7 @@ def stalled_lines(
 def test_check_stalled_judges_from_a_checkout_whose_policy_files_differ(
     judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A lead's worktree that edits loop.md, or lags a policy change on main: `check stalled` reads the base's policy
+    """A lead's worktree that edits .gatekeeper.yml, or lags a policy change on main: `check stalled` reads the base's policy
     and writes nothing, so the edit judges nothing and every PR is still judged (#1746)."""
     head = judging["open"](7, {"7.txt": "7\n"})
     edit(judging["work"], LOOP)

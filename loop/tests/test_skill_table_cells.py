@@ -10,9 +10,9 @@ CELL_BREAK = re.compile(r"(?<!\\)\|")
 
 def test_every_loop_md_row_of_the_skills_table_has_as_many_cells_as_its_header() -> None:
     lines = SKILL.read_text().splitlines()
-    rows = [(at, line) for at, line in enumerate(lines) if "docs/agents/loop.md" in line]
+    rows = [(at, line) for at, line in enumerate(lines) if ".agents/loop.md" in line]
     table_rows = [(at, line) for at, line in rows if line.startswith("|")]
-    assert table_rows, "no table row names docs/agents/loop.md"
+    assert table_rows, "no table row names .agents/loop.md"
     for at, line in table_rows:
         start = at
         while start > 0 and lines[start - 1].startswith("|"):

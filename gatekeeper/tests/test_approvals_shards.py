@@ -214,7 +214,6 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(approvals, "record_ref", RECORD_REF)
     monkeypatch.setattr(approvals, "push_record", PUSH_RECORD)
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    monkeypatch.setenv("GATE_SLOTS", "off")
     policy_of(monkeypatch, "select:\n  shards: 3\n")
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     git_in(tmp_path, "init", "-q", "--bare", str(origin))
