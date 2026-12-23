@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.165 - 2026-12-23
+
+- engineering-loop: a worker self-checks (affected tests, lint, acceptance) before the first verifier pass, hands multi-file reads to subagents and condenses long output (#5183).
+
 ## 0.37.164 - 2026-12-23
 
 - The pass budget skips same-family passes that `verifier.cross_family: preferred` holds (#5171).
