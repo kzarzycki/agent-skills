@@ -137,6 +137,8 @@ def test_a_block_that_raises_is_an_error(collector, monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:9", "not a url"])
+# pytest takes a thread's uncaught exception off stderr, so it has to fail the test as a warning
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
 def test_unreachable_collector_is_silent(
     monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], url: str
 ) -> None:
