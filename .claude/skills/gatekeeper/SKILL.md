@@ -54,6 +54,7 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   beside itself.
 - `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, the loop's nightly run and the agent runner run on a text before posting it; a chat link is let through. Read it to change the rule.
 - `scripts/folding.py`: builds and reads the folded comments the gatekeeper and the loop post.
+- `scripts/verdict_otel.py`: the verifier-verdict OTLP/HTTP span `record verdict` sends when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set: the pass number, whether it is satisfied, the blocker, major and minor counts, whether the PR is a revert, the verifier's family, the repo and the PR number. The span is named `verifier.verdict` unless `GATEKEEPER_VERDICT_SPAN_NAME` names it, and `GATEKEEPER_VERDICT_ATTRIBUTES` (a JSON object, attribute key to name) renames the attributes. Unset, it sends nothing; a collector that is down is one stderr warning, never a failed verdict. Read it to change the span.
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
   `Spec Verdict` record). Read it to change a rule; verbs.md's `lint-issue` has the verb.
@@ -198,7 +199,7 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## No pass budget
 
-The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (engineering-loop, The pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
+The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (the loop skill's pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
 
 ## A spec-only finding
 

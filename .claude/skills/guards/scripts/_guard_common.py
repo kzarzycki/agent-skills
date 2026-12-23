@@ -327,7 +327,7 @@ def _switch_value(value):
 
 
 def switch_of(text: str, key: str, load=None):
-    """``key`` (a guard's switch, ``push_merge`` or ``poll_loop``) in a guards.yml's ``text``: True where it says
+    """``key`` (a guard's switch, ``push_merge``, ``poll_loop`` or ``mega_file``) in a guards.yml's ``text``: True where it says
     ``off``, False where it says ``on``, None where the file doesn't set it, UNREAD where it can't be read for sure.
     Read by ``load`` as ignore_branches_of takes it, else line by line."""
     if load is None:
@@ -360,11 +360,12 @@ def _switch_by_line(text: str, key: str):
     return _switch_value(value)
 
 
-def guard_off(cwd: Path, key: str, load=None) -> bool:
+def guard_off(cwd: Path, key: str, load=None, anywhere: bool = False) -> bool:
     """Whether the guard whose switch is ``key`` is off at ``cwd``'s checkout: the highest guards.yml layer that sets
     it says ``off``. A layer it can't read for sure keeps the guard on (a higher layer that sets it still decides first).
-    Each guard follows only its own key; the hold and secret guards have none."""
-    root = repo_root(cwd)
+    Each guard follows only its own key; the hold and secret guards have none. ``anywhere`` is for a guard that also
+    runs outside a checkout, where the home layers still decide."""
+    root = repo_root(cwd) or (cwd if anywhere else None)
     if root is None:
         return False
     for path in guards_layers(root):
