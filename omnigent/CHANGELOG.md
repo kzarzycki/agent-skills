@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.161 - 2026-12-23
+
+- `test_no_session_is_created_outside_the_resolved_list` fits the 30s test budget under the nightly Hypothesis profile
+  with coverage: it builds the driver's command line and reads the role files once, not per example, with the same
+  strategies and example count (#5156).
+
 ## 0.37.160 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.
