@@ -51,7 +51,7 @@ workflow:
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 verifier:
   angles:                          # extra verifier passes (#5217), only in the repo's committed file
-    security: {enabled: true, skill: security-review, triggers: {paths: ["**/auth/**"]}}
+    security: {enabled: true, skill: <skill>, triggers: {paths: ["**/auth/**"]}}
 ```
 
 **Allowed harnesses.** `harnesses:` lists the harnesses the developer lets this code go to: `claude` (its cloud mode
