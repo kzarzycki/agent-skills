@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.168 - 2026-12-23
 
 - The `gatekeeper` and `engineering-loop` references document `record verdict --force` and the `patch-id` verdict carry-over (`same_patch`) (#5198).
