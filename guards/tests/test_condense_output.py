@@ -206,6 +206,7 @@ def test_colour_and_crlf_are_removed_before_reading(tmp_path):
     text = "x\n" * 5000 + "\x1b[1mpkg/a.py:3:1: \x1b[31mE501\x1b[0m Line too long\r\n"
     out = condensed(text, tmp_path)
     assert out.splitlines()[0] == "pkg/a.py:3:1: E501 Line too long"
+    assert "\r" not in out
 
 
 def test_a_long_assertion_diff_is_capped(tmp_path):
@@ -229,3 +230,14 @@ def test_a_recognized_last_line_is_printed_once_and_long_lines_are_cut(tmp_path)
 def test_a_diff_stat_ends_with_no_last_lines_section(tmp_path):
     rows = "".join(f" f{n}.py | {n} +\n" for n in range(1, 1000))
     assert "last lines" not in condensed(rows + " 999 files changed\n", tmp_path)
+
+
+def test_every_summary_line_is_kept_not_only_the_last_ones(tmp_path):
+    failed = [f"FAILED t.py::test_{n} - boom" for n in range(20)]
+    text = (
+        "." * 9000
+        + "\n=== short test summary info ===\n"
+        + "\n".join(failed)
+        + "\n20 failed in 1.0s\n"
+    )
+    assert condensed(text, tmp_path).splitlines()[1:21] == failed
