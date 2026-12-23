@@ -364,6 +364,13 @@ def setup_agents(text: str) -> None:
     path.write_text("agents:\n" + "".join(f"  {line}\n" for line in text.splitlines()))
 
 
+def role_settings(role: str, direct: bool = False) -> list[str]:
+    """The `--settings` of a Claude session of ``role``: its role variables, after the no-prompts setting."""
+    settings = {} if direct else dict(omnigent_agent.DENY_PROMPTS)
+    settings["env"] = {"OMNIGENT_ROLE": role, "AGENT_ROLE": role}
+    return ["--settings", json.dumps(settings)]
+
+
 def repo_loop(root: Path, text: str) -> None:
     """`text` as the repo's `.agents/loop.yml` under `root`, read afresh by the next start (a rewrite in the same
     clock tick keeps the mtime the config cache is keyed on)."""
@@ -2773,11 +2780,66 @@ def test_a_started_claude_session_denies_instead_of_prompting(
     og.create("claude", "t", permission_mode="auto")
     assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto", *no_prompts]
     og.create("claude", "t", top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == no_prompts
+    assert bodies[-1]["terminal_launch_args"] == role_settings("lead")
     og.create("claude", "t", top_level=True, permission_mode="auto", direct=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "auto",
+        *role_settings("lead", direct=True),
+    ]
     og.create("codex", "t")
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
+
+
+@pytest.mark.parametrize("role", ["worker", "verifier", "lead", "land"])
+def test_a_claude_session_gets_its_role_in_the_variables_its_hooks_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role: str
+) -> None:
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        bodies.append(body or {})
+        agents = [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        return {
+            "/v1/agents": agents,
+            "/v1/agents?scope=user": [],
+            "/v1/projects": {"data": []},
+            "/v1/sessions": {"id": "s1"},
+        }[path]
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
+    )
+    monkeypatch.setattr(omnigent_agent, "autocompact_args", lambda *a: [])
+    monkeypatch.setattr(omnigent_agent, "lean_args", lambda *a: [])
+    monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+    monkeypatch.setenv("AGENT_ROLE", "lead")  # the starter's own role is never handed on
+    og = omnigent_agent.Omnigent()
+    og.create("claude", "t", workspace=str(tmp_path), role=f"/x/engineering-loop/{role}.md")
+    args = bodies[-1]["terminal_launch_args"]
+    assert args[0] == "--settings"
+    assert json.loads(args[1])["env"] == {"OMNIGENT_ROLE": role, "AGENT_ROLE": role}
+
+
+@pytest.mark.parametrize(
+    ("role", "finished"), [("worker", True), ("verifier", True), ("lead", False)]
+)
+def test_only_a_worker_or_verifier_is_finished_by_a_merge_though_a_lead_names_tools(
+    monkeypatch: pytest.MonkeyPatch, role: str, finished: bool
+) -> None:
+    assert "tools" in omnigent_agent.role_fields(f"/x/{role}.md")
+    row = {"id": "s1", "labels": {"omni.role": role, "omni.pr": "o/r#7"}}
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            return {"data": [row]}
+
+    monkeypatch.setattr(omnigent_agent, "own_id", lambda: "")
+    monkeypatch.setattr(omnigent_agent, "cloud_session", lambda og, info: True)
+    # a verifier's PR label is telemetry only, so `reap --merged` never picks one up by it
+    assert omnigent_agent.pr_workers(Og(), 7) == (["s1"] if role == "worker" else [])
+    assert omnigent_agent.cloud_child(Og(), row) is finished
 
 
 def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_names_beyond(
@@ -2810,23 +2872,26 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
     og = omnigent_agent.Omnigent()
     for role in ("worker", "verifier"):
         og.create("claude", "t", workspace=ws, role=f"/x/engineering-loop/{role}.md")
-        assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
+        assert bodies[-1]["terminal_launch_args"] == [*lean, *role_settings(role)]
     og.create("claude", "t", workspace=ws, role="/x/worker.md", permission_mode="plan")
     assert bodies[-1]["terminal_launch_args"] == [
         "--permission-mode",
         "plan",
         *lean,
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("worker"),
     ]
-    for role in ("/x/lead.md", None):  # a lead and a plain child start as before
-        og.create("claude", "t", workspace=ws, role=role)
-        assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    # a lead keeps every tool and server, though its role file names tools too
+    assert "tools" in omnigent_agent.role_fields("/x/lead.md")
+    og.create("claude", "t", workspace=ws, role="/x/lead.md")
+    assert bodies[-1]["terminal_launch_args"] == role_settings("lead")
+    og.create("claude", "t", workspace=ws)  # a plain child starts as before
+    assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     og.create(
         "codex", "t", workspace=ws, role="/x/worker.md"
     )  # codex's own flag, not claude's lean ones
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     og.create("claude", "t", workspace=str(tmp_path), role="/x/worker.md")  # outside a checkout
-    assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
+    assert bodies[-1]["terminal_launch_args"] == [*lean, *role_settings("worker")]
     repo_loop(
         repo,
         "agents:\n  verifier: {tools: full}\n  worker: {tools: 'NotebookEdit, docs, mail, tracker'}\n",
@@ -2843,8 +2908,8 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         )
     )
     og.create("claude", "t", workspace=ws, role="/x/verifier.md")
-    assert (
-        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    assert bodies[-1]["terminal_launch_args"] == role_settings(
+        "verifier"
     )  # the role keeps every tool and server
     og.create("claude", "t", workspace=ws, role="/x/worker.md")
     assert bodies[-1]["terminal_launch_args"] == [
@@ -2853,7 +2918,7 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         tools + ",NotebookEdit",
         "--mcp-config",
         json.dumps({"mcpServers": {"docs": docs, "mail": {"url": "u"}, "tracker": {"url": "t"}}}),
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("worker"),
     ]
 
 
@@ -2885,15 +2950,15 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     ws = str(repo)
     og = omnigent_agent.Omnigent()
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert (
-        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    assert bodies[-1]["terminal_launch_args"] == role_settings(
+        "lead"
     )  # nothing set: the lead starts as before
     repo_loop(repo, "agents:\n  lead: {autocompact: 150k}\n")
     og.create("claude", "t", workspace=ws, top_level=True)
     assert bodies[-1]["terminal_launch_args"] == [
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
     assert "outranks" not in capsys.readouterr().err
     og.create("claude", "t", workspace=ws, top_level=True, permission_mode="plan")
@@ -2902,7 +2967,7 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         "plan",
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
     og.create("claude", "t", workspace=ws)  # a child keeps the user's window
     assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
@@ -2916,7 +2981,7 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     assert bodies[-1]["terminal_launch_args"] == [
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=330000 outranks" in capsys.readouterr().err
     (tmp_path / "home" / ".claude" / "settings.json").write_text("{}")
@@ -2926,7 +2991,7 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     assert bodies[-1]["terminal_launch_args"] == [
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
     assert "outranks" not in capsys.readouterr().err
     for size, ok in (
@@ -2946,7 +3011,7 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
             assert bodies[-1]["terminal_launch_args"] == [
                 "--autocompact",
                 size,
-                *omnigent_agent.NO_PROMPTS,
+                *role_settings("lead"),
             ]
         else:
             with pytest.raises(omnigent_agent.Fail, match="not a size from 100k to 1M"):

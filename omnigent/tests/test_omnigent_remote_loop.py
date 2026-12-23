@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
-from test_omnigent_agent import omnigent_agent
+from test_omnigent_agent import omnigent_agent, role_settings
 
 OTHER = "far"
 REPO = "/srv/repo"
@@ -107,10 +107,10 @@ def test_a_lead_on_another_host_gets_the_autocompact_its_loop_yml_there_names() 
     assert og.bodies[0]["terminal_launch_args"] == [
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
-    assert (
-        og.bodies[1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    assert og.bodies[1]["terminal_launch_args"] == role_settings(
+        "worker"
     )  # `agents.worker.tools: full`: no lean flags
     assert [c for c in og.calls if c[0] == "READ"] == [("READ", LOOP)]  # one read, not one per key
 
@@ -129,7 +129,7 @@ def test_a_remote_checkout_with_no_loop_yml_reads_as_no_setting(
 ) -> None:
     og = Server(files)
     og.create("claude", "t", top_level=True, workspace=REPO, host_id=OTHER)
-    assert og.bodies[0]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    assert og.bodies[0]["terminal_launch_args"] == role_settings("lead")
 
 
 def test_a_workspace_absent_on_the_host_fails_the_start_naming_both() -> None:
@@ -210,6 +210,6 @@ def test_a_local_workspace_reads_loop_yml_from_disk_as_before(tmp_path: Path) ->
         assert og.bodies[-1]["terminal_launch_args"] == [
             "--autocompact",
             "200k",
-            *omnigent_agent.NO_PROMPTS,
+            *role_settings("lead"),
         ]
     assert og.calls == [("POST", "/v1/sessions")] * 2  # no host listing, no session read

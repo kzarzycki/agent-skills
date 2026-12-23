@@ -1,6 +1,7 @@
 ---
 role: lead
 phase: lead
+tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
 ---
 # Lead
 
