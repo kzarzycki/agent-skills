@@ -101,6 +101,8 @@ workflow:
 
 Because `engineering-loop` owns issue state, approvals, and `land`, any practice skill's private merge or state-keeping step is overridden — preventing two state writers from drifting while letting you mix skills from Matt Pocock's pack, Superpowers, Compound Engineering, or internal repos.
 
+A repo can also add review passes of its own: `.agents/loop.yml`'s `verifier.angles.<name>` declares an independent verifier pass, the skill it follows and the paths, diff patterns, labels or risk levels that trigger it (#5217). `security` is the worked example. Every angle is off by default, and a PR that triggers none costs nothing extra.
+
 ---
 
 ## Building a Software Factory on Top (`Mode B`)

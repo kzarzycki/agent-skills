@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.172 - 2026-12-23
+
+- New skill `security-review`: Anthropic's MIT `/security-review` method restated for any coding agent, with no API key and nothing to install. It is the default skill of the loop's `security` verifier angle (#5217).
+
 ## 0.37.171 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.

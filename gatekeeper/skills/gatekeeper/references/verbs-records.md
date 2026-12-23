@@ -142,6 +142,15 @@ identical verdict (same head, review body and inline findings) again posts no ne
 second opinion, and an earlier pass that only waits on the owner's steps (`Not run: <step>, owner action: <what>`)
 lets the next one through, none of which needs `--force`.
 
+A verdict belongs to one verifier angle (#5217): the report's `Angle: <name>` line, else `--angle <name>`, else
+`functional`; a line and a flag that differ are refused. The review of any other angle is headed `Angle: <name> · Verifier
+(<family>), pass <n>`, and its passes, findings and repeats are counted apart, so it never stands in for the functional
+verdict, nor the functional one for it. Its `Risk:` line does not rate the PR. `check merge` reads it only where the PR's
+level lists it (`risk.levels[].angles`): the newest pass must cover the head (or carry to it, below), be satisfied and
+meet `verifier.cross_family`. In its place an approver may waive it on exactly that head: `approve merge <pr> --head <sha>
+--waive-angle <name>` (repeatable), a go whose record says `Waives angles: <names>`. A go without the flag waives none, and
+a new head needs a new waiver.
+
 The newest verdict also carries to a new head whose patch is the same where no commit-by-commit proof holds, as after a
 squash and rebase (`same_patch`). All of these must hold: `git patch-id --verbatim` of the PR's diff against its merge
 base is the same for both heads (`--stable`'s id, but whitespace counts, since an indent can change what code does),
