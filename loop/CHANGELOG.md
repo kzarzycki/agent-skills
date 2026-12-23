@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.171 - 2026-12-23
+
+- `engineering-loop`: `loop.py brief` no longer counts a pass whose head only takes the base in since the pass before it (a rebase with every commit unchanged, or a clean merge of the base) toward `workflow.max_passes`; that head still needs its verdict (#5173).
+
 ## 0.37.170 - 2026-12-23
 
 - `engineering-loop`: `lead.md` declares `tools:` frontmatter. A lead keeps every tool and MCP server only with an `omnigent-agents` from this release; an older one launches it lean and lets `reap --merged` archive it (#5196).
