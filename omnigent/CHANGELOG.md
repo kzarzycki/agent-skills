@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.162 - 2026-12-23
+
+- `omnigent_agent.py start` and `run` subscribe the calling session to the child they start, so a sub-agent that
+  starts one hears its turn ends and prompts; `--no-subscribe` opts out, and a failed subscribe only warns. A caller
+  that is already the child's parent is not subscribed again (#5158).
+
 ## 0.37.161 - 2026-12-23
 
 - `test_no_session_is_created_outside_the_resolved_list` fits the 30s test budget under the nightly Hypothesis profile
