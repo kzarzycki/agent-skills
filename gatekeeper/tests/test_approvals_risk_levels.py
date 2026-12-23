@@ -222,7 +222,7 @@ def test_an_unknown_action_is_refused_naming_the_key(row: str, said: str) -> Non
 
 
 def test_the_defaults_are_low_high_and_critical() -> None:
-    blank = {"label": None, "when": {}, "rerun": False, "reviewed_by": "either"}
+    blank = {"label": None, "when": {}, "rerun": False, "reviewed_by": "either", "angles": []}
     expected = {
         "low": {**blank, "spec": "policy", "merge": "gates"},
         "high": {**blank, "label": "risk:high", "spec": "policy", "merge": "go"},
