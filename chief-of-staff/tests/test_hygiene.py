@@ -1081,7 +1081,13 @@ def test_watchdog_reads_the_tasks_from_the_server_or_says_it_could_not(home, ser
 
 
 def _old_draft(number: int, **extra: object) -> dict:
-    return {"number": number, "title": "Draft", "isDraft": True, "updatedAt": "2020-01-01T00:00:00Z", **extra}
+    return {
+        "number": number,
+        "title": "Draft",
+        "isDraft": True,
+        "updatedAt": "2020-01-01T00:00:00Z",
+        **extra,
+    }
 
 
 def _flagged_drafts(home: Path, tmp_path: Path, payload: dict) -> list[int]:
@@ -1124,7 +1130,9 @@ def test_wip_reads_the_author_of_a_raw_graphql_snapshot(home, tmp_path):
     assert _flagged_drafts(home, tmp_path, {"pullRequests": {"nodes": nodes}}) == [2]
 
 
-def test_wip_asks_github_for_the_author_and_skips_a_bots_drafts_on_every_page(home, tmp_path, monkeypatch):
+def test_wip_asks_github_for_the_author_and_skips_a_bots_drafts_on_every_page(
+    home, tmp_path, monkeypatch
+):
     rep, _ = gh_scan(home, tmp_path, monkeypatch, pages=2, GH_BOT_AUTHOR="1")
     assert rep["not reached"] == []
     assert " PR #" not in "\n".join(rep["wip"])
