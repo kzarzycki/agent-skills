@@ -227,3 +227,13 @@ is the same route without Omnigent: it refuses a dirty or unpushed checkout inst
 
 A session started before the upgrade keeps its old entries, which still run, until it restarts; from then on a guard's
 update acts without a restart.
+
+## Agents start only on the harnesses you allow (#5009)
+
+A session is started only on a harness `harnesses:` lists, or with no list only on the invoking one. `codex`, `agy`,
+then `claude` is no longer tried for a verifier with none configured: the candidates are your list, in its order.
+Without Omnigent the native backend is unchanged, but a `cloud_verifier.py` pass is checked there too.
+
+| Since | Was | Is now | What to change |
+|---|---|---|---|
+| #5009 | an Omnigent start, a verifier's included, or a `cloud_verifier.py` pass on any harness, listed or not | refused outside `harnesses:`; with no list, on any harness but the one you are using | If you rely on Codex or agy, add `harnesses: [claude, codex, agy]` (only those you use) to `~/.agents/loop.local.yml`. A start from a plain shell or a scheduler names no invoking harness, so it needs the list too. Run `cloud_verifier.py seed` and `claude-cloud-env` again so a cloud VM gets it. |

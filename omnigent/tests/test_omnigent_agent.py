@@ -149,7 +149,9 @@ class FakeOmnigent:
         return {"data": [{"id": s, "title": self.titles.get(s)} for s in self.sessions]}
 
     def harness(self, agent: str) -> str:
-        return self.harnesses.get(agent, "")
+        # claude-cloud is registered on its cloud harness, as on a real server (#5009: a harness-less agent is refused)
+        native = {"claude": "claude-native", "codex": "codex-native", "claude-cloud": "claude-sdk"}
+        return self.harnesses.get(agent, native.get(agent, ""))
 
     def creations(self, sid: str) -> list[str]:
         return []
@@ -588,7 +590,7 @@ def test_start_claude_cloud_model_alias_survives_a_real_501_from_model_options(
     monkeypatch.setattr(omnigent_agent, "urlopen", refuse)
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    real.host_id, real._harnesses = "h", {"claude-cloud": "acp:claude-cloud"}
+    real.host_id, real._records = "h", {"claude-cloud": {"id": "cc", "harness": "acp:claude-cloud"}}
     monkeypatch.setattr(
         og,
         "model_options",
@@ -2165,6 +2167,9 @@ def test_stalled_server_timeout_reaches_cleanup(
             self.base, self._token, self.archived = base, "synthetic", []
             self.host_id = "h"
 
+        def harness(self, name: str) -> str:  # this server lists no agents
+            return "codex-native"
+
         def create(self, *args: object) -> str:
             return "s0"
 
@@ -2214,6 +2219,7 @@ def test_start_waits_while_the_host_is_over_capacity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setenv("CLAUDECODE", "1")  # the undo took the list too: a claude starter (#5009)
     monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
     monkeypatch.setattr(omnigent_agent, "TURN_END_SECONDS", 0)
     meminfo = tmp_path / "meminfo"
@@ -2301,6 +2307,9 @@ def test_stalled_error_body_reaches_cleanup(
         def __init__(self, base: str) -> None:
             self.base, self._token, self.archived = base, "synthetic", []
             self.host_id = "h"
+
+        def harness(self, name: str) -> str:  # this server lists no agents
+            return "codex-native"
 
         def create(self, *args: object) -> str:
             return "s0"
@@ -2460,7 +2469,10 @@ def test_start_role_land_labels_session_without_a_role_file(
             bodies.append(body or {})
             return {"id": "s1"}
         if path == "/v1/agents":
-            return [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+            return [
+                {"name": n, "id": a, "harness": f"{a}-native"}
+                for a, n in omnigent_agent.AGENTS.items()
+            ]
         if path == "/v1/agents?scope=user":
             return []
         if path == "/v1/projects":
@@ -2611,11 +2623,11 @@ def test_start_refuses_an_effort_for_antigravity(tmp_path: Path) -> None:
         ("cloud", "acp:claude-cloud", "max", None),
         ("cloud", "acp:claude-cloud", "low", None),
         ("agy", "antigravity-native", "high", "applies no effort"),
-        ("claude", "", "ultra", "runs only low, medium, high, xhigh, max"),  # its launch drops it
+        ("claude", "claude-native", "ultra", "runs only low, medium, high, xhigh, max"),  # dropped
         ("native", "claude-native", "none", "runs only low"),
-        ("claude", "", "max", None),
+        ("claude", "claude-native", "max", None),
         ("native", "claude-native", "low", None),
-        ("codex", "", "ultra", None),
+        ("codex", "codex-native", "ultra", None),
         ("gpt", "codex-native", "minimal", None),
     ],
 )
@@ -5077,6 +5089,7 @@ def test_this_host_s_row_adds_its_absolute_load_and_memory_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.undo()  # the real capacity check, on a faked host
+    monkeypatch.setenv("CLAUDECODE", "1")  # the undo took the list too: a claude starter (#5009)
     monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
     monkeypatch.setattr(omnigent_agent, "TURN_END_SECONDS", 0)
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
@@ -9504,7 +9517,8 @@ def test_a_far_verifier_starts_on_a_clone_other_sessions_hold_and_others_are_sti
     worker[1] = "w"
     del worker[
         worker.index("--effort") : worker.index("--effort") + 2
-    ]  # an unregistered agent takes none
+    ]  # an agent on a harness that applies no effort takes none
+    og.harnesses["w"] = "claude-sdk"  # registered, as `harnesses:` needs (#5009)
     assert omnigent_agent.main(worker) == 1
     err = capsys.readouterr().err
     assert "is in use on host mac by live session" in err and "L lead" in err

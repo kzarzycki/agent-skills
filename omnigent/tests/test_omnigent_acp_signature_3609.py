@@ -112,61 +112,12 @@ def test_start_signs_agy_cloud_and_acp_sessions_with_family_prefix(
     assert sid == "s0"
     assert "AGENT_SIGNATURE=agy/gemini-4-neon-high/high\n" in "\n".join(sent)
 
-    # Also verify a transport-only `acp` harness resolved via session/agent name
-    og2 = FakeOmnigent()
-    og2.harnesses = {"agy-cloud": "acp"}
-    sent2: list[str] = []
-    orig_send2 = og2.send
-
-    def capture2(sid: str, text: str) -> None:
-        sent2.append(text)
-        orig_send2(sid, text)
-
-    monkeypatch.setattr(og2, "send", capture2)
-    sid2, _ = omnigent_agent.start(
-        og2,
-        "agy-cloud",
-        "verifier-title-acp",
-        "review PR",
-        tmp_path / "r2.md",
-        role_file("verifier.md"),
-        0,
-        model="gemini-helium-medium",
+    # A transport-only `acp` harness signs from the server's recorded `agent_name` (F3). No start reaches a registry
+    # record naming bare `acp`, which `harnesses:` refuses since it names no vendor (#5009)
+    sig = omnigent_agent.signature(
+        "acp", "gemini-helium-medium", None, None, agent_name="agy-cloud"
     )
-    assert sid2 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in "\n".join(sent2)
-
-    # Server's recorded `agent_name` takes precedence over a generic alias passed to start() (F3)
-    og3 = FakeOmnigent()
-    og3.harnesses = {"custom-alias": "acp"}
-    orig_info = og3.info
-
-    def info_with_agent_name(sid: str) -> dict:
-        data = dict(orig_info(sid))
-        data["agent_name"] = "agy-cloud"
-        return data
-
-    monkeypatch.setattr(og3, "info", info_with_agent_name)
-    sent3: list[str] = []
-    orig_send3 = og3.send
-
-    def capture3(sid: str, text: str) -> None:
-        sent3.append(text)
-        orig_send3(sid, text)
-
-    monkeypatch.setattr(og3, "send", capture3)
-    sid3, _ = omnigent_agent.start(
-        og3,
-        "custom-alias",
-        "verifier-title-alias",
-        "review PR",
-        tmp_path / "r3.md",
-        role_file("verifier.md"),
-        0,
-        model="gemini-helium-medium",
-    )
-    assert sid3 == "s0"
-    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in "\n".join(sent3)
+    assert sig == "agy/gemini-helium-medium/med"
 
 
 def test_start_agy_cloud_verifier_missing_effort_hints_model_id(

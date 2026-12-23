@@ -97,9 +97,11 @@ checkout's too, below its own, key by key; `show` names the file each value came
 `--harness`). `setup: <file>` in the checkout's local file (or `--setup <file>`) replaces
 `~/.agents/loop.yml` for that checkout, one level, never a chain. With nothing set, the harness's own config decides
 (Codex's `~/.codex/config.toml`, Claude Code's settings): `start` passes no model or effort, and the built-in defaults
-name no model. No environment variable is read. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
+name no model. No setting is read from an environment variable, but a cloud VM's `$AGENTS_LOOP_YML` (below) is written to
+`~/.agents/loop.yml`, never over a file of the machine's own. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
 
 ```yaml
+harnesses: [codex, claude]         # what a session may be started on (below); never in the committed file
 backend: omnigent                  # orchestrating-agents' backend: native (default), omnigent or herdr-link
 agents:
   autocompact: 300k                # every role; a role, or a higher file, narrows it
@@ -132,6 +134,18 @@ workflow:
   session_required: true           # loop.py's claim refuses a run with no session URL
   session_field_id: <id>           # the `Session` issue field's REST id, which `loop.py session-field` records
 ```
+
+**Allowed harnesses.** `harnesses:` lists the harnesses the developer lets this code go to: `claude` (its cloud mode
+too, on the same login), `codex` and `agy`. The first of `<repo>/.agents/loop.local.yml`, `~/.agents/loop.local.yml`
+and `~/.agents/loop.yml` (or the setup file standing in for it) that sets it wins, whole, never merged, with a linked
+worktree's main checkout's file read right after its own. The committed `<repo>/.agents/loop.yml` refuses it, since a
+commit can't know whose login sits behind a colleague's harness. With no list only the invoking harness is allowed
+(`$CODEX_THREAD_ID`, `$CLAUDECODE`; `from_env.py`), and a caller with neither is refused. `start` and `run` judge the
+harness the agent is registered on, never its name, and refuse naming the harness, the setting and the file to edit.
+A start on another host must be allowed by that host's checkout and by the calling one (the directory it runs in), and
+`claude-cloud-run`'s by its launch dir and the checkout it was called for, so a project's list isn't lost there; a
+workspace with none of its own follows the calling one. `agents.<role>` says what is preferred, this list what is permitted. `loop_config.py harnesses` prints the resolved
+list, `export` carries it to a cloud VM, and the cloud verifier (`cloud_verifier.py`) applies it there.
 
 `workflow.stage_skills` was `.gatekeeper.yml`'s `practice:` (#4681), with the same stages and values; `check` refuses
 `practice:` in the policy file, naming this key. Per stage the highest layer wins (`stage_skills(config)`). Where
@@ -188,7 +202,7 @@ unset. A key this pack has never heard of (a newer pack's) is skipped on an ordi
 the file and the key; `check` refuses it, naming the nearest known one (#4790).
 `loop_config.py show [--role R --size S --risk R]` prints every leaf with the file it came from, `check` validates every
 file and the repo's `.gatekeeper.yml` against its schema, refusing an operational key there as a policy key is refused
-here (exit 1; pre-commit runs it as `lint:loop-config`), `export` prints the setup file for a cloud VM, without `host` keys or a value that looks like a token. `load_gatekeeper(repo, base)` is the one Python reader of `.gatekeeper.yml`: parsed (YAML 1.2) and
+here (exit 1; pre-commit runs it as `lint:loop-config`), `export` prints the setup file for a cloud VM, with the resolved `harnesses:`, without `host` keys or a value that looks like a token. `load_gatekeeper(repo, base)` is the one Python reader of `.gatekeeper.yml`: parsed (YAML 1.2) and
 validated from `origin/<base>` (else the default branch), never the working tree, so a branch can't loosen the policy
 it is judged by; the working tree's copy only with `working_tree=True` (a pre-commit check, `check setup`) or with no such
 ref. Each start prints `model: <id> (from flag|setup|machine|repo|checkout|harness), effort: ...` on
@@ -368,7 +382,7 @@ that environment (the config's `cloud.env`, else the repository's name) with the
 `.agents/scripts/cloud-setup.sh` (or the script `cloud.setup_script` names) as its setup script and the committed
 `.claude/claude-cloud-environment.json`'s network and variables, or, when it exists, replaces only those (the cloud-run skill's `claude_cloud.py setup` is the same step with secrets and a proof)
 (`POST /v1/environment_providers/<id>` with the config it read and `config.init_script` changed,
-no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which a pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
+no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which `loop_config.py show`, `harnesses` or `export` or a `cloud_verifier.py` pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
 and the login's token goes into request headers only, never an argument list, a log or the
 output, which masks the environment's variables in a refusal the server echoes. Run it once on a
 host whose login has no environment for the project, and again after the setup script changes.
