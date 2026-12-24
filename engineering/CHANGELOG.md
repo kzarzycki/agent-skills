@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.173 - 2026-12-23
 
 - New skill `spec-challenger`: one read-only pass with web search over a drafted spec, returning 3 to 5 bullets on blind spots, prior art, boundary and YAGNI; `to-spec` pushes back on a larger enhancement's literal ask and gains a `## Framing` section (#5218).
