@@ -14992,7 +14992,7 @@ def run_check(
     base = os.environ if env is None else env
     prefix = run_prefix(base)
     job_id = job_helper.make_job_id()
-    run_env = {**base, job_helper.JOB_ID_ENV: job_id}
+    run_env = {**job_helper.nested_env(base), job_helper.JOB_ID_ENV: job_id}
     run_env.pop(RUN_PREFIX, None)
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget

@@ -11,8 +11,12 @@ Subcommands:
       until every process in the group and any detached descendants have exited. On Linux,
       the guardian enables PR_SET_CHILD_SUBREAPER so even detached descendants that clear
       their environment and outlive their parent remain tracked; on macOS (no unprivileged
-      subreaper), a descendant that leaves the process group, clears AGENT_JOB_ID, and
-      outlives its parent cannot be tracked without root. Survives broken stdout/stderr pipes.
+      subreaper), a descendant that leaves the process group and outlives its parent is found
+      only by AGENT_JOB_ID or AGENT_JOB_ANCESTORS in its environment: one that clears them, or
+      whose environment `ps` hides (a system binary such as /bin/sh), cannot be tracked without
+      root. A job started inside a job carries the outer ids in AGENT_JOB_ANCESTORS, and its
+      guardian stops its own group on TERM, so stopping the outer job stops it (a --timeout
+      under 1 s can kill that guardian first). Survives broken stdout/stderr pipes.
       Refuses commands matching a `Protected: <target>` line in ~/.agents/host.md
       (or AGENT_HOST_MD / --host-md).
       On exit, success or failure, the guardian runs --on-exit; without it, `$LOOP_NOTIFY
@@ -30,6 +34,10 @@ Subcommands:
   status --record <file>
       Prints a JSON summary of the recorded job's live state; exits 0 while running or
       waiting for its lock, 1 once exited, 2 if the record is missing or invalid.
+
+Where the processes can't be listed (`ps` can't run, as in a sandboxed macOS shell), status and
+stop exit 2, say why and leave the record as it is. The guardian then asks only whether its
+process group still has a member, so it can't see a descendant that left the group.
 """
 
 from __future__ import annotations
@@ -55,6 +63,9 @@ from pathlib import Path
 from typing import Any
 
 JOB_ID_ENV = "AGENT_JOB_ID"
+# the ids of the jobs a nested job runs inside, comma-separated, so that stopping an outer job finds it
+ANCESTORS_ENV = "AGENT_JOB_ANCESTORS"
+NESTED_STOP_GRACE = 1.0
 LOOP_NOTIFY_ENV = "LOOP_NOTIFY"
 HOST_MD_ENV = "AGENT_HOST_MD"
 DEFAULT_HOST_MD = Path("~/.agents/host.md")
@@ -78,6 +89,18 @@ class ProcInfo:
     pgid: int
     stat: str
     command: str
+
+
+class ListingError(RuntimeError):
+    """The processes can't be listed, which says nothing about whether any is left."""
+
+
+def nested_env(env: Any) -> dict[str, str]:
+    """``env`` for a job started from it: without AGENT_JOB_ID, which moves to AGENT_JOB_ANCESTORS."""
+    out = dict(env)
+    if outer := out.pop(JOB_ID_ENV, ""):
+        out[ANCESTORS_ENV] = ",".join(x for x in (out.get(ANCESTORS_ENV, ""), outer) if x)
+    return out
 
 
 def utc_now() -> str:
@@ -183,6 +206,14 @@ def _reap_children() -> None:
 
 def process_start_id(pid: int) -> str | None:
     """Return a stable process start-time token for `pid` to detect PID/PGID reuse."""
+    try:
+        return _start_id(pid)
+    except ListingError:
+        return None
+
+
+def _start_id(pid: int) -> str | None:
+    """`process_start_id`, raising ListingError where `ps` can't say."""
     if pid <= 0:
         return None
     stat_path = Path(f"/proc/{pid}/stat")
@@ -208,11 +239,13 @@ def process_start_id(pid: int) -> str | None:
             check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
-    except OSError:
-        return None
+    except OSError as exc:
+        raise ListingError(f"`ps` can't run: {exc}") from None
     val = " ".join(res.stdout.split())
     if res.returncode == 0 and val:
         return f"lstart:{val}"
+    if res.returncode and (said := (res.stderr or "").strip()):  # no such pid says nothing
+        raise ListingError(f"`ps` failed: {said}")
     return None
 
 
@@ -221,8 +254,8 @@ def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
     procs: list[ProcInfo] = []
     try:
         entries = list(proc_root.iterdir())
-    except OSError:
-        return []
+    except OSError as exc:
+        raise ListingError(f"{proc_root} can't be read: {exc}") from None
     for entry in entries:
         if not entry.name.isdigit():
             continue
@@ -266,12 +299,14 @@ def list_processes() -> list[ProcInfo]:
         ps_proc = subprocess.Popen(
             ["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="],
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
         )
-        stdout, _ = ps_proc.communicate()
-    except OSError:
-        return []
+        stdout, stderr = ps_proc.communicate()
+    except OSError as exc:
+        raise ListingError(f"`ps` can't run: {exc}") from None
+    if ps_proc.returncode:
+        raise ListingError(f"`ps` exited {ps_proc.returncode}: {(stderr or '').strip()}")
     ps_pid = ps_proc.pid
     procs: list[ProcInfo] = []
     for line in stdout.splitlines():
@@ -295,7 +330,8 @@ def list_processes() -> list[ProcInfo]:
 
 
 def pids_with_job_id(job_id: str) -> set[int]:
-    """Find PIDs whose environment carries AGENT_JOB_ID=<job_id> on Linux (/proc) or macOS (ps eww)."""
+    """Find PIDs whose environment carries `job_id` in AGENT_JOB_ID or AGENT_JOB_ANCESTORS, on Linux
+    (/proc) or macOS (ps eww)."""
     if not job_id:
         return set()
     needle_str = f"{JOB_ID_ENV}={job_id}"
@@ -303,10 +339,11 @@ def pids_with_job_id(job_id: str) -> set[int]:
     proc_root = Path("/proc")
     if proc_root.is_dir():
         needle_bytes = needle_str.encode("utf-8")
+        outer = f"{ANCESTORS_ENV}=".encode()
         try:
             entries = list(proc_root.iterdir())
-        except OSError:
-            entries = []
+        except OSError as exc:
+            raise ListingError(f"{proc_root} can't be read: {exc}") from None
         for entry in entries:
             if not entry.name.isdigit():
                 continue
@@ -314,7 +351,11 @@ def pids_with_job_id(job_id: str) -> set[int]:
                 data = (entry / "environ").read_bytes()
             except OSError:
                 continue
-            if needle_bytes in data.split(b"\x00"):
+            if any(
+                item == needle_bytes
+                or (item.startswith(outer) and job_id.encode() in item[len(outer) :].split(b","))
+                for item in data.split(b"\x00")
+            ):
                 found.add(int(entry.name))
         return found
 
@@ -327,9 +368,12 @@ def pids_with_job_id(job_id: str) -> set[int]:
             errors="replace",
             check=False,
         )
-    except OSError:
-        return set()
-    token_re = re.compile(rf"(^|\s){re.escape(needle_str)}($|\s)")
+    except OSError as exc:
+        raise ListingError(f"`ps` can't run: {exc}") from None
+    if res.returncode:
+        raise ListingError(f"`ps eww` exited {res.returncode}: {(res.stderr or '').strip()}")
+    ancestor = rf"{ANCESTORS_ENV}=(?:[^\s,]+,)*{re.escape(job_id)}(?:,[^\s,]+)*"
+    token_re = re.compile(rf"(^|\s)(?:{re.escape(needle_str)}|{ancestor})($|\s)")
     for line in res.stdout.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -362,7 +406,7 @@ def is_guardian_owned(
     if (
         isinstance(recorded_start, str)
         and recorded_start
-        and process_start_id(guardian_pid) != recorded_start
+        and _start_id(guardian_pid) != recorded_start
     ):
         return False
 
@@ -398,7 +442,7 @@ def pgid_ownership_status(
     if leader is not None:
         recorded_start = record.get("leader_start_id")
         if isinstance(recorded_start, str) and recorded_start:
-            return "owned" if process_start_id(leader.pid) == recorded_start else "stale"
+            return "owned" if _start_id(leader.pid) == recorded_start else "stale"
         if leader.pid in env_pids or is_guardian_owned(record, by_pid):
             return "owned"
         return "stale"
@@ -522,6 +566,19 @@ def make_record(
     }
 
 
+def group_alive(pgid: Any) -> bool:
+    """Whether the kernel holds any process in group `pgid`; True where `pgid` names none to ask about."""
+    if not isinstance(pgid, int) or pgid <= 0:
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def wait_for_group_exit(
     record: dict[str, Any],
     *,
@@ -531,12 +588,17 @@ def wait_for_group_exit(
 ) -> bool:
     """Wait until every live process in `record`'s group and tracked descendants has exited.
 
-    Returns True once none remain, or False if `deadline` (monotonic seconds) elapsed first.
+    Returns True once none remain, or False if `deadline` (monotonic seconds) elapsed first. A failed listing
+    never counts as none: then only the group having no member does, and a descendant that left it goes unseen.
     """
     while True:
         if reap:
             _reap_children()
-        if not find_job_processes(record, exclude_pids=exclude_pids):
+        try:
+            left = bool(find_job_processes(record, exclude_pids=exclude_pids))
+        except ListingError:
+            left = group_alive(record.get("pgid"))
+        if not left:
             return True
         if deadline is not None and time.monotonic() >= deadline:
             return False
@@ -656,7 +718,7 @@ def write_record(path: Path, data: dict[str, Any]) -> None:
 def read_record(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return None
     return data if isinstance(data, dict) else None
 
@@ -685,7 +747,8 @@ def caller_protected_ids() -> tuple[set[int], set[int]]:
 def run_guardian(args: argparse.Namespace) -> int:
     """Internal detached guardian: holds lock until the job's entire group & descendants exit."""
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    stop_while_waiting = False
+    stop_while_waiting = False  # once the job runs, read only by a nested guardian
+    nested = bool(os.environ.get(ANCESTORS_ENV))
 
     def _on_term(_signum: int, _frame: Any) -> None:
         nonlocal stop_while_waiting
@@ -797,10 +860,10 @@ def run_guardian(args: argparse.Namespace) -> int:
             else:  # uncontended: still show the gate lock, which wait-for keys a gate run's stall limit on (#3208)
                 safe_append_log(log_path, f"lock {lock_path}\nlocked\n")
 
-        # Once the job is about to launch, a stray SIGTERM to the guardian does nothing, so it never
-        # releases the lock while the job's group is still alive. A handler, not SIG_IGN: an ignored
-        # signal stays ignored across exec, so the job and all it starts would ignore SIGTERM (#3867).
-        signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+        # Once the job is about to launch, a SIGTERM to the guardian never releases the lock while the job's
+        # group is alive: at the top level it does nothing, and a nested guardian, which an outer job's stop
+        # signals, stops its group first. `_on_term` stays a handler, not SIG_IGN: an ignored signal stays
+        # ignored across exec, so the job and all it starts would ignore SIGTERM (#3867).
 
         job_env = {**os.environ, JOB_ID_ENV: job_id}
         try:
@@ -858,14 +921,35 @@ def run_guardian(args: argparse.Namespace) -> int:
         write_record(record_path, record)
         signal_ready("ok\n")
 
+        def stop_if_asked() -> None:
+            if nested and stop_while_waiting:
+                with contextlib.suppress(ListingError):
+                    stop_job_processes(
+                        record,
+                        timeout=NESTED_STOP_GRACE,
+                        protected_pids={guardian_pid},
+                        protected_pgids={guardian_pgid},
+                    )
+
+        while nested and proc.poll() is None:
+            stop_if_asked()
+            time.sleep(POLL_INTERVAL)
         exit_code = proc.wait()
+        # written at once, since the command has ended though what it started may run on
+        record["exit_code"] = exit_code
+        write_record(record_path, record)
 
         # Reap reparented descendants and hold the lock until NO process in the job's
         # group or detached descendants remains.
-        wait_for_group_exit(record, exclude_pids={guardian_pid}, reap=True)
+        while not wait_for_group_exit(
+            record,
+            exclude_pids={guardian_pid},
+            deadline=time.monotonic() + POLL_INTERVAL if nested else None,
+            reap=True,
+        ):
+            stop_if_asked()
 
         record["status"] = "exited"
-        record["exit_code"] = exit_code
         record["ended_at"] = utc_now()
         write_record(record_path, record)
         safe_append_log(log_path, f"exit {exit_code}\n")
@@ -952,8 +1036,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         guardian_cmd += ["--on-exit", args.on_exit]
     guardian_cmd += ["--", *cmd]
 
-    # Guardian must NOT carry AGENT_JOB_ID in its own environment.
-    guardian_env = {k: v for k, v in os.environ.items() if k != JOB_ID_ENV}
+    # Guardian must NOT carry AGENT_JOB_ID in its own environment; an outer job's id goes on as an ancestor.
+    guardian_env = nested_env(os.environ)
 
     try:
         subprocess.Popen(
@@ -1253,10 +1337,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.subcommand == "start":
         return cmd_start(args)
-    if args.subcommand == "stop":
-        return cmd_stop(args)
-    if args.subcommand == "status":
-        return cmd_status(args)
+    if args.subcommand in ("stop", "status"):
+        try:
+            return cmd_stop(args) if args.subcommand == "stop" else cmd_status(args)
+        except ListingError as exc:
+            print(
+                f"refused: can't list processes, so the job's state is unknown: {exc}",
+                file=sys.stderr,
+            )
+            return EXIT_REFUSED
     if args.subcommand == "_guard":
         if args.cmd and args.cmd[0] == "--":
             args.cmd = args.cmd[1:]
