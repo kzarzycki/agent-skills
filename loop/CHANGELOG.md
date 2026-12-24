@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.181 - 2026-12-24
+
+- The verifier docs describe cloud-first cross-family verification (`claude-cloud` and `agy-cloud`) and keep production data out of its VMs (#5219).
+- `cloud_verifier.py verify` with no model configured no longer refuses: it passes none, says the harness default is used, and the report names the model the CLI says ran. `seed` stops copying the host's `loop.yml` into the environment and removes an old copy (#5258).
+
 ## 0.37.180 - 2026-12-24
 
 - `approvals-and-merge.md`: a `verifier: required` bot lane follows its risk level's `reviewed_by` (#5252).

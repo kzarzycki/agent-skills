@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.181 - 2026-12-24
+
+- Bringing a cloud environment up to its definition removes the retired copy of a host's `loop.yml` it may still carry (#5258).
+
 ## 0.37.180 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
