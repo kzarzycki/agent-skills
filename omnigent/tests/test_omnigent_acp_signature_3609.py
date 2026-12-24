@@ -78,7 +78,7 @@ def test_running_signature_uses_agent_name_for_acp_sessions(tmp_path: Path) -> N
 def test_agy_session_and_harness_of_session_recognize_agy_cloud() -> None:
     info = {"harness": "acp", "agent_name": "agy-cloud"}
     assert omnigent_agent.agy_session(info) is True
-    assert omnigent_agent.harness_of_session(info) == "agy"
+    assert omnigent_agent.harness_of_session(info) == "agy-cloud"  # its own harness, as claude-cloud is (#5219)
     assert omnigent_agent.agy_session({"harness": "acp", "agent_name": "strategy-bot"}) is False
 
 
