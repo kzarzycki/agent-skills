@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.173 - 2026-12-23
 
 - engineering-loop: the lead pushes back on a narrow, misplaced or reinvented enhancement of size M or up and checks open-source prior art before speccing it; `loop.py spec-challenge <issue>` names the skill that challenges its spec once before the approval ask, from `.agents/loop.yml`'s `workflow.stage_skills.spec_challenge` (default `spec-challenger`, `none` turns it off) (#5218).
