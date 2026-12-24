@@ -149,10 +149,29 @@ def test_a_low_pr_the_board_refuses_names_the_verifiers_line_not_the_label(
     monkeypatch.setattr(approvals.board(), "set_field", refused)
     state, _ = gating
     state["pull"] = judged_pr(judging("low — a doc fix"))
-    approvals.main(["check", "merge", "7"])
-    out = capsys.readouterr().out
-    assert "field to `Low` (HTTP 502); the verifier's `Risk:` line alone shows the risk" in out
+    assert approvals.main(["check", "merge", "7"]) == 0
+    out, err = capsys.readouterr()
+    assert out == "PR #7: every proof holds\n"
+    assert "field to `Low` (HTTP 502); the verifier's `Risk:` line alone shows the risk" in err
     assert "risk:high" not in out
+
+
+def test_check_merge_puts_a_refusal_first_and_the_board_field_note_on_stderr(
+    gating: tuple[dict[str, Any], list[tuple[int, str]]],
+    board_risks: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise approvals.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502\n")
+
+    monkeypatch.setattr(approvals.board(), "set_field", refused)
+    state, _ = gating
+    state["pull"] = judged_pr(judging("low — a doc fix"), labels=("needs-owner",))
+    assert approvals.main(["check", "merge", "7"]) == 1
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0] == "#7 waits for the owner (needs-owner)"
+    assert "could not set the board's `Risk` field" in err and "board" not in out
 
 
 def test_without_a_verifier_pass_on_the_head_a_low_pr_leaves_the_field(
@@ -259,9 +278,9 @@ def test_a_refused_label_write_still_holds_the_merge_and_the_landing_for_a_board
     state, _ = gating
     state["pull"] = judged_pr(judging("low — a flag on two test commands"))
     assert approvals.main(["check", "merge", "7"]) == approvals.WAITING
-    out = capsys.readouterr().out.splitlines()
-    assert f"PR #7: could not add `risk:high` ({stderr.strip()}): add it by hand" in out
-    assert HELD + "`risk:high` is on PR #7" in out
+    out, err = capsys.readouterr()
+    assert f"PR #7: could not add `risk:high` ({stderr.strip()}): add it by hand" in err
+    assert out.splitlines()[0] == HELD + "`risk:high` is on PR #7"
     landing = judged_pr(judging("low — a flag on two test commands"))
     assert approvals.landable(landing, TRACKER, VERIFIED, set()).exit == (approvals.WAITING, False)
 

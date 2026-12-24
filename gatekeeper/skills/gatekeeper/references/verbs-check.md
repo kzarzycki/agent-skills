@@ -19,6 +19,9 @@ PR, an issue another open PR closes too (a closing keyword, or `Implements` unde
 and its branch, since each build runs its own verifier, gate and queue. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. It writes no record and assigns no one: building's claim and assignment are the loop's (`loop.py claim --pr`, #4679).
 A repo without .gatekeeper.yml has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
 approval record. Without its `tracker:` section no label's shape is checked.
+`check merge`'s first stdout line is its result, so a status description can quote it: the first refusal, what it
+waits for, or the pass line (`PR #<n>: every proof holds`, or the go's). What it does on the way (an approval recorded,
+a label or board field set) goes to stderr.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`
 never takes it, alone or in a batch, until the owner's go on its head (`approve merge`) removes the label.
 `check merge` adds the PR's, whose absence fails (exit 1): the `## Evidence` section of its body; the keyword linking
