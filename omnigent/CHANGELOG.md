@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.175 - 2026-12-24
+
+- `claude-cloud-run` sends its brief without the `[Message from session …]` line, so the cloud session takes the
+  command as its own task; the brief still counts as agent-posted, never as the owner's words (#5234).
+
 ## 0.37.174 - 2026-12-24
 
 - omnigent-agents: a worktree launch dir's HEAD carries the remote branch's own name instead of a local `launch/<folder>` branch the cloud can't clone, and a cloud start whose branch or upstream the forge remote lacks is refused at once, naming it (#3713).

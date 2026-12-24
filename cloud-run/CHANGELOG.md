@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.175 - 2026-12-24
+
+- `claude_cloud.py run` waits 3 hours for its result by default, not 10 minutes, prints the result branch's name at
+  start and on timeout, and says every 5 minutes that it is still waiting. `run` and `setup` have the session build the
+  result commit with `git commit-tree`, so a `commit-msg` hook no longer rejects it (#5234).
+
 ## 0.37.174 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
