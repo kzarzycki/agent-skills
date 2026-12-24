@@ -613,9 +613,8 @@ def run_command(
     say = say or Out()
     try:
         root = checkout(path)
-        refuse_unlisted(
-            root
-        )  # before the checks below, so the refusal and its host fallback come first
+        # before the checks below, so the refusal and its host fallback come first
+        refuse_unlisted(root)
         ensure_pin(root, run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch == "HEAD":
