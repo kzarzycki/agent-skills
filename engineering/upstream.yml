@@ -21,6 +21,7 @@ owned_skills:
   - property-testing
   - security-review
   - spec-challenger
+  - ux-review
 owned_overlays:
   - source: overlays/skills/ask-matt
     destination: skills/ask-matt
