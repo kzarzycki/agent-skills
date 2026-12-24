@@ -240,6 +240,8 @@ def test_a_nested_guardian_stops_its_group_on_term(started, tmp_path: Path, lead
     data = json.loads(record.read_text())
     if leader == "has ended":
         until(lambda: not alive(data["pid"]), "the leader ends")
+    time.sleep(job.NESTED_STOP_GRACE + 0.5)
+    assert alive(member)  # nothing stops it unasked
     os.kill(data["guardian_pid"], signal.SIGTERM)
     until(lambda: not alive(member), "the member ends")
     until(lambda: json.loads(record.read_text())["status"] == "exited", "the record closes")
@@ -293,3 +295,25 @@ def test_a_gatekeeper_check_carries_the_outer_ids(tmp_path: Path) -> None:
         env=under("job-outer"),
     )
     assert done.stdout.strip() == "job-outer", done.stderr
+
+
+@pytest.mark.parametrize("check", ["guardian", "leader"])
+def test_an_ownership_check_ps_cannot_answer_is_an_error_not_someone_elses_process(
+    tmp_path: Path, monkeypatch, check
+) -> None:
+    """The listing answered, `ps -p` then didn't: "not this job's" would read a live job as gone."""
+    child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    proc = job.ProcInfo(pid=child.pid, ppid=1, pgid=child.pid, stat="S", command="_guard job-x")
+    record = {"job_id": "job-x", "pid": child.pid, "pgid": child.pid, "status": "running"}
+    record |= {"guardian_pid": child.pid, "guardian_start_id": "lstart:then"}
+    record |= {"leader_start_id": "lstart:then"}
+    broken_ps(monkeypatch, tmp_path, PS_FAILS)
+    try:
+        with pytest.raises(job.ListingError):
+            if check == "guardian":
+                job.is_guardian_owned(record, {child.pid: proc})
+            else:
+                job.pgid_ownership_status(record, [proc], set(), set())
+    finally:
+        child.kill()
+        child.wait()

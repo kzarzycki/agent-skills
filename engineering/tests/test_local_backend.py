@@ -369,9 +369,17 @@ def test_wait_returns_once_the_cli_ends_though_what_it_left_runs_on(
     assert gone(pid)
 
 
-@pytest.mark.parametrize("second", ["report.md", "report.md.question"])
-def test_a_report_path_is_one_open_agents(world, capsys, monkeypatch, second) -> None:
+@pytest.mark.parametrize(
+    "held, second",
+    [
+        ("report.md", "report.md"),
+        ("report.md", "report.md.question"),
+        ("report.md.question", "report.md"),
+    ],
+)
+def test_a_report_path_is_one_open_agents(world, capsys, monkeypatch, held, second) -> None:
     monkeypatch.setenv("STUB", "hang")
+    world.report = world.report.parent / held
     assert world.start() == 0
     first = agent_id(capsys)
     mine, world.report = world.report, world.report.parent / second
@@ -465,3 +473,15 @@ def test_a_state_job_py_cannot_tell_is_listed_as_unknown_and_stays(
         assert backend.main(["close", agent]) == 1
     backend.main(["list"])
     assert f"{agent} ended" in capsys.readouterr().out
+
+
+def test_an_agent_job_py_is_still_closing_is_listed_as_ended(world, capsys, monkeypatch) -> None:
+    agent = ended(world, capsys)
+
+    def draining(*args: str, **_: object) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args, 0, '{"status": "draining"}', "")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(backend, "job", draining)
+        assert backend.main(["list"]) == 0
+    assert f"{agent} ended codex" in capsys.readouterr().out

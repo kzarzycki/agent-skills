@@ -889,6 +889,24 @@ def test_without_the_reader_the_setup_file_a_checkout_names_is_looked_at_too(
     assert cc.list_file(root) == root.resolve() / "mine.yml"
 
 
+def test_without_the_reader_a_file_that_is_not_utf8_is_still_looked_at(
+    tmp_path: Path, world: World
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".agents/loop.yml").write_bytes(b"# caf\xe9\nharnesses: [codex]\n")
+    assert cc.list_file(root) == root.resolve() / ".agents/loop.yml"
+
+
+def test_without_the_reader_the_homes_setup_key_is_not_followed_as_the_reader_does_not(
+    tmp_path: Path, world: World
+) -> None:
+    root = make_repo(tmp_path)
+    (Path.home() / ".agents").mkdir(parents=True)
+    (Path.home() / ".agents/loop.local.yml").write_text("setup: other.yml\n")
+    (Path.home() / "other.yml").write_text("harnesses: [codex]\n")
+    assert cc.list_file(root) is None
+
+
 def test_without_the_reader_a_config_file_that_cannot_be_read_refuses(
     tmp_path: Path, world: World
 ) -> None:
