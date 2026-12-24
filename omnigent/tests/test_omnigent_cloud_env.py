@@ -4,7 +4,6 @@ setup script, against a fake environment API (#1119)."""
 
 from __future__ import annotations
 
-import base64
 import json
 import subprocess
 import threading
@@ -292,7 +291,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     # this machine's host: block lives in its own file (#4040), never in the export
     (Path.home() / ".agents/loop.local.yml").write_text("host: {name: this-host}\n")
 
-    # none named after the repository: created from the committed script, with only the setup's loop config
+    # none named after the repository: created from the committed script, with nothing of the home loop.yml
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
     out = capfd.readouterr()
     assert "created cloud environment widget (env_new)" in out.out
@@ -300,19 +299,13 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     assert (method, path) == ("POST", "/v1/environment_providers/cloud/create")
     assert body["name"] == "widget" and body["kind"] == "anthropic_cloud"
     assert body["config"]["init_script"] == SETUP
-    snapshot = body["config"]["environment"]
-    assert list(snapshot) == ["AGENTS_LOOP_YML"]
-    sent = base64.b64decode(snapshot["AGENTS_LOOP_YML"]).decode()
-    assert sent.startswith("# loop_config.py export") and "m-v" in sent
-    assert (
-        secret not in sent and "this-host" not in sent
-    )  # secret-looking values and this machine's file stay here
+    assert body["config"]["environment"] == {}
     assert (
         headers["authorization"] == f"Bearer {TOKEN}" and headers["x-organization-uuid"] == "org-1"
     )
 
     # a seeded login lands in it; a new script is an update with init_script, no kind, the variable kept
-    api["envs"]["env_new"]["config"]["environment"] = {"CODEX_AUTH_JSON": SEEDED, **snapshot}
+    api["envs"]["env_new"]["config"]["environment"] = {"CODEX_AUTH_JSON": SEEDED}
     (checkout / SCRIPT).write_text(SETUP + "uv sync\n")
     (checkout / "uncommitted").write_text("x")
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
@@ -324,7 +317,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     method, path, _, body = api["requests"][-1]
     assert (method, path) == ("POST", "/v1/environment_providers/env_new")
     assert "kind" not in body and body["config"]["init_script"] == SETUP + "uv sync\n"
-    assert body["config"]["environment"] == {"CODEX_AUTH_JSON": SEEDED, **snapshot}
+    assert body["config"]["environment"] == {"CODEX_AUTH_JSON": SEEDED}
     assert body["name"] == "widget"
     assert len(api["envs"]) == 1
 

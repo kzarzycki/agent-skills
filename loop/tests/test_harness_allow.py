@@ -17,7 +17,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "vm-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in (cv.SNAPSHOT_VAR, "CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
+    for var in ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cv, "can_write", lambda login: login == "writer")
     monkeypatch.setattr(cv, "pass_logins", lambda pr: {"author", "runner"})
@@ -79,6 +79,24 @@ def test_with_no_list_a_cloud_claude_session_is_refused_codex(
     assert launched == []
 
 
+def test_a_cloud_vm_allows_the_seeded_harness_codex_and_names_the_missing_login_otherwise(
+    checkout,
+    launched,
+    monkeypatch,
+    capsys,
+) -> None:
+    _, _, brief, _, seen = checkout
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.delenv("CODEX_AUTH_JSON", raising=False)
+    assert verify(brief, "codex") == 2
+    assert "no Codex login was seeded" in capsys.readouterr().err and launched == []
+    monkeypatch.setenv("CODEX_AUTH_JSON", "seeded-login")
+    seen["report"] = "# Report\n\nSATISFIED: yes\n"
+    verify(brief, "codex")
+    assert "codex" in launched and "cmd" in seen
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -100,21 +118,6 @@ def test_a_codex_thread_is_refused_where_codex_is_not_listed(
     assert launched == []
 
 
-def test_the_list_seed_put_in_the_vm_is_applied_there(
-    checkout,
-    launched,
-    monkeypatch,
-    capsys,
-) -> None:
-    _, _, brief, _, _ = checkout
-    monkeypatch.setenv("CLAUDECODE", "1")
-    snapshot = "# loop_config.py export of a setup\nharnesses: [agy]\n"
-    monkeypatch.setenv(cv.SNAPSHOT_VAR, cv.base64.b64encode(snapshot.encode()).decode())
-    assert verify(brief, "claude") == 2
-    assert "lists agy" in capsys.readouterr().err
-    assert launched == []
-
-
 def test_a_listed_harness_runs(
     checkout,
     home,
@@ -125,18 +128,3 @@ def test_a_listed_harness_runs(
     listed(home, "harnesses: [codex]\n")
     verify(brief, "codex")
     assert "codex" in launched and "cmd" in seen
-
-
-def test_only_the_vms_pass_writes_the_exported_setup(
-    checkout,
-    home,
-    monkeypatch,
-) -> None:
-    _, _, brief, _, _ = checkout
-    monkeypatch.setenv("CODEX_THREAD_ID", "t")
-    monkeypatch.setattr(cv, "thread_verify", lambda *a: 0)  # `thread` is the host's route
-    snapshot = "# loop_config.py export of a setup\nharnesses: [codex]\n"
-    monkeypatch.setenv(cv.SNAPSHOT_VAR, cv.base64.b64encode(snapshot.encode()).decode())
-    argv = ["thread", "--pr", "7", "--brief", str(brief), "--env", "e", "--model", "m"]
-    assert cv.command([*argv, "--effort", "low"]) == 0
-    assert not (home / ".agents" / "loop.yml").exists()
