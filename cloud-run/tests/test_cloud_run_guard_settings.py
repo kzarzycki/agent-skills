@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,7 +84,47 @@ def test_the_checkouts_local_layer_wins_over_the_repos_and_the_homes(
     assert verdict(repo) == 0  # this checkout's wins over the repo's
 
 
-def test_ignore_branches_leaves_a_matching_branch_alone(repo: Path) -> None:
+@pytest.fixture(params=["pyyaml", "no-pyyaml"])
+def yaml_reader(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run with PyYAML and with its import blocked, as on a machine whose python3 has none."""
+    if request.param == "no-pyyaml":
+        monkeypatch.setitem(sys.modules, "yaml", None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ignore_branches:\n  - feature\n",
+        "ignore_branches:  # why\n\n  # spikes\n  - spike/*\n\n  - 'feat*'  # mine\nguard: on\n",
+        'ignore_branches:\n- "feature"\n',
+        "ignore_branches: [spike/*, 'feature']\n",
+    ],
+)
+def test_block_and_flow_lists_read_the_same_with_and_without_pyyaml(
+    repo: Path, yaml_reader: None, text: str
+) -> None:
+    write(repo / ".agents" / "cloud-run.yml", text)
+    assert verdict(repo) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ignore_branches:\n  - [feature]\n",
+        "ignore_branches:\n  - feature\n  - name: spike\n",
+        "ignore_branches:\n  - feature\n    - spike\n",
+        "ignore_branches:\n  feature: on\n",
+    ],
+)
+def test_a_nested_or_mixed_list_is_unread_without_pyyaml(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    write(repo / ".agents" / "cloud-run.yml", text)
+    assert verdict(repo) == 2
+
+
+def test_ignore_branches_leaves_a_matching_branch_alone(repo: Path, yaml_reader: None) -> None:
     write(repo / ".agents" / "cloud-run.yml", "ignore_branches:\n  - feat*\n  - spike/*\n")
     assert verdict(repo) == 0
     write(repo / ".agents" / "cloud-run.yml", "ignore_branches: [spike/*]\n")
