@@ -460,9 +460,9 @@ CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": "preferred", 
 # the body/spec requirements `bot_lanes.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
 # what `bot_lanes.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
-# default, needs none; `required` still needs a satisfied verdict on the head, so a lane may waive its body checks and
-# keep the review; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on the
-# commit check alone, and so needs `branch`
+# default, needs none; `required` gives no exemption, so a lane may waive its body checks and keep the review its risk
+# level's `reviewed_by` asks; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on
+# the commit check alone, and so needs `branch`
 BOT_VERIFIER = ("exempt", "required", "tag-pin")
 SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
@@ -1779,15 +1779,15 @@ def exempt(pull: dict[str, Any], loop: str | None) -> bool:
 def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
     """The body/spec requirements a matching `bot_lanes.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
     Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves),
-    whatever its `verifier` asks: a `required` lane waives them and still needs its review (#4459)."""
+    whatever its `verifier` asks: a `required` lane waives them and keeps its level's review (#4459)."""
     bot = laning(pull, loop)
     return set(bot.get("waive", ())) if bot is not None else set()
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     """The `bot_lanes.<name>` section that names the PR (laning) when it exempts the PR from verifier review, or None: a
-    lane whose `verifier` is `required` names the PR for its waivers, yet still needs a
-    satisfied verdict on the head (#4459)."""
+    lane whose `verifier` is `required` names the PR for its waivers, yet exempts it from
+    nothing: the PR follows its level's `reviewed_by` like any other (#4459)."""
     bot = laning(pull, loop)
     return bot if bot is not None and bot.get("verifier", "exempt") != "required" else None
 
