@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -357,7 +358,27 @@ def run_check(repo: Path, home: Path) -> subprocess.CompletedProcess[str]:
 def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_config(
     tmp_path: Path,
 ) -> None:
-    done = run_check(ROOT, tmp_path)
+    # a copy of the tracked files `check` reads: a subprocess on ROOT would read the developer's untracked ones (#5010)
+    listed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "ls-files",
+            "-z",
+            ".gatekeeper.yml",
+            ".agents",
+            ".github/workflows",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    for name in filter(None, listed.split("\0")):
+        if (ROOT / name).is_file():
+            (tmp_path / "repo" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, tmp_path / "repo" / name)
+    done = run_check(tmp_path / "repo", tmp_path)
     assert done.returncode == 0, done.stderr
     assert ".gatekeeper.yml" in done.stdout and ".agents/loop.yml" in done.stdout
 
