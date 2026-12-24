@@ -39,3 +39,28 @@ def test_the_documented_ux_angle_runs_on_ui_and_cli_changes_alone(
     assert found["state"] == state
     if state == "triggered":
         assert found["skill"] == "the `ux-review` skill"
+
+
+SKILLS = Path(__file__).parents[2] / "engineering/skills"
+
+
+@pytest.mark.parametrize(
+    ("skill", "stage"),
+    [
+        ("spec-challenger", "estimate the practical waiting-time"),
+        ("ux-review", "**Check measured numbers**"),
+    ],
+)
+def test_both_ux_skills_cover_waiting_time_with_the_three_steps(skill: str, stage: str) -> None:
+    text = (SKILLS / skill / "SKILL.md").read_text()
+    assert "human-response windows" in text.lower() and "developers or operators" in text
+    text = text[text.lower().index("waiting time and human-response windows") :]
+    steps = [
+        text.find(part)
+        for part in (
+            "faster",
+            stage,
+            "accept" if skill == "spec-challenger" else "As a last resort",
+        )
+    ]
+    assert -1 not in steps and steps == sorted(steps)

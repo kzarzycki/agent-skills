@@ -20,6 +20,10 @@ You did not write this spec. In one pass, find what its author would regret afte
   - autonomy: an unattended run that now needs a person.
 
   A UX bullet names the concrete flow, what gets worse for that person and a cleaner alternative. One that can't is taste, so leave it out. A spec that touches no such flow gets no UX bullet and owes no `UX:` line.
+- **Waiting time and human-response windows**: these are UX for end users and for developers or operators alike, for example longer CI, gates, merges or builds, or a timeout that expires before a person can respond. This is not a ban on slower flows:
+  1. look for a better or faster design first, and recommend it when there is one;
+  2. estimate the practical waiting-time or latency impact now, while the design is cheap to change, and say what the estimate rests on;
+  3. where the cost has to stay, state it in the bullet, in place of the cleaner alternative, so the owner accepts it knowingly and the PR can be measured against it.
 - **Prior art**: search the web for a maintained open-source tool, library or skill that already does this, and the repo for a sibling feature. Name it with its link and licence, and what the spec would still have to build on top.
 - **Boundary and generalization**: a one-off that is a case of something the code already has, a concern in the wrong layer, or a general mechanism with one user.
 - **YAGNI**: an option, setting, abstraction or story today's problem doesn't need.

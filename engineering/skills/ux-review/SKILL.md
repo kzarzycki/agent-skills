@@ -25,6 +25,14 @@ Examples from Nielsen's usability heuristics, not a checklist: report a concrete
 
 A new prompt or warning is often deliberate, say before a destructive step: it is a finding only when it costs the person more than it protects.
 
+## Waiting time and human-response windows
+
+Waiting is UX for end users and for developers or operators alike: a slower page or command, longer CI, gates, merges or builds, or a timeout that expires before a person can respond. It is not a ban on slower flows:
+
+1. **Reconsider the design first:** look for a better or faster one and report it as the cleaner alternative.
+2. **Check measured numbers** where available: CI, gate, merge or build duration before and after, and each timeout window. Compare them with the estimate in the accepted spec, when it has one. Say so when a number is an estimate or could not be had.
+3. **As a last resort**, when no better design holds, report the practical cost in place of the cleaner alternative and ask the developer or owner to acknowledge it explicitly, especially when the PR's actuals are clearly worse than the accepted spec estimate. A cost the spec already accepted and the PR stays within is not a finding.
+
 ## Report
 
 Every finding names all three, since one that can't is taste and stays out:
