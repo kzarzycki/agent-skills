@@ -3600,6 +3600,9 @@ def policy_covers(pull: dict[str, Any], issue: dict[str, Any], loop: str | None)
     )
 
 
+ROW_COVERED = ": covered by #"
+
+
 def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> dict[int, str]:
     """Per issue a migration row's approved parent covers (row_gap), the line `check` says for it, naming the parent
     and the row; an issue `spec.auto` already covers (policy_covers) is not credited, nor is any without a policy."""
@@ -3615,7 +3618,7 @@ def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
             and row_gap(pull, issue, claimed, loop) is None
         ):
             found[issue["number"]] = (
-                f'#{issue["number"]}: covered by #{claimed[0]}\'s approved spec (row "{claimed[1]}")'
+                f'#{issue["number"]}{ROW_COVERED}{claimed[0]}\'s approved spec (row "{claimed[1]}")'
             )
     return found
 
@@ -8247,7 +8250,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
             )  # a number no PR has is the issue's, as `--issue` reads it
         raise
     with policy_from(pull["baseRefName"]):
-        return checked(point, pull)
+        return checked(point, pull, command=True)
 
 
 JSON_POINTS = ("build", "merge")
@@ -8356,7 +8359,9 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any]) -> int:
+def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
+    """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
+    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
     if (
@@ -8384,41 +8389,58 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     if point == "merge":
         base = pull["baseRefName"]
         judge_with_base(base, fetch=True)
-    found, issues = gated(point, pull, tracker, loop)
-    if (
-        point == "merge" and not found
-    ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
-        found += late_gaps(pull, loop)
-    if point == "build":
-        found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
-    # flag() first, since a `risk:high` it takes off no longer holds the merge
-    after = flag(pull, issues, loop) if point == "merge" else []
-    covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
-    waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
-    rated = rating(pull, issues, loop) if point == "merge" else None
-    if rated is not None:
-        # on stderr, so the lines a workflow or a lead reads as the gate's answer stay what holds the merge
-        print(rated.line(pull, loop), file=sys.stderr)
-    used = (
-        whose(pull, loop)
-        if rated is not None and not found and not waiting and rated.merge != "gates"
-        else []
-    ) + covered.said
-    # advice, so it prints whatever else holds the merge and changes no exit code
-    advice = (
-        [f"PR #{pull['number']}: {said}"] if point == "merge" and (said := unforced(pull)) else []
-    )
-    # what land's pre-land check would refuse, after the rest, so check merge never calls clear a PR land leaves out
-    waiting += pre_land_holds(pull, loop, bool(found or waiting)) if point == "merge" else []
-    red: list[str] = []
-    if point == "merge":
-        said, red = red_base(pull["baseRefName"], loop)
-        advice += said + gate_step_records(pull, loop)
-    for line in (
-        missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
-    ):
+    quoted = command and point == "merge"
+    # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
+    # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
+    on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
+    with on_the_way:
+        found, issues = gated(point, pull, tracker, loop)
+        if (
+            point == "merge" and not found
+        ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
+            found += late_gaps(pull, loop)
+        if point == "build":
+            found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
+        # flag() first, since a `risk:high` it takes off no longer holds the merge
+        after = flag(pull, issues, loop) if point == "merge" else []
+        covered = (
+            breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
+        )
+        waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
+        rated = rating(pull, issues, loop) if point == "merge" else None
+        if rated is not None:
+            # on stderr, so the lines a workflow or a lead reads as the gate's answer stay what holds the merge
+            print(rated.line(pull, loop), file=sys.stderr)
+        used = (
+            whose(pull, loop)
+            if rated is not None and not found and not waiting and rated.merge != "gates"
+            else []
+        ) + covered.said
+        # advice, so it prints whatever else holds the merge and changes no exit code
+        advice = (
+            [f"PR #{pull['number']}: {said}"]
+            if point == "merge" and (said := unforced(pull))
+            else []
+        )
+        # what land's pre-land check would refuse, after the rest, so check merge never calls clear a PR land leaves out
+        waiting += pre_land_holds(pull, loop, bool(found or waiting)) if point == "merge" else []
+        red: list[str] = []
+        if point == "merge":
+            said, red = red_base(pull["baseRefName"], loop)
+            advice += said + gate_step_records(pull, loop)
+    held = missing_holds(holds(pull, issues, loop))
+    if quoted:
+        # flag()'s lines and a row's credit say what the gate did or read, not what holds the merge
+        for line in after + [line for line in held if ROW_COVERED in line]:
+            print(line, file=sys.stderr)
+        held, after = [line for line in held if ROW_COVERED not in line], []
+    code = 1 if found or red else WAITING if waiting else 0
+    lines = held + found + waiting + after + used
+    if quoted and not code and not lines:
+        lines = [f"PR #{pull['number']}: every proof holds"]
+    for line in lines + advice + red:
         print(line)
-    return 1 if found or red else WAITING if waiting else 0
+    return code
 
 
 def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
