@@ -159,7 +159,7 @@ def test_check_merge_says_a_row_is_covered_on_stderr(
     monkeypatch.setattr(approvals, "ran", lambda *_a: [])
     monkeypatch.setattr(approvals, "unforced", lambda _p: None)
     monkeypatch.setattr(approvals, "red_base", lambda *_a: ([], []))
-    assert approvals.checked("merge", pull(files=("app.py",))) == 0
+    assert approvals.checked("merge", pull(files=("app.py",)), command=True) == 0
     out, err = capsys.readouterr()
     assert out == "PR #7: every proof holds\n"
     assert '#1: covered by #9\'s approved spec (row "pack pin")' in err

@@ -8250,7 +8250,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
             )  # a number no PR has is the issue's, as `--issue` reads it
         raise
     with policy_from(pull["baseRefName"]):
-        return checked(point, pull)
+        return checked(point, pull, command=True)
 
 
 JSON_POINTS = ("build", "merge")
@@ -8359,7 +8359,9 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any]) -> int:
+def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
+    """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
+    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
     if (
@@ -8387,11 +8389,10 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     if point == "merge":
         base = pull["baseRefName"]
         judge_with_base(base, fetch=True)
+    quoted = command and point == "merge"
     # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
     # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
-    on_the_way = (
-        contextlib.redirect_stdout(sys.stderr) if point == "merge" else contextlib.nullcontext()
-    )
+    on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
     with on_the_way:
         found, issues = gated(point, pull, tracker, loop)
         if (
@@ -8428,14 +8429,14 @@ def checked(point: str, pull: dict[str, Any]) -> int:
             said, red = red_base(pull["baseRefName"], loop)
             advice += said + gate_step_records(pull, loop)
     held = missing_holds(holds(pull, issues, loop))
-    if point == "merge":
+    if quoted:
         # flag()'s lines and a row's credit say what the gate did or read, not what holds the merge
         for line in after + [line for line in held if ROW_COVERED in line]:
             print(line, file=sys.stderr)
         held, after = [line for line in held if ROW_COVERED not in line], []
     code = 1 if found or red else WAITING if waiting else 0
     lines = held + found + waiting + after + used
-    if point == "merge" and not code and not lines:
+    if quoted and not code and not lines:
         lines = [f"PR #{pull['number']}: every proof holds"]
     for line in lines + advice + red:
         print(line)

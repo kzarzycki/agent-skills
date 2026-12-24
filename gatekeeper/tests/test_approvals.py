@@ -8246,3 +8246,22 @@ def test_the_upgrade_sweep_moves_old_branches_and_deletes_only_finished_claude_b
     asked.clear()
     UPGRADE_SWEEP()
     assert asked == [] and "refs/heads/claude/merged" in git_ref_names(origin, "refs/heads/")
+
+
+def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
+    gating: tuple[dict[str, Any], list[tuple[int, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#4962: only the `check merge` command shapes its output; `approve merge` and `record verdict` end in
+    hand_over, which prints nothing on a PR that holds every proof."""
+    state, _ = gating
+    state["pull"] = {
+        **judged_pr(judging("low — a doc fix")),
+        "state": "OPEN",
+        "isDraft": False,
+    }
+    monkeypatch.setattr(approvals, "mergify", lambda _loop: True)
+    monkeypatch.setattr(approvals, "landing", lambda *_a, **_k: ([], []))
+    approvals.hand_over(7)
+    assert capsys.readouterr().out == ""
