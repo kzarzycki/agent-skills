@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.180 - 2026-12-24
+
+- `approvals-and-merge.md`: a `verifier: required` bot lane follows its risk level's `reviewed_by` (#5252).
+
 ## 0.37.179 - 2026-12-24
 
 - engineering-loop: a cloud lead's `claude-cloud` children take its permission mode, repository and cloud environment, with the PR branch as the ref, in place of `permission_mode: auto` and the agent's defaults, so a lead that skips approval starts no worker that stops on a prompt (#5250).

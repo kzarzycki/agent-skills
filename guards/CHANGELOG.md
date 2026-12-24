@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.180 - 2026-12-24
+
+- Without PyYAML, an `ignore_branches` row indented unlike the first one leaves the list unread and the guard on: YAML
+  folds it into the row above, so reading it as a glob of its own could switch a guard off (#5253).
+
 ## 0.37.179 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
