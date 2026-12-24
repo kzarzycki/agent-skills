@@ -5641,17 +5641,20 @@ def test_risk_low_from_the_verifier_merges_without_the_owner(
 
 
 @pytest.mark.parametrize(
-    ("labels", "code", "result"),
+    ("point", "labels", "code", "result"),
     [
-        ((), 0, "PR #7: every proof holds"),
-        (("needs-owner",), 1, "#7 waits for the owner (needs-owner)"),
+        ("merge", (), 0, "PR #7: every proof holds"),
+        ("merge", ("needs-owner",), 1, "#7 waits for the owner (needs-owner)"),
+        # `check build` keeps the note on stdout: only `check merge`'s first line is a status description
+        ("build", (), 0, "#1: recorded the approver's `approved:spec`"),
     ],
-    ids=["pass", "refusal"],
+    ids=["pass", "refusal", "build"],
 )
 def test_check_merge_says_it_recorded_an_approval_on_stderr_after_its_result_line(
     gating: tuple[dict[str, Any], list[tuple[int, str]]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    point: str,
     labels: tuple[str, ...],
     code: int,
     result: str,
@@ -5677,11 +5680,12 @@ def test_check_merge_says_it_recorded_an_approval_on_stderr_after_its_result_lin
     pr = judged_pr(judging("low — a doc fix"), labels=labels)
     pr["closingIssuesReferences"] = {"nodes": [spec]}
     state["pull"] = pr
-    assert approvals.main(["check", "merge", "7"]) == code
+    assert approvals.main(["check", point, "7"]) == code
     out, err = capsys.readouterr()
-    assert out.splitlines()[0] == result
+    assert out.splitlines()[0].startswith(result)
     said = "#1: recorded the approver's `approved:spec`"
-    assert said in err and said not in out
+    if point == "merge":
+        assert said in err and said not in out
 
 
 @pytest.mark.parametrize(
