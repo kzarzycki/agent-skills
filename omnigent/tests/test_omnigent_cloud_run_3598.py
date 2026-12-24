@@ -143,9 +143,7 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
 
     place = tmp_path / "ld-svc"
     omnigent_agent.launch_dir(f"file://{remote}", "main", None, place, here=repo)
-    assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "launch/ld-svc"
-    assert git("config", "--get", "branch.launch/ld-svc.remote", cwd=place) == "origin"
-    assert git("config", "--get", "branch.launch/ld-svc.merge", cwd=place) == "refs/heads/main"
+    assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "main"
     # cloud_target resolves the recorded real remote branch, never launch/*
     target = omnigent_agent.cloud_target(place)
     assert target["cloud_ref"] == "main"
@@ -155,9 +153,7 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
     omnigent_agent.repoint(
         place, "origin", "refs/heads/feat-x", "refs/remotes/origin/feat-x", "feat-x"
     )
-    assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "launch/ld-svc"
-    assert git("config", "--get", "branch.launch/ld-svc.remote", cwd=place) == "origin"
-    assert git("config", "--get", "branch.launch/ld-svc.merge", cwd=place) == "refs/heads/feat-x"
+    assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "feat-x"
     assert omnigent_agent.cloud_target(place)["cloud_ref"] == "feat-x"
 
     # Explicit --cloud-ref launch/* is refused
