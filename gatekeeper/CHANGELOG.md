@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.176 - 2026-12-24
+
+- `check merge`'s first stdout line is its result: the first refusal, what it waits for, or the pass line
+  (`PR #<n>: every proof holds`, or the go's line). What the gate does on the way, such as recording an approver's
+  `approved:spec` label or failing to set the board's `Risk` field, goes to stderr, so a CI status description names
+  the failure (#4962).
+
 ## 0.37.175 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
