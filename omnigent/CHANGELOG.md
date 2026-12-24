@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.181 - 2026-12-24
 
 - `agy-cloud` is a verifier harness: a Claude author's PR can be verified on `agy-cloud` and an agy author's on `claude-cloud`, with host harnesses as the fallback. An `agy-cloud` verifier needs a model above the light tiers, and an agy author now counts as the Gemini family (#5219).
