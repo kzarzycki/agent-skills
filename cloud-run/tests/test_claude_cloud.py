@@ -829,12 +829,110 @@ def test_check_says_that_run_would_refuse_an_unlisted_claude(
     assert str(path) in capfd.readouterr().err
 
 
+def no_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cc.INSTALLED, "found", lambda _skill: None)
+
+
+def worktree(tmp_path: Path) -> tuple[Path, Path]:
+    main = make_repo(tmp_path)
+    tree = tmp_path / "tree"
+    git("worktree", "add", "-q", "-b", "side", str(tree), cwd=main)
+    return main, tree
+
+
+@pytest.mark.parametrize("name", ["loop.yml", "loop.local.yml"])
+@pytest.mark.parametrize("where", ["checkout", "main checkout", "home"])
+def test_without_the_reader_any_file_that_sets_the_list_refuses_naming_it(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, where: str, name: str
+) -> None:
+    main, tree = worktree(tmp_path)
+    base = {"checkout": tree, "main checkout": main, "home": Path.home()}[where]
+    path = base / ".agents" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("cloud:\n  env: x\nharnesses: [claude, codex]\n")
+    no_reader(monkeypatch)
+    with pytest.raises(cc.NotAllowed) as refused:
+        cc.refuse_unlisted(tree)
+    assert str(path.resolve()) in str(refused.value)
+    assert "omnigent-agents skill" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "text, refuses",
+    [
+        ("harnesses:\n- claude\n", True),
+        ('"harnesses": [claude]\n', True),
+        ("'harnesses' : [claude]\n", True),
+        ("{harnesses: [claude]}\n", True),
+        ("\ufeffharnesses: [claude]\r\n", True),
+        ("# harnesses: [claude]\ncloud:\n  harnesses: x\nmy_harnesses: y\n", False),
+        ("", False),
+    ],
+)
+def test_without_the_reader_only_a_top_level_key_refuses(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, text: str, refuses: bool
+) -> None:
+    root = make_repo(tmp_path)
+    listed(text)
+    no_reader(monkeypatch)
+    assert (cc.list_file(root) is not None) == refuses
+
+
+@pytest.mark.parametrize("named", ["mine.yml", "'mine.yml'  # my own"])
+def test_without_the_reader_the_setup_file_a_checkout_names_is_looked_at_too(
+    tmp_path: Path, world: World, named: str
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".agents/loop.local.yml").write_text(f"setup: {named}\n")
+    assert cc.list_file(root) is None
+    (root / "mine.yml").write_text("harnesses: [codex]\n")
+    assert cc.list_file(root) == root.resolve() / "mine.yml"
+
+
+def test_without_the_reader_a_config_file_that_cannot_be_read_refuses(
+    tmp_path: Path, world: World
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".agents/loop.yml").mkdir()
+    assert cc.list_file(root) == root.resolve() / ".agents/loop.yml"
+
+
 @pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
-def test_start_without_the_lists_reader_installed_says_the_list_was_not_checked(
+def test_without_the_reader_and_with_no_list_start_goes_on_saying_nothing_of_it(
     tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
     root, task = pinned_repo(tmp_path)
-    listed("harnesses: [codex]\n")
-    monkeypatch.setattr(cc.INSTALLED, "found", lambda _skill: None)
+    no_reader(monkeypatch)
     assert cc.start(str(task), path=str(root)) == 0
-    assert "`harnesses:` not checked" in capfd.readouterr().err
+    assert "harnesses" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("reader", [True, False], ids=["reader", "no-reader"])
+def test_setup_changes_and_launches_nothing_where_claude_is_not_allowed(
+    tmp_path: Path,
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    reader: bool,
+) -> None:
+    root = make_repo(tmp_path)
+    path = listed("harnesses: [codex]\n")
+    if not reader:
+        no_reader(monkeypatch)
+    assert run_setup(root) == 1
+    assert str(path) in capfd.readouterr().err
+    assert world.requests == []
+    assert not (root / ".claude/settings.local.json").exists()
+    assert not (world.log / "claude-args").exists()  # type: ignore[attr-defined]
+
+
+def test_every_session_launch_checks_the_list(tmp_path: Path, world: World) -> None:
+    """The one place ``start``, ``run`` and ``setup``'s proof all go through."""
+    root, _ = pinned_repo(tmp_path)
+    listed("harnesses: [codex]\n")
+
+    def never(*_: object, **__: object) -> subprocess.CompletedProcess:
+        raise AssertionError("nothing may run")
+
+    with pytest.raises(cc.NotAllowed):
+        cc.start_session("task", root, "unpushed", never, cc.Out())

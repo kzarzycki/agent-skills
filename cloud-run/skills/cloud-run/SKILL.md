@@ -17,11 +17,12 @@ Run one command in a Claude cloud session and get its exit code back. It needs t
 | `python3 scripts/claude_cloud.py setup [--secret-as-variable] [--no-proof]` | makes or updates the project's cloud environment from the committed `.claude/claude-cloud-environment.json`, pins the checkout to it (the untracked `.claude/settings.local.json`) and proves it with one run |
 | `python3 scripts/claude_cloud.py start <task file> [--branch <b>]` | starts a cloud session on a task with no terminal; its results come back through the branch and its PR |
 
-`start` and `run` send the checkout to Claude, so where the omnigent-agents skill is installed they refuse before anything
-is launched when its `harnesses:` list, read for that checkout, leaves `claude` out, or with no list when another harness
-invokes them, or a config doesn't parse; `check` reports the same. A refused `run` exits 125 and names the host fallback
-with its `LOOP_HOST_RUN=` prefix, which the hook below lets through. Without that skill the list has no reader, since this
-package depends on nothing: they run and print one line saying the list was not checked.
+`start`, `run` and `setup` send the checkout to Claude, so where the omnigent-agents skill is installed they refuse before
+anything is launched or changed when its `harnesses:` list, read for that checkout, leaves `claude` out, or with no list
+when another harness invokes them, or a config doesn't parse; `check` reports the same. A refused `run` exits 125 and names
+the host fallback with its `LOOP_HOST_RUN=` prefix, which the hook below lets through. Without that skill the list has no
+reader, since this package depends on nothing: they refuse where a `loop.yml` or `loop.local.yml` of the checkout, its main
+checkout or `~/.agents/` has a top-level `harnesses:` key, naming the file and the skill to install, and go on where none has.
 
 `start`, `run` and `check` find the environment in this order: the checkout's pin, its main checkout's pin (a new worktree
 has none of its own), then the account's environment with the `name` in the committed definition, or the repository's name

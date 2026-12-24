@@ -33,8 +33,8 @@ command and pushes one empty commit whose message is ``exit <code>`` and the out
 polls, prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
 remote does not hold, never pushing for the user. ``check`` reports whether ``run`` can run, and changes nothing.
 
-``start`` and ``run`` send the checkout to Claude, so they refuse first where ``harnesses:`` leaves ``claude`` out, and
-``check`` reports it (``refuse_unlisted``).
+Every session started here (``start``, ``run``, ``setup``'s proof) sends the checkout to Claude, so each is refused where
+``harnesses:`` leaves ``claude`` out, ``setup`` before it changes anything, and ``check`` reports it (``refuse_unlisted``).
 
 ``start``, ``run`` and ``check`` find the environment with ``resolve``; ``start`` and ``run`` pin the checkout to it. With
 none they refuse, since an unpinned ``claude --cloud`` would start in another project's.
@@ -255,16 +255,40 @@ def checkout(path: str = ".") -> Path:
     return Path(done.stdout.strip())
 
 
-def refuse_unlisted(root: Path, say: Out) -> None:
+LIST_KEY = re.compile(r"""^(?:\{\s*)?["']?harnesses["']?\s*:""", re.MULTILINE)
+SETUP_KEY = re.compile(r"""^["']?setup["']?[ \t]*:[ \t]*["']?([^"'#\r\n]+)""", re.MULTILINE)
+
+
+def list_file(root: Path) -> Path | None:
+    """The first of the files ``loop_config.py`` reads for ``root`` that names a top-level ``harnesses:`` key: a look at
+    the text, not a parse. One that can't be read counts, since it may hold the list."""
+    bases = [base for base in (root, main_checkout(root), Path.home()) if base]
+    files = [(base, base / ".agents" / n) for base in bases for n in ("loop.local.yml", "loop.yml")]
+    for base, path in files:  # grows: a `setup:` key names one more file
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return path
+        if LIST_KEY.search(text):
+            return path
+        if base != Path.home() and (named := SETUP_KEY.search(text)):
+            files.append((Path.home(), base / Path(named[1].strip()).expanduser()))
+    return None
+
+
+def refuse_unlisted(root: Path) -> None:
     """Refuse where ``root``'s ``harnesses:`` leaves ``claude`` out, as the omnigent-agents skill's ``loop_config.py``,
-    its one reader, decides. That skill may not be installed, since cloud-run depends on nothing: then the list is not
-    checked, and one line says so."""
+    its one reader, decides. That skill may not be installed, since cloud-run depends on nothing: then a file that sets
+    the list refuses, since nothing can read it."""
     scripts = INSTALLED.found("omnigent-agents")
     if scripts is None:
-        say(
-            "claude-cloud: `harnesses:` not checked: the omnigent-agents skill, which reads it, is not installed",
-            err=True,
-        )
+        if path := list_file(root):
+            raise NotAllowed(
+                f"{path} sets `harnesses:` (or can't be read), which can't be checked: install the omnigent-agents"
+                " skill (the omnigent package), which reads it"
+            )
         return
     reader = _load("loop_config", scripts / "loop_config.py")
     try:
@@ -403,6 +427,7 @@ def start_session(
     """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL as
     soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT`` or shows its
     trust dialog, which nobody can answer here."""
+    refuse_unlisted(root)
     try:
         ensure_pin(root, run, say)
     except NoEnvironment as e:
@@ -588,7 +613,9 @@ def run_command(
     say = say or Out()
     try:
         root = checkout(path)
-        refuse_unlisted(root, say)
+        refuse_unlisted(
+            root
+        )  # before the checks below, so the refusal and its host fallback come first
         ensure_pin(root, run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch == "HEAD":
@@ -632,7 +659,7 @@ def check(path: str = ".", say: Out | None = None) -> int:
     say = say or Out()
     try:
         root = checkout(path)
-        refuse_unlisted(root, say)
+        refuse_unlisted(root)
         env, found = resolve(root, _run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
@@ -659,6 +686,7 @@ def setup(
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root)  # before the environment, its secrets or the pin change
         text = ENVS.committed(root, ENVS.DEFINITION)
         if text is None:
             raise Refused(
@@ -733,7 +761,6 @@ def start(
     say = say or Out()
     try:
         root = checkout(path)
-        refuse_unlisted(root, say)
         branch = (
             branch
             or _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
