@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.174 - 2026-12-24
+
+- omnigent-agents: a worktree launch dir's HEAD carries the remote branch's own name instead of a local `launch/<folder>` branch the cloud can't clone, and a cloud start whose branch or upstream the forge remote lacks is refused at once, naming it (#3713).
+
 ## 0.37.173 - 2026-12-23
 
 - omnigent: `workflow.stage_skills` accepts `spec_challenge`, the skill that challenges a larger enhancement's spec once, or `none` (#5218).
