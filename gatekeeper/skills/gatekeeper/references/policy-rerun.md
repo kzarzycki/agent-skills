@@ -48,7 +48,7 @@ are #2143's Not now.
 
 ## Dependency bumps by risk tier
 
-A patch or minor bump lands on its checks (and, in a `verifier: required` lane, its verifier); a major bump, a core runtime change or a security-sensitive package waits for a person's approval. The tier is a label, so one rule covers every bot: `risk:critical` on a PR, or on an issue it names, rates the PR `critical` (a `critical` level's merge is an `approval` by default), a person or an allow-listed bot may set it, and the gate never removes it. To set it up:
+A patch or minor bump lands on its checks (and, in a `verifier: required` lane, the review its level's `reviewed_by` asks); a major bump, a core runtime change or a security-sensitive package waits for a person's approval. The tier is a label, so one rule covers every bot: `risk:critical` on a PR, or on an issue it names, rates the PR `critical` (a `critical` level's merge is an `approval` by default), a person or an allow-listed bot may set it, and the gate never removes it. To set it up:
 
 - keep the pin files (`apm.yml`, `apm.lock.yaml`) in no `risk.levels` rule's `paths`, so a bump's size, not its files, rates it;
 - give the pack bump a `bot_lanes.pack-bump` lane with `verifier: required`;
