@@ -96,6 +96,7 @@ skills:
   to-spec: {plane: craft}
   to-tickets: {plane: craft}
   triage: {plane: craft}
+  ux-review: {plane: craft}   # for the loop's `ux` verifier angle (#5249)
   wait-what: {plane: craft}
   wayfinder: {plane: craft}
   wizard: {plane: craft}
