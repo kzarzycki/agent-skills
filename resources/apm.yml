@@ -1,5 +1,5 @@
 name: resources
-version: 0.37.181
+version: 0.37.182
 description: "Manage what coding agents can use on a host: the agent-limits launcher, oom-rerun and an optional host queue."
 author: Krzysztof Zarzycki
 targets:
