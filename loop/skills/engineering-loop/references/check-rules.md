@@ -86,8 +86,8 @@ the step runs, a clean checkout of the merge tree `land` will build (`git fetch 
 branch, then `git checkout --detach FETCH_HEAD`) and `approvals.py local-ci --record` there records and pushes the step's
 pass, so `land` reuses it by tree and command and runs no step again. `local-ci` plans from `origin/<base>`'s policy, the
 one `land` reads, never the checkout's own, so a PR cannot loosen its own gate: the plan holds the steps `land` will ask
-for, including one the PR moves or drops, and each pass is keyed on the base's `checks.steps` setting. A PR that changes
-`checks.steps` therefore gets passes under the old setting, and `land` finds them. To plan from the checkout's policy in a
+for, including one the PR moves or drops, and each pass is keyed on the step as the base writes it. A PR that changes
+`checks.steps` therefore gets passes under the old steps, and `land` finds them. To plan from the checkout's policy in a
 test or preview, set `GATEKEEPER_POLICY_FROM_WORKING_TREE=1`; a real run never does.
 
 ## Each rule by role
