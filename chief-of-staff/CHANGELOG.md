@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.182 - 2026-12-24
+
+- Factory Dashboard UX (#5272): **Needs You Now** splits quick approvals, grouped question cards and a
+  collapsed drawer of board reminders; **Active Initiatives** shows state and estimated `%` progress,
+  from auto-discovery plus an optional `initiatives.yml` managed by the new `scripts/initiatives.py`
+  (`dashboard.initiatives`, `dashboard.stale_hours`); the other views moved to tabs below.
+
 ## 0.37.181 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
