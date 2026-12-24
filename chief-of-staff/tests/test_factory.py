@@ -1262,6 +1262,7 @@ def test_a_bad_manifest_warns_and_the_pass_goes_on(
 ) -> None:
     configured(tmp_path, factory)
     (tmp_path / "initiatives.yml").write_bytes(content)
+    assert factory.init_mod.load_manifest(tmp_path / "initiatives.yml")[1]  # warns, never raises
     lead = session("1" * 32, title="Real work", status="running")
     monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([lead], [], {}, []))
     monkeypatch.setattr(factory, "limits", lambda *a: {})
@@ -1321,3 +1322,17 @@ def test_paused_suppresses_every_alert(tmp_path: Path, factory, lead: dict, card
     manifest = [entry("x", sessions=[s["id"]], paused="waiting")]
     inits, _ = factory.build_initiatives(manifest, [], [s], cards, NOW)
     assert inits[0]["state"] == "paused"
+
+
+def test_a_pass_survives_a_manifest_loader_that_raises(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(path: Path) -> None:
+        raise TypeError("unforeseen")
+
+    configured(tmp_path, factory)
+    monkeypatch.setattr(factory.init_mod, "load_manifest", boom)
+    monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([], [], {}, []))
+    monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory, "spend", lambda: None)
+    assert "unforeseen" in factory.collect(None, None, {"at": NOW}, NOW)["errors"]["initiatives"]

@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 
 SCRIPT = (
     Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts" / "initiatives.py"
 )
 
 
-def run(*args: str, home: Path | None = None) -> subprocess.CompletedProcess:
+def run(
+    *args: str, home: Path | None = None, timeout: float | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPT), *([f"--home={home}"] if home else []), *args],
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
         env={"PATH": os.environ["PATH"]},
     )
 
@@ -126,12 +131,10 @@ def test_validation_rejects_bad_schema_and_refs(tmp_path: Path) -> None:
         assert expected in done.stderr, done.stderr
 
 
-def test_parallel_upserts_lose_no_entry(tmp_path: Path) -> None:
-    with ThreadPoolExecutor(8) as pool:
-        done = list(
-            pool.map(
-                lambda i: run("upsert", "--id", f"e{i}", "--title", "t", home=tmp_path), range(8)
-            )
-        )
-    assert all(d.returncode == 0 for d in done), [d.stderr for d in done]
-    assert "8 initiatives" in run("validate", home=tmp_path).stdout
+def test_a_changing_command_waits_for_the_manifest_lock(tmp_path: Path) -> None:
+    with (tmp_path / "initiatives.yml.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(subprocess.TimeoutExpired):
+            run("upsert", "--id", "a", "--title", "t", home=tmp_path, timeout=2)
+        assert run("list", home=tmp_path, timeout=30).returncode == 0  # reading takes no lock
+    assert run("upsert", "--id", "a", "--title", "t", home=tmp_path).returncode == 0
