@@ -172,7 +172,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setenv(
         "CLAUDECODE", "1"
     )  # the invoking harness, so with no `harnesses:` list claude is allowed
-    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"):
+        monkeypatch.delenv(name, raising=False)
     for who in ("AUTHOR", "COMMITTER"):  # the fake session commits
         monkeypatch.setenv(f"GIT_{who}_NAME", "t")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@example.com")

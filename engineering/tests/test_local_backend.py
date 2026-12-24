@@ -36,7 +36,7 @@ STUB = """#!/bin/sh
 brief=$(cat)
 printf '%s\\n' "$@" > "$STUB_LOG/argv"
 printf '%s\\n' "$brief" > "$STUB_LOG/stdin"
-echo "${CLAUDECODE:-}|${CODEX_THREAD_ID:-}" > "$STUB_LOG/markers"
+echo "${CLAUDECODE:-}|${CODEX_THREAD_ID:-}|${ANTIGRAVITY_AGENT:-}" > "$STUB_LOG/markers"
 pwd > "$STUB_LOG/cwd"
 report=$(printf '%s\\n' "$brief" | sed -n 's/^report: //p')
 case "${STUB:-report}" in
@@ -84,7 +84,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HOME", str(w.home))
     monkeypatch.setenv("STUB_LOG", str(w.log))
     monkeypatch.setenv("CLAUDECODE", "1")
-    for name in ("CODEX_THREAD_ID", "STUB", "LOOP_NOTIFY", "AGENT_HOST_MD"):
+    for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_AGENT", "STUB", "LOOP_NOTIFY", "AGENT_HOST_MD"):
         monkeypatch.delenv(name, raising=False)
     w.allow("harnesses: [claude, codex]\n")
     yield w
@@ -99,14 +99,18 @@ def agent_id(capsys: pytest.CaptureFixture[str]) -> str:
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_the_brief_reaches_the_cli_and_its_report_is_collected(world, capsys, harness) -> None:
+def test_the_brief_reaches_the_cli_and_its_report_is_collected(
+    world, capsys, monkeypatch, harness
+) -> None:
+    for marker in backend.LEAD_MARKERS:
+        monkeypatch.setenv(marker, "1")
     assert world.start(harness) == 0
     agent = agent_id(capsys)
     assert backend.main(["wait", agent]) == 0
     assert f"report {world.report} (CLI exit 0)" in capsys.readouterr().out
     assert (world.log / "stdin").read_text() == world.brief.read_text()
     assert (world.log / "cwd").read_text().strip() == str(world.repo)
-    assert (world.log / "markers").read_text().strip() == "|"
+    assert (world.log / "markers").read_text().strip() == "||"
 
 
 @pytest.mark.parametrize("behaviour, code", [("crash", 7), ("empty", 0)])
@@ -297,6 +301,24 @@ def test_a_report_outside_the_workspace_has_its_folder_made_writable(
     assert backend.main(["wait", agent_id(capsys)]) == 0
     argv = world.argv()
     assert argv[argv.index("--add-dir") + 1] == str(world.report.parent)
+
+
+def test_the_markers_kept_from_the_child_are_the_ones_that_name_an_invoker() -> None:
+    """``from_env.py``'s, read from its source file, so neither package depends on the other for it."""
+    path = ROOT / "omnigent/skills/omnigent-agents/scripts/from_env.py"
+    spec = importlib.util.spec_from_file_location("local_backend_from_env", path)
+    assert spec and spec.loader
+    from_env = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(from_env)
+    asked: list[str] = []
+
+    class Unset(dict):
+        def get(self, name, default=None):
+            asked.append(name)
+            return default
+
+    assert from_env.invoking_harness(Unset()) == ""
+    assert sorted(asked) == sorted(backend.LEAD_MARKERS)
 
 
 def test_agy_is_not_offered(world, capsys) -> None:

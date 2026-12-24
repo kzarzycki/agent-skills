@@ -36,7 +36,7 @@ WAIT_LIMIT = 570.0
 POLL = 0.2
 EXIT_FAILED, EXIT_QUESTION, EXIT_RUNNING = 1, 3, 4
 # the lead's own markers: inherited, they would name the child's invoker wrongly
-LEAD_MARKERS = ("CLAUDECODE", "CODEX_THREAD_ID")
+LEAD_MARKERS = ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT")
 CLAUDE_SETTINGS = {
     "sandbox": {
         "enabled": True,
