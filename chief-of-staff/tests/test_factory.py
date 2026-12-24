@@ -672,3 +672,484 @@ def test_a_session_below_a_parent_loop_nests_under_it() -> None:
         "t-a"
     ) < tree.index("t-c")
     assert "Older (0)" in tree
+
+
+def test_action_queue_groups_cards_splits_approvals_and_flags_stale_board_items(
+    tmp_path: Path, factory
+) -> None:
+    (tmp_path / "board.md").write_text(
+        "## Needs the owner\n"
+        "- 🔴 Still open reminder on o/r#10\n"
+        "- Old PR o/r#99 already merged\n"
+        "- 🟡 Archived lead deadbeef needs follow-up\n"
+    )
+    (tmp_path / "projects/app").mkdir(parents=True)
+    (tmp_path / "projects/app/board.md").write_text(
+        "## Needs the owner\n- Manager ask for secretplan_v2\n"
+    )
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            "board: board.md\n"
+            "managers:\n  - scope: [r]\n    registry: r.registry\n    board: projects/app/board.md\n"
+            "dashboard:\n  repos: {o/r: r}\n  redact: [secretplan\\w*]\n",
+        )
+    )
+    now = 1_700_000_000.0
+    pm_id, brain_id, archived_id = "1" * 32, "2" * 32, "deadbeef" + "0" * 24
+    sessions = [
+        {
+            "id": pm_id,
+            "link": "https://a.invalid/c/" + pm_id,
+            "title": "App PM",
+            "repo": "r",
+            "role": "manager",
+            "status": "idle",
+            "parent": None,
+            "items": [],
+            "host": "h1",
+            "updated": now - 300,
+            "line": "",
+            "mine": False,
+            "keep": False,
+            "direct": False,
+            "initiative": None,
+            "progress_label": None,
+            "paused_ending": False,
+            "scheduled": False,
+            "cards": 1,
+        },
+        {
+            "id": brain_id,
+            "link": "https://a.invalid/c/" + brain_id,
+            "title": "Brainstorm: New UI",
+            "repo": "r",
+            "role": "direct",
+            "status": "idle",
+            "parent": pm_id,
+            "items": [],
+            "host": "h2",
+            "updated": now - 600,
+            "line": "",
+            "mine": False,
+            "keep": True,
+            "direct": True,
+            "initiative": None,
+            "progress_label": None,
+            "paused_ending": False,
+            "scheduled": False,
+            "cards": 2,
+        },
+    ]
+    raw_cards = [
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_merge1",
+                "created_at": now - 200,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Merge PR #10",
+                                "question": "Merge PR #10 (https://github.com/o/r/pull/10)?",
+                                "options": [{"label": "(Recommended) Merge now"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[0],
+            str,
+            now,
+        ),
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_b1",
+                "created_at": now - 900,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Layout",
+                                "question": "Pick layout for secretplan_v2?",
+                                "options": [{"label": "(Recommended) 2-zone"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[1],
+            str,
+            now,
+        ),
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_b2",
+                "created_at": now - 500,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Hygiene",
+                                "question": "Keep parked drawer?",
+                                "options": [{"label": "(Recommended) Yes"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[1],
+            str,
+            now,
+        ),
+    ]
+    repos = [
+        {
+            "repo": "r",
+            "full": "o/r",
+            "prs": [
+                {
+                    "number": 10,
+                    "title": "Covered by card",
+                    "url": "https://github.com/o/r/pull/10",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": True,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                },
+                {
+                    "number": 11,
+                    "title": "Risk high ready",
+                    "url": "https://github.com/o/r/pull/11",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": True,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                },
+            ],
+            "issues": [],
+            "merged": [],
+            "completed": [],
+            "closed_numbers": [99],
+            "tags": [],
+        }
+    ]
+    bullets = factory.board_items(repos, sessions, {archived_id})
+    q = factory.build_action_queue(raw_cards, repos, sessions, bullets, {}, now)
+    # Merge card for #10 deduplicates PR #10; PR #11 (risk:high + CI pass) adds a second approval.
+    assert [a["kind"] for a in q["approvals"]] == ["merge", "merge"]
+    assert q["approvals"][0]["recommended"] == "(Recommended) Merge now"
+    assert "PR #11" in q["approvals"][1]["title"]
+    # Two brainstorm cards collapse into one card_group row with redaction intact.
+    assert len(q["card_groups"]) == 1 and q["card_groups"][0]["count"] == 2
+    assert "[private]" in q["card_groups"][0]["cards"][0]["question"]
+    assert q["card_groups"][0]["cards"][0]["recommended"] == "(Recommended) 2-zone"
+    # Closed PR #99 and archived session deadbeef move to parked.stale; manager board ask is redacted.
+    assert len(q["parked"]["active"]) == 2 and len(q["parked"]["stale"]) == 2
+    assert any("[private]" in b["ask"] and b["board"] == "app" for b in q["parked"]["active"])
+    assert {b["stale_reason"] for b in q["parked"]["stale"]} == {
+        "closed/merged: r#99",
+        "session deadbeef archived",
+    }
+
+
+def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, factory) -> None:
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            "dashboard:\n  repos: {o/a: a, o/b: b}\n  stale_hours: 24\n  redact: [secretplan\\w*]\n",
+        )
+    )
+    now = 1_700_000_000.0
+    pm_id, direct_id, stale_id, lbl_id = "1" * 32, "2" * 32, "3" * 32, "4" * 32
+    sess = lambda sid, **k: {
+        "id": sid,
+        "link": "https://a.invalid/c/" + sid,
+        "title": "s",
+        "repo": "a",
+        "role": "other",
+        "status": "idle",
+        "parent": None,
+        "items": [],
+        "host": "h1",
+        "updated": now - 60,
+        "line": "",
+        "mine": False,
+        "keep": False,
+        "direct": False,
+        "initiative": None,
+        "progress_label": None,
+        "paused_ending": False,
+        "scheduled": False,
+        "cards": 0,
+        **k,
+    }
+    sessions = [
+        sess(pm_id, title="Harness PM", role="manager"),
+        # CoS-launched --direct brainstorm: mine=False, keep=True, 1 card -> MUST NOT be dropped!
+        sess(
+            direct_id,
+            title="Brainstorm secretplan_v2",
+            parent=pm_id,
+            keep=True,
+            direct=True,
+            cards=1,
+        ),
+        # Unparked idle session >24h -> must show as stale.
+        sess(stale_id, title="Quiet thread", mine=True, updated=now - 30 * 3600),
+        # Label-grouped initiative with explicit status.progress label.
+        sess(
+            lbl_id, title="Worker A", status="running", initiative="Speed Track", progress_label=70
+        ),
+    ]
+    cards = [
+        {
+            "id": "question_1",
+            "session": direct_id,
+            "link": sessions[1]["link"],
+            "title": sessions[1]["title"],
+            "repo": "a",
+            "ask": "Pick?",
+            "header": "Pick",
+            "question": "Pick?",
+            "recommended": "A",
+            "blocking": False,
+            "created_at": now - 300,
+            "source": "inbox",
+        }
+    ]
+    repos = [
+        {
+            "repo": "a",
+            "full": "o/a",
+            "prs": [
+                {
+                    "number": 5,
+                    "title": "Cross-repo part 1",
+                    "url": "https://github.com/o/a/pull/5",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": False,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                }
+            ],
+            "issues": [],
+            "closed_numbers": [2],
+        },
+        {
+            "repo": "b",
+            "full": "o/b",
+            "prs": [],
+            "issues": [
+                {
+                    "number": 8,
+                    "title": "Cross-repo part 2",
+                    "url": "https://github.com/o/b/issues/8",
+                    "stage": "Spec approved",
+                    "epic": False,
+                    "progress": [0, 0],
+                    "prs": [],
+                    "children": [],
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                }
+            ],
+            "closed_numbers": [9],
+        },
+    ]
+    manifest = [
+        {
+            "id": "cross-pilot",
+            "title": "Cross-Repo Pilot",
+            "owner": "infra-pm",
+            "summary": "a + b",
+            "label": None,
+            "epics": [],
+            "issues": ["o/b#8"],
+            "prs": ["o/a#5"],
+            "sessions": [],
+            "paused": None,
+            # Stale override (>48h old) must decay back to deterministic (75+25)/2 = 50%
+            "progress_override": {"pct": 95, "updated_at": "2020-01-01T00:00:00Z"},
+        },
+        {
+            "id": "paused-one",
+            "title": "Paused Track",
+            "owner": None,
+            "summary": None,
+            "label": None,
+            "epics": [],
+            "issues": [],
+            "prs": [],
+            "sessions": [],
+            "paused": "host hold til 18:00Z",
+            "progress_override": None,
+        },
+        {
+            "id": "finished-one",
+            "title": "Done Track",
+            "owner": None,
+            "summary": None,
+            "label": None,
+            "epics": [],
+            "issues": ["o/a#2", "o/b#9"],
+            "prs": [],
+            "sessions": [],
+            "paused": None,
+            "progress_override": None,
+        },
+    ]
+    inits, _ = factory.build_initiatives(manifest, repos, sessions, cards, now)
+    by_id = {i["id"]: i for i in inits}
+    # Coordinator PM is NOT listed as a standalone initiative.
+    assert not any(i["title"] == "Harness PM" for i in inits)
+    # Direct brainstorm is present, redacted, needs_you, 15% (Brainstorm with cards).
+    d_init = by_id[f"sess-{direct_id[:8]}"]
+    assert (
+        d_init["state"] == "needs_you" and d_init["stage"] == "Brainstorm" and d_init["pct"] == 15
+    )
+    assert "[private]" in d_init["title"]
+    # Manifest cross-repo combines repos a + b, decays stale override back to 50%.
+    c_init = by_id["cross-pilot"]
+    assert (
+        c_init["repos"] == ["a", "b"] and c_init["pct"] == 50 and c_init["override_stale"] is True
+    )
+    # Label-grouped initiative respects status.progress=70.
+    assert (
+        by_id["lbl-speed-track"]["pct"] == 70 and by_id["lbl-speed-track"]["pct_source"] == "label"
+    )
+    # Idle >24h unparked session is flagged stale; finished manifest entry is done (100%).
+    assert by_id[f"sess-{stale_id[:8]}"]["state"] == "stale"
+    assert by_id["finished-one"]["state"] == "done" and by_id["finished-one"]["pct"] == 100
+
+
+def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
+    bad = "<script>alert(1)</script>"
+    data = page_data(
+        action_queue={
+            "approvals": [
+                {
+                    "kind": "merge",
+                    "source": "card",
+                    "id": "q1",
+                    "repo": "app",
+                    "title": "Merge PR #42 " + bad,
+                    "question": "Ready to merge?",
+                    "recommended": "(Recommended) Merge",
+                    "url": "https://github.com/o/app/pull/42",
+                    "session_link": "https://a.invalid/c/1",
+                    "created_at": 1,
+                }
+            ],
+            "card_groups": [
+                {
+                    "session": "s2",
+                    "link": "https://a.invalid/c/s2",
+                    "title": "Brainstorm Alpha",
+                    "repo": "app",
+                    "host": "h1",
+                    "count": 3,
+                    "oldest_at": 1,
+                    "cards": [
+                        {
+                            "id": "c1",
+                            "header": "Scope",
+                            "question": "Pick scope?",
+                            "recommended": "Minimal",
+                            "created_at": 1,
+                        }
+                    ],
+                }
+            ],
+            "parked": {
+                "active": [
+                    {"urgent": False, "board": "board", "ask": "Long term note", "stale_reason": ""}
+                ],
+                "stale": [
+                    {
+                        "urgent": False,
+                        "board": "board",
+                        "ask": "Old PR #1",
+                        "stale_reason": "closed/merged: app#1",
+                    }
+                ],
+            },
+        },
+        initiatives=[
+            {
+                "id": "init-a",
+                "title": "Initiative Alpha " + bad,
+                "source": "manifest",
+                "owner": "pm",
+                "state": "needs_you",
+                "stage": "Verify",
+                "pct": 65,
+                "pct_source": "auto",
+                "override_stale": False,
+                "progress_detail": "2/3 done",
+                "summary": "Waiting on merge",
+                "paused": None,
+                "repos": ["app"],
+                "link": "https://github.com/o/app/issues/1",
+                "running": 1,
+                "cards": 1,
+                "card_stale": False,
+                "updated": 1,
+                "prs": [],
+                "issues": [],
+                "sessions": [],
+            },
+            {
+                "id": "init-b",
+                "title": "Stale Thread",
+                "source": "direct",
+                "owner": None,
+                "state": "stale",
+                "stage": "Brainstorm",
+                "pct": 10,
+                "pct_source": "auto",
+                "override_stale": False,
+                "progress_detail": "brainstorm",
+                "summary": "No reply",
+                "paused": None,
+                "repos": [],
+                "link": "",
+                "running": 0,
+                "cards": 0,
+                "card_stale": False,
+                "updated": 1,
+                "prs": [],
+                "issues": [],
+                "sessions": [],
+            },
+        ],
+    )
+    html = render(data)
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert "Needs You Now" in html and "★ Rec: Merge" in html
+    assert "3 cards" in html and "Brainstorm Alpha" in html
+    assert "1 resolved/stale hidden" in html
+    assert "65%" in html and "Initiative Alpha" in html and "Stale Thread" in html
+
+    # Filter click shows only stale initiatives.
+    click_stale = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: s => s === '[data-filter]' ? {dataset: {filter: 'stale'}} : null}}));"
+    filtered = render(data, click_stale)
+    assert "Stale Thread" in filtered and "Initiative Alpha" not in filtered
