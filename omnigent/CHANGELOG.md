@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.175 - 2026-12-24
 
 - `claude-cloud-run` sends its brief without the `[Message from session …]` line, so the cloud session takes the
