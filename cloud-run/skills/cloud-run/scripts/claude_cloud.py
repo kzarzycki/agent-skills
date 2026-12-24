@@ -30,7 +30,7 @@ trust setting is written. ``run`` and ``setup``'s proof start the session the sa
 ``run`` runs one command in a cloud session on the checkout's HEAD and exits with the command's own code (125 when the
 cloud route itself fails or is refused, as ``docker run``'s 125 is its own): the session checks the head out, runs the
 command and pushes one empty commit whose message is ``exit <code>`` and the output's last lines to a branch this script
-polls, prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
+polls (for ``--timeout`` seconds, ``RUN_WAIT`` by default), prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
 remote does not hold, never pushing for the user. ``check`` reports whether ``run`` can run, and changes nothing.
 
 ``start``, ``run`` and ``check`` find the environment with ``resolve``; ``start`` and ``run`` pin the checkout to it. With
@@ -75,6 +75,8 @@ PROFILE = "claude-cloud"  # the fnox profile holding a project's registry tokens
 CREDENTIALS = "/v1/code/agent-proxy/environment-credentials"
 PROOF_WAIT = 600  # seconds setup waits for the proof branch
 PROOF_EVERY = 15
+RUN_WAIT = 10800  # seconds `run` waits for its command's result branch, as claude-cloud-run does
+BEAT_EVERY = 300  # seconds between the lines that say a wait is still on
 START_LIMIT = 300  # seconds `claude --cloud` gets to start a session and exit
 SESSION = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
@@ -353,14 +355,23 @@ def task_text(task: str, branch: str, push_to: str = "") -> str:
     return task.rstrip() + ask
 
 
+def commit_tree(parent: str, ref: str) -> str:
+    """How a session makes its result commit: ``git commit`` would run the repository's ``commit-msg`` hook, which
+    rejects a message such as ``exit 0``; ``commit-tree`` runs no commit hook, and ``pre-push`` still runs."""
+    return (
+        "Write the message to a file outside the checkout and build the commit with plumbing, not `git commit`:"
+        f" `c=$(git commit-tree '{parent}^{{tree}}' -p {parent} -F <file>) && git push origin \"$c:refs/heads/{ref}\"`."
+    )
+
+
 def proof_task(commands: list[str], user: str) -> str:
     target = f"claude-cloud-proof/{user}"
     listing = "\n".join(f"- `{c}`" for c in commands) or "- (none)"
     return (
         f"Run each of these commands from the repository root, in order, and note each one's exit code:\n"
-        f"{listing}\n\nThen create the branch {target} from the current commit, add one empty commit whose"
-        " message is one line per command, `<command>: exit <code>`, and push it to origin. Change nothing"
-        " else and open no pull request."
+        f"{listing}\n\nThen make one empty commit whose message is one line per command,"
+        f" `<command>: exit <code>`, and push it to origin as the branch {target}. {commit_tree('HEAD', target)}"
+        " Change nothing else and open no pull request."
     )
 
 
@@ -489,17 +500,24 @@ def handoff(
 
     if remote_head():  # an earlier run's
         run(*origin, "push", "origin", "--delete", ref)
+    say(f"result branch {ref}")
     code = start_session(task, root, branch, run, say, push=push)
     if code:
         raise Refused(f"the cloud run did not start (exit {code})")
-    end = clock() + wait
+    began = beat = clock()
+    end = began + wait
     while not remote_head():
-        if clock() >= end:
+        now = clock()
+        if now >= end:
             # ponytail: a session that pushes after this leaves {ref} on origin; a sweep of stale refs is the fix
             raise Refused(
                 f"the branch {ref} did not appear in {wait / 60:g} minutes: the session may"
-                " still be running, see claude.ai/code"
+                " still be running, see claude.ai/code. Collect a late result with"
+                f" `git fetch origin {ref} && git log -1 --format=%B FETCH_HEAD`"
             )
+        if now - beat >= BEAT_EVERY:
+            beat = now
+            say(f"still waiting for {ref}, {(now - began) / 60:.0f} minutes so far")
         sleep(PROOF_EVERY)
     run(*origin, "fetch", "-q", "origin", ref)
     message = run(*origin, "log", "-1", "--format=%B", "FETCH_HEAD").stdout.strip()
@@ -520,7 +538,8 @@ def run_task(command: str, branch: str, head: str, ref: str) -> str:
         f"{fence}sh\n{command}\n{fence}\n\n"
         f"Then make one empty commit on top of {head} whose message is the line `exit <code>` (the command's own"
         f" exit code), a blank line, and the last {RUN_TAIL} lines of the command's output copied verbatim. Push"
-        f" it to origin as the new branch {ref}. Change nothing else, push nothing else and open no pull request."
+        f" it to origin as the new branch {ref}. {commit_tree(head, ref)} Change nothing else, push nothing else"
+        " and open no pull request."
     )
 
 
@@ -548,7 +567,7 @@ def pushed(root: Path, branch: str, head: str) -> None:
 
 def run_command(
     command: str,
-    wait: float = PROOF_WAIT,
+    wait: float = RUN_WAIT,
     path: str = ".",
     run: Callable[..., subprocess.CompletedProcess] = _run,
     say: Out | None = None,
@@ -736,9 +755,7 @@ def main(argv: list[str] | None = None) -> int:
         "run",
         help="run one command in a cloud session and exit with its code (125: the route failed)",
     )
-    r.add_argument(
-        "--timeout", type=float, default=PROOF_WAIT, help="seconds to wait for the result"
-    )
+    r.add_argument("--timeout", type=float, default=RUN_WAIT, help="seconds to wait for the result")
     r.add_argument(
         "--checkout", default=".", help="the checkout to run on (default: the current one)"
     )

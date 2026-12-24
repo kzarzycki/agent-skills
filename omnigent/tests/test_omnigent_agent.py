@@ -253,7 +253,7 @@ class FakeOmnigent:
         self.top_level.append(top_level)
         return next((s for s, t in self.titles.items() if t == title), None)
 
-    def send(self, sid: str, text: str) -> None:
+    def send(self, sid: str, text: str, *, prefix: bool = True) -> None:
         if "send" in self.fail:
             raise omnigent_agent.Fail("POST events: HTTP 503")
         self.posts += 1

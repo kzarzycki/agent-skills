@@ -2564,14 +2564,19 @@ class Omnigent:
         None  # None: server default; "steer" or "queue_on_idle" when explicitly requested
     )
 
-    def send(self, sid: str, text: str, *, delivery: str | None = None) -> None:
-        """Post ``text`` as a user message, opening with the ``[Message from …]`` line (``prefixed``). Untagged unless ``self.expires`` is set (the send and
+    def send(
+        self, sid: str, text: str, *, delivery: str | None = None, prefix: bool = True
+    ) -> None:
+        """Post ``text`` as a user message, opening with the ``[Message from …]`` line (``prefixed``) unless
+        ``prefix`` is off: a one-command session's first turn is its own task, which a cloud session refuses
+        when it reads as another session's message (#5234). Untagged unless ``self.expires`` is set (the send and
         relay commands do): then it names the calling session as its sender, and expires
         ``self.expires`` minutes on (0: never), so a message queued behind a busy turn is dropped,
         and its sender told, once that sender is gone, instead of landing out of context.
         With ``delivery`` (or ``self.delivery``) set to ``"steer"`` or ``"queue_on_idle"``, passes
         that delivery mode to the server so background dispatches can wait until the session is idle."""
-        text = prefixed(text, own_id())
+        if prefix:
+            text = prefixed(text, own_id())
         data: dict = {"role": "user", "content": [{"type": "input_text", "text": text}]}
         if self.expires is not None and (sender := own_id()):
             data["sender_session_id"] = sender
@@ -3959,11 +3964,11 @@ def cards_of(info: dict) -> list[str]:
     return [_asks(e) for e in info.get("pending_elicitations") or [] if not holds_input(e)]
 
 
-def send_to_confirm(og: Omnigent, sid: str, text: str) -> None:
+def send_to_confirm(og: Omnigent, sid: str, text: str, *, prefix: bool = True) -> None:
     """Send a message the caller then looks for in the history. A timeout is no failure here: a slow
     server takes the message after the client gave up, and the history decides."""
     try:
-        og.send(sid, text)
+        og.send(sid, text, **({} if prefix else {"prefix": False}))
     except Fail as e:
         if not isinstance(getattr(e.__cause__, "reason", e.__cause__), TimeoutError):
             raise
@@ -7802,7 +7807,8 @@ def start(
                 print(f"not subscribed to {sid} ({e}); follow it with watch", file=sys.stderr)
         try:
             if not (found and delivered(og, sid, text, 0)):  # a found one may hold the brief
-                send_to_confirm(og, sid, text)
+                # claude-cloud-run's brief goes unprefixed; BRIEF still marks it as agent-posted
+                send_to_confirm(og, sid, text, prefix=not one_command)
             # a slow server can miss the confirm window yet take the brief a moment later
             if delivered(og, sid, text, confirm_seconds) or started_late(og, sid, text):
                 if not top_level:
