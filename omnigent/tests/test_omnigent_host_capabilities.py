@@ -326,7 +326,7 @@ def test_the_host_block_anywhere_but_this_machines_file_is_refused(layer: str) -
         LC.validate({"host": {"capabilities": ["os:linux"]}}, f"the {layer} file", layer)
 
 
-def test_a_host_block_loads_from_the_machine_file_and_export_never_carries_one(
+def test_a_host_block_loads_from_the_machine_file(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
@@ -339,10 +339,6 @@ def test_a_host_block_loads_from_the_machine_file_and_export_never_carries_one(
         ["os:linux", "env:loop-work"],
         str(home / ".agents/loop.local.yml"),
     )
-    # export strips a top-level host: from what it is given, whatever validated it
-    setup = LC.Config([LC.Layer("setup", "s.yml", {"host": {"name": "x"}, "cloud": {"env": "e"}})])
-    text, dropped = LC.export(setup)
-    assert "host" not in text and "env: e" in text and dropped == ["host"]
 
 
 @pytest.mark.parametrize("value", ["same machine", "CI", "auto"])

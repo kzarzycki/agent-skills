@@ -79,9 +79,7 @@ SESSION = (
     "LOOP_CLOUD_KIND",
     "OMNIGENT_AGY_PANE_CMD",  # a shell command omnigent_agent.py runs to read an agy pane; a test that needs it sets it (#3020)
     "OMNIGENT_MCP_REGISTRY_SERVICES",  # services omnigent_agent.py start attaches to every session; a test that needs it sets it (#3203)
-    # the setup's loop.yml a cloud environment carries (base64), which loop_config.py writes to the VM's
-    # ~/.agents/loop.yml; a test run in such a VM must not see it (#4037)
-    "AGENTS_LOOP_YML",
+    "CODEX_AUTH_JSON",  # a cloud VM's seeded Codex login, which allows the codex harness there (#5258)
     # the Omnigent host rows the gatekeeper matches `land.needs` against: a supplied file, else the server (#4040)
     "LOOP_HOSTS_JSON",
     "OMNIGENT_SERVER",

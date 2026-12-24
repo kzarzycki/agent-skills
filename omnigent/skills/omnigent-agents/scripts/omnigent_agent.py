@@ -207,7 +207,6 @@ own ``cli_auth`` (run in the omnigent tool venv), which refreshes and persists i
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import errno
 import fcntl
@@ -3457,10 +3456,6 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
     setup = SETUP_FLAG[0]
-    try:  # a seeded cloud VM's first read may be this one: written before the stamps are taken
-        LOOP_CONFIG.materialize_snapshot()
-    except LOOP_CONFIG.ConfigError as e:
-        raise Fail(f"loop config: {e}") from None
     paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
@@ -6083,9 +6078,9 @@ def cloud_env(checkout: Path) -> str:
     ``.claude/claude-cloud-environment.json``; the line it prints says which. It is ``claude_cloud.py setup``
     without the secrets and the proof, through the same ``ENVS.apply``. The name is ``configured_env``'s (the loop
     config's ``cloud.envs.<owner/repo>`` or ``cloud.env``), else the
-    definition's, else the repository's; the script ``cloud.setup_script`` when the config names one. The setup's
-    loop config goes in as ``AGENTS_LOOP_YML`` (``loop_config.py export``, base64), for the VM's ~/.agents/loop.yml. A new one has no variables but the definition's; an
-    update keeps every other variable (a seeded login), and none of their values is printed. The login's token goes
+    definition's, else the repository's; the script ``cloud.setup_script`` when the config names one. A new one has no
+    variables but the definition's; an update keeps every other variable (a seeded login) but the retired copy of a
+    loop.yml (``ENVS.RETIRED_VARIABLE``), and none of their values is printed. The login's token goes
     into request headers only."""
     root = checkout_root(str(checkout))
     if not root:
@@ -6120,17 +6115,6 @@ def cloud_env(checkout: Path) -> str:
             f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
         )
     refuse_other_pin(Path(root), name, source)
-    # the setup's loop.yml for the VM, which is written there to ~/.agents/loop.yml (loop_config.py's export)
-    snapshot, dropped = LOOP_CONFIG.export(config)
-    if dropped:
-        print(f"cloud-env: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr)
-    definition = {
-        **definition,
-        "variables": {
-            **(definition.get("variables") or {}),
-            LOOP_CONFIG.SNAPSHOT_VAR: base64.b64encode(snapshot.encode()).decode(),
-        },
-    }
     try:
         action, env = ENVS.apply(
             ENVS.headers(), name, script, f"Cloud sessions of {name}, set up by {path}", definition
@@ -6640,8 +6624,7 @@ def cloud_run(
     ``launch`` runs the launcher's
     own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
-    model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
-    names none (#3757). A command that writes a gate record, which a small model refuses (#4377), runs at the
+    model none is passed, so the harness runs its own default, and a line says so. A command that writes a gate record, which a small model refuses (#4377), runs at the
     worker's model (``cloud_run_recorder``), never the helper's, which a setup may make small (#4482): a ``model``
     is kept unless it is the helper's own and the worker's differs, since the code can't rank two models and the
     caller's choice stands. Its brief asks for the record's push in place of "push nothing", and a forge with no
@@ -6663,10 +6646,9 @@ def cloud_run(
             flags = {"model": recorder[0], "effort": effort or recorder[1]}
     helper = resolve(config, "helper", dict, flags)
     if not helper["model"][0]:
-        raise cloud_run_failed(
-            "claude-cloud-run: no model: pass --model, or set agents.helper.model in ~/.agents/loop.yml"
-            " (or the repo's .agents/loop.yml); a server with blocked_models refuses a session that names none",
-            command,
+        print(
+            "claude-cloud-run: model: the harness default (no --model, and no config names one)",
+            file=sys.stderr,
         )
     try:
         return cloud_run_route(
@@ -11147,7 +11129,8 @@ def parser() -> argparse.ArgumentParser:
         help="on a detached HEAD, run on this PR's head branch (default: the one remote branch containing HEAD)",
     )
     p.add_argument(
-        "--model", help="model id (default: the loop config's agents.helper.model; none is refused)"
+        "--model",
+        help="model id (default: the loop config's agents.helper.model, else the harness's own)",
     )
     p.add_argument(
         "--cloud-env",
