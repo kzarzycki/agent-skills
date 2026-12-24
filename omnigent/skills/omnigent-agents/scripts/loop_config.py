@@ -7,7 +7,6 @@
 
     uv run loop_config.py show   [--repo DIR] [--setup FILE] [--role ROLE [--size S] [--risk R]] [--model ID] [--effort E] [--harness H] [--env NAME]
     uv run loop_config.py check  [--repo DIR] [--setup FILE] [FILE...]
-    uv run loop_config.py export [--repo DIR] [--setup FILE]
     uv run loop_config.py harnesses [--repo DIR] [--setup FILE]
 
 Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` (the setup), `~/.agents/loop.local.yml`
@@ -17,8 +16,7 @@ reads its main checkout's below its own, key by key), then flags.
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too,
 and where `workflow.stage_skills.test` names a property-based testing skill, that the repo's PR CI workflows keep its
 deterministic 'pr' profile (exit 1; pre-commit runs it), while every other read skips a key it has never heard of with
-one stderr line (#4790); `export` prints the setup file without its `host:` block or secret-looking values, with the
-resolved `harnesses:` list, for a cloud VM's `~/.agents/loop.yml`; `harnesses` prints that list. omnigent-agents' references/loop-config.md has the schema; the Python API is `load_config`, `resolve`,
+one stderr line (#4790); `harnesses` prints the allowed harnesses. omnigent-agents' references/loop-config.md has the schema; the Python API is `load_config`, `resolve`,
 `for_harness`, `cloud_env`, `stage_skills`, `watched_files` and `load_gatekeeper` (the repo's .gatekeeper.yml from origin/<base>,
 GATEKEEPER_SCHEMA, with `target_policy` resolving its `branches:` for a base branch).
 """
@@ -26,7 +24,6 @@ GATEKEEPER_SCHEMA, with `target_policy` resolving its `branches:` for a base bra
 from __future__ import annotations
 
 import argparse
-import base64
 import copy
 import difflib
 import fnmatch
@@ -63,10 +60,6 @@ MAIN = "main checkout"
 LAYERS = ("defaults", "setup", "machine", "repo", MAIN, "checkout", "flag")
 DEFAULTS: dict[str, Any] = {}
 SETUP_FILE = Path(".agents") / "loop.yml"
-# the variable a cloud environment carries the setup's export in (base64), which `show`, `harnesses`, `export` and a
-# cloud_verifier.py pass write to ~/.agents/loop.yml (materialize_snapshot), and the export's first line
-SNAPSHOT_VAR = "AGENTS_LOOP_YML"
-SNAPSHOT_HEAD = "# loop_config.py export"
 LOCAL_FILE = Path(".agents") / "loop.local.yml"
 # repo policy keys: they belong in the repo policy file, never in an operational loop.yml (`loop:` there holds only the
 # operational keys SCHEMA's `loop` names, LOOP_OPERATIONAL)
@@ -75,22 +68,6 @@ POLICY_KEYS = (
     "signoff", "issue_lint", "tracker", "forge", "adapters", "plan", "policy", "checks", "mutate",
     "verifier", "bot_lanes", "branches",
 )  # fmt: skip
-SECRET_PREFIXES = (
-    "ghp_",
-    "gho_",
-    "ghs_",
-    "ghu_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "sk-",
-    "xox",
-    "eyJ",
-    "AKIA",
-)
-# an untagged token: 40+ characters of base64 or hex with no hyphen, holding lower case, upper case and digits; a model
-# id (`vendor/family-tier-date`) has hyphens, so a long one stays
-LONG_SECRET = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[A-Za-z0-9+/_=]{40,}")
 REPO_SLUG = re.compile(r"[\w.-]+/[\w.-]+")
 
 
@@ -1137,7 +1114,10 @@ class Config:
     """The layers, lowest first (the flag layer last), and every file looked for, present or not. A plain class, not a
     dataclass: a caller loads this file by path, where a dataclass would need it registered in sys.modules."""
 
-    def __init__(self, layers: list[Layer], files: list[str] | None = None) -> None:
+    def __init__(
+        self, layers: list[Layer], files: list[str] | None = None, root: Path | None = None
+    ) -> None:
+        self.root = root  # the checkout, for what a cloud VM's definition in it says
         self.layers, self.files = layers, files or []
 
     def value(self, *path: str) -> tuple[Any, str]:
@@ -1215,38 +1195,6 @@ def _from_env() -> Any:
     return module
 
 
-def materialize_snapshot(home: Path | None = None) -> None:
-    """Write the cloud environment's export (`$AGENTS_LOOP_YML`) to ~/.agents/loop.yml, which every reader of the
-    config then reads. A loop.yml that is no earlier export is this machine's own and wins; a
-    value that is no export in base64, or does not validate, is a `ConfigError`."""
-    if not (seeded := _from_env().seeded_setup()):
-        return
-    where = f"${SNAPSHOT_VAR}"
-    try:
-        text = base64.b64decode(seeded, validate=True).decode()
-    except ValueError:
-        text = ""
-    if not text.startswith(SNAPSHOT_HEAD):
-        raise ConfigError(f"{where} is not a base64 loop.yml export: seed again on the host")
-    validate(parse(text, where), where, "setup", False)
-    target = home_dir(home) / SETUP_FILE
-    held = _read_file(target)
-    if held == text:
-        return
-    if held is not None and not held.startswith(SNAPSHOT_HEAD):
-        said = f"{target} is this machine's own, so {where} is not written"
-    else:
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text)
-        except OSError as e:
-            raise ConfigError(f"{target}: {where} can't be written: {e}") from None
-        said = f"wrote {where} to {target}"
-    if said not in _SKIPPED:
-        _SKIPPED.add(said)
-        print(f"loop_config: {said}", file=sys.stderr)
-
-
 def load_config(
     repo: str | Path | None = None,
     setup: str | Path | None = None,
@@ -1304,7 +1252,7 @@ def load_config(
     if flag:
         layers.append(Layer("flag", "flag", _flag_tree(flag)))
     files = [found[n][0] for n in LAYERS[1:-1] if found[n][0]]
-    return Config(layers, files)
+    return Config(layers, files, root)
 
 
 def _flag_tree(flags: dict[str, Any]) -> dict[str, Any]:
@@ -1370,10 +1318,15 @@ def invoking_harness(env: Any = None) -> str:
 
 def allowed_harnesses(config: Config, env: Any = None) -> tuple[list[str], str]:
     """The harnesses a session may be started on, in order, and where that was read: the highest layer's `harnesses`
-    (never merged), else the invoking harness alone; ([], "") where neither is known, which allows none."""
+    (never merged), else in a cloud VM its own harness and each whose login was seeded into the environment
+    (seeding a login is the permission), else the invoking harness alone; ([], "") where none is known, which allows
+    none."""
     value, source = config.value("harnesses")
     if value:
         return list(value), source
+    if _from_env().cloud_vm(env):
+        seeded = _from_env().seeded_logins(env, config.root)
+        return ["claude", *seeded], "the cloud VM's own harness and seeded logins"
     own = invoking_harness(env)
     return ([own], "the invoking harness") if own else ([], "")
 
@@ -1399,6 +1352,8 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
     value, _ = config.value("harnesses")
     if value:
         return f"{said}: `harnesses:` in {source} lists {', '.join(value)}; add `{name}` there to allow it"
+    if _from_env().cloud_vm(env):
+        return f"{said}: {_from_env().MISSING_LOGIN[name]}, then start a new session"
     machine = home_dir() / LOCAL_FILE
     if not allowed:
         return (
@@ -1802,59 +1757,6 @@ def pbt_pr_ci_problems(root: Path, skills: dict[str, Any]) -> list[str]:
 # ── export ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def looks_secret(value: Any) -> bool:
-    return isinstance(value, str) and (
-        value.startswith(SECRET_PREFIXES) or bool(LONG_SECRET.fullmatch(value))
-    )
-
-
-def export(config: Config) -> tuple[str, list[str]]:
-    """The setup layer as YAML for a cloud VM's `~/.agents/loop.yml`, and the dotted keys left out: `host` (this host's
-    own) and every value that looks like a token. This machine's and the checkout's files stay here: they are this
-    machine's, and a launcher passes what they resolve as flags."""
-    setup = next((layer for layer in config.layers if layer.name == "setup"), None)
-    dropped: list[str] = []
-
-    def clean(node: Any, at: str) -> Any:
-        if isinstance(node, dict):
-            kept = {}
-            for key, item in node.items():
-                where = f"{at}.{key}" if at else str(key)
-                if not at and key == "host":
-                    dropped.append(where)
-                    continue
-                value = clean(item, where)
-                if value is not _DROP:
-                    kept[key] = value
-            return kept
-        if isinstance(node, list):
-            return [
-                v for i, item in enumerate(node) if (v := clean(item, f"{at}[{i}]")) is not _DROP
-            ]
-        if looks_secret(node):
-            dropped.append(at)
-            return _DROP
-        return node
-
-    data = clean(setup.data, "") if setup else {}
-    # the resolved list travels whichever file set it: the VM has none of this machine's or checkout's files
-    if listed := config.value("harnesses")[0]:
-        data["harnesses"] = list(listed)
-    head = (
-        f"{SNAPSHOT_HEAD} of {setup.path if setup else 'no setup file'}: the setup for a cloud VM\n"
-    )
-    try:
-        import yaml
-
-        body = yaml.safe_dump(data, sort_keys=False, default_flow_style=False) if data else ""
-    except ImportError:  # JSON is YAML 1.2: the same data, read back the same
-        body = json.dumps(data, indent=2) + "\n" if data else ""
-    return head + body, dropped
-
-
-_DROP = object()
-
-
 # ── CLI ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -1907,10 +1809,6 @@ def main(argv: list[str] | None = None) -> int:
         ("show", "the effective config, each leaf with its source"),
         ("check", "validate every file strictly: exit 1 on any problem"),
         ("harnesses", "the harnesses a session may be started on here (`harnesses:`), in order"),
-        (
-            "export",
-            "the setup file for a cloud VM's ~/.agents/loop.yml, without host keys or secret-looking values",
-        ),
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument(
@@ -1947,8 +1845,6 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.repo) if args.repo else repo_root(None)
     flags = {k: getattr(args, k, None) for k in ("model", "effort", "harness", "env")}
     try:
-        if args.command != "check":  # a cloud VM's first read, before the files are read
-            materialize_snapshot()
         config = load_config(root, args.setup, flags, strict=args.command == "check")
     except ConfigError as e:
         print(f"loop_config: {e}", file=sys.stderr)
@@ -1980,12 +1876,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         print(f"harnesses: [{', '.join(allowed)}]  # {source}")
-        return 0
-    if args.command == "export":
-        text, dropped = export(config)
-        if dropped:
-            print(f"loop_config: left out of the export: {', '.join(dropped)}", file=sys.stderr)
-        print(text, end="")
         return 0
     for key, value, source in config.leaves():
         print(f"{key}: {_show_value(value)}  # {source}")

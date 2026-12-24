@@ -275,10 +275,6 @@ def test_unknown_key_every_ordinary_cli_read_runs_on(tmp_path: Path, repo: Path)
     assert "verifier.model: m-v" in shown.stdout and "future_key" not in shown.stdout
     assert shown.stderr.count("unknown key skipped") == len(SKIPPED), shown.stderr
     assert f"{repo / '.agents/loop.yml'}: future_key: unknown key skipped" in shown.stderr
-    files(home, repo, setup="agents:\n  model: m-setup\n  colour: red\n")
-    exported = cli("export", "--repo", str(repo), home=home)
-    assert exported.returncode == 0, exported.stderr
-    assert "m-setup" in exported.stdout and "colour" not in exported.stdout
 
 
 def test_unknown_key_check_refuses_the_same_file_with_its_did_you_mean(
@@ -579,7 +575,7 @@ def test_roles_and_harness_auto_with_no_harness_set_is_refused(
     assert "sets no agents.lead.harness" in capsys.readouterr().err and og.sessions == {}
 
 
-def test_roles_and_harness_claude_cloud_run_takes_model_or_the_helpers_and_refuses_none(
+def test_claude_cloud_run_with_no_home_loop_yml_starts_on_the_harness_default_else_the_helpers_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen: list[dict] = []
@@ -592,11 +588,9 @@ def test_roles_and_harness_claude_cloud_run_takes_model_or_the_helpers_and_refus
     run = lambda *argv: omnigent_agent.main(
         ["claude-cloud-run", "--checkout", str(tmp_path), *argv, "--", "true"]
     )
-    assert (
-        run() == omnigent_agent.CLOUD_RUN_FAILED and seen == []
-    )  # no model anywhere: refused before anything moves
-    err = capsys.readouterr().err
-    assert "no model: pass --model, or set agents.helper.model" in err and "blocked_models" in err
+    assert run() == 0  # no model anywhere: none is passed
+    assert omnigent_agent.helper_flags(seen[-1]) == []
+    assert "claude-cloud-run: model: the harness default" in capsys.readouterr().err
     assert run("--model", "m-flag", "--effort", "low") == 0
     assert (seen[-1]["model"], seen[-1]["effort"]) == (("m-flag", "flag"), ("low", "flag"))
     files(Path.home(), tmp_path, setup="agents:\n  helper: {model: m-helper, effort: low}\n")
@@ -648,33 +642,6 @@ def test_cloud_and_reload_watched_files_are_the_setups_two() -> None:
         Path.home() / ".agents/loop.yml",
         Path.home() / ".agents/loop.local.yml",
     ]
-
-
-def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets(
-    tmp_path: Path, repo: Path
-) -> None:
-    home = tmp_path / "home"
-    token = "ghp_" + "a" * 36
-    files(
-        home,
-        repo,
-        setup=f"agents:\n  verifier: {{model: m-v, session: {token}}}\ncloud:\n  env: env-x\n",
-        machine="agents:\n  model: m-this-machine\nhost: {name: here, capabilities: [os:linux]}\n",
-        checkout="agents:\n  model: m-this-checkout\n",
-    )
-    done = cli("export", "--repo", str(repo), home=home)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith("# loop_config.py export of")
-    assert "m-v" in done.stdout and "env-x" in done.stdout
-    for absent in (token, "here", "m-this-machine", "m-this-checkout"):
-        assert absent not in done.stdout
-    assert (
-        "left out of the export: agents.verifier.session" in done.stderr
-    )  # host: is this machine's
-    # what it exports is a valid setup file: a VM reads it back as its ~/.agents/loop.yml
-    vm = tmp_path / "vm"
-    files(vm, repo, setup=done.stdout)
-    assert cli("check", "--repo", str(repo), home=vm).returncode == 0
 
 
 # ── the launcher's own flags: --setup, --harness, --env ─────────────────────────────────────────────────────────────
@@ -812,36 +779,6 @@ def test_cloud_and_reload_claude_cloud_run_takes_env_and_setup_flags(
     assert seen[-1][-2] == "env_flag" and seen[-1][-1]["model"] == ("m-work", "setup")
 
 
-def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo: Path) -> None:
-    kept = {
-        "model": "anthropic/claude-opus-4-5-20251101",
-        "effort": "claude-opus-4-5-20251101-thinking",
-        "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
-        "session": "meta-llama/Llama-3-70B-Instruct-Turbo-Free-v2",  # mixed case and digits, with hyphens
-    }
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"  # pragma: allowlist secret
-    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen  # pragma: allowlist secret
-    aws = "AKIA" + "ABCDEFGHIJ012345"
-    files(
-        Path.home(),
-        repo,
-        setup=(
-            f"agents:\n  verifier: {{model: {kept['model']}, effort: {kept['effort']}, tools: {kept['tools']},"
-            f" session: {kept['session']}}}\n"
-            f"  worker: {{model: {jwt}, effort: {raw}, session: {aws}}}\n"
-        ),
-    )
-    text, dropped = LC.export(LC.load_config(repo))
-    for value in kept.values():
-        assert value in text
-    for secret in (jwt, raw, aws):
-        assert secret not in text
-    assert dropped == ["agents.worker.model", "agents.worker.effort", "agents.worker.session"]
-    assert not LC.looks_secret("a" * 50) and not LC.looks_secret(
-        "0123456789" * 5
-    )  # one character class only
-
-
 # ── no literal model ────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -855,6 +792,10 @@ def test_no_literal_model_id_in_a_skills_scripts() -> None:
     ]
     assert found == [], "model ids live in loop.yml, never in a skill's scripts"
     assert LC.DEFAULTS == {}  # the defaults layer names no model
+
+
+def test_the_built_in_defaults_name_no_model() -> None:
+    assert LC.DEFAULTS == {}
 
 
 def test_no_literal_model_the_resolver_reads_no_environment_variable() -> None:
