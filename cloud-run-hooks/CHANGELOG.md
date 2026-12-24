@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.180 - 2026-12-24
+
+- `cloud_run_guard` reads a block-list `ignore_branches` without PyYAML, through the guards' shared reader, so a block
+  and a flow list give the same result on every machine (#5253). Without PyYAML, a list holding anything but strings is
+  now unread, which leaves the guard on.
+
 ## 0.37.179 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.

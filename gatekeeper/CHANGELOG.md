@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.180 - 2026-12-24
+
+- Docs: a `bot_lanes.<name>.verifier: required` lane follows its risk level's `reviewed_by`; it does not by itself ask for a
+  verifier verdict (#5252).
+
 ## 0.37.179 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
