@@ -90,7 +90,7 @@ def test_rerun_off_changes_nothing(
 ) -> None:
     refused(gating)
     policy(GATES.replace("rerun: true", "rerun: false"))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_land_refuses_on_it_without_waiting_on_ci(
