@@ -118,7 +118,7 @@ highest file that sets it anywhere that applies wins, and within one file the de
 higher file's role value. The role is the `--role` file's name, else `lead` for `--top-level`; a start with no role reads
 the top level only. `by_size` matches the largest `size:<S>` label on the issues the brief names (`#N` or an issue URL,
 read with `gh`); `by_risk` matches a worker's highest `risk:<level>` label on them, and a verifier's `check rerun` rating
-of its `--pr`, so a PR rated high never gets the low entry. Harnesses are `claude`, `claude-cloud`, `codex` and `agy`:
+of its `--pr`, so a PR rated high never gets the low entry. Harnesses are `claude`, `claude-cloud`, `codex`, `agy` and `agy-cloud` (`harnesses:`' `agy` allows both agy ones):
 the agent `auto` (`start auto ...`) starts the one the role's `harness` names, `--harness` beats both it and a
 named agent (a verifier's runs that one candidate), a verifier's `harness` with its `model` and `effort` is its first
 candidate and its `fallback` entries the candidates after it, each run on its own entry's `model` and `effort`, never

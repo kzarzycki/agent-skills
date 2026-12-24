@@ -112,7 +112,7 @@ RERUN_LINE = "Rerun"
 # loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
 # `verifier.cross_family: preferred` checks which other-family candidates could not run (#3132, #4038, #5171)
 HARNESSES_LINE = "Harnesses"
-VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy")
+VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy", "agy-cloud")
 # the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `risk.rerun_pusher` names another:
 # GitHub Actions' workflow token
 RERUN_PUSHER = "github-actions[bot]"
