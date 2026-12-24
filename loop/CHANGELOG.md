@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.178 - 2026-12-24
+
+- **loop:** references show how to declare a `ux` verifier angle, and when a lead may challenge a smaller user-facing spec and takes a UX regression to the owner (#5249).
+
 ## 0.37.177 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
