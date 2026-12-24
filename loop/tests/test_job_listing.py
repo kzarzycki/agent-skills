@@ -141,6 +141,7 @@ def test_ps_saying_nothing_of_a_pid_is_no_error(tmp_path: Path, monkeypatch) -> 
     assert job._start_id(os.getpid()) is None
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="only Linux has /proc")
 @pytest.mark.parametrize("name", ["list_processes", "pids_with_job_id"])
 def test_an_unreadable_proc_is_an_error(monkeypatch, name) -> None:
     def refused(_self):
@@ -188,8 +189,10 @@ def test_a_nested_start_keeps_every_outer_id() -> None:
 @pytest.mark.parametrize("route", ["proc", "ps"])
 def test_a_job_is_found_by_an_ancestors_id(tmp_path: Path, monkeypatch, route) -> None:
     ids = {"mine": "job-a,job-x,job-b", "longer": "job-xy", "other": "ajob-x,job-a"}
+    # macOS's `ps` hides the environment of a system binary such as /bin/sleep
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
     procs = {
-        name: subprocess.Popen(["sleep", "60"], env={**os.environ, job.ANCESTORS_ENV: value})
+        name: subprocess.Popen(command, env={**os.environ, job.ANCESTORS_ENV: value})
         for name, value in ids.items()
     }
     try:
