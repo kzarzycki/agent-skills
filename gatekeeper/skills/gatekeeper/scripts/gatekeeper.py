@@ -13534,12 +13534,13 @@ def skipped(step: dict[str, Any]) -> str:
 
 
 def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
-    """A gate step's inputs key on `tree` (#963): a digest of the `gate_steps` setting as read (which holds every
-    step's command and `paths`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
+    """A gate step's inputs key on `tree` (#963): a digest of how this step runs (its command, which holds the variables
+    it sets, and its `where`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
     matched on the full path, case and all, so every host reads the same files), or None, which keys the step on the
     whole tree as #940 did: a step without `paths`, an empty one, one matching no file in `tree`, or a tree git can't
-    list. A pass is found by its command (the record's name, recorded) and this key, so any tree with the same key
-    reuses it: a change outside the step's paths runs nothing again, while a change to the setting, the command a
+    list. No other step and no glob's text is in it (#5244): a pass is found by its command (the record's name,
+    recorded) and this key, so any tree with the same key reuses it. A change outside the step's paths, to another step,
+    or to its globs that matches the same files runs nothing again, while a change to how the step runs, the command a
     head proof runs (gate) or a file the step reads gives another."""
     globs = step.get("paths")
     if not globs:
@@ -13557,7 +13558,8 @@ def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     if not read:
         return None
     digest = hashlib.sha256()
-    for part in (json.dumps(step["setting"], sort_keys=True), *sorted(read)):
+    runs = {field: step[field] for field in ("command", "where")}
+    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
         digest.update(part.encode() + b"\0")
     return digest.hexdigest()
 

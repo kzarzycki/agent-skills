@@ -147,13 +147,13 @@ def test_a_diff_touching_one_path_inside_runs_the_step(inputs: dict[str, Any]) -
     assert inputs["ran"]()[7:] == ["lint", "unit"]
 
 
-def test_a_diff_that_changes_gate_steps_runs_every_step(inputs: dict[str, Any]) -> None:
-    """Only `apple`'s paths change, and no file `lint` reads: `lint` runs again all the same, since the setting
-    is in every step's key."""
+def test_an_edit_to_a_sibling_steps_paths_runs_no_other_keyed_step(inputs: dict[str, Any]) -> None:
+    """Only `apple`'s paths change, and they match the same files: no keyed step runs again (#5244), while `unit`,
+    keyed by the tree, reads the changed policy."""
     assert approvals.main(["local-ci", "--record"]) == 0
     inputs["set_paths"](PATHS | {"apple": ["ios/**", "Package.swift"]})
     assert approvals.main(["local-ci", "--record"]) == 0
-    assert inputs["ran"]() == ["lint", "unit", "apple"] * 2
+    assert inputs["ran"]() == ["lint", "unit", "apple", "unit"]
 
 
 def test_a_step_without_paths_keeps_the_whole_tree_key(

@@ -28,8 +28,8 @@ of its own: its pass is recorded, published and reused by its tree and command a
 so `local-ci`, `local-ci --record` and `land` run only the steps with no pass on the tree, stop at the first that fails
 (a failed step records nothing, so it is never reused), and print one line per step naming the record branch or
 commit each reused one passed on. A step may also name `paths`, a list of globs (fnmatch, case and all) of the files
-it reads (#963): its pass is then found by its command and its inputs key, a digest of the `checks.steps` setting as
-read and the mode, object id and path of each file under its paths in the tree, held as the record's `inputs` and its
+it reads (#963): its pass is then found by its command and its inputs key, a digest of how the step
+runs (its command, the variables it sets and its `where`; never another step nor the text of its globs, #5244) and the mode, object id and path of each file under its paths in the tree, held as the record's `inputs` and its
 record branch's `Inputs: <key>` line, so any tree with the same key reuses it, from this clone's records or from
 origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`.
 The reused pass is published as a record of the head's own tree and commit (#3749), its `Inputs:` line kept and a
@@ -38,7 +38,7 @@ tree's records leaves one `land` counts, whether `local-ci` runs the steps or re
 already holds a pass on the head's tree, that one is its record and nothing is pushed over it. A
 found record counts only when today's `paths` give its own tree the same key, so one whose tree holds other inputs
 counts for nothing. A step without `paths`, with an empty list, or whose paths match no file in the tree is keyed by
-the tree, as above; a change to `checks.steps` changes every keyed step's key. A step may set `on_demand: true` (#2295),
+the tree, as above. An edit to one step, or to its globs that matches the same files, leaves the other keys as they were. A step may set `on_demand: true` (#2295),
 for a check too costly to run on every PR (an hours-long run against a paid external system): `local-ci` and
 `local-ci --record` skip it, each saying `<step>: skipped, on demand`, `land` reads only the other steps' records, and
 the gate's pass never needs it, since a
