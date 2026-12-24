@@ -207,6 +207,21 @@ def _keys() -> dict[str, Key]:
             (),
         ),
         Key("dashboard.port", "int", 8765, "Port the dashboard serves on", ()),
+        Key(
+            "dashboard.initiatives",
+            "str",
+            "initiatives.yml",
+            "Optional structured initiatives manifest path (beside home); missing file is ignored",
+            (),
+            base="home",
+        ),
+        Key(
+            "dashboard.stale_hours",
+            "int",
+            24,
+            "Hours of unparked silence before an active initiative is marked stale",
+            (),
+        ),
         Key("pin.tag_prefix", "str", None, "Release-tag prefix; None: no pin updater", (S,)),
         Key(
             "direct_idle_minutes",
