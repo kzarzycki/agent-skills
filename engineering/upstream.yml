@@ -19,6 +19,8 @@ owned_skills:
   - demo
   - orchestrating-agents
   - property-testing
+  - security-review
+  - spec-challenger
 owned_overlays:
   - source: overlays/skills/ask-matt
     destination: skills/ask-matt

@@ -18,7 +18,7 @@ Every change that lands as a PR then runs it, from the owner's request to the me
 | **Intent.** File the request as an issue, read it and the code it touches, ask the owner only at a fork. | building the wrong thing |
 | **Spec.** In the issue, approved (`approved:spec`), with a Before merge and an After merge list. | a decision the owner never saw |
 | **Build.** Workers, or the lead for a small change, under the worker's rules. | nothing: the one step that scales |
-| **Gates.** The worker runs only the tests the PR affects on each pushed head; CI lints every push; the nightly runs the full suite (A check runs only if it can fail because of the change). | a broken change |
+| **Gates.** The worker runs only the tests the PR affects on each pushed head; CI lints every push; the nightly runs the full suite (R1 to R7). | a broken change |
 | **Proof.** The spec's Before merge list on the PR branch before review, its After merge list after landing, each against a reference the code did not produce. | works in tests, not in use |
 | **Verify.** A fresh verifier, of the other model family where available, up to the pass budget. | the author's blind spots |
 | **Land**, clean up everything the run created, then report. | a disk full of finished runs |
@@ -64,7 +64,7 @@ Can't tell whether inputs changed: they changed. A selector that can't tell runs
 **The five tiers of a gate.** No tier assumes an earlier one ran lint: (1) Commit: `pre-commit` hooks, which `check build` installs where `.pre-commit-config.yaml` exists and the hook is missing (a fresh clone, a linked worktree); (2) Push: `pre-push`; (3) Recorded head: `local-ci --record` and `affected-tests --record`, which always cover lint on the final head; (4) PR CI: a step skips on a `gate-record` only when the recorded `gate` command is a strict superset of that step, else, or with no record, it runs (fail-closed); (5) Merge queue and nightly: the batch's own run.
 
 <!-- rule: independent-rerun -->
-A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by default) merges only on a rerun the worker doesn't control (the gatekeeper skill's policy.md, Independent rerun). Each rule by role, the merge model, records, acceptance checks, the nightly, flaky and known-red detail: [references/check-rules.md](references/check-rules.md).
+A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by default) merges only on a rerun the worker doesn't control (the gatekeeper skill's policy.md, Independent rerun). Each rule by role, the merge model, records, acceptance checks, the nightly, flaky and known-red detail: references/check-rules.md.
 
 ## Files, practice and approvals
 
@@ -78,6 +78,7 @@ A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by defa
 |---|---|---|
 | Intent | open questions settled, or asked in the issue | `grilling` |
 | Spec | the spec in the issue, with Before merge and After merge examples and each one's reference | `to-spec` |
+| Spec challenge, once, for an enhancement of size M up | 3 to 5 bullets beside the approval ask (references/spec-challenge.md) | `spec-challenger` |
 | Split, only for an epic | a split manifest the lead applies as sub-issues with their dependencies; the skill writes no tracker state | `to-tickets` |
 | Plan, only when one is named | ordered slices with checks, as a `## Plan` comment | none |
 | Build | commits on the branch, its affected tests green | the worker role |
@@ -85,12 +86,12 @@ A head at a level whose .gatekeeper.yml `risk.levels[].rerun` is on (off by defa
 | Review | findings with path, cost and repro, then the verdict lines | `code-review`, by the verifier |
 | Land | the PR body | `pr` |
 
-The issue and the board hold the state and the loop merges, whatever the practice: a practice skill's own merging or state-keeping is overridden, since two writers of one state drift apart.
+The issue and the board hold the state and the loop merges: a practice skill's own merging or state-keeping is overridden, since two writers drift apart.
 
 ### Approvals and proof
 
 <!-- rule: agents-never-approve -->
-Only people approve, never a bot, and no agent on its own judgment, since an agent approving its own work is no approval; where nobody was asked, the authority is the owner's policy in .gatekeeper.yml, which `approvals.py` evaluates from GitHub. `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` records a person's word, tied to the text's sha256 so an edit needs approving again; a person's own `approved:<point>` label added after the last edit counts too. The verifier only gives the verdict, which `approvals.py verdict <pr> <report>` posts as a review on the commit it reviewed. Which change needs whose approval or go (the `spec` and `plan` rules, `levels`, `risk.critical_paths`): [references/approvals-and-merge.md](references/approvals-and-merge.md), Policy keys and levels.
+Only people approve, never a bot, and no agent on its own judgment, since an agent approving its own work is no approval; where nobody was asked, the authority is the owner's policy in .gatekeeper.yml, which `approvals.py` evaluates from GitHub. `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` records a person's word, tied to the text's sha256 so an edit needs approving again; a person's own `approved:<point>` label added after the last edit counts too. The verifier only gives the verdict, which `approvals.py verdict <pr> <report>` posts as a review on the commit it reviewed. Which change needs whose approval or go (the `spec` and `plan` rules, `levels`, `risk.critical_paths`): references/approvals-and-merge.md, Policy keys and levels.
 
 ## References and roles
 
@@ -133,9 +134,9 @@ A lead's own run (a build, a check) is one call on a pushed head: orchestrating-
 - **Config, not prose.** Choices that change often (models, effort, routes, hosts, budgets) live in YAML config, never skill code, prose or environment variables.
 - **The owner is on the loop, not in it.** They read specs, never code. Ask only at a fork that changes what gets built, before something hard to undo, for a credential only they hold, or at an approval the policy requires. When a guard blocks a command, ask once for a scoped approval with a narrow allow rule, never an interpreter-wide one. While they are away, make the reversible decisions, log each in the decision-log issue, wait out a usage limit and resume, leave a handoff (`handoff` skill) when finished or stuck, and never idle: schedule a time-gated check and keep working.
 - **Owner steps park, they don't block.** <!-- rule: held-approval --> An owner-only step (a dialog, a device, a permission prompt or classifier denial, a credential, an expiring link) stops at its first sign and releases what it holds. A tool call held for approval is waiting for the owner, not hung: never make its change by another route (REST, another tool, a script), since the approval is the owner's control. Carry on with other work, or, in a session the owner reads, end the turn `USER NEEDED` naming the prompt. Comment `Owner step: <the exact action>, unblocks <what>` unless that action's comment is there, add `needs-owner` and a decision-log checklist line, and move on; ask once, since a retry while they are away fails the same way. Before a long or unattended run, try each owner-only prerequisite once while the owner can still answer.
-- **Heavy runs queue.** A suite, gate, build or mutation run goes behind `GATEKEEPER_RUN_PREFIX`: [references/long-runs.md](references/long-runs.md).
+- **Heavy runs queue.** A suite, gate, build or mutation run goes behind `GATEKEEPER_RUN_PREFIX`: references/long-runs.md.
 - **Long-lived processes go through `scripts/job.py`.** <!-- rule: job-helper --> `scripts/job.py start` and `scripts/job.py stop --record`, never a hand-written `setsid`, `nohup` or background shell, since job.py records what it owns, frees a lock only once the process group is gone, and refuses targets `~/.agents/host.md` protects (verifier.md, A long or locked run is detached).
-- **Independent verification.** <!-- rule: brief-silent-on-author --> A fresh verifier session, never the author's. Cross-family is opt-in: a developer's loop.yml `agents.verifier.cross_family: preferred` (#4632) tries another family first among the harnesses it names and falls back to the same family with no proof; the repo's `verifier.cross_family: required` lands no same-family verdict; omitted, any family verifies. A same-family verdict's PR body says `verifier: same family`. A brief never says who wrote the code or why the verifier shares its family, since that biases the review. A verifier reviews a pushed PR head only.
+- **Independent verification.** <!-- rule: brief-silent-on-author --> A fresh verifier session, never the author's. Cross-family is opt-in: a developer's loop.yml `agents.verifier.cross_family: preferred` (#4632) tries another family first among the harnesses it names and falls back to the same family with no proof; the repo's `verifier.cross_family: required` lands no same-family verdict, its `preferred` only one with no other family available; omitted, any verifies. A same-family verdict's PR body says `verifier: same family`. A brief never says who wrote the code or why the verifier shares its family, since that biases the review. A verifier reviews a pushed PR head only.
   <!-- rule: verifier-session-reuse --> `.agents/loop.yml`'s `agents.verifier.session`, `reuse` or `fresh` (the old `Verifier session: reuse or fresh`): `reuse` keeps one session across a PR's passes (lead.md step 7), independent of the author but not fresh: it anchors on its own findings and triage replies can persuade it.
 - **Nothing private on GitHub.** <!-- rule: nothing-private-on-github --> A post can't be taken back, so nothing posted names a host or a local path, and nothing posted or committed names a private project, product or customer (`LOOP_DENY_LIST`). An Omnigent session link is fine.
 - **Reports are files**, sent as a path to whoever started the agent (orchestrating-agents, Reports are files).

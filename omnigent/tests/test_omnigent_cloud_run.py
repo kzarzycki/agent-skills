@@ -86,7 +86,8 @@ def test_no_nudge_or_help_teaches_a_loop_of_short_waits() -> None:
         check=True,
     ).stdout
     assert "the run's expected length for a background call" in " ".join(usage.split())
-    skill = " ".join((Path(omnigent_agent.__file__).parents[1] / "SKILL.md").read_text().split())
+    watching = Path(omnigent_agent.__file__).parents[1] / "references" / "watching.md"
+    skill = " ".join(watching.read_text().split())
     assert (
         "pass the run's expected length only where a finished background call wakes the session"
         in skill

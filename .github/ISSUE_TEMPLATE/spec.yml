@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The headings below are the spec format `gatekeeper.py lint-issue` checks. Implementation Decisions and Testing Decisions are required for a `size:M` or `size:L` change and optional below; the size label is set at triage.
+        The headings below are the spec format `gatekeeper.py lint-issue` checks. Implementation Decisions and Testing Decisions are required for a `size:M` or `size:L` change, Framing for a `kind:enhancement` of `size:M` up, and each is optional otherwise; the size label is set at triage.
         This repo is public: name no private project, product, customer, ticket, host or local path.
   - type: dropdown
     id: component
@@ -48,6 +48,13 @@ body:
       description: The problem, from the user's perspective.
     validations:
       required: true
+  - type: textarea
+    id: framing
+    attributes:
+      label: Framing
+      description: "Required for an enhancement of size M or up: a bullet each opening with Prior Art / Adopt-vs-Build, Generalization & Boundary, and YAGNI."
+    validations:
+      required: false
   - type: textarea
     id: solution
     attributes:

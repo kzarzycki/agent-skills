@@ -58,9 +58,14 @@ def home_list(text: str, name: str = "loop.local.yml") -> Path:
 def invoke_from(monkeypatch: pytest.MonkeyPatch, invoker: str) -> None:
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
     if invoker:
         monkeypatch.setenv(
-            *{"claude": ("CLAUDECODE", "1"), "codex": ("CODEX_THREAD_ID", "t")}[invoker]
+            *{
+                "claude": ("CLAUDECODE", "1"),
+                "codex": ("CODEX_THREAD_ID", "t"),
+                "agy": ("ANTIGRAVITY_AGENT", "1"),
+            }[invoker]
         )
 
 
@@ -161,6 +166,22 @@ def test_with_no_list_an_unknown_invoker_is_refused(og, monkeypatch, capsys, age
     assert start(agent) != 0
     assert "invoking harness can't be determined" in capsys.readouterr().err
     assert og.made == []
+
+
+@pytest.mark.parametrize("agent", ["antigravity-native-ui", "agy-cloud"])
+def test_with_no_list_an_agy_session_starts_agy_agents(og, monkeypatch, agent) -> None:
+    """#5170: agy marks its shells with `$ANTIGRAVITY_AGENT`."""
+    invoke_from(monkeypatch, "agy")
+    assert start(agent) == 0
+    assert og.made == [agent]
+
+
+def test_with_no_list_an_agy_session_is_told_how_to_allow_claude_cloud(
+    og, monkeypatch, capsys
+) -> None:
+    invoke_from(monkeypatch, "agy")
+    assert start("claude-cloud") != 0 and og.made == []
+    assert "add `harnesses: [agy, claude]`" in capsys.readouterr().err
 
 
 # --- a registered agent is judged by the harness it runs on ---
@@ -708,6 +729,8 @@ def two_clients(
         # on another host (`placed`) the launch dir's list is read there
         files = {".agents/loop.local.yml": f"harnesses: {launch_dir}\n"}
         one.loop_text = lambda ws, host, rel=None: files.get(str(rel), "")  # type: ignore[method-assign]
+        if placed:  # a placement only names a dir that is on that host (#5089)
+            one.procs[placed[0]] = {f"{placed[1]}/x": ""}
         listing, create = one.call, one.create
 
         def call(method: str, path: str, body: object = None) -> dict:
@@ -845,6 +868,11 @@ def test_a_run_refuses_when_the_registry_lookup_fails(og, tmp_path, monkeypatch,
 
 # --- the invariant ---
 
+# built once: scanning every installed skill and building the command line are most of what an example costs, and
+# the list under test changes neither (#5156)
+ROLE_FILES = omnigent_agent.role_files()
+PARSER = omnigent_agent.parser()
+
 
 @given(
     allowed=st.none() | st.lists(st.sampled_from(NAMES), min_size=1, unique=True),
@@ -862,6 +890,8 @@ def test_no_session_is_created_outside_the_resolved_list(
         # the list is what is under test: the checkout is found by a stub, and every process it would spawn fails
         mp.setattr(omnigent_agent, "checkout_root", lambda workspace: str(cwd))
         mp.setattr(omnigent_agent.subprocess, "run", no_process)
+        mp.setattr(omnigent_agent, "role_files", lambda: ROLE_FILES)
+        mp.setattr(omnigent_agent, "parser", lambda: PARSER)
         og.harnesses.update(dict.fromkeys(blank, ""))
         invoke_from(mp, invoker)
         if allowed:

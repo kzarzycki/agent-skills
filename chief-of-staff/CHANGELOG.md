@@ -5,6 +5,86 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- chief-of-staff: the chief of staff and the project manager act as assertive product owners on a feature ask (push back, prior art first, YAGNI), and pass a clear bug or a small fix on as asked (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- `chief-of-staff`: `state_handoff.py` checks a `STATE.md` handoff (at most 8 KiB, three required sections) and whether a long-lived session may compact or rotate: a 150,000-token floor, post-compaction headroom and a cooldown (#5197).
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- `chief-of-staff`: `SKILL.md` is a short index; its text moved verbatim to `references/`, loaded on demand. `roles/pm.md` declares `tools:` (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- `hygiene.py --wip` no longer reports a bot's draft PR (Renovate, Dependabot) as stalled with no active lead (#5138).
+
 ## 0.37.157 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.

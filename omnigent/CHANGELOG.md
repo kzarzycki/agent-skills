@@ -5,6 +5,94 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- `claude-cloud-run` sends its brief without the `[Message from session …]` line, so the cloud session takes the
+  command as its own task; the brief still counts as agent-posted, never as the owner's words (#5234).
+
+## 0.37.174 - 2026-12-24
+
+- omnigent-agents: a worktree launch dir's HEAD carries the remote branch's own name instead of a local `launch/<folder>` branch the cloud can't clone, and a cloud start whose branch or upstream the forge remote lacks is refused at once, naming it (#3713).
+
+## 0.37.173 - 2026-12-23
+
+- omnigent: `workflow.stage_skills` accepts `spec_challenge`, the skill that challenges a larger enhancement's spec once, or `none` (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- `omnigent-agents`: `loop_config.py check` accepts `verifier.angles` in a repo's committed `.agents/loop.yml` and refuses it in any other file, and accepts `angles` on a `.gatekeeper.yml` `risk.levels` row (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- `omnigent-agents`: a Claude session `start` or `run` creates with a role (a top-level lead included) gets `OMNIGENT_ROLE` and `AGENT_ROLE`, through its `--settings`; other harnesses get neither. Only `worker` and `verifier` sessions launch lean and are finished by `reap --merged`, whatever another role's `tools:` frontmatter says (#5196).
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- `omnigent-agents`: `SKILL.md` is a short index; its text moved verbatim to `references/`, loaded on demand (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- `omnigent-agents`: `agy` is recognised as an invoking harness (`$ANTIGRAVITY_AGENT`), so with no `harnesses:` list an
+  agy session may start agy agents, and a refusal of another harness names the list to add. A `claude-cloud` verifier
+  with no resolvable effort is now refused before its session is created, not after (#5170).
+
+## 0.37.162 - 2026-12-23
+
+- `omnigent_agent.py start` and `run` subscribe the calling session to the child they start, so a sub-agent that
+  starts one hears its turn ends and prompts; `--no-subscribe` opts out, and a failed subscribe only warns. A caller
+  that is already the child's parent is not subscribed again (#5158).
+
+## 0.37.161 - 2026-12-23
+
+- `test_no_session_is_created_outside_the_resolved_list` fits the 30s test budget under the nightly Hypothesis profile
+  with coverage: it builds the driver's command line and reads the role files once, not per example, with the same
+  strategies and example count (#5156).
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- `operating-omnigent` runs a bounded privileged command with `osudo` (`omnigent-sudo-gate`, one tap, no password) where it is installed and allowlisted, and falls back to a session terminal only where it is not or the step needs prompts, a TUI or 2FA (#5144).
+
+## 0.37.158 - 2026-12-23
+
+- omnigent-agents: `start`/`run claude-cloud --cloud-env` passes over a host that doesn't have the workspace instead of
+  placing the session there, and an explicit `--host` without it is refused before any session exists (#5089).
+
 ## 0.37.157 - 2026-12-23
 
 - **Breaking:** `omnigent_agent.py` starts a session only on a harness `harnesses:` allows (`claude`, `codex`, `agy`;

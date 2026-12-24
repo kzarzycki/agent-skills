@@ -897,8 +897,8 @@ def test_a_tracker_name_yaml_reads_as_a_boolean_or_a_number_is_refused_naming_it
 
 
 def test_skill_mds_settings_examples_pass_their_schema() -> None:
-    """policy.md shows the policy's block, then its `tracker:` section: each is what the scripts read."""
-    skill = (SCRIPTS.parent / "policy.md").read_text()
+    """The key reference shows the policy's block, then its `tracker:` section: each is what the scripts read."""
+    skill = (SCRIPTS.parent / "references" / "policy-keys.md").read_text()
     loop, tracker = re.findall(r"^```yaml\n(.*?)^```$", skill, re.DOTALL | re.MULTILINE)[:2]
     assert approvals.settings(loop_md(loop))["bot"] == [
         {"login": "dependabot[bot]", "paths": ["uv.lock", "**/package.json"]},
@@ -1830,7 +1830,7 @@ def test_an_exact_revert_of_a_high_risk_change_waits_for_the_owners_go(
         0,
         [f"PR #2: the go on {REVERT_HEAD} is an approver's"],
     )
-    assert held_revert(monkeypatch, capsys, revert_pr(), low) == (0, [])
+    assert held_revert(monkeypatch, capsys, revert_pr(), low) == (0, ["PR #2: every proof holds"])
 
 
 @pytest.mark.parametrize(
@@ -4499,7 +4499,7 @@ def test_without_gatekeeper_yml_an_issue_needs_only_approved_spec_and_no_needs_o
     bare = issue(1, "approved:spec")  # no category, component, size or approval record
     landing["pull"]["closingIssuesReferences"]["nodes"] = [bare]
     landing["pull"]["files"]["nodes"] = [{"path": ".github/ci.yml"}]
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
     landing["pull"]["closingIssuesReferences"]["nodes"] = [
         issue(1, "approved:spec", "needs-owner"),
         issue(2, "size:XL"),
@@ -5165,7 +5165,7 @@ def test_a_low_risk_agent_pr_lands_with_no_approval_record_and_no_label(
     )
     landing["pull"]["closingIssuesReferences"]["nodes"] = [follow_up]
     assert approvals.main(["check", "build", "7"]) == 0
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
     assert added == []
 
 
@@ -5636,8 +5636,56 @@ def test_risk_low_from_the_verifier_merges_without_the_owner(
     state, comments = gating
     state["pull"] = judged_pr(judging("low — a flag on two test commands"))
     assert approvals.main(["check", "merge", "7"]) == 0
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr().out == "PR #7: every proof holds\n"
     assert (added, comments) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("point", "labels", "code", "result"),
+    [
+        ("merge", (), 0, "PR #7: every proof holds"),
+        ("merge", ("needs-owner",), 1, "#7 waits for the owner (needs-owner)"),
+        # `check build` keeps the note on stdout: only `check merge`'s first line is a status description
+        ("build", (), 0, "#1: recorded the approver's `approved:spec`"),
+    ],
+    ids=["pass", "refusal", "build"],
+)
+def test_check_merge_says_it_recorded_an_approval_on_stderr_after_its_result_line(
+    gating: tuple[dict[str, Any], list[tuple[int, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    point: str,
+    labels: tuple[str, ...],
+    code: int,
+    result: str,
+) -> None:
+    """#4962: a CI step puts the first stdout line in the status description, so the note is no line of it."""
+    state, _ = gating
+    spec = issue(1, "kind:enhancement", "area:web", "size:S", "approved:spec")
+    spec["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "LabeledEvent",
+                "createdAt": LABELED,
+                "actor": {"__typename": "User", "login": "octocat"},
+                "label": {"name": "approved:spec"},
+            }
+        ]
+    }
+    monkeypatch.setattr(approvals, "label", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        approvals, "comment", lambda _n, body: spec["comments"]["nodes"].append(note(body))
+    )
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: spec)
+    pr = judged_pr(judging("low — a doc fix"), labels=labels)
+    pr["closingIssuesReferences"] = {"nodes": [spec]}
+    state["pull"] = pr
+    assert approvals.main(["check", point, "7"]) == code
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0].startswith(result)
+    said = "#1: recorded the approver's `approved:spec`"
+    if point == "merge":
+        assert said in err and said not in out
 
 
 @pytest.mark.parametrize(
@@ -5760,9 +5808,12 @@ def test_the_gates_risk_high_comes_off_when_a_later_pass_judges_it_low_and_a_rai
     state["pull"] = judged_pr(judging("high — x"), rejudged, labels=("risk:high",))
     state["pull"]["comments"]["nodes"].append(flagged)
     assert approvals.main(["check", "merge", "7"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    out, err = capsys.readouterr()
+    assert out == "PR #7: every proof holds\n"
+    assert (
         "PR #7: removed the `risk:high` the gate added, since the verifier now judges the risk low"
-    ]
+        in err
+    )
     assert added == [(7, "risk:high", False)]
     added.clear()
     # the lead raised it again after the gate's comment: only the owner lowers it
@@ -6425,7 +6476,7 @@ def test_check_merge_names_no_go_on_a_low_risk_head_that_carries_one(
     landing["pull"]["files"]["nodes"] = [{"path": "app.py"}]
     landing["pull"]["labels"]["nodes"] = []
     assert gate(capsys, "approve", "merge", "7", "--head", HEAD)[0] == 0
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
 
 
 def test_land_names_no_go_on_a_low_risk_head_that_carries_one(
@@ -7709,7 +7760,7 @@ def test_in_a_cloud_session_each_command_completes_with_no_graphql_call_past_the
         ["check", "build", "7"],
         ["check", "merge", "7"],
         ["local-ci", "7"],
-        ["verdict", "7", str(report)],
+        ["verdict", "7", str(report), "--force"],  # pass 2 of a family on a reviewed head
     ):
         monkeypatch.setattr(approvals.github, "_rest_only", False)  # a new run
         cloud.calls.clear()
@@ -8195,3 +8246,33 @@ def test_the_upgrade_sweep_moves_old_branches_and_deletes_only_finished_claude_b
     asked.clear()
     UPGRADE_SWEEP()
     assert asked == [] and "refs/heads/claude/merged" in git_ref_names(origin, "refs/heads/")
+
+
+def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
+    gating: tuple[dict[str, Any], list[tuple[int, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#4962: only the `check merge` command shapes its output; `approve merge` and `record verdict` end in
+    hand_over, which keeps what the gate prints on the way on stdout and adds no pass line."""
+    state, _ = gating
+    state["pull"] = {
+        **judged_pr(judging("low — a doc fix")),
+        "state": "OPEN",
+        "isDraft": False,
+    }
+    monkeypatch.setattr(approvals, "mergify", lambda _loop: True)
+    monkeypatch.setattr(approvals, "landing", lambda *_a, **_k: ([], []))
+    adopted = approvals.adopted
+
+    def noting(*args: Any) -> list[dict[str, Any]]:
+        print("a note printed on the way")
+        return adopted(*args)
+
+    monkeypatch.setattr(approvals, "adopted", noting)
+    monkeypatch.setattr(approvals, "flag", lambda *_a: ["a line flag returns"])
+    approvals.hand_over(7)
+    assert capsys.readouterr().out.splitlines() == [
+        "a note printed on the way",
+        "a line flag returns",
+    ]

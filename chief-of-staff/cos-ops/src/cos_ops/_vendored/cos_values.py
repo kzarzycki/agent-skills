@@ -7,7 +7,7 @@
 
 A setup (one chief of staff and its home folder) keeps its own settings in one YAML file,
 ``cos.yml``, in that home folder, never in a project repo: a project repo holds no
-coordinator instructions (SKILL.md, "A tree of coordinators"). A setup with no file gets the pack
+coordinator instructions (references/coordinators.md, "A tree of coordinators"). A setup with no file gets the pack
 defaults below. The file holds only what differs from them; the owner edits it by hand.
 
 Scripts import this module::
@@ -94,7 +94,7 @@ class Key:
     base: str = ""  # a path key resolves against "home" or "board" (the board's folder)
 
 
-# What the owner never delegates (SKILL.md, "What stays on the card").
+# What the owner never delegates (references/coordinators.md, "What stays on the card").
 OWNER_ONLY = (
     "money",
     "credentials-and-2fa",

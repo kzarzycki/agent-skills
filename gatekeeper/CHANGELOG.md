@@ -5,6 +5,92 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.177 - 2026-12-24
+
+- A gate step's inputs key now holds only how that step runs (its command, the variables it sets, its `where`) and the files its `paths` match, not the whole `checks.steps` list or the glob text, so editing one step, or adding a glob that matches the same files, no longer voids the other recorded passes. Records keyed the old way are not reused: each keyed step runs once more (#5244).
+
+## 0.37.176 - 2026-12-24
+
+- `check merge`'s first stdout line is its result: the first refusal, what it waits for, or the pass line
+  (`PR #<n>: every proof holds`, or the go's line). What the gate does on the way, such as recording an approver's
+  `approved:spec` label or failing to set the board's `Risk` field, goes to stderr, so a CI status description names
+  the failure (#4962).
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- `lint-issue`, `issue.py` and the `issue_lint` gate hold the spec of a `kind:enhancement` of `size:M` or up to a `## Framing` section naming its Prior Art / Adopt-vs-Build, Generalization & Boundary and YAGNI (FRM-001, #5218); a `kind:bug`, `size:XS`, `size:S` and every other kind are exempt. Under `issue_lint.mode: enforce` it also holds a spec approved earlier: set `issue_lint.since` to let older issues through.
+
+## 0.37.172 - 2026-12-23
+
+- `gatekeeper`: `record verdict` and `report` take `--angle <name>`, or read the report's `Angle:` line, and keep each verifier angle's verdict apart from the functional one. A `risk.levels` row may list `angles`, whose satisfied verdict on the head `check merge` then needs; `approve merge --waive-angle <name>` waives one on that head. A policy that lists none behaves as before (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- The `gatekeeper` and `engineering-loop` references document `record verdict --force` and the `patch-id` verdict carry-over (`same_patch`) (#5198).
+
+## 0.37.167 - 2026-12-23
+
+- `verbs.md` and `policy.md` are short indexes; their text moved verbatim to `references/`, loaded on demand (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- gatekeeper: `record verdict` refuses another pass of one verifier family on a head that family already reviewed (`--force` posts it anyway); a verdict with no blocker or major carries to a head whose diff against the base has the same `git patch-id` while the required checks are green; this repo's Mergify batch waits 30 seconds (#5181).
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- `verifier.cross_family: preferred` in `.gatekeeper.yml` holds a same-family verdict at merge again, unless its `Harnesses:` record shows every other family unavailable at verifier start or an approver's go is on the head; `off` is accepted and asks nothing, and the legacy `same_family: when_unavailable` reads as `preferred` (#5171).
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the gatekeeper sends OTLP/HTTP trace spans (`gatekeeper_otel.py`, stdlib
+  only): `gatekeeper.command` for `check`, `land` and `record`, and `gatekeeper.step` for each check it runs, with the
+  command, step, exit code and outcome, never a command line or its output. `OTEL_EXPORTER_OTLP_HEADERS` is sent with
+  them. A collector that is down changes no result and prints nothing. (#5154)
+
+## 0.37.160 - 2026-12-23
+
+- `land` moves each issue a merged PR links with `Implements #n` to the board's `Sign-off` column; where no board can take it, `land` says so and still succeeds (#5139).
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.157 - 2026-12-23
 
 - No changes in this package; bumped in lockstep.

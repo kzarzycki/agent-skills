@@ -5,6 +5,86 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- engineering-loop: the lead pushes back on a narrow, misplaced or reinvented enhancement of size M or up and checks open-source prior art before speccing it; `loop.py spec-challenge <issue>` names the skill that challenges its spec once before the approval ask, from `.agents/loop.yml`'s `workflow.stage_skills.spec_challenge` (default `spec-challenger`, `none` turns it off) (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- `engineering-loop`: a repo can declare extra, independent verifier passes in `.agents/loop.yml`'s `verifier.angles.<name>`: a skill, and the paths, diff patterns, labels or risk levels that trigger it. `loop.py angles-due <pr>` says which are due, read from the PR's base branch with no model call, and `loop.py brief` and `loop.py stamp` take `--angle <name>`. Every angle is off by default, so nothing changes until a repo turns one on (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- `engineering-loop`: `loop.py brief` no longer counts a pass whose head only takes the base in since the pass before it (a rebase with every commit unchanged, or a clean merge of the base) toward `workflow.max_passes`; that head still needs its verdict (#5173).
+
+## 0.37.170 - 2026-12-23
+
+- `engineering-loop`: `lead.md` declares `tools:` frontmatter. A lead keeps every tool and MCP server only with an `omnigent-agents` from this release; an older one launches it lean and lets `reap --merged` archive it (#5196).
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- `approvals-and-merge.md` documents the `patch-id` verdict carry-over and `record verdict --force` (#5198).
+
+## 0.37.167 - 2026-12-23
+
+- `engineering-loop`: citations point at the moved gatekeeper and omnigent-agents files (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- engineering-loop: a worker self-checks (affected tests, lint, acceptance) before the first verifier pass, hands multi-file reads to subagents and condenses long output (#5183).
+
+## 0.37.164 - 2026-12-23
+
+- The pass budget skips same-family passes that `verifier.cross_family: preferred` holds (#5171).
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.157 - 2026-12-23
 
 - **Breaking:** `cloud_verifier.py` refuses a harness outside `harnesses:` (with no list, any but the invoking one)

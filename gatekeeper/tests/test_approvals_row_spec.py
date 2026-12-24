@@ -147,6 +147,24 @@ def test_check_build_credits_a_row_before_its_pr_exists(
     )
 
 
+def test_check_merge_says_a_row_is_covered_on_stderr(
+    writers: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4962: the credit says what the gate read, so it is never the first stdout line."""
+    monkeypatch.setattr(approvals, "judge_with_base", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "gated", lambda *_a: ([], [child(parent=story())]))
+    monkeypatch.setattr(approvals, "project", lambda: (None, POLICY))
+    for name in ("late_gaps", "flag", "waits"):
+        monkeypatch.setattr(approvals, name, lambda *_a, **_k: [])
+    monkeypatch.setattr(approvals, "ran", lambda *_a: [])
+    monkeypatch.setattr(approvals, "unforced", lambda _p: None)
+    monkeypatch.setattr(approvals, "red_base", lambda *_a: ([], []))
+    assert approvals.checked("merge", pull(files=("app.py",)), command=True) == 0
+    out, err = capsys.readouterr()
+    assert out == "PR #7: every proof holds\n"
+    assert '#1: covered by #9\'s approved spec (row "pack pin")' in err
+
+
 def test_a_wayfinder_row_gets_no_credit_line(writers: list[str]) -> None:
     spec = child(ROW, story(), "wayfinder:decision", "approved:spec")
     assert approvals.holds(pull(files=("app.py",)), [spec], POLICY) == []

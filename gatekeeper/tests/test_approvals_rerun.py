@@ -667,7 +667,9 @@ def flat(path: str) -> str:
 
 def test_the_skills_state_the_option_its_defaults_and_the_report_line() -> None:
     # the loop's line reaching the lead is tests/test_loop_rule_registry.py's independent-rerun
-    policy_md = (SKILLS / "gatekeeper/skills/gatekeeper/policy.md").read_text()
+    skill = SKILLS / "gatekeeper/skills/gatekeeper"
+    topics = sorted(skill.glob("references/policy-*.md"))
+    policy_md = "".join(path.read_text() for path in [skill / "policy.md", *topics])
     assert policy_md.count("    rerun: false") == 1 and "    rerun: true" not in policy_md
     assert "`rerun` false at every level" in policy_md
     assert "## Independent rerun" in policy_md

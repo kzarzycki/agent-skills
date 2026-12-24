@@ -110,7 +110,7 @@ RERUN_VAR = "LOOP_RERUN"
 RERUN_LINE = "Rerun"
 # the candidate record the launcher writes at verifier start (`<report>.harnesses`): each harness (and model) of the
 # loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
-# the verdict's `Harnesses:` line is the launcher's record only: nothing in the gate reads it (#4632)
+# `verifier.cross_family: preferred` checks which other-family candidates could not run (#3132, #4038, #5171)
 HARNESSES_LINE = "Harnesses"
 VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy")
 # the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `risk.rerun_pusher` names another:
@@ -133,6 +133,11 @@ WAITING = 3
 OUTSIDE = 4
 # a verifier pass's PR review starts with this; same-family included, as `Verifier (claude, same-family), pass 2`
 PASS = re.compile(r"Verifier \((.+?)\), pass (\d+)")
+# a verdict of another verifier angle (#5217) heads its review and findings `Angle: <name> · Verifier (...)`, so nothing
+# that reads the functional verdict (PASS, matched at the start) ever takes one for it; for_angle() reads them
+FUNCTIONAL = "functional"
+ANGLE = re.compile(r"[a-z][a-z0-9_-]*")
+ANGLED = re.compile(rf"\**Angle: ({ANGLE.pattern}) · Verifier \(")
 SAME_FAMILY = re.compile(r"(?<![^\s,])same-family(?![^\s,])", re.IGNORECASE)
 # GitHub's closing keywords, plus two links that leave the issue open: `Part of` for a spec the PR builds on but
 # leaves unfinished, and `Implements` for one the owner signs off after landing (`signoff`). ponytail: same-repo `#n`
@@ -444,12 +449,14 @@ SAME_FAMILY_LIMITS = (
     "when_unavailable",
     "allow",
 )
-# `verifier.cross_family` (#4550), the way a team's hard merge gate asks for a verifier of another model family:
-# `required` lands no same-family verdict; omitted asks nothing, and `preferred` is a developer's own loop.yml choice
-# (#4632), deprecated here with the same effect as omitted. The legacy `verifier.same_family` reads as it: never ->
-# required, when_unavailable and allow -> omitted (`low` and `high` stay risk limits with no cross_family name)
-CROSS_FAMILY = ("preferred", "required")
-CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": None, "allow": None}
+# `verifier.cross_family` (#4550), the way a team's merge gate asks for a verifier of another model family: `preferred`
+# holds a same-family verdict unless its `Harnesses:` record shows every other family unavailable at verifier start, or
+# an approver's go is on the head (#5171); `required` lands none; `off`, like omitted, asks nothing. The legacy
+# `verifier.same_family` reads as it: never -> required, when_unavailable -> preferred, allow -> off (`low` and `high`
+# stay risk limits with no cross_family name)
+CROSS_FAMILY = ("preferred", "required", "off")
+CROSS_FAMILY_LIMITS = {"preferred": "when_unavailable", "required": "never", "off": None}
+CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": "preferred", "allow": None}
 # the body/spec requirements `bot_lanes.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
 # what `bot_lanes.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
@@ -504,8 +511,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             merge=Choice(MERGE_ACTIONS),
             rerun=bool,
             reviewed_by=Choice(REVIEWERS),
+            angles=list,
             unique=("name",),
-            optional=("label", "when", "spec", "merge", "rerun", "reviewed_by"),
+            optional=("label", "when", "spec", "merge", "rerun", "reviewed_by", "angles"),
         ),
         # the account whose push of a rerun record counts as the CI's rerun
         "rerun_pusher": str,
@@ -1280,28 +1288,20 @@ def verifier_family(section: dict[str, Any], file: str) -> None:
         instead = CROSS_FAMILY_OF_LEGACY[legacy]
         deprecated(
             f"verifier.same_family: {legacy}",
-            "write `verifier.cross_family: required`"
-            if instead == "required"
+            f"write `verifier.cross_family: {instead}`"
+            if instead
             else "drop it: omitting `cross_family` asks nothing",
-        )
-    if section.get("cross_family") == "preferred":
-        deprecated(
-            "verifier.cross_family: preferred in .gatekeeper.yml (#4632)",
-            "it asks nothing here now: keep `required` for a hard team gate, and set `agents.verifier.cross_family:"
-            " preferred` in your own ~/.agents/loop.yml for a personal opt-in",
         )
 
 
 def cross_family_limit(verifier: dict[str, Any]) -> str | None:
     """What `verifier`'s settings ask of a same-family verdict (#4550), as same_family() reads it: None when nothing is
-    asked (neither key set, `preferred`, or the legacy `allow` or `when_unavailable`), `never` for `cross_family:
-    required` (and its legacy name), or the legacy risk limit `low` or `high`."""
+    asked (neither key set, `off`, or the legacy `allow`), `never` or `when_unavailable` for `cross_family: required` or
+    `preferred` (and their legacy names), or the legacy risk limit `low` or `high`."""
     if (given := verifier.get("cross_family")) is not None:
-        return (
-            "never" if given == "required" else None
-        )  # `preferred` is a developer's loop.yml choice (#4632)
+        return CROSS_FAMILY_LIMITS[given]
     legacy = verifier.get("same_family")
-    return None if legacy in (None, "allow", "when_unavailable") else str(legacy)
+    return None if legacy in (None, "allow") else str(legacy)
 
 
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
@@ -2116,7 +2116,8 @@ def ruled(
 
 def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     """`risk.levels` as a team may write it: not empty, nothing on the lowest level that raises a change to it (its
-    `when`, its `label`), and no label on two levels, since each would then rate a change two ways."""
+    `when`, its `label`), no label on two levels, since each would then rate a change two ways, and only names in a
+    level's `angles`."""
     if rows is None:
         return
     if lowest_row := {key for key in ("when", "label") if key in rows[0]}:
@@ -2127,11 +2128,18 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     labels = [row["label"] for row in rows if row.get("label")]
     if again := sorted({label for label in labels if labels.count(label) > 1}):
         raise Refused(f"{file}'s `risk.levels` gives `{again[0]}` to more than one level")
+    for row in rows:
+        for angle in row.get("angles") or []:
+            if not ANGLE.fullmatch(angle) or angle == FUNCTIONAL:
+                raise Refused(
+                    f"{file}'s `risk.levels` level `{row['name']}` lists the angle `{angle}`: name a verifier angle"
+                    f" (lower case letters, digits, `-` and `_`), not `{FUNCTIONAL}`, which `reviewed_by` asks"
+                )
 
 
 def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
-    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun, reviewed_by}: .gatekeeper.yml's
-    `risk.levels` as written, each key it leaves out at {no label, no rule, policy, gates, no rerun, either}, else
+    """The risk levels, lowest first, by name, each {label, when, spec, merge, rerun, reviewed_by, angles}: .gatekeeper.yml's
+    `risk.levels` as written, each key it leaves out at {no label, no rule, policy, gates, no rerun, either, none}, else
     DEFAULT_LEVELS. `either` is the default since on a solo project agents share the developer's login, and GitHub
     refuses a developer's approval of their own PR, so only the verifier can review it there."""
     blank = {
@@ -2141,6 +2149,7 @@ def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
         "merge": "gates",
         "rerun": False,
         "reviewed_by": "either",
+        "angles": [],
     }
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
     return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
@@ -2780,6 +2789,38 @@ def board_risk(number: int) -> tuple[dict[str, Any] | None, str]:
         return found, board().value(found, BOARD_RISK) or ""
     except (ValueError, LookupError, TypeError, OSError, subprocess.CalledProcessError) as exc:
         return None, (getattr(exc, "stderr", "") or "").strip() or str(exc)
+
+
+def implemented_to_signoff(pull: dict[str, Any]) -> None:
+    """Move each issue the merged PR links with `Implements` (links) to the board's `Sign-off` column (or the one
+    `tracker:`'s `board` maps it to), where it waits, still open, for the owner's check. The merge is already done, so
+    a board that can't take the move is a line, never a failure."""
+    for number, kind in links(pull.get("body") or "").items():
+        if kind != IMPLEMENTS:
+            continue
+        column = "Sign-off"
+        try:
+            column = board().mapping(project()[0]).get(column, column)
+            if github._rest_only:
+                raise ValueError("GitHub refuses GraphQL here")
+            repo = board().lookup(number, "Status")
+            boards = repo["projectsV2"]["nodes"]
+            items = repo["issueOrPullRequest"]["projectItems"]["nodes"]
+            if boards and all(item["project"]["id"] != boards[0]["id"] for item in items):
+                raise ValueError("it is not on the board")
+            board().set_field(number, "Status", column, repo)
+        except (
+            Refused,
+            ValueError,
+            LookupError,
+            TypeError,
+            OSError,
+            subprocess.CalledProcessError,
+        ) as exc:
+            why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
+            print(
+                f"note: PR #{pull['number']} merged, but #{number} was not moved to the board's `{column}` column: {why}"
+            )
 
 
 def boarded(
@@ -3559,6 +3600,9 @@ def policy_covers(pull: dict[str, Any], issue: dict[str, Any], loop: str | None)
     )
 
 
+ROW_COVERED = ": covered by #"
+
+
 def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> dict[int, str]:
     """Per issue a migration row's approved parent covers (row_gap), the line `check` says for it, naming the parent
     and the row; an issue `spec.auto` already covers (policy_covers) is not credited, nor is any without a policy."""
@@ -3574,7 +3618,7 @@ def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
             and row_gap(pull, issue, claimed, loop) is None
         ):
             found[issue["number"]] = (
-                f'#{issue["number"]}: covered by #{claimed[0]}\'s approved spec (row "{claimed[1]}")'
+                f'#{issue["number"]}{ROW_COVERED}{claimed[0]}\'s approved spec (row "{claimed[1]}")'
             )
     return found
 
@@ -3959,6 +4003,7 @@ def proofs(
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
         if not unreviewed and (line := rerun_gap(pull, issues, loop)):
             found.append(line)
+        found += angle_gaps(pull, issues, loop)
     threads = pull["reviewThreads"]
     if (threads.get("totalCount") or 0) > len(threads["nodes"]):
         found.append(
@@ -4152,6 +4197,99 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     ]
     keys = [(commit, number, kin(lines["Family"])) for commit, number, lines in read]
     return [entry for i, entry in enumerate(read) if keys[i] not in keys[i + 1 :]]
+
+
+def for_angle(pull: dict[str, Any], angle: str) -> dict[str, Any]:
+    """The PR as angle `angle`'s passes see it (#5217): only that angle's verifier reviews and finding threads, headed as
+    a functional pass's are, so every reader of a verdict (passes, reviewed, previous_findings, same_family) judges an
+    angle by the rules it judges the functional pass by. The PR itself for FUNCTIONAL."""
+    if angle == FUNCTIONAL:
+        return pull
+    prefix = re.compile(rf"Angle: {re.escape(angle)} · (?=Verifier \()")
+
+    def mine(text: str | None) -> bool:
+        found = ANGLED.match(text or "")
+        return found is not None and found[1] == angle
+
+    def bare(node: dict[str, Any]) -> dict[str, Any]:
+        """A review, a thread or a comment with the angle's heading taken off its text and its comments' text."""
+        out = dict(node)
+        if "body" in out:
+            out["body"] = prefix.sub("", out["body"] or "")
+        if out.get("comments"):
+            out["comments"] = {**out["comments"], "nodes": [*map(bare, out["comments"]["nodes"])]}
+        return out
+
+    reviews, threads = pull.get("reviews") or {}, pull.get("reviewThreads") or {}
+    listed = reviews.get("nodes") or []
+    kept = [bare(review) for review in listed if mine(review.get("body"))]
+    # a PR with more reviews than one page holds stays unreadable, as passes() refuses it
+    cut = (reviews.get("totalCount") or 0) > len(listed)
+    return pull | {
+        "reviews": {"nodes": kept, "totalCount": len(kept) + cut},
+        "reviewThreads": {
+            "nodes": [
+                bare(thread)
+                for thread in threads.get("nodes") or []
+                if any(
+                    mine(n.get("body")) for n in (thread.get("comments") or {}).get("nodes") or []
+                )
+            ]
+        },
+    }
+
+
+# the line an `Approved: merge` record carries for each angle its approver waives on that head (waived_angles)
+WAIVES = "Waives angles"
+
+
+def waived_angles(pull: dict[str, Any], loop: str | None) -> set[str]:
+    """The angles an approver waived on exactly the PR's head: the ones the newest go there names (`approve merge --head
+    <sha> --waive-angle <name>`), while that go stands (go_on). A go that names none waives none, so approving a
+    merge never skips a missing angle by accident; a new head needs a new waiver."""
+    head = pull["headRefOid"].lower()
+    if go_on(pull, pull["headRefOid"], loop) != "owner":
+        return set()
+    for note in reversed(notes(pull)):
+        found = parsed(note["body"], "merge")
+        if found and found.get("head", "").lower() == head and approver_note(note):
+            return set(found.get(WAIVES.lower(), "").replace(",", " ").split())
+    return set()
+
+
+def angle_gaps(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> list[str]:
+    """One line per verifier angle the change's level asks (`risk.levels.<level>.angles`, by default none) that has no
+    satisfied `Angle: <name>` verdict covering the head, read as the functional one is: reviewed(), and
+    `verifier.cross_family` through same_family(). The gatekeeper knows an angle by its recorded name alone: what it
+    reviews, and which changes it runs on, is the loop's. An approver may waive one on the head (waived_angles)."""
+    table = levels(loop)
+    if not any(level["angles"] for level in table.values()):
+        return []
+    level = rating(pull, issues, loop).level
+    if not (asked := table[level]["angles"]):
+        return []
+    found: list[str] = []
+    waived = waived_angles(pull, loop)
+    for angle in dict.fromkeys(asked):
+        where = f"PR #{pull['number']}, angle `{angle}`"
+        if angle in waived:
+            print(f"{where}: waived by an approver on {pull['headRefOid']}")
+            continue
+        seen = for_angle(pull, angle)
+        verdicts = passes(seen)
+        if verdicts == []:
+            found.append(
+                f"{where}: no `Angle: {angle}` verdict, which `risk.levels.{level}.angles` asks: `record verdict"
+                f" {pull['number']} <report> --angle {angle}`, or an approver waives it on this head (`approve merge"
+                f" {pull['number']} --head {pull['headRefOid']} --waive-angle {angle}`)"
+            )
+            continue
+        # reviewed() leaves a pass that waits only on the owner's steps to owner_steps(), which reads no angle's
+        gaps = reviewed(where, seen, loop, verdicts) or owner_steps(seen, loop)
+        if not gaps and (why := same_family(seen, issues, loop, verdicts)):
+            gaps = [f"{where}: {why}"]
+        found += gaps
+    return found
 
 
 # a finding as verdict() posts it, in an inline comment or, outside the diff, in the review's body:
@@ -4363,6 +4501,91 @@ def harness_word(name: str | None) -> str:
     return ""
 
 
+CANDIDATE_ENTRY = re.compile(r"^([\w.:/\[\]-]+)\s*=\s*([a-z]+)(?:\s*\(([^)]*)\))?$", re.IGNORECASE)
+CANDIDATE_STATES = ("selected", "available", "unavailable")
+
+
+def parse_harness_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
+    """Parse a verdict's `Harnesses:` value (`codex=unavailable (usage limit); agy/gemini-x=selected; claude=available`),
+    each entry a candidate of `agents.verifier` as `<harness>` or `<harness>/<model>`, into
+    `({candidate: (state, reason)}, None)`. Returns `(None, None)` when absent or empty, or `(None, error)` when an entry
+    is malformed or duplicated, or names a harness other than VERIFIER_HARNESSES or an unknown state."""
+    if text is None or not text.strip():
+        return None, None
+    record: dict[str, tuple[str, str]] = {}
+    for part in text.split(";"):
+        item = part.strip()
+        if not item:
+            return None, "empty entry"
+        match = CANDIDATE_ENTRY.fullmatch(item)
+        if not match:
+            return None, f"unparseable entry {item!r}"
+        name, state, reason = match[1], match[2].lower(), (match[3] or "").strip()
+        if name.split("/", 1)[0].lower() not in VERIFIER_HARNESSES:
+            return (
+                None,
+                f"unknown harness in {name!r}; expected one of {', '.join(VERIFIER_HARNESSES)}",
+            )
+        if state not in CANDIDATE_STATES:
+            return None, f"unknown state {state!r} for {name}"
+        if name in record:
+            return None, f"duplicate candidate {name!r}"
+        record[name] = (state, reason)
+    return record, None
+
+
+def available_other_candidates(
+    verdicts_in_pass: list[dict[str, str]],
+    author: str | None,
+) -> tuple[list[str], bool, str | None]:
+    """For a same-family pass under `verifier.cross_family: preferred`, check every verdict's `Harnesses:`
+    record (the launcher's, from `agents.verifier`'s harness and fallback) and return
+    `(available_candidates, has_record, invalid_reason)`:
+    - every verdict in `verdicts_in_pass` must carry a valid record, with exactly one candidate `selected`, on the
+      verdict's own harness;
+    - every other candidate whose model family (kin: `agy/gemini-...` is `gemini`, a bare `agy` is unknown) is not
+      the author's must be `unavailable`: one of another or an unknown family that was available holds the pass;
+    - and the record must name at least one such candidate: a record of the author's family alone (a repo's own
+      `.agents/loop.yml` can name only Claude candidates) shows no other family unavailable, so it holds the pass too."""
+    available: list[str] = []
+    missing = False
+    invalid: str | None = None
+    for lines in verdicts_in_pass:
+        rec, err = parse_harness_record(lines.get(HARNESSES_LINE))
+        if err is not None:
+            invalid = invalid or err
+            continue
+        if rec is None:
+            missing = True
+            continue
+        selected = [name for name, (state, _) in rec.items() if state == "selected"]
+        if len(selected) != 1:
+            invalid = invalid or f"{len(selected)} candidates are marked `selected`, not one"
+            continue
+        if harness_word(selected[0]) != harness_word(lines["Family"]):
+            invalid = invalid or (
+                f"the selected candidate {selected[0]!r} is not the verdict's harness ({lines['Family']})"
+            )
+            continue
+        others = 0
+        for name, (state, _) in rec.items():
+            family = kin(name)
+            if name == selected[0] or not (family in ("", "?", "unknown") or family != author):
+                continue
+            others += 1
+            if state != "unavailable" and name not in available:
+                available.append(name)
+        if not others:
+            invalid = invalid or (
+                "it names no candidate of another model family, so none is shown unavailable"
+            )
+    if available:
+        return available, True, invalid
+    if invalid is not None:
+        return [], True, invalid
+    return [], not missing, None
+
+
 def kindred(family: str, author: str | None) -> bool:
     """Whether a verdict's heading family is the author's own: it names `same-family`, its harness word (kin) is the
     author's (the PR body's last `Impl:` signature, `cc/sonnet-5.5/?` being `claude`), or it names no family
@@ -4386,6 +4609,27 @@ def author_family(pull: dict[str, Any]) -> str | None:
     return "?" if word in ("", "?", "unknown") else word
 
 
+def other_family_gap(in_pass: list[dict[str, str]], author: str | None) -> str | None:
+    """Why `preferred` holds this same-family pass, or None when every verdict's `Harnesses:` record shows every other
+    family unavailable at verifier start (available_other_candidates)."""
+    avail, has_record, invalid = available_other_candidates(in_pass, author)
+    if avail:
+        verb, noun = ("was", "candidate") if len(avail) == 1 else ("were", "candidates")
+        harness = avail[0].split("/", 1)[0]
+        return (
+            f"but other-family {noun} {', '.join(avail)} {verb} available at verifier start:"
+            f" run a verifier on {harness} (--harness {harness})"
+        )
+    if invalid is not None:
+        return f"but its `{HARNESSES_LINE}:` record is invalid ({invalid})"
+    if not has_record:
+        return (
+            f"but the verdict carries no `{HARNESSES_LINE}:` record showing every other-family candidate harness was"
+            " unavailable at verifier start"
+        )
+    return None
+
+
 def same_family(
     pull: dict[str, Any],
     issues: list[dict[str, Any]],
@@ -4393,9 +4637,12 @@ def same_family(
     verdicts: list[tuple[str, int, dict[str, str]]] | str,
 ) -> str | None:
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
-    PR, or None: .gatekeeper.yml's `verifier.cross_family` (#4550; omitted, nothing is asked), or its legacy
-    `verifier.same_family` (`never`, `low`, `high` or `allow`): `required` is `never`; for a risk level, the highest
-    level (LEVELS) at which such a verdict lands. A pass with a verdict of another family is never held (#609)."""
+    PR, or None: .gatekeeper.yml's `verifier.cross_family` (#4550; omitted or `off`, nothing is asked), or its legacy
+    `verifier.same_family` (`never`, `low`, `high`, `when_unavailable` or `allow`): `required` is `never`, `preferred`
+    is `when_unavailable`; for a risk level, the highest level (LEVELS) at which such a verdict lands; for
+    `when_unavailable`, it lands at any risk level only when the verdict's `Harnesses:` record shows every other-family
+    candidate unavailable at verifier start (#3132), or an approver's go is on the head (go_on, #5171). A pass with a
+    verdict of another family is never held (#609)."""
     limit = cross_family_limit(settings(loop).get("verifier", {}))
     if limit is None or isinstance(verdicts, str) or not verdicts:
         return None
@@ -4406,6 +4653,20 @@ def same_family(
     in_pass = [lines for number, lines in on_head if number == last]
     if not all(kindred(lines["Family"], author) for lines in in_pass):
         return None
+    if limit == "when_unavailable":
+        why = other_family_gap(in_pass, author)
+        head_now = pull["headRefOid"]
+        if why is None or go_on(pull, head_now, loop) == "owner":
+            return None
+        named = (
+            "verifier.cross_family: preferred"
+            if "cross_family" in settings(loop).get("verifier", {})
+            else "verifier.same_family: when_unavailable"
+        )
+        return (
+            f"its newest verdict is from the author's own family under `{named}`, {why}"
+            f" (or an approver's go on the head: `approve merge {pull['number']} --head {head_now}`)"
+        )
     order = (
         "never",
         *levels(loop),
@@ -5279,10 +5540,11 @@ def carried(
     pull: dict[str, Any], loop: str | None, verified: str
 ) -> tuple[str, list[str]] | str | None:
     """`verified`, the newest verdict's commit, with the line saying why, when the PR's head carries its verdict: the
-    head holds `verified`'s tree (same_tree), or only takes the base in since (catch_up). None otherwise."""
+    head holds `verified`'s tree (same_tree), only takes the base in since (catch_up), or carries the same patch over a
+    clean verdict with the required checks green (same_patch). None otherwise."""
     if tree := same_tree(pull["headRefOid"], verified):
         return verified, [same_tree_line(verified, tree)]
-    proof = catch_up(pull, verified)
+    proof = catch_up(pull, verified) or same_patch(pull, loop, verified)
     return (
         (verified, [f"verdict on {verified} carried to {pull['headRefOid']}: {proof}"])
         if proof
@@ -5394,6 +5656,77 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     return None
+
+
+def patch_fingerprint(base: str, head: str) -> tuple[str, str] | None:
+    """What `head` changes over `base`, or None where it changes nothing: `git patch-id --verbatim` of the diff (the
+    `--stable` id, but whitespace counts, since an indent can change what code does), and its `--raw` rows without the
+    old blobs, so a mode, a file's status or a binary file's new content, which the patch-id may skip, counts too."""
+    flags = (
+        "--no-renames",
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+    )
+    diff = subprocess.run(
+        ["git", "diff", "--no-color", "--full-index", *flags, base, head],
+        check=True,
+        capture_output=True,
+    ).stdout
+    found = subprocess.run(
+        ["git", "patch-id", "--verbatim"], input=diff, check=True, capture_output=True
+    ).stdout.split()
+    if not found:
+        return None
+    binary = {
+        row.split("\t", 2)[2]
+        for row in git("diff", "--numstat", *flags, base, head).splitlines()
+        if row.startswith("-\t-\t")
+    }
+    rows = []
+    for row in git("diff", "--raw", "--abbrev=64", *flags, base, head).splitlines():
+        meta, path = row.split("\t", 1)
+        old_mode, new_mode, _, new_blob, status = meta.lstrip(":").split()
+        blob = new_blob if path in binary else ""
+        rows.append(f"{old_mode} {new_mode} {status} {blob} {path}")
+    return found[0].decode(), "\n".join(rows)
+
+
+def same_patch(pull: dict[str, Any], loop: str | None, old: str) -> str | None:
+    """What shows that the PR's head changes its base exactly as `old`, an earlier head with a clean verdict, did
+    (patch_fingerprint, each against its own merge base), where catch_up's commit-by-commit proof does not hold, as
+    after a squash and rebase; or None, and the head needs a delta pass. Only for a verdict carried(), never a go: the
+    newest pass on `old` is satisfied with no blocker or major (held), and the base or the policy requires checks that
+    are all green on the head (ran), since a base that requires none proves nothing about the new base. Fail-closed."""
+    head, old, tip = pull["headRefOid"].lower(), old.lower(), pull["baseRefOid"].lower()
+    base = pull["baseRefName"]
+    verdicts = passes(pull)
+    if head == old or isinstance(verdicts, str):
+        return None
+    on_old = [(number, lines) for commit, number, lines in verdicts if commit == old]
+    if not on_old:
+        return None
+    last = max(number for number, _ in on_old)
+    if not all(held(lines) for number, lines in on_old if number == last):
+        return None
+    if not all(map(fetched, (head, old, tip))):
+        return None
+    try:
+        before, after = (
+            patch_fingerprint(git("merge-base", commit, tip).strip(), commit)
+            for commit in (old, head)
+        )
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+    if before is None or before != after:
+        return None
+    if not (required_checks(base) - OWN) | listed_checks(loop) or ran(pull, loop):
+        return None
+    return (
+        f"`git patch-id` of the PR's diff against {base} is unchanged ({before[0][:12]}) and its required checks "
+        "are green"
+    )
 
 
 def same_tree_line(old: str, tree: str) -> str:
@@ -5866,11 +6199,12 @@ def refused_carry(context: str) -> str:
     return ""
 
 
-def go(number: int, head: str, withdraw: bool = False) -> int:
+def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None = None) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
-    head that moved is refused, since the approver saw the one they were asked about. Whether the go counts is
+    head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
+    they waive on it (waived_angles). Whether the go counts is
     decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
     if pull["state"] != "OPEN":
@@ -5901,6 +6235,7 @@ def go(number: int, head: str, withdraw: bool = False) -> int:
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
             f"Approved: merge\nBy: owner\nHead: {head}"
+            + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
             + (f"\n{UNSTATUSED}" if refused is not None else ""),
         ),
     )
@@ -6871,6 +7206,7 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 verdict_otel = sibling("verdict_otel")
+gatekeeper_otel = sibling("gatekeeper_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
 issue_lint = sibling("issue_lint")
@@ -7914,7 +8250,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
             )  # a number no PR has is the issue's, as `--issue` reads it
         raise
     with policy_from(pull["baseRefName"]):
-        return checked(point, pull)
+        return checked(point, pull, command=True)
 
 
 JSON_POINTS = ("build", "merge")
@@ -8023,7 +8359,9 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any]) -> int:
+def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
+    """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
+    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
     if (
@@ -8051,41 +8389,58 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     if point == "merge":
         base = pull["baseRefName"]
         judge_with_base(base, fetch=True)
-    found, issues = gated(point, pull, tracker, loop)
-    if (
-        point == "merge" and not found
-    ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
-        found += late_gaps(pull, loop)
-    if point == "build":
-        found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
-    # flag() first, since a `risk:high` it takes off no longer holds the merge
-    after = flag(pull, issues, loop) if point == "merge" else []
-    covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
-    waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
-    rated = rating(pull, issues, loop) if point == "merge" else None
-    if rated is not None:
-        # on stderr, so the lines a workflow or a lead reads as the gate's answer stay what holds the merge
-        print(rated.line(pull, loop), file=sys.stderr)
-    used = (
-        whose(pull, loop)
-        if rated is not None and not found and not waiting and rated.merge != "gates"
-        else []
-    ) + covered.said
-    # advice, so it prints whatever else holds the merge and changes no exit code
-    advice = (
-        [f"PR #{pull['number']}: {said}"] if point == "merge" and (said := unforced(pull)) else []
-    )
-    # what land's pre-land check would refuse, after the rest, so check merge never calls clear a PR land leaves out
-    waiting += pre_land_holds(pull, loop, bool(found or waiting)) if point == "merge" else []
-    red: list[str] = []
-    if point == "merge":
-        said, red = red_base(pull["baseRefName"], loop)
-        advice += said + gate_step_records(pull, loop)
-    for line in (
-        missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
-    ):
+    quoted = command and point == "merge"
+    # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
+    # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
+    on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
+    with on_the_way:
+        found, issues = gated(point, pull, tracker, loop)
+        if (
+            point == "merge" and not found
+        ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
+            found += late_gaps(pull, loop)
+        if point == "build":
+            found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
+        # flag() first, since a `risk:high` it takes off no longer holds the merge
+        after = flag(pull, issues, loop) if point == "merge" else []
+        covered = (
+            breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
+        )
+        waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
+        rated = rating(pull, issues, loop) if point == "merge" else None
+        if rated is not None:
+            # on stderr, so the lines a workflow or a lead reads as the gate's answer stay what holds the merge
+            print(rated.line(pull, loop), file=sys.stderr)
+        used = (
+            whose(pull, loop)
+            if rated is not None and not found and not waiting and rated.merge != "gates"
+            else []
+        ) + covered.said
+        # advice, so it prints whatever else holds the merge and changes no exit code
+        advice = (
+            [f"PR #{pull['number']}: {said}"]
+            if point == "merge" and (said := unforced(pull))
+            else []
+        )
+        # what land's pre-land check would refuse, after the rest, so check merge never calls clear a PR land leaves out
+        waiting += pre_land_holds(pull, loop, bool(found or waiting)) if point == "merge" else []
+        red: list[str] = []
+        if point == "merge":
+            said, red = red_base(pull["baseRefName"], loop)
+            advice += said + gate_step_records(pull, loop)
+    held = missing_holds(holds(pull, issues, loop))
+    if quoted:
+        # flag()'s lines and a row's credit say what the gate did or read, not what holds the merge
+        for line in after + [line for line in held if ROW_COVERED in line]:
+            print(line, file=sys.stderr)
+        held, after = [line for line in held if ROW_COVERED not in line], []
+    code = 1 if found or red else WAITING if waiting else 0
+    lines = held + found + waiting + after + used
+    if quoted and not code and not lines:
+        lines = [f"PR #{pull['number']}: every proof holds"]
+    for line in lines + advice + red:
         print(line)
-    return 1 if found or red else WAITING if waiting else 0
+    return code
 
 
 def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
@@ -8470,6 +8825,7 @@ def auto_land(pr: int, dry_run: bool = False) -> int:
             return 0
         port("forge").merge(pr, "squash", head)
         print(f"PR #{pr}: auto-landed (squash) at {head}")
+        implemented_to_signoff(pull)
         return 0
 
 
@@ -10790,7 +11146,8 @@ def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand 
     if not fetched(head):
         return None
     try:
-        code, output = run_check(
+        code, output = traced_check(
+            "pre_land",
             words,
             cwd=work,
             env=os.environ | sets | {"LAND_HEAD": head, "LAND_BASE": tip},
@@ -12212,6 +12569,7 @@ def landed_comment(pull: dict[str, Any], merged: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {tree}\nGate: merge queue, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
+    implemented_to_signoff(pull)
     return posted if isinstance(posted, str) else ""
 
 
@@ -12238,6 +12596,7 @@ def mergify_landed(pull: dict[str, Any]) -> str:
             f"Base: {commit}\nTree: {commit_tree(commit)}\nGate: {MERGIFY_GATE}, {', '.join(runs) or 'no run on the commit'}",
         ),
     )
+    implemented_to_signoff(pull)
     return posted if isinstance(posted, str) else ""
 
 
@@ -12384,6 +12743,7 @@ def merges(
             ),
         )
         mark(pull, "merged", url=posted if isinstance(posted, str) else "")
+        implemented_to_signoff(pull)
         land_ended(pull)
 
 
@@ -12813,17 +13173,43 @@ def parse_report(
     return heading, heads[-1].lower(), found, closing, qualifier
 
 
-def report_check(report: Path, prior: Path | None = None) -> int:
+def report_angle(report: Path, given: str | None = None) -> str:
+    """The angle a report's verdict is recorded under (#5217): its `Angle: <name>` line, wherever it stands outside a
+    code fence, else `given` (`--angle`), else FUNCTIONAL. A line that names no angle, and a line and a `given` that
+    differ, are refused, since one angle's verdict recorded as the functional one would pass a gate nobody reviewed
+    for."""
+    if given is not None and not ANGLE.fullmatch(given):
+        raise Refused(f"--angle {given}: an angle is lower case letters, digits, `-` and `_`")
+    lines = read(report).splitlines()
+    said = {
+        found[1]
+        for line, fenced in zip(lines, _fenced(lines))
+        if not fenced and (found := re.fullmatch(r"\s*Angle:[ \t]*(.*?)\s*", line))
+    }
+    if bad := sorted(name for name in said if not ANGLE.fullmatch(name)):
+        raise Refused(
+            f"{report}: can't read `Angle: {bad[0]}`: write the angle's name alone, as its brief gives it"
+        )
+    if len(names := said | ({given} if given else set())) > 1:
+        raise Refused(
+            f"{report} names more than one angle ({', '.join(sorted(names))}), its `Angle:` lines and `--angle` counted:"
+            " a verdict is one angle's"
+        )
+    return next(iter(names), FUNCTIONAL)
+
+
+def report_check(report: Path, prior: Path | None = None, angle: str | None = None) -> int:
     """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying.
     With `prior`, the previous pass's report, a delta pass's mutants are checked against its `Mutants:` lines."""
     parse_report(report, mutants_listed([read(prior)]) if prior else None)
+    report_angle(report, angle)
     print(f"{report} reads as a verdict")
     return 0
 
 
-def report_facts(report: Path) -> dict[str, Any]:
-    """A verifier report's facts, as `verdict` reads them (parse_report, which refuses an unfinished one): the
-    verifier's family, pass and qualifier, the head it reviewed, the tally, whether it is satisfied, the risk and its
+def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
+    """A verifier report's facts, as `verdict` reads them (parse_report, which refuses an unfinished one): its angle
+    where that is not the functional one (report_angle), the verifier's family, pass and qualifier, the head it reviewed, the tally, whether it is satisfied, the risk and its
     reason, the `Logic change:` and `Scope:` lines, each finding, the `## Criteria` section and each `Accepted on evidence:` line, so
     a flow engine never parses the prose."""
     heading, head, found, closing, qualifier = parse_report(report)
@@ -12845,7 +13231,9 @@ def report_facts(report: Path) -> dict[str, Any]:
         if line.startswith(f"{HARNESSES_LINE}:")
     ]
     text = read(report)
+    angle = report_angle(report, angle)
     return {
+        **({"angle": angle} if angle != FUNCTIONAL else {}),
         "criteria": criteria(text),
         "accepted_on_evidence": [
             {"line": line, "proof": proof}
@@ -12869,10 +13257,10 @@ def report_facts(report: Path) -> dict[str, Any]:
     }
 
 
-def report_json(report: Path) -> int:
+def report_json(report: Path, angle: str | None = None) -> int:
     """`report --json`: the report's facts (report_facts) as one JSON object; an unfinished report is refused as
     `report` refuses it, with its reason and exit 1."""
-    print(json.dumps(report_facts(report), indent=2))
+    print(json.dumps(report_facts(report, angle), indent=2))
     return 0
 
 
@@ -12898,19 +13286,43 @@ def _verdict_posted(
     return all(public(note["body"]).replace("\r\n", "\n").strip() in posted for note in comments)
 
 
-def verdict(pr: int, report: Path) -> int:
+def repeated_pass(pull: dict[str, Any], head: str, family: str, number: int) -> int | None:
+    """The number of an earlier pass of `family` (kin) already on `head`, which makes pass `number` there a repeat of
+    a verifier run on unchanged code, or None. The same pass number is a rewrite of that pass (passes), another family
+    is a second opinion, and a pass that only waits on the owner's steps (owner_gap) asks for the next one."""
+    verdicts = passes(pull)
+    if isinstance(verdicts, str):
+        return None
+    earlier = [
+        (found, lines)
+        for commit, found, lines in verdicts
+        if commit == head and found != number and kin(lines["Family"]) == kin(family)
+    ]
+    if not earlier:
+        return None
+    last, lines = max(earlier, key=lambda entry: entry[0])
+    return None if owner_gap([lines]) else last
+
+
+def verdict(pr: int, report: Path, force: bool = False, angle: str | None = None) -> int:
     """Post a verifier report as a PR review on the commit it reviewed: one inline comment per finding, at the nearest
     line of the diff when its line is outside it, in the review's body when its file is. Skips posting when an
-    identical verdict (same head, review body and inline findings) is already on the PR (#3101)."""
+    identical verdict (same head, review body and inline findings) is already on the PR (#3101). Refuses another pass
+    of one family on a head it already reviewed (repeated_pass), unless `force` (#5181). A verdict of another angle than
+    the functional one (report_angle) names it in the heading, and is numbered and repeated among that angle's alone."""
     heading, head, found, closing, qualifier = parse_report(report)
+    angle = report_angle(report, angle)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
-    if (number := int(PASS.fullmatch(heading)[2])) > 1:  # type: ignore[index]
-        check_mutants(report, found, mutants_listed(previous_findings(pull, number - 1)))
+    family, number = PASS.fullmatch(heading)[1], int(PASS.fullmatch(heading)[2])  # type: ignore[index]
+    seen = for_angle(pull, angle)
+    titled = heading if angle == FUNCTIONAL else f"Angle: {angle} · {heading}"
+    if number > 1:
+        check_mutants(report, found, mutants_listed(previous_findings(seen, number - 1)))
     diff = diff_lines(pull["baseRefOid"], head)
     comments, outside = [], []
     for name, severity, path, line, title, body in found:
-        said = f"**{heading} · {name}** ({severity}): {title}"
+        said = f"**{titled} · {name}** ({severity}): {title}"
         if not diff.get(path):
             outside.append(f"- {said}, at `{path}:{line}`, a file outside the diff\n\n{body}")
             continue
@@ -12924,7 +13336,7 @@ def verdict(pr: int, report: Path) -> int:
         comments.append(
             {"path": path, "line": at, "side": "RIGHT", "body": f"{said}\n\n{moved}{body}"}
         )
-    first = f"{heading} on {head[:7]}" + (f": {qualifier}" if qualifier else "") + "."
+    first = f"{titled} on {head[:7]}" + (f": {qualifier}" if qualifier else "") + "."
     text = read(report)
     # the criteria first, as the verifier wrote them before the worker's evidence, and each line taken on that evidence
     taken = [line.strip() for line in text.splitlines() if line.strip().startswith(ACCEPTED)]
@@ -12938,16 +13350,23 @@ def verdict(pr: int, report: Path) -> int:
     )
     if _verdict_posted(pull, head, summary, comments):
         print(f"PR #{pr}: identical verdict already on {head[:7]}; nothing posted")
+    elif not force and (earlier := repeated_pass(seen, head, family, number)):
+        raise Refused(
+            f"PR #{pr}: pass {earlier} of the {kin(family)} family already reviewed {head[:7]}: one pass per head and"
+            " family. Push the fix and verify the new head, or record this one anyway with `--force`"
+        )
     else:
         post_review(
             pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments}
         )
-    report_verdict_span(pr, pull, heading, closing)
+    report_verdict_span(pr, pull, heading, closing, angle)
     hand_over(pr)
     return 0
 
 
-def report_verdict_span(pr: int, pull: dict[str, Any], heading: str, closing: list[str]) -> None:
+def report_verdict_span(
+    pr: int, pull: dict[str, Any], heading: str, closing: list[str], angle: str = FUNCTIONAL
+) -> None:
     """Send the verdict as a verifier-verdict span (verdict_otel.py) when an OTLP endpoint is configured;
     never raises, since a collector outage must not fail a recorded verdict. `reverted` is whether the PR is itself an
     exact revert (reverts): the only revert fact the forge shows when the verdict is recorded."""
@@ -12969,6 +13388,7 @@ def report_verdict_span(pr: int, pull: dict[str, Any], heading: str, closing: li
                 "family": family,
                 "repo": pull["baseRepository"]["nameWithOwner"],
                 "pr": pr,
+                **({"angle": angle} if angle != FUNCTIONAL else {}),
             }
         )
     except Exception as exc:  # noqa: BLE001 - the span is telemetry, never part of the verdict
@@ -13114,12 +13534,13 @@ def skipped(step: dict[str, Any]) -> str:
 
 
 def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
-    """A gate step's inputs key on `tree` (#963): a digest of the `gate_steps` setting as read (which holds every
-    step's command and `paths`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
+    """A gate step's inputs key on `tree` (#963): a digest of how this step runs (its command, which holds the variables
+    it sets, and its `where`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
     matched on the full path, case and all, so every host reads the same files), or None, which keys the step on the
     whole tree as #940 did: a step without `paths`, an empty one, one matching no file in `tree`, or a tree git can't
-    list. A pass is found by its command (the record's name, recorded) and this key, so any tree with the same key
-    reuses it: a change outside the step's paths runs nothing again, while a change to the setting, the command a
+    list. No other step and no glob's text is in it (#5244): a pass is found by its command (the record's name,
+    recorded) and this key, so any tree with the same key reuses it. A change outside the step's paths, to another step,
+    or to its globs that matches the same files runs nothing again, while a change to how the step runs, the command a
     head proof runs (gate) or a file the step reads gives another."""
     globs = step.get("paths")
     if not globs:
@@ -13137,7 +13558,8 @@ def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     if not read:
         return None
     digest = hashlib.sha256()
-    for part in (json.dumps(step["setting"], sort_keys=True), *sorted(read)):
+    runs = {field: step[field] for field in ("command", "where")}
+    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
         digest.update(part.encode() + b"\0")
     return digest.hexdigest()
 
@@ -13509,7 +13931,8 @@ def non_product_run(
             continue
         try:
             deadline = deadline or time.monotonic() + budget
-            code, spent = run_check(
+            code, spent = traced_check(
+                "select.checks",
                 words,
                 env=env | sets,
                 budget=max(deadline - time.monotonic(), 0.001),
@@ -13658,7 +14081,7 @@ def affected_tests(
         )
     try:
         started = time.monotonic()
-        code, spent = run_check(words, env=env | sets, budget=budget, cwd=root)
+        code, spent = traced_check("affected-tests", words, env=env | sets, budget=budget, cwd=root)
     except OSError as exc:
         raise Refused(f"`{words[0]}` can't run: {exc}") from None
     if estimate is not None:  # no estimate, nothing to compare, and no file to dirty a checkout
@@ -14142,7 +14565,7 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
     words = [*words, *items]
     try:
         began = time.monotonic()
-        code = run_check(words, env=gate_env({"sets": env}), cwd=toplevel())[0]
+        code = traced_check("shard", words, env=gate_env({"sets": env}), cwd=toplevel())[0]
     except OSError as exc:
         raise Refused(f"`{words[0]}` can't run: {exc}") from None
     if code != 0:
@@ -14620,7 +15043,7 @@ def ran_step(
         with repeating(beat) if beat else contextlib.nullcontext():
             if beat:
                 beat()
-            code = run_check(step["words"], env=gate_env(step), **where)[0]
+            code = traced_check(step["name"], step["words"], env=gate_env(step), **where)[0]
     except OSError as exc:
         what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
         raise Refused(f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}") from None
@@ -15039,6 +15462,16 @@ def run_check(
                 step.wait()
             raise
     return step.returncode, output
+
+
+def traced_check(step: str, words: Sequence[str], **how: Any) -> tuple[int, Any]:
+    """run_check as a `gatekeeper.step` span named `step`, a name from the policy or a fixed one, never the command."""
+    with gatekeeper_otel.span(gatekeeper_otel.STEP_SPAN, step=step) as span:
+        code, output = run_check(words, **how)
+        span.exit_code = code
+        if output is SPENT:
+            span.outcome = "timeout"
+    return code, output
 
 
 # how often a long wait says it still waits: wait-for kills a run whose log is silent for 300 s
@@ -17441,6 +17874,11 @@ def refuses_stale() -> bool:
 
 # `record <kind>`: the verb each kind was before #614, which the code below names
 RECORDS = {"approval": "approve", "verdict": "verdict", "checks": "local-ci"}
+TRACED = (
+    "check",
+    "land",
+    "record",
+)  # the commands timed as a `gatekeeper.command` span (gatekeeper_otel.py)
 # today's verbs, kept for one release line (approvals.py's), and the gatekeeper's words for each
 ALIASES = {verb: ["record", kind] for kind, verb in RECORDS.items()}
 
@@ -17539,6 +17977,8 @@ def main(argv: list[str]) -> int:
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
+    # merge only: a verifier angle the approver waives on that head (waived_angles)
+    approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
     approving.add_argument("--closes")
     # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
@@ -17562,6 +18002,15 @@ def main(argv: list[str]) -> int:
     )
     posting.add_argument("pr", type=int)
     posting.add_argument("report", type=Path)
+    posting.add_argument(
+        "--force",
+        action="store_true",
+        help="post a further pass of a family on a head that family already reviewed",
+    )
+    posting.add_argument(
+        "--angle",
+        help=f"the verifier angle the verdict is for (default: the report's `Angle:` line, else `{FUNCTIONAL}`)",
+    )
     reading = commands.add_parser(
         "report",
         help="Check a verifier report as `record verdict` reads it; posts nothing.",
@@ -17573,6 +18022,9 @@ def main(argv: list[str]) -> int:
         "--prior",
         type=Path,
         help="the previous pass's report, whose `Mutants:` lines a delta pass may name",
+    )
+    reading.add_argument(
+        "--angle", help="the verifier angle the report is for, as for `record verdict`"
     )
     recording = records.add_parser(
         "checks",
@@ -17731,8 +18183,19 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--check", action="store_true")
     timing_how.add_argument("--json", action="store_true")
     args = parser.parse_args(aliased(argv))
+    traced = args.command if args.command in TRACED else None
+    point = args.kind if traced == "record" else getattr(args, "point", None)
     if args.command == "record":  # each kind runs as the verb it was before #614
         args.command = RECORDS[args.kind]
+    if traced is None:
+        return run_verb(args, argv, parser)
+    with gatekeeper_otel.span(gatekeeper_otel.COMMAND_SPAN, traced, point) as span:
+        span.exit_code = code = run_verb(args, argv, parser)
+    return code
+
+
+def run_verb(args: argparse.Namespace, argv: list[str], parser: argparse.ArgumentParser) -> int:
+    """dispatch() for one command line, a refusal printed and exit 1, the run's state cleared after."""
     global running, using
     running, using = True, None
     try:
@@ -17769,7 +18232,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if refuses_stale():
             return 1
     if args.command == "report":  # reads a local file only, so no remote needs choosing
-        return report_json(args.report) if args.json else report_check(args.report, args.prior)
+        if args.json:
+            return report_json(args.report, args.angle)
+        return report_check(args.report, args.prior, args.angle)
     if args.command == "affected-tests":
         if args.local:
             os.environ[LOCAL_VAR] = "1"
@@ -17853,10 +18318,14 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
             raise Refused("--closes belongs to `approve spec`")
+        if args.waive_angle and (args.point != "merge" or args.withdraw):
+            raise Refused("--waive-angle belongs to `approve merge`, never with --withdraw")
+        if bad := [name for name in args.waive_angle if not ANGLE.fullmatch(name)]:
+            raise Refused(f"--waive-angle {bad[0]}: no angle's name")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.withdraw)
+            go(args.number, args.head, args.withdraw, args.waive_angle)
             if args.point == "merge"
             else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
@@ -17931,7 +18400,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return overlap(args.pr, args.files or [], args.base)
     if args.command == "graduate":
         return graduate(args.epic, args.pr)
-    return verdict(args.pr, args.report)
+    return verdict(args.pr, args.report, args.force, args.angle)
 
 
 def asked_steps(args: argparse.Namespace) -> None:

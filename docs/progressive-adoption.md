@@ -91,6 +91,7 @@ workflow:
   stage_skills:
     intent: grilling                  # or any interviewing skill
     spec: to-spec                     # or your own spec-writing skill
+    spec_challenge: spec-challenger   # one read-only critique of a larger enhancement's spec, or `none`
     plan: writing-plans               # e.g., Superpowers / Compound Engineering
     build: tdd                        # or your preferred build methodology
     test: [tdd, property-testing]     # single skill, list of skills, or `none`
@@ -99,6 +100,8 @@ workflow:
 ```
 
 Because `engineering-loop` owns issue state, approvals, and `land`, any practice skill's private merge or state-keeping step is overridden — preventing two state writers from drifting while letting you mix skills from Matt Pocock's pack, Superpowers, Compound Engineering, or internal repos.
+
+A repo can also add review passes of its own: `.agents/loop.yml`'s `verifier.angles.<name>` declares an independent verifier pass, the skill it follows and the paths, diff patterns, labels or risk levels that trigger it (#5217). `security` is the worked example. Every angle is off by default, and a PR that triggers none costs nothing extra.
 
 ---
 

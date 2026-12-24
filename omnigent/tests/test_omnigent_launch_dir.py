@@ -287,8 +287,8 @@ def test_start_pr_leaves_the_pr_branch_and_any_checkout_of_it_alone(
     dest = tmp_path / "launch"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
     omnigent_agent.move_head(dest, 7)
-    assert git("rev-parse", "HEAD", cwd=dest) == ahead
-    assert git("symbolic-ref", "HEAD", cwd=dest) == "refs/heads/launch/launch"
+    # HEAD carries the remote's name (#3713); the caller's branch of that name stays where it was
+    assert git("symbolic-ref", "HEAD", cwd=dest) == "refs/heads/pr-branch"
     assert git("rev-parse", "refs/heads/pr-branch", cwd=main) == held
     assert git("symbolic-ref", "--short", "HEAD", cwd=main) == "main"
     if elsewhere:
@@ -401,17 +401,16 @@ def test_worktree_local_layer_a_launch_dir_of_a_worktree_keeps_that_worktrees_ow
     assert omnigent_agent.configured_env(dest)[0] == "env_tree"
 
 
-def test_repoint_writes_branch_remote_on_launch_branch(tmp_path: Path, bare: Path) -> None:
-    """`repoint()` restores `branch.<launch>.remote` and `.merge` when repointing a launch worktree (#3652)."""
+def test_repoint_writes_branch_remote_on_the_branch_it_creates(tmp_path: Path, bare: Path) -> None:
+    """`repoint()` records `branch.<name>.remote` and `.merge` for a branch the caller lacked (#3652)."""
     main = checkout(bare, tmp_path / "main")
     dest = tmp_path / "launch"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
-    git("config", "--unset", "branch.launch/launch.remote", cwd=dest)
     omnigent_agent.repoint(
         dest, "origin", "refs/heads/pr-branch", "refs/remotes/origin/pr-branch", "pr-branch"
     )
-    assert git("config", "branch.launch/launch.remote", cwd=dest) == "origin"
-    assert git("config", "branch.launch/launch.merge", cwd=dest) == "refs/heads/pr-branch"
+    assert git("config", "branch.pr-branch.remote", cwd=dest) == "origin"
+    assert git("config", "branch.pr-branch.merge", cwd=dest) == "refs/heads/pr-branch"
 
 
 def test_launch_dir_failing_git_config_reports_git_config_in_fail(
@@ -427,11 +426,15 @@ def test_launch_dir_failing_git_config_reports_git_config_in_fail(
             and len(cmd) >= 5
             and cmd[0] == "git"
             and cmd[3] == "config"
-            and cmd[4].startswith("branch.launch/")
+            and cmd[4].startswith("branch.pr-branch.")
         ):
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="config locked")
         return real_run(cmd, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(subprocess, "run", fail_config)
     with pytest.raises(omnigent_agent.Fail, match=r"git config .*config locked"):
-        omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", tmp_path / "launch", here=main)
+        omnigent_agent.launch_dir(
+            f"file://{bare}", "pr-branch", "env_1", tmp_path / "launch", here=main
+        )
+    assert not (tmp_path / "launch").exists()
+    assert git("branch", "--list", "pr-branch", cwd=main) == ""
