@@ -173,7 +173,7 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
     out.parent.mkdir(parents=True, exist_ok=True)
     # job.py gives the process no stdin, so sh opens the brief on it
     wrapped = ["sh", "-c", 'exec "$@" < "$0"', str(briefed), *command]
-    # not a comprehension over os.environ, which the pack's secret_env_guard refuses
+    # copied whole, then popped: the pack's secret_env_guard refuses a script that filters the environment in a loop
     env = dict(os.environ)
     for marker in LEAD_MARKERS:
         env.pop(marker, None)
