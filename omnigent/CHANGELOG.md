@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.181 - 2026-12-24
+
+- `agy-cloud` is a verifier harness: a Claude author's PR can be verified on `agy-cloud` and an agy author's on `claude-cloud`, with host harnesses as the fallback. An `agy-cloud` verifier needs a model above the light tiers, and an agy author now counts as the Gemini family (#5219).
+- A cloud environment no longer carries a copy of the host's `~/.agents/loop.yml`: `claude-cloud-env` and `claude_cloud.py setup` remove the retired variable and `loop_config.py export` is gone. In a cloud VM the allowed harnesses are `claude` plus those whose login was seeded. `claude-cloud-run` with no model configured passes none and says the harness default is used (#5258).
+
 ## 0.37.180 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.

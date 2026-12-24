@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.181 - 2026-12-24
+
+- A verdict's `Harnesses:` record may name `agy-cloud` (#5219).
+
 ## 0.37.180 - 2026-12-24
 
 - Docs: a `bot_lanes.<name>.verifier: required` lane follows its risk level's `reviewed_by`; it does not by itself ask for a
