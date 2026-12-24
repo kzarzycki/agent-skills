@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,13 @@ ORDER = [
     {"harness": "claude-cloud", "model": "sonnet", "effort": None, "source": "repo fallback"},
     {"harness": "agy", "model": GEMINI, "effort": None, "source": "repo fallback"},
 ]
+
+
+@pytest.fixture(scope="session")
+def git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("repo-5219")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
 
 
 def args_for(**given: object) -> argparse.Namespace:
@@ -49,6 +57,13 @@ def test_agy_cloud_verifier_harness_is_first_class() -> None:
     assert omnigent_agent.harness_family("agy-cloud") == "gemini"
     record = {"harness": "acp:agy-cloud", "agent_name": "agy-cloud"}
     assert omnigent_agent.harness_of_session(record) == "agy-cloud"
+
+
+def test_agy_cloud_verifier_harness_is_valid_in_a_loop_yml_fallback_list() -> None:
+    fallback = [{"harness": "agy-cloud", "model": GEMINI}]
+    data = {"agents": {"verifier": {"harness": "claude-cloud", "fallback": fallback}}}
+    checked = omnigent_agent.LOOP_CONFIG.validate(data, ".agents/loop.yml", "repo")
+    assert checked["agents"]["verifier"]["fallback"] == fallback
 
 
 @pytest.mark.parametrize(
@@ -91,26 +106,34 @@ def test_agy_cloud_verifier_harness_refuses_a_model_below_the_floor(model: str |
         omnigent_agent.apply_verifier_harness(args_for(), "agy-cloud", model=model)
 
 
-@pytest.mark.parametrize("flag", [[], ["--harness", "agy-cloud", "--model", GEMINI]])
+@pytest.mark.parametrize(
+    "flag",
+    [[], ["--harness", "agy-cloud", "--model", GEMINI], ["--harness", "claude-cloud"]],
+)
 def test_cloud_verifier_harness_stays_off_the_cloud_under_cloud_worker_none(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    git_repo: Path,
     flag: list[str],
 ) -> None:
     og = cloud_og()
     og.harnesses["antigravity-native-ui"] = omnigent_agent.AGY_HARNESS
-    started = run_start(tmp_path, role_file, monkeypatch, og, flag, "cloud:\n  worker: none\n")
+    none = "cloud:\n  worker: none\n"
+    started = run_start(tmp_path, git_repo, role_file, monkeypatch, og, flag, none)
     if flag:
         assert started == []
-        assert "cloud.worker: none" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert f"--harness {flag[1]}: " in err
+        assert "loop.yml sets `cloud.worker: none`" in err
     else:
         assert started == ["antigravity-native-ui"]
 
 
 def run_start(
     tmp_path: Path,
+    git_repo: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     og: FakeOmnigent,
@@ -129,7 +152,7 @@ def run_start(
 
     monkeypatch.setattr(omnigent_agent, "start", record)
     monkeypatch.chdir(tmp_path)
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    shutil.copytree(git_repo / ".git", tmp_path / ".git")
     (tmp_path / ".agents").mkdir()
     (tmp_path / ".agents" / "loop.local.yml").write_text("harnesses: [claude, agy]\n")
     (tmp_path / ".agents" / "loop.yml").write_text(
@@ -162,6 +185,7 @@ def test_cloud_verifier_harness_gap_names_what_is_missing() -> None:
 )
 def test_agy_cloud_verifier_harness_start_falls_back_to_host_agy(
     tmp_path: Path,
+    git_repo: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     offered: bool,
@@ -169,4 +193,4 @@ def test_agy_cloud_verifier_harness_start_falls_back_to_host_agy(
 ) -> None:
     og = cloud_og(agy=offered)
     og.harnesses["antigravity-native-ui"] = omnigent_agent.AGY_HARNESS
-    assert run_start(tmp_path, role_file, monkeypatch, og, []) == [agent]
+    assert run_start(tmp_path, git_repo, role_file, monkeypatch, og, []) == [agent]

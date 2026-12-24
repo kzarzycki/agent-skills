@@ -11914,7 +11914,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             if not allowed:  # no list and no known invoker: nothing may be chosen
                 raise Fail(refusal(requested or got["harness"][0] or "claude"))
             # `cloud.worker: none` keeps this checkout's code off the cloud, verifiers' included
-            host_only = str(loop_cfg.value("cloud", "worker")[0] or "").strip().lower() == "none"
+            cloud_worker, cloud_worker_source = loop_cfg.value("cloud", "worker")
+            host_only = str(cloud_worker or "").strip().lower() == "none"
             pick, states = select_verifier_harness(
                 verifier_candidates(got, allowed),
                 requested,
@@ -11932,10 +11933,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     else ""
                 ),
             )
-            if host_only and pick["harness"] == "agy-cloud":
+            # a requested harness skips `can_run`, so the refusal is here
+            if host_only and pick["harness"] in ("claude-cloud", "agy-cloud"):
                 raise Fail(
-                    "--harness agy-cloud: the loop config sets `cloud.worker: none`, so no cloud VM takes this"
-                    " checkout's code: pick a host harness"
+                    f"--harness {pick['harness']}: {cloud_worker_source} sets `cloud.worker: none`, so no cloud VM"
+                    " takes this checkout's code: pick a host harness"
                 )
             # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
             by_agent = bool(requested) and not args.harness
