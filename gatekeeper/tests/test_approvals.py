@@ -8254,7 +8254,7 @@ def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """#4962: only the `check merge` command shapes its output; `approve merge` and `record verdict` end in
-    hand_over, which prints nothing on a PR that holds every proof."""
+    hand_over, which keeps what the gate prints on the way on stdout and adds no pass line."""
     state, _ = gating
     state["pull"] = {
         **judged_pr(judging("low — a doc fix")),
@@ -8263,5 +8263,16 @@ def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
     }
     monkeypatch.setattr(approvals, "mergify", lambda _loop: True)
     monkeypatch.setattr(approvals, "landing", lambda *_a, **_k: ([], []))
+    adopted = approvals.adopted
+
+    def noting(*args: Any) -> list[dict[str, Any]]:
+        print("a note printed on the way")
+        return adopted(*args)
+
+    monkeypatch.setattr(approvals, "adopted", noting)
+    monkeypatch.setattr(approvals, "flag", lambda *_a: ["a line flag returns"])
     approvals.hand_over(7)
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr().out.splitlines() == [
+        "a note printed on the way",
+        "a line flag returns",
+    ]
