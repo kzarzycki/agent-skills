@@ -333,8 +333,8 @@ def test_a_job_record_that_cannot_be_read_is_an_error_not_an_ended_run(world, ca
     record.write_text(kept)
 
 
-@pytest.mark.parametrize("command", ["start codex b.md r.md", "wait x", "list", "close x"])
-def test_the_packs_secret_guard_allows_the_documented_commands(command) -> None:
+def guard(folder: Path, command: str) -> tuple[int, str]:
+    """The pack's secret guard's verdict on the documented ``command``, run in the skill folder ``folder``."""
     hooks = [ROOT / "guards-hooks/hooks", ROOT / "guards/skills/guards/scripts"]
     code = (
         f"import sys; sys.path[:0] = {[str(h) for h in hooks]!r}; import secret_env_guard as g; "
@@ -343,7 +343,7 @@ def test_the_packs_secret_guard_allows_the_documented_commands(command) -> None:
     call = {
         "tool_name": "Bash",
         "tool_input": {"command": f"python3 scripts/local_backend.py {command}"},
-        "cwd": str(SCRIPTS.parent),
+        "cwd": str(folder),
     }
     done = subprocess.run(
         [sys.executable, "-c", code],
@@ -352,7 +352,19 @@ def test_the_packs_secret_guard_allows_the_documented_commands(command) -> None:
         text=True,
         check=False,
     )
-    assert (done.returncode, done.stderr) == (0, "")
+    return done.returncode, done.stderr
+
+
+@pytest.mark.parametrize("command", ["start codex b.md r.md", "wait x", "list", "close x"])
+def test_the_packs_secret_guard_allows_the_documented_commands(tmp_path: Path, command) -> None:
+    assert guard(SCRIPTS.parent, command) == (0, "")
+    # nor only because the guard passes any file that tests a value against None or takes a length: without those
+    # phrases the script must still hold nothing that prints the whole environment
+    source = (SCRIPTS / "local_backend.py").read_text()
+    bare = re.sub(r"\bis (not )?None\b|\blen\(|[!=]= ?None\b", "x", source)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/local_backend.py").write_text(bare)
+    assert guard(tmp_path, command) == (0, "")
 
 
 def test_wait_returns_once_the_cli_ends_though_what_it_left_runs_on(
