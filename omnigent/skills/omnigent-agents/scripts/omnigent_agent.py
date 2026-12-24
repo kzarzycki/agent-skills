@@ -3470,7 +3470,12 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
             read = lambda rel: (
                 (Path(root) / rel).read_text()
                 if (Path(root) / rel).is_file()
-                else committed(Path(root), "HEAD", rel)
+                else committed(Path(root), launched, rel)
+            )
+            launched = (
+                LAUNCH_REF
+                if git_out(Path(root), "rev-parse", "--verify", "-q", LAUNCH_REF)
+                else "HEAD"
             )
         try:
             _CONFIGS[key] = LOOP_CONFIG.load_config(
@@ -5737,29 +5742,34 @@ def cloud_target(
 def checkout_cloud_ref(root: Path) -> str:
     """The remote branch a claude-cloud session started from checkout ``root`` clones: its branch's upstream
     (``branch.<b>.merge``) whenever one is set, so a local ``fix/x`` tracking ``claude/ready-x`` sends the
-    remote's name (#4511), else the branch itself once its forge remote holds it (one ``git ls-remote``).
-    A branch with no upstream that the remote lacks is a ``Fail`` naming the push to make, before any
-    session exists; nothing is pushed. A launch dir's synthetic launch/ branch, or one tracking another
-    launch/ branch, is no remote ref: "" (the server's default), as is a detached HEAD."""
+    remote's name (#4511), else the branch itself; a launch dir's branch already is the remote's name, whatever
+    the branch of that name tracks. Either way the forge remote must hold it (one ``git ls-remote``), else a
+    ``Fail`` naming it, before any session exists (#3713); an upstream the remote could not be asked about is
+    sent as it is. Nothing is pushed. A synthetic launch/ branch, or one tracking another launch/ branch, is no
+    remote ref: "" (the server's default), as is a detached HEAD."""
     branch = git_out(root, "symbolic-ref", "--short", "HEAD")
     if not branch:
         return ""
     upstream = git_out(root, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
-    if upstream:
-        return "" if upstream.startswith("launch/") else upstream
-    if branch.startswith("launch/"):
+    if launch_shaped(root) and not branch.startswith("launch/"):
+        upstream = ""
+    if upstream.startswith("launch/") or (not upstream and branch.startswith("launch/")):
         return ""
+    name = upstream or branch
     remote = forge_remote(root)
-    held, error = remote_holds_branch(root, remote, branch)
-    if held:
-        return branch
+    held, error = remote_holds_branch(root, remote, name)
+    if held or (error and upstream):
+        return name
     why = (
-        f"{remote} could not be asked for branch {branch} ({error})"
+        f"{remote} could not be asked for branch {name} ({error})"
         if error
-        else f"{remote} has no branch {branch}"
+        else f"{remote} has no branch {name}"
+    )
+    where = f"{root} is on {branch}, which " + (
+        f"tracks {name}" if upstream and upstream != branch else "has no upstream"
     )
     raise Fail(
-        f"{root} is on {branch}, which has no upstream, and {why}, so a cloud session could not clone it:"
+        f"{where}, and {why}, so a cloud session could not clone it:"
         f" `git push -u {remote} {branch}`, and start it again (or name the remote branch with --cloud-ref)"
     )
 
@@ -5954,21 +5964,10 @@ def launch_dir(
             # the main worktree the new worktree's pin_environment will read, so the two agree
             refuse_shadowed_pin(path, env, listed_main(main))
         # the checkout's own remote, by name: its settings (a partial clone's among them) apply
-        launch_branch = f"launch/{path.name}"
         steps = [
             ["git", "-C", str(main), "fetch", "-q", name, branch],
-            # a branch of its own: the one named may be checked out in the caller's checkout
-            ["git", "-C", str(main), "worktree", "add", "-q", "--no-checkout"]
-            + ["-b", launch_branch, str(path), "FETCH_HEAD"],
-            ["git", "-C", str(main), "config", f"branch.{launch_branch}.remote", name],
-            [
-                "git",
-                "-C",
-                str(main),
-                "config",
-                f"branch.{launch_branch}.merge",
-                f"refs/heads/{branch}",
-            ],
+            ["git", "-C", str(main), "worktree", "add", "-q", "--no-checkout", "--detach"]
+            + [str(path), "FETCH_HEAD"],
         ]
     else:
         steps = [
@@ -5980,6 +5979,16 @@ def launch_dir(
         if done.returncode:
             what = "clone" if not source else "worktree add" if cmd[3] == "worktree" else cmd[3]
             raise Fail(f"git {what} {remote} ({branch}): {done.stderr.strip()[-300:]}")
+    made = ""  # the local branch this launch dir creates in the caller's repository
+    if source:
+        if not git_out(path, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"):
+            made = branch
+        try:
+            # HEAD is the fetched commit: FETCH_HEAD belongs to the worktree that fetched
+            point_head(path, source[1], branch, git_out(path, "rev-parse", "HEAD"))
+        except Fail:
+            unmake_launch_dir(path, source[0], made)
+            raise
     named = ""
     if not env:
         try:
@@ -6000,7 +6009,7 @@ def launch_dir(
                 env, named = resolve_environment(wanted, url_repo_name(remote))
             refuse_shadowed_pin(path, env, main)
         except Fail:
-            unmake_launch_dir(path, source[0] if source else None)
+            unmake_launch_dir(path, source[0] if source else None, made)
             raise
     (path / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
     (path / SETTINGS).write_text(
@@ -6027,13 +6036,13 @@ def launch_dir(
     )
 
 
-def unmake_launch_dir(path: Path, main: Path | None) -> None:
-    """Take back a launch dir ``launch_dir`` made and could not pin: a worktree of ``main`` with its
-    ``launch/<name>`` branch, else a clone."""
+def unmake_launch_dir(path: Path, main: Path | None, made: str = "") -> None:
+    """Take back a launch dir ``launch_dir`` made and could not pin: a worktree of ``main`` with the branch
+    ``made`` for it, else a clone."""
     if main:
         for cmd in (
             ["worktree", "remove", "--force", str(path)],
-            ["branch", "-D", f"launch/{path.name}"],
+            *([["branch", "-D", made]] if made else []),
         ):
             subprocess.run(["git", "-C", str(main), *cmd], capture_output=True, check=False)
     shutil.rmtree(path, ignore_errors=True)
@@ -6138,13 +6147,7 @@ def move_head(workspace: Path, pr: int, repo: str = "") -> None:
     is left alone: moving its HEAD under its files would corrupt it. It runs git where the launch dir
     is, so a ``start`` for a workspace on another host (``remote``) leaves it: ponytail: run it on
     the host that holds the launch dir, as that host's own ``start``; upgrade: a host-side verb."""
-    index = subprocess.run(
-        ["git", "-C", str(workspace), "rev-parse", "--path-format=absolute", "--git-path", "index"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if not index or Path(index).exists():
+    if not launch_shaped(workspace):
         return
     branch = pr_branch(pr, workspace, repo) if repo else pr_branch(pr, workspace)
     # the PR's own ref, which a fork's branch has too and a same-named origin branch can't shadow
@@ -6155,37 +6158,73 @@ def move_head(workspace: Path, pr: int, repo: str = "") -> None:
 
 
 def repoint(workspace: Path, remote: str, source: str, tracking: str, branch: str) -> None:
-    """Fetch ``source`` from ``remote`` into ``tracking`` and point the launch dir ``workspace``'s
-    HEAD at it, with no files checked out: a linked worktree moves its own branch (the one named may
-    be checked out in the main checkout), any other moves ``branch``."""
+    """Fetch ``source`` from ``remote`` into ``tracking`` and point the launch dir ``workspace``'s HEAD at
+    ``branch`` (``point_head``), with no files checked out."""
+    launch_git(workspace, branch, "fetch", "-q", remote, f"+{source}:{tracking}")
+    point_head(workspace, remote, branch, tracking)
+
+
+def launch_shaped(root: Path) -> bool:
+    """Whether ``root`` is a repository with no working tree checked out (no index), as a launch dir is."""
+    index = git_out(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    return bool(index) and not Path(index).exists()
+
+
+def launch_git(workspace: Path, branch: str, *cmd: str) -> None:
+    done = subprocess.run(
+        ["git", "-C", str(workspace), *cmd], capture_output=True, text=True, check=False
+    )
+    if done.returncode:
+        raise Fail(f"git {cmd[0]} for {branch} in {workspace}: {done.stderr.strip()[-300:]}")
+
+
+def checked_out(workspace: Path, ref: str) -> bool:
+    """Whether a worktree with files of ``workspace``'s repository has ``ref`` checked out."""
+    tree = ""
+    for line in git_out(workspace, "worktree", "list", "--porcelain").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            tree = value
+        elif key == "branch" and value == ref and not launch_shaped(Path(tree)):
+            return True
+    return False
+
+
+# set on a local branch a launch dir created, the only kind it later moves in the caller's repository
+LAUNCH_OWNED = "claudecloudlaunch"
+LAUNCH_REF = "refs/worktree/launch"  # per worktree: the commit the launch dir was last pointed at
+
+
+def point_head(workspace: Path, remote: str, branch: str, tracking: str) -> None:
+    """Put the launch dir ``workspace``'s HEAD on ``refs/heads/<branch>``, the name the cloud clones from
+    ``remote`` (#3713), and record ``tracking``'s commit in the worktree's own ``LAUNCH_REF``, which its loop
+    config is read from: the branch of that name can be the caller's, at another commit. A linked worktree shares its branches with the
+    caller's checkout, so it creates a missing one at ``tracking`` and later fast-forwards only one it created
+    that no checkout with files is on: the caller's own branch never moves, since that could drop commits
+    or change HEAD under its files. A clone's branches are its own and move to ``tracking``."""
     dirs = git_dirs(workspace)
-    own = ""  # a linked worktree moves its own branch: the PR's may be checked out in the main checkout
-    if len(dirs) == 3 and dirs[0] != dirs[1]:
-        own = subprocess.run(
-            ["git", "-C", str(workspace), "symbolic-ref", "HEAD"],
+    linked = len(dirs) == 3 and dirs[0] != dirs[1]
+    ref = f"refs/heads/{branch}"
+    old = git_out(workspace, "symbolic-ref", "-q", "HEAD")
+    new = not git_out(workspace, "rev-parse", "--verify", "-q", ref)
+    move = new or not linked
+    if not move and git_out(workspace, "config", f"branch.{branch}.{LAUNCH_OWNED}") == "true":
+        behind = subprocess.run(
+            ["git", "-C", str(workspace), "merge-base", "--is-ancestor", ref, tracking],
             capture_output=True,
-            text=True,
             check=False,
-        ).stdout.strip()
-    cmds: list[list[str]] = [
-        ["fetch", "-q", remote, f"+{source}:{tracking}"],
-        ["update-ref", own or f"refs/heads/{branch}", tracking],
-        ["symbolic-ref", "HEAD", own or f"refs/heads/{branch}"],
-    ]
-    if own.startswith("refs/heads/launch/"):
-        short = own.removeprefix("refs/heads/")
-        cmds.extend(
-            [
-                ["config", f"branch.{short}.remote", remote],
-                ["config", f"branch.{short}.merge", f"refs/heads/{branch}"],
-            ]
         )
-    for cmd in cmds:
-        done = subprocess.run(
-            ["git", "-C", str(workspace), *cmd], capture_output=True, text=True, check=False
-        )
-        if done.returncode:
-            raise Fail(f"git {cmd[0]} for {branch} in {workspace}: {done.stderr.strip()[-300:]}")
+        move = behind.returncode == 0 and not checked_out(workspace, ref)
+    if move:
+        launch_git(workspace, branch, "update-ref", ref, tracking)
+    if linked and new:
+        for key, value in (("remote", remote), ("merge", ref), (LAUNCH_OWNED, "true")):
+            launch_git(workspace, branch, "config", f"branch.{branch}.{key}", value)
+    launch_git(workspace, branch, "update-ref", LAUNCH_REF, tracking)
+    launch_git(workspace, branch, "symbolic-ref", "HEAD", ref)
+    # the synthetic branch an earlier release gave this launch dir
+    if linked and old == f"refs/heads/launch/{workspace.name}" and old != ref:
+        launch_git(workspace, branch, "branch", "-D", old.removeprefix("refs/heads/"))
 
 
 def repo_flag(repo: str) -> list[str]:
