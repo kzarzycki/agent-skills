@@ -26,6 +26,25 @@ A new angle is a new entry and a skill; no script changes. `*` in a glob crosses
 
 Turn an angle on only once the pack release that has it is pinned: an older `loop_config.py` refuses the `verifier:` key.
 
+### Example: a UX angle
+
+`ux-review` walks the flow a diff changes and reports what got worse for whoever uses or runs it. Name the folders that
+hold your UI and CLI, not the whole repo: each finding is a thread that holds the merge, and a broad glob puts a pass on
+every PR.
+
+```yaml
+verifier:
+  angles:
+    ux:
+      enabled: true
+      skill: ux-review
+      triggers:
+        paths: ["**/components/**", "**/cli/**"]   # deletions count here
+        diff_patterns: ['\badd_argument\(']        # a new or changed CLI option anywhere else
+      skip_label: ux:skip
+      model_floor: <model id>
+```
+
 ## Run it
 
 1. Before each round of verification, run `uv run <this skill's folder>/scripts/loop.py angles-due <pr>` (`--json` for a script). It reads the angles from the PR's base branch, so a PR can't switch off its own review, then compares paths, added lines, labels and risk. It calls no model. Each angle is `disabled`, `not-triggered`, `skipped` or `triggered`; the last line is `angles due: <names or none>`. Exit 1 means it could not judge: fix what it names, never read it as nothing due.

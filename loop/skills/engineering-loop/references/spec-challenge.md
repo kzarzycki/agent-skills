@@ -24,6 +24,17 @@ One critique, by an agent that did not write the spec, reaches the owner beside 
 A challenger that fails to start, or ends with no bullets, is not retried on a weaker model: ask for the approval and say
 the challenge didn't run and why.
 
+## UX friction and regressions
+
+`spec-challenger` looks for user and operator friction in the same single pass, so an M or larger enhancement costs no
+extra call.
+
+- **A smaller spec.** `loop.py spec-challenge` prints `none` below size M. Where an S spec changes a flow a person or an
+  unattended run goes through, you may run steps 2 to 4 on it once anyway. An internal fix needs none.
+- **A regression the critique shows.** Change the spec, or put the concrete flow and what gets worse in the approval ask
+  to the owner. Do this even where the policy lets you approve the spec under delegation, since the owner is the one
+  who can accept a worse flow. This is your instruction as lead: no gate checks it.
+
 `.agents/loop.yml` picks the skill (a skill name, or a path to a `SKILL.md`), and `none` turns it off:
 
 ```yaml
