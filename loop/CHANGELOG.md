@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.179 - 2026-12-24
+
+- engineering-loop: a cloud lead's `claude-cloud` children take its permission mode, repository and cloud environment, with the PR branch as the ref, in place of `permission_mode: auto` and the agent's defaults, so a lead that skips approval starts no worker that stops on a prompt (#5250).
+
 ## 0.37.178 - 2026-12-24
 
 - **loop:** references show how to declare a `ux` verifier angle, and when a lead may challenge a smaller user-facing spec and takes a UX regression to the owner (#5249).
