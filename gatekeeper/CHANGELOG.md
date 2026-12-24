@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.177 - 2026-12-24
+
+- A gate step's inputs key now holds only how that step runs (its command, the variables it sets, its `where`) and the files its `paths` match, not the whole `checks.steps` list or the glob text, so editing one step, or adding a glob that matches the same files, no longer voids the other recorded passes. Records keyed the old way are not reused: each keyed step runs once more (#5244).
+
 ## 0.37.176 - 2026-12-24
 
 - `check merge`'s first stdout line is its result: the first refusal, what it waits for, or the pass line
