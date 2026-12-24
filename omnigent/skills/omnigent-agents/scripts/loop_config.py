@@ -41,7 +41,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-HARNESSES = ("claude", "claude-cloud", "codex", "agy")
+HARNESSES = ("claude", "claude-cloud", "codex", "agy", "agy-cloud")
 # what `harnesses:` may name, each with the harness ids that run on its login (Claude's cloud mode is `claude`'s); an
 # Omnigent ACP id (`acp:claude-cloud`) is read without its prefix
 HARNESS_IDS = {

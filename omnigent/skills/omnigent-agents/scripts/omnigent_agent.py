@@ -1024,7 +1024,7 @@ def harness_unavailable(
                 "has_reset": bool(entry.get("has_reset")),
             }
     if (
-        harness == "agy"
+        harness in ("agy", "agy-cloud")
         and (agy_until := agy_quota_until(now, agy_model_group(model))) is not None
         and (found is None or agy_until > float(found["until"]))
     ):
@@ -1111,13 +1111,13 @@ def classify_harness_failure(
 
 
 def harness_for(name: str | None) -> str:
-    """The loop config's harness (`claude`, `claude-cloud`, `codex`, `agy`) an agent, Omnigent harness or signature
-    word names, else '' (a model family word such as `gemini` names no harness)."""
+    """The loop config's harness (`claude`, `claude-cloud`, `codex`, `agy`, `agy-cloud`) an agent, Omnigent harness
+    or signature word names, else '' (a model family word such as `gemini` names no harness)."""
     if not name:
         return ""
     word = re.match(r"[^/,\s]*", name.strip())[0].lower()  # type: ignore[index]
-    if word == "claude-cloud":
-        return "claude-cloud"
+    if (cloud := word.removeprefix("acp:")) in ("claude-cloud", "agy-cloud"):
+        return cloud
     if word in ("cc", "claude", "claude-native", "claude-native-ui") or word.startswith("claude-"):
         return "claude"
     if word == "codex" or "codex" in word:
@@ -1129,6 +1129,8 @@ def harness_for(name: str | None) -> str:
 
 def harness_of_session(info: dict[str, Any]) -> str:
     """The loop config's harness of a session record, from its harness or agent name, else ''."""
+    if "agy-cloud" in (harness_for(str(info.get(f) or "")) for f in ("harness", "agent_name")):
+        return "agy-cloud"
     if agy_session(info):
         return "agy"
     for field in ("harness", "agent_name"):
@@ -1152,6 +1154,17 @@ def harness_family(harness: str, model: str | None = None) -> str:
     if word.startswith(("gpt", "codex")):
         return "codex"
     return "unknown"
+
+
+def author_family(author: str | None) -> str:
+    """The model family of an ``--author`` harness or signature (`agy/<model>/<effort>`), '' when it names no
+    harness."""
+    harness = harness_for(author)
+    if not harness:
+        return ""
+    parts = str(author).strip().split("/")
+    model = parts[1] if len(parts) > 1 and parts[1] != "?" else None
+    return harness_family(harness, model)
 
 
 def verifier_candidates(
@@ -1251,18 +1264,18 @@ def select_verifier_harness(
     if asked is not None:
         c, state, reason = states[asked]
         if state == "unavailable":
-            if requested == "agy" and (
+            if requested in ("agy", "agy-cloud") and (
                 agy_until := agy_quota_until(now, agy_model_group(c["model"]))
             ):
                 raise Fail(
-                    "--harness agy: Antigravity's quota is out until"
+                    f"--harness {requested}: Antigravity's quota is out until"
                     f" {datetime.fromtimestamp(agy_until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner);"
                     " start the verifier on Codex (--harness codex) until then"
                 )
             raise Fail(f"verifier harness {requested!r} is unavailable ({reason})")
         states[asked] = (c, "selected", "")
         return c, states
-    own_family = {"claude": "claude", "codex": "codex"}.get(harness_for(author), "")
+    own_family = author_family(author)
     order = sorted(
         range(len(states)),
         key=lambda i: (
@@ -3425,6 +3438,7 @@ HARNESS_AGENTS = {
     "claude-cloud": "claude-cloud",
     "codex": "codex",
     "agy": "antigravity-native-ui",
+    "agy-cloud": "agy-cloud",
 }
 
 
@@ -10524,6 +10538,42 @@ def cloud_agy_pass(args: argparse.Namespace) -> str:
     )
 
 
+# the words a model id carries when it is below a verifier's floor: a light tier, or its lowest efforts
+LOW_TIER = frozenset({"flash", "lite", "low", "minimal"})
+
+
+def refuse_low_tier(model: str | None) -> None:
+    """An `agy-cloud` verifier runs only a model the config or `--model` names, above the light tiers: the cloud
+    agent's own default is nobody's choice, and a weak reviewer passes what a strong one finds."""
+    if model and not LOW_TIER & set(re.split(r"[^a-z]+", model.lower())):
+        return
+    said = f"model {model} is below the verifier floor" if model else "no model is named"
+    raise Fail(
+        f"--harness agy-cloud: {said}: set a full-tier model at medium effort or higher on its"
+        " `agents.verifier` entry, or pass --model"
+    )
+
+
+def cloud_verifier_gap(og: Omnigent, harness: str) -> str:
+    """Why no online host can run the cloud verifier `harness` (`claude-cloud`, `agy-cloud`), so the next candidate
+    takes the pass, else ''. A host list that can't be read, or a row listing no harnesses, leaves it to the start."""
+    wanted = AGY_CLOUD_HARNESS if harness == "agy-cloud" else CLOUD_HARNESS
+    try:
+        if harness == "agy-cloud" and og.harness(HARNESS_AGENTS[harness]) != wanted:
+            return f"no {HARNESS_AGENTS[harness]} agent on {wanted} is registered"
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+    except Fail as e:
+        return f"no {harness} cloud route: {e}" if harness == "agy-cloud" else ""
+    for row in (r for r in rows if r.get("status") == "online"):
+        found = row.get("configured_harnesses")
+        if configures_cloud(row, wanted) is None:
+            return ""
+        state = found.get(wanted, False) if isinstance(found, dict) else wanted in found  # type: ignore[union-attr, operator]
+        if state is not False and state not in UNREADY_HARNESS:
+            return ""
+    return f"no online host offers {wanted}" if rows else ""
+
+
 def apply_verifier_harness(
     args: argparse.Namespace,
     harness: str,
@@ -10532,7 +10582,8 @@ def apply_verifier_harness(
     model: str | None = None,
 ) -> None:
     """Point a verifier start at the agent of its candidate `harness`, the one switch: `codex` runs Codex, `agy` agy
-    (bypass mode, which agy needs to run unattended) and `claude` or `claude-cloud` a fresh Claude session of any
+    (bypass mode, which agy needs to run unattended), `agy-cloud` agy in a cloud VM (no host login or `--host`, on a
+    model at or above the floor, refuse_low_tier) and `claude` or `claude-cloud` a fresh Claude session of any
     model, the author's own included, marked same-family unless --author names another family (or `mark_same_family`
     is off: a positional claude agent, where --same-family stays the caller's): a fresh session given only the code and
     the spec is what makes a verifier independent. Refused where the harness can't run, naming the fix, since a
@@ -10563,6 +10614,14 @@ def apply_verifier_harness(
         args.agent = AGY_AGENT
         args.permission_mode = args.permission_mode or BYPASS
         return
+    if harness == "agy-cloud":
+        runs = args.model or model
+        refuse_low_tier(runs)
+        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
+            raise Fail(
+                "--harness agy-cloud: Antigravity's quota is out until"
+                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner)"
+            )
     if harness == "codex":
         if harness_for(args.agent) != "codex":
             args.agent = "codex"
@@ -10571,10 +10630,9 @@ def apply_verifier_harness(
     if (
         mark_same_family
     ):  # a positional claude agent leaves --same-family to the caller, its break glass
-        args.same_family = args.same_family or harness_for(getattr(args, "author", None)) in (
-            "",
-            "claude",
-        )
+        family = author_family(getattr(args, "author", None))
+        own = harness_family(harness, args.model or model)
+        args.same_family = args.same_family or family in ("", own)
 
 
 VERIFIER_WORDS = re.compile(r"\bverif(?:y|ier|iers|ication)\b", re.IGNORECASE)
@@ -11855,6 +11913,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             refusal = functools.partial(harness_refusal, configs)
             if not allowed:  # no list and no known invoker: nothing may be chosen
                 raise Fail(refusal(requested or got["harness"][0] or "claude"))
+            # `cloud.worker: none` keeps this checkout's code off the cloud, verifiers' included
+            host_only = str(loop_cfg.value("cloud", "worker")[0] or "").strip().lower() == "none"
             pick, states = select_verifier_harness(
                 verifier_candidates(got, allowed),
                 requested,
@@ -11863,11 +11923,20 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 model=args.model,
                 cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),
                 can_run=lambda h: (
-                    "no agy on this host: needs --host"
+                    "cloud.worker: none"
+                    if host_only and h in ("claude-cloud", "agy-cloud")
+                    else cloud_verifier_gap(og, h)
+                    if h in ("claude-cloud", "agy-cloud")
+                    else "no agy on this host: needs --host"
                     if h == "agy" and not args.host and not local_offers_agy(og)
                     else ""
                 ),
             )
+            if host_only and pick["harness"] == "agy-cloud":
+                raise Fail(
+                    "--harness agy-cloud: the loop config sets `cloud.worker: none`, so no cloud VM takes this"
+                    " checkout's code: pick a host harness"
+                )
             # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
             by_agent = bool(requested) and not args.harness
             apply_verifier_harness(
@@ -11885,7 +11954,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     listed = og.models(AGY_AGENT, host_here)
                     args.model = next((m for m in listed if model_effort(m)), None)
             ran = args.model or pick["model"]
-            if args.author and harness_family(pick["harness"], ran) == harness_for(args.author):
+            if args.author and harness_family(pick["harness"], ran) == author_family(args.author):
                 if args.harness and not args.same_family:
                     raise Fail(
                         f"--harness {args.harness} would verify {args.author}-written code; pass --same-family to"
