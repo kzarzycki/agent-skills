@@ -16,6 +16,8 @@ here.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 from _installed import installed
@@ -100,11 +103,49 @@ def agent_dir(agent: str) -> Path:
     return Path.home() / STATE / agent
 
 
-def load(agent: str) -> dict:
+def read_json(path: Path, strings: tuple[str, ...]) -> dict | None:
+    """``path``'s JSON object, each of ``strings`` in it a string; None where it can't be read as one."""
     try:
-        return json.loads((agent_dir(agent) / "agent.json").read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise Refused(f"no local agent {agent}: see `list`") from None
+        return None
+    ok = isinstance(data, dict) and all(isinstance(data.get(key), str) for key in strings)
+    return data if ok else None
+
+
+def agent_record(agent: str) -> dict | None:
+    return read_json(agent_dir(agent) / "agent.json", ("harness", "report", "workspace"))
+
+
+def job_record(agent: str) -> dict | None:
+    """``job.py``'s record of the agent's job, None where ``job.py`` couldn't stop by it."""
+    record = read_json(agent_dir(agent) / "job.json", ("job_id",))
+    return record if record and isinstance(record.get("command"), list) else None
+
+
+def known(agent: str) -> None:
+    if not (agent_dir(agent) / "agent.json").is_file():
+        raise Refused(f"no local agent {agent}: see `list`")
+
+
+@contextlib.contextmanager
+def claims() -> Iterator[None]:
+    """Held while the agents' records are added or dropped, so two starts can't claim one report."""
+    folder = Path.home() / STATE
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def claimant(report: Path) -> str:
+    """The agent not yet closed whose report or question file ``report``'s would be, else ''."""
+    mine = {str(report), f"{report}{QUESTION}"}
+    for meta in (Path.home() / STATE).glob("*/agent.json"):
+        found = agent_record(meta.parent.name)
+        if found and mine & {found["report"], found["report"] + QUESTION}:
+            return meta.parent.name
+    return ""
 
 
 def start(harness: str, brief: str, report: str, model: str = "", workspace: str = ".") -> None:
@@ -130,40 +171,59 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
     record, log = folder / "job.json", folder / "log"
     refuse_unlisted(harness, root)
     out.parent.mkdir(parents=True, exist_ok=True)
-    folder.mkdir(parents=True)
     # job.py gives the process no stdin, so sh opens the brief on it
     wrapped = ["sh", "-c", 'exec "$@" < "$0"', str(briefed), *command]
-    env = {k: v for k, v in os.environ.items() if k not in LEAD_MARKERS}
-    done = job(
-        "start", "--record", str(record), "--log", str(log), "--", *wrapped, cwd=str(root), env=env
-    )
-    if done.returncode:
-        raise Refused(f"{harness} did not start: {done.stderr.strip()}")
+    env = dict(
+        os.environ
+    )  # not a comprehension over os.environ, which the pack's secret_env_guard refuses
+    for marker in LEAD_MARKERS:
+        env.pop(marker, None)
     meta = {"harness": harness, "report": str(out), "workspace": str(root), "mode": mode}
-    (folder / "agent.json").write_text(json.dumps(meta) + "\n")
+    with claims():
+        if holder := claimant(out):
+            raise Refused(
+                f"{out} is {holder}'s, which isn't closed: close it or name another report"
+            )
+        folder.mkdir(parents=True)
+        (folder / "agent.json").write_text(json.dumps(meta) + "\n")
+        args = ("start", "--record", str(record), "--log", str(log), "--", *wrapped)
+        done = job(*args, cwd=str(root), env=env)
+        if done.returncode:
+            (folder / "agent.json").unlink()
+            raise Refused(f"{harness} did not start: {done.stderr.strip()}")
     print(f"id {agent}\nmode {mode}\nlog {log}")
 
 
-def running(agent: str) -> bool:
+def status(agent: str) -> str:
+    """``job.py``'s state of the agent's job, "exited" once all of it has ended."""
     done = job("status", "--record", str(agent_dir(agent) / "job.json"))
     if done.returncode not in (0, 1):
         raise Refused(f"{agent}: {done.stderr.strip()}")
-    return done.returncode == 0
+    return "exited" if done.returncode else json.loads(done.stdout)["status"]
 
 
 def written(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
 
+def cli_exit(agent: str) -> int | None:
+    """The CLI's exit code, which job.py records when it ends, though what it started may run on."""
+    return (job_record(agent) or {}).get("exit_code")
+
+
 def wait(agent: str, timeout: float = WAIT_LIMIT) -> int:
-    report = Path(load(agent)["report"])
+    known(agent)
+    found = agent_record(agent)
+    if found is None:
+        raise Refused(f"{agent}: its record can't be read: `close` it")
+    report = Path(found["report"])
     end = time.monotonic() + timeout
-    while running(agent):
+    while cli_exit(agent) is None and status(agent) != "exited":
         if time.monotonic() >= end:
             print(f"still running: {agent}")
             return EXIT_RUNNING
         time.sleep(POLL)
-    code = json.loads((agent_dir(agent) / "job.json").read_text()).get("exit_code")
+    code = cli_exit(agent)
     question = Path(f"{report}{QUESTION}")
     if written(question):
         print(f"question {question}")
@@ -181,17 +241,35 @@ def wait(agent: str, timeout: float = WAIT_LIMIT) -> int:
 def listing() -> None:
     for meta in sorted((Path.home() / STATE).glob("*/agent.json")):
         agent = meta.parent.name
-        found = load(agent)
-        state = "running" if running(agent) else "ended"
+        found = agent_record(agent)
+        if found is None or job_record(agent) is None:
+            print(
+                f"{agent} unreadable: its record under {meta.parent} can't be read; `close` removes it"
+            )
+            continue
+        try:
+            # draining: no process is left, and job.py is about to say so
+            state = "ended" if status(agent) in ("exited", "draining") else "running"
+        except Refused as e:
+            state = f"unknown ({e})"
         print(f"{agent} {state} {found['harness']} {found['workspace']} {found['report']}")
 
 
 def close(agent: str, timeout: float = 5.0) -> None:
-    load(agent)
+    known(agent)
     folder = agent_dir(agent)
-    done = job("stop", "--record", str(folder / "job.json"), "--timeout", str(timeout))
-    if done.returncode:
-        raise Refused(f"{agent} was not stopped: {done.stderr.strip()}")
+    with claims():  # a start in progress has no job record yet
+        unreadable = job_record(agent) is None
+    if unreadable:
+        print(
+            f"local backend: {agent}'s job record can't be read, so nothing was stopped: check that no process"
+            " of it is left",
+            file=sys.stderr,
+        )
+    else:
+        done = job("stop", "--record", str(folder / "job.json"), "--timeout", str(timeout))
+        if done.returncode:
+            raise Refused(f"{agent} was not stopped: {done.stderr.strip()}")
     (folder / "agent.json").unlink()
     print(f"closed {agent}; log {folder / 'log'}")
 

@@ -46,7 +46,8 @@ offered: it isn't proven here.
 | `list` | the agents not closed yet |
 | `close <id>` | stops the CLI and everything it started (gatekeeper skill's `job.py`, whose docstring names a macOS limit) |
 
-A report or question file already at the path refuses the start. Nothing resumes an agent: answer a question in a new brief.
+A report or question file already at the path, or another open agent's claim on it, refuses the start. Nothing resumes an
+agent: answer a question in a new brief.
 
 Permissions are set by flags, over the developer's own defaults, and nobody can approve anything:
 
@@ -57,7 +58,9 @@ Permissions are set by flags, over the developer's own defaults, and nobody can 
 
 A report folder outside the workspace is added as a writable directory. The developer's allow rules and allowed hosts
 for Claude Code, and each CLI's hooks and MCP servers, still apply, and hooks and MCP servers run outside the sandbox.
-A lead whose own sandbox has no network (Codex) runs `start` outside it, which its user approves.
+A lead whose own sandbox has no network (Codex) runs `start` outside it, which its user approves, and `wait`, `list` and
+`close` run outside a sandbox that has no `ps`. Under either CLI's macOS sandbox a verifier can't run `ps` or open a
+pseudo-terminal, so tests that need them can't pass there.
 
 ## A heavy run in the Claude cloud, with no Omnigent
 

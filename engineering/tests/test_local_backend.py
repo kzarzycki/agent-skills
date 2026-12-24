@@ -43,6 +43,7 @@ case "${STUB:-report}" in
   report) echo done > "$report" ;;
   empty) : > "$report" ;;
   question) echo 'which one?' > "$report.question" ;;
+  leftover) sh -c 'echo $$ > "$STUB_LOG/child"; exec sleep 60' & echo done > "$report" ;;
   crash) echo boom; exit 7 ;;
   hang) sh -c 'trap "" TERM; echo $$ > "$STUB_LOG/child"; while :; do sleep 0.1; done' & wait ;;
 esac
@@ -128,23 +129,33 @@ def test_a_question_file_is_reported_as_one(world, capsys, monkeypatch) -> None:
     assert f"question {world.report}.question" in capsys.readouterr().out
 
 
+def child_pid(world: World) -> int:
+    """The pid the stub's child wrote, once it has."""
+    child = world.log / "child"
+    end = backend.time.monotonic() + 10
+    while not (child.is_file() and child.read_text().strip()):
+        assert backend.time.monotonic() < end, "the stub's child never wrote its pid"
+        backend.time.sleep(0.02)
+    return int(child.read_text())
+
+
+def gone(pid: int) -> bool:
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.parent.parent.is_dir():  # a zombie awaiting its reaper is dead
+        return not stat_file.is_file() or stat_file.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    return subprocess.run(["kill", "-0", str(pid)], check=False).returncode != 0
+
+
 def test_close_leaves_no_process_even_one_that_ignores_term(world, capsys, monkeypatch) -> None:
     monkeypatch.setenv("STUB", "hang")
     assert world.start() == 0
     agent = agent_id(capsys)
-    child = world.log / "child"
-    while not (child.is_file() and child.read_text().strip()):
-        backend.time.sleep(0.02)
-    pid = int(child.read_text())
+    pid = child_pid(world)
     assert backend.main(["wait", agent, "--timeout", "0"]) == 4
     assert backend.main(["list"]) == 0
     assert f"{agent} running codex {world.repo} {world.report}" in capsys.readouterr().out
     assert backend.main(["close", agent, "--timeout", "0.2"]) == 0
-    stat_file = Path(f"/proc/{pid}/stat")
-    if stat_file.parent.parent.is_dir():  # a zombie awaiting its reaper is dead
-        assert not stat_file.is_file() or stat_file.read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    else:
-        assert subprocess.run(["kill", "-0", str(pid)], check=False).returncode != 0
+    assert gone(pid)
     capsys.readouterr()
     assert backend.main(["list"]) == 0
     assert capsys.readouterr().out == ""
@@ -301,20 +312,156 @@ def test_a_stop_job_py_refuses_keeps_the_agent_listed(world, capsys, monkeypatch
     agent = agent_id(capsys)
     host = world.home / ".agents/host.md"
     host.write_text("Protected: codex\n")
-    assert backend.main(["close", agent, "--timeout", "0.2"]) == 1
-    assert "was not stopped" in capsys.readouterr().err
-    backend.main(["list"])
-    assert f"{agent} running" in capsys.readouterr().out
-    host.unlink()
+    try:
+        assert backend.main(["close", agent, "--timeout", "0.2"]) == 1
+        assert "was not stopped" in capsys.readouterr().err
+        backend.main(["list"])
+        assert f"{agent} running" in capsys.readouterr().out
+    finally:
+        host.unlink()  # else the fixture can't stop the stub either
 
 
 def test_a_job_record_that_cannot_be_read_is_an_error_not_an_ended_run(world, capsys) -> None:
     assert world.start() == 0
     agent = agent_id(capsys)
     assert backend.main(["wait", agent]) == 0
-    record = world.home / backend.STATE / agent / "job.json"
+    record = closed_record(world, agent)
     kept = record.read_text()
     record.write_text("")
     assert backend.main(["wait", agent]) == 1
     assert "invalid record" in capsys.readouterr().err
     record.write_text(kept)
+
+
+@pytest.mark.parametrize("command", ["start codex b.md r.md", "wait x", "list", "close x"])
+def test_the_packs_secret_guard_allows_the_documented_commands(command) -> None:
+    hooks = [ROOT / "guards-hooks/hooks", ROOT / "guards/skills/guards/scripts"]
+    code = (
+        f"import sys; sys.path[:0] = {[str(h) for h in hooks]!r}; import secret_env_guard as g; "
+        "sys.exit(g.main())"
+    )
+    call = {
+        "tool_name": "Bash",
+        "tool_input": {"command": f"python3 scripts/local_backend.py {command}"},
+        "cwd": str(SCRIPTS.parent),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps(call),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_wait_returns_once_the_cli_ends_though_what_it_left_runs_on(
+    world, capsys, monkeypatch
+) -> None:
+    monkeypatch.setenv("STUB", "leftover")
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    pid = child_pid(world)
+    assert backend.main(["wait", agent, "--timeout", "20"]) == 0
+    assert f"report {world.report} (CLI exit 0)" in capsys.readouterr().out
+    assert not gone(pid)
+    assert backend.main(["close", agent, "--timeout", "0.5"]) == 0
+    assert gone(pid)
+
+
+@pytest.mark.parametrize("second", ["report.md", "report.md.question"])
+def test_a_report_path_is_one_open_agents(world, capsys, monkeypatch, second) -> None:
+    monkeypatch.setenv("STUB", "hang")
+    assert world.start() == 0
+    first = agent_id(capsys)
+    mine, world.report = world.report, world.report.parent / second
+    assert world.start() == 1
+    assert f"is {first}'s, which isn't closed" in capsys.readouterr().err
+    assert [p.parent.name for p in (world.home / backend.STATE).glob("*/agent.json")] == [first]
+    assert backend.main(["close", first, "--timeout", "0.2"]) == 0
+    world.report = mine
+    assert world.start() == 0
+
+
+def test_the_claim_is_held_against_another_start(world) -> None:
+    lock = world.home / backend.STATE / ".lock"
+    with backend.claims(), open(lock) as other, pytest.raises(BlockingIOError):
+        backend.fcntl.flock(other, backend.fcntl.LOCK_EX | backend.fcntl.LOCK_NB)
+
+
+def closed_record(world: World, agent: str) -> Path:
+    """The agent's job record once job.py has written it for the last time, which ``wait`` doesn't await."""
+    record = world.home / backend.STATE / agent / "job.json"
+    end = backend.time.monotonic() + 10
+    while json.loads(record.read_text())["status"] != "exited":
+        assert backend.time.monotonic() < end, "job.py never closed the record"
+        backend.time.sleep(0.02)
+    return record
+
+
+def ended(world: World, capsys: pytest.CaptureFixture[str]) -> str:
+    """An agent whose CLI wrote its report and ended."""
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    assert backend.main(["wait", agent]) == 0
+    closed_record(world, agent)
+    capsys.readouterr()
+    return agent
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("agent.json", b"{"),
+        ("agent.json", b"\xff\xfe"),
+        ("agent.json", b"[]"),
+        ("agent.json", b'{"harness": "codex"}'),
+        ("job.json", b""),
+        ("job.json", b"\xff\xfe"),
+        ("job.json", b'{"job_id": "j"}'),
+        ("job.json", b'{"command": []}'),
+    ],
+)
+def test_an_unreadable_record_is_listed_as_one_and_close_removes_it(
+    world, capsys, name, content
+) -> None:
+    bad = ended(world, capsys)
+    world.report = world.repo / "tmp/other.md"
+    good = ended(world, capsys)
+    (world.home / backend.STATE / bad / name).write_bytes(content)
+    assert backend.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert f"{bad} unreadable" in out and f"{good} ended codex" in out
+    assert backend.main(["close", bad]) == 0
+    said = capsys.readouterr()
+    assert f"closed {bad}" in said.out
+    # a job record job.py can stop by is stopped by it; without one, close says that nothing was
+    assert ("nothing was stopped" in said.err) == (name == "job.json")
+    backend.main(["list"])
+    assert bad not in capsys.readouterr().out
+
+
+def test_waiting_on_an_unreadable_agent_record_says_to_close_it(world, capsys) -> None:
+    agent = ended(world, capsys)
+    (world.home / backend.STATE / agent / "agent.json").write_text("{")
+    assert backend.main(["wait", agent]) == 1
+    assert "can't be read: `close` it" in capsys.readouterr().err
+
+
+def test_a_state_job_py_cannot_tell_is_listed_as_unknown_and_stays(
+    world, capsys, monkeypatch
+) -> None:
+    agent = ended(world, capsys)
+
+    def refuses(*args: str, **_: object) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args, 2, "", "refused: can't list processes")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(backend, "job", refuses)
+        assert backend.main(["list"]) == 0
+        assert (
+            f"{agent} unknown ({agent}: refused: can't list processes)" in capsys.readouterr().out
+        )
+        assert backend.main(["close", agent]) == 1
+    backend.main(["list"])
+    assert f"{agent} ended" in capsys.readouterr().out
