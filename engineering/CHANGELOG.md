@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.178 - 2026-12-24
+
+- **engineering:** new `ux-review` skill for a repo's `verifier.angles.ux`, and `spec-challenger` now walks the flows a spec touches for UX friction and regressions, at no extra model call. Both skills treat waiting time and human-response windows as UX: a faster design first, an estimate at spec time, measured numbers at PR review (#5249).
+
 ## 0.37.177 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
