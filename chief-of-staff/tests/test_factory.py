@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import json
 import os
 import subprocess
 import sys
@@ -979,7 +981,7 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
         {
             "id": "cross-pilot",
             "title": "Cross-Repo Pilot",
-            "owner": "infra-pm",
+            "owner": "example-pm",
             "summary": "a + b",
             "label": None,
             "epics": [],
@@ -1000,7 +1002,7 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
             "issues": [],
             "prs": [],
             "sessions": [],
-            "paused": "host hold til 18:00Z",
+            "paused": "waiting on example",
             "progress_override": None,
         },
         {
@@ -1153,3 +1155,169 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
     click_stale = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: s => s === '[data-filter]' ? {dataset: {filter: 'stale'}} : null}}));"
     filtered = render(data, click_stale)
     assert "Stale Thread" in filtered and "Initiative Alpha" not in filtered
+
+
+NOW = 1_700_000_000.0
+
+
+def configured(tmp_path: Path, factory, extra: str = ""):
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            + extra
+            + "dashboard:\n  repos: {o/a: a}\n  stale_hours: 24\n  redact: [acme]\n",
+        )
+    )
+    return factory
+
+
+def session(sid: str, **k: object) -> dict:
+    return {
+        "id": sid,
+        "link": "https://a.invalid/c/" + sid,
+        "title": "s",
+        "repo": "a",
+        "role": "other",
+        "status": "idle",
+        "parent": None,
+        "items": [],
+        "host": "h1",
+        "updated": NOW - 60,
+        "initiative": None,
+        "progress_label": None,
+        "paused_ending": False,
+        **k,
+    }
+
+
+def entry(entry_id: str, **k: object) -> dict:
+    return {"id": entry_id, "title": entry_id, **k}
+
+
+def repo(**k: object) -> dict:
+    return {"repo": "a", "full": "o/a", "prs": [], "issues": [], "closed_numbers": [], **k}
+
+
+@pytest.mark.parametrize(
+    "refs, done",
+    [
+        ({}, False),  # pre-repo: nothing listed
+        ({"issues": ["o/untracked#1"]}, False),
+        ({"issues": ["o/a#404"]}, False),  # unknown number
+        ({"issues": ["o/a#2", "o/a#404"]}, False),
+        ({"issues": ["o/a#2"], "prs": ["o/a#3"]}, True),
+    ],
+)
+def test_a_manifest_initiative_is_done_only_when_all_its_work_is_closed(
+    tmp_path: Path, factory, refs: dict, done: bool
+) -> None:
+    configured(tmp_path, factory)
+    inits, _ = factory.build_initiatives(
+        [entry("x", **refs)], [repo(closed_numbers=[2, 3])], [], [], NOW
+    )
+    assert (inits[0]["state"] == "done") is done
+    assert (inits[0]["pct"] == 100) is done
+
+
+@pytest.mark.parametrize(
+    "title, coordinator",
+    [
+        ("PM", True),
+        (" CoS ", True),
+        ("Chief of Staff", True),
+        ("Project Manager", True),
+        ("PM dashboard export bug", False),
+        ("Fix cos() math rounding", False),
+        ("Add pm timestamps to the clock", False),
+    ],
+)
+def test_only_a_whole_coordinator_title_hides_a_session(
+    tmp_path: Path, factory, title: str, coordinator: bool
+) -> None:
+    configured(tmp_path, factory)
+    lead = session("1" * 32, title=title, role="lead", status="running")
+    inits, _ = factory.build_initiatives([], [], [lead], [], NOW)
+    assert [i["title"] for i in inits] == ([] if coordinator else [title])
+
+
+def test_a_harness_parked_question_blocks_and_a_card_does_not(factory) -> None:
+    params = {"policy_name": "ask_user_question"}
+    parked = {"elicitation_id": "elicit_question_1", "params": params}
+    assert factory.is_blocking_elicitation(parked)
+    assert not factory.is_blocking_elicitation({"elicitation_id": "question_1", "params": params})
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"initiatives:\n  - id: a\n    title: caf\x96\n",
+        b"initiatives:\n  - {id: a, title: t, 1: x, other: y}\n",
+        b"initiatives:\n  - id: a\n    title: 2024-13-45\n",
+    ],
+    ids=["bad-utf8", "non-string-key", "impossible-date"],
+)
+def test_a_bad_manifest_warns_and_the_pass_goes_on(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    configured(tmp_path, factory)
+    (tmp_path / "initiatives.yml").write_bytes(content)
+    lead = session("1" * 32, title="Real work", status="running")
+    monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([lead], [], {}, []))
+    monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory, "spend", lambda: None)
+    data = factory.collect(None, None, {"at": NOW}, NOW)
+    assert data["errors"]["initiatives"]
+    assert [i["title"] for i in data["initiatives"]] == ["Real work"]
+
+
+def test_manifest_ids_and_board_names_are_redacted(tmp_path: Path, factory) -> None:
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme/board.md").write_text("## Needs the owner\n- An ask\n")
+    configured(
+        tmp_path,
+        factory,
+        "managers:\n  - scope: [a]\n    registry: a.registry\n    board: acme/board.md\n",
+    )
+    lead = session("1" * 32)
+    inits, ref_to_init = factory.build_initiatives(
+        [entry("acme-launch", sessions=[lead["id"]])], [], [lead], [], NOW
+    )
+    bullets = factory.board_items([], [], set())
+    assert [b["board"] for b in bullets] == ["[private]"]
+    assert "acme" not in json.dumps([inits, ref_to_init, bullets])
+
+
+@pytest.mark.parametrize("hours, pct", [(47, 95), (49, 10)])
+def test_a_manual_progress_override_expires_after_48_hours(factory, hours: int, pct: int) -> None:
+    at = dt.datetime.fromtimestamp(NOW - hours * 3600, dt.UTC).isoformat()
+    got = factory.compute_progress([], 0, False, None, {"pct": 95, "updated_at": at}, 0.0, NOW)
+    assert got[0] == pct and got[4] is (pct != 95)
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_a_draft_high_risk_pr_waits_for_no_approval(tmp_path: Path, factory, draft: bool) -> None:
+    configured(tmp_path, factory)
+    pr = {"number": 5, "title": "t", "ci": "pass", "draft": draft, "risk_high": True, "updated": ""}
+    repos = [repo(prs=[pr])]
+    inits, ref_to_init = factory.build_initiatives([], repos, [], [], NOW)
+    queue = factory.build_action_queue([], repos, [], [], ref_to_init, NOW)
+    assert (inits[0]["state"] == "needs_you") is not draft
+    assert [a["id"] for a in queue["approvals"]] == ([] if draft else ["pr-a-5"])
+
+
+@pytest.mark.parametrize(
+    "lead, cards",
+    [
+        ({"status": "running"}, []),  # else active
+        ({"updated": NOW - 30 * 3600}, []),  # else stale
+        ({}, [{"session": "1" * 32, "created_at": NOW}]),  # else needs_you
+    ],
+    ids=["active", "stale", "needs_you"],
+)
+def test_paused_suppresses_every_alert(tmp_path: Path, factory, lead: dict, cards: list) -> None:
+    configured(tmp_path, factory)
+    s = session("1" * 32, **lead)
+    manifest = [entry("x", sessions=[s["id"]], paused="waiting")]
+    inits, _ = factory.build_initiatives(manifest, [], [s], cards, NOW)
+    assert inits[0]["state"] == "paused"

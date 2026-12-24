@@ -520,7 +520,7 @@ def is_blocking_elicitation(e):
     if not isinstance(e, dict):
         return True
     eid = str(e.get("elicitation_id") or "")
-    if eid.startswith("parked_"):
+    if eid.startswith("elicit_question_"):  # a harness's own parked question holds input
         return True
     params = e.get("params") if isinstance(e.get("params"), dict) else {}
     return not (eid.startswith("question_") or params.get("policy_name") == "ask_user_question")
@@ -698,7 +698,8 @@ def board_needs():
 
 
 # ---- Action queue & Initiatives (pure; --check and test_factory cover them) --------------------------------
-COORDINATOR_TITLE = re.compile(r"\b(chief of staff|cos)\b|\bpm\b", re.IGNORECASE)
+# The whole title, never a word in it: a lead called "PM export bug" is work, not a coordinator.
+COORDINATOR_TITLE = re.compile(r"\s*(chief of staff|cos|pm|project manager)\s*", re.IGNORECASE)
 APPROVAL_MERGE_RE = re.compile(
     r"\b(merge\b.*\bpr\b|\bpr\s*#?\d+.*\bmerge\b|\bmerge\s+pr\b|\brisk:high\b|\bapproved:merge\b)",
     re.IGNORECASE,
@@ -715,7 +716,7 @@ OVERRIDE_MAX_AGE = 48 * 3600
 
 
 def is_coordinator(s):
-    return s.get("role") == "manager" or bool(COORDINATOR_TITLE.search(s.get("title") or ""))
+    return s.get("role") == "manager" or bool(COORDINATOR_TITLE.fullmatch(s.get("title") or ""))
 
 
 def _extract_refs_from_text(text, scope_repos=()):
@@ -800,7 +801,7 @@ def board_items(repos, sessions, ended_ids):
             out.append(
                 {
                     "source": "board",
-                    "board": board_name,
+                    "board": clean(board_name, 60),
                     "urgent": red,
                     "ask": clean(raw.replace("**", ""), 260),
                     "stale": stale,
@@ -947,6 +948,7 @@ def build_initiatives(manifest_entries, repos, sessions, cards, now):
         pr_refs=(),
         session_ids=(),
     ):
+        init_id = clean(init_id, 80)
         all_i, all_p = expand_epic_issues(epic_refs)
         for ref in issue_refs:
             if ref not in all_i:
@@ -1008,11 +1010,15 @@ def build_initiatives(manifest_entries, repos, sessions, cards, now):
             if (r["full"], pr["number"]) not in pr_in_issues:
                 leaf_stages.append(GH_TO_INIT_STAGE.get(pr.get("stage", "Building"), "Build"))
         # Count closed refs from manifest when all/some listed refs are closed in GitHub.
-        for ref in [*epic_refs, *issue_refs, *pr_refs]:
+        unresolved = 0
+        for ref in dict.fromkeys([*epic_refs, *issue_refs, *pr_refs]):
             if ref not in issue_by_ref and ref not in pr_by_ref:
                 repo_obj = repo_by_full.get(ref[0])
                 if repo_obj and ref[1] in (repo_obj.get("closed_numbers") or []):
                     completed += 1
+                else:  # untracked repo or unknown number: not proof the work is finished
+                    unresolved += 1
+        leaf_stages.extend(["Brainstorm"] * unresolved)
 
         init_cards = [c for sid in all_s for c in cards_by_sess.get(sid, [])]
         has_needs_owner = any(i.get("needs_owner") for _, i in open_issues) or any(
@@ -1049,11 +1055,9 @@ def build_initiatives(manifest_entries, repos, sessions, cards, now):
         eff_paused = paused or (
             "parked" if live_sess and all(s.get("paused_ending") for s in live_sess) else None
         )
+        # Done needs finished work: an entry with nothing resolved is not done, since `prune` deletes done ones.
         is_done = (
-            not open_issues
-            and not open_prs
-            and not live_sess
-            and (completed > 0 or source == "manifest")
+            not open_issues and not open_prs and not live_sess and not unresolved and completed > 0
         )
         if is_done:
             state, stage, pct = "done", "Done", 100
@@ -1611,9 +1615,13 @@ def collect(og, asks, gh_cache, now):
     for r in repos:  # each PR's cost, from the sessions Omnigent links to it
         for p in r["prs"]:
             p["cost"] = (money or {}).get("prs", {}).get(f"{r['full']}#{p['number']}")
-    manifest_entries, manifest_warnings = init_mod.load_manifest(INIT_FILE)
+    try:
+        manifest_entries, manifest_warnings = init_mod.load_manifest(INIT_FILE)
+    except Exception as e:  # noqa: BLE001 — the manifest is optional: discovery must go on without it
+        manifest_entries, manifest_warnings = [], [f"{INIT_FILE.name}: {e}"]
     if manifest_warnings:
         errors["initiatives"] = clean("; ".join(manifest_warnings[:3]), 200)
+        print("initiatives", errors["initiatives"], file=sys.stderr)
     initiatives_list, ref_to_init = build_initiatives(manifest_entries, repos, sessions, cards, now)
     bullets = board_items(repos, sessions, LAST_ENDED_IDS[0])
     action_queue = build_action_queue(cards, repos, sessions, bullets, ref_to_init, now)

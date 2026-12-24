@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPT = (
@@ -34,21 +35,21 @@ def test_upsert_pause_resume_prune_and_remove_cli(tmp_path: Path) -> None:
     up = run(
         "upsert",
         "--id",
-        "podman-pilot",
+        "widget-rewrite",
         "--title",
-        "Rootless Podman Pilot",
+        "Widget Rewrite",
         "--owner",
-        "infra-pm",
+        "example-pm",
         "--summary",
-        "Preprod container rollout",
+        "Example summary",
         "--label",
-        "podman",
+        "widget",
         "--issue",
-        "owner-a/infra#530",
+        "owner-a/infra#1",
         "--pr",
-        "owner-a/app#1412",
+        "owner-a/app#2",
         "--session",
-        "1ee4716a",
+        "00000000",
         "--progress",
         "40",
         home=tmp_path,
@@ -62,26 +63,26 @@ def test_upsert_pause_resume_prune_and_remove_cli(tmp_path: Path) -> None:
     up2 = run(
         "upsert",
         "--id",
-        "podman-pilot",
+        "widget-rewrite",
         "--issue",
-        "owner-a/app#1409",
+        "owner-a/app#3",
         "--clear-progress",
         home=tmp_path,
     )
     assert up2.returncode == 0, up2.stderr
     text = manifest.read_text()
-    assert "owner-a/infra#530" in text and "owner-a/app#1409" in text
+    assert "owner-a/infra#1" in text and "owner-a/app#3" in text
     assert "progress_override" not in text
 
     assert (
         run(
-            "pause", "--id", "podman-pilot", "--reason", "host hold til 18:00Z", home=tmp_path
+            "pause", "--id", "widget-rewrite", "--reason", "waiting on example", home=tmp_path
         ).returncode
         == 0
     )
     listed = run("list", home=tmp_path)
-    assert listed.returncode == 0 and "[paused: host hold til 18:00Z]" in listed.stdout
-    assert run("resume", "--id", "podman-pilot", home=tmp_path).returncode == 0
+    assert listed.returncode == 0 and "[paused: waiting on example]" in listed.stdout
+    assert run("resume", "--id", "widget-rewrite", home=tmp_path).returncode == 0
     assert "[paused:" not in run("list", home=tmp_path).stdout
 
     # Add a second entry and prune via factory JSON snapshot.
@@ -95,7 +96,7 @@ def test_upsert_pause_resume_prune_and_remove_cli(tmp_path: Path) -> None:
             {
                 "initiatives": [
                     {"id": "finished-one", "state": "done"},
-                    {"id": "podman-pilot", "state": "active"},
+                    {"id": "widget-rewrite", "state": "active"},
                 ]
             }
         )
@@ -103,10 +104,10 @@ def test_upsert_pause_resume_prune_and_remove_cli(tmp_path: Path) -> None:
     pruned = run("prune", "--factory-json", str(snap), home=tmp_path)
     assert pruned.returncode == 0 and "pruned 1" in pruned.stdout
     out = run("list", home=tmp_path).stdout
-    assert "podman-pilot" in out and "finished-one" not in out
+    assert "widget-rewrite" in out and "finished-one" not in out
 
-    assert run("remove", "--id", "podman-pilot", home=tmp_path).returncode == 0
-    assert run("remove", "--id", "podman-pilot", home=tmp_path).returncode == 1
+    assert run("remove", "--id", "widget-rewrite", home=tmp_path).returncode == 0
+    assert run("remove", "--id", "widget-rewrite", home=tmp_path).returncode == 1
 
 
 def test_validation_rejects_bad_schema_and_refs(tmp_path: Path) -> None:
@@ -123,3 +124,14 @@ def test_validation_rejects_bad_schema_and_refs(tmp_path: Path) -> None:
     assert done.returncode == 1
     for expected in ("id:", "title:", "issues:", "unknown key", "pct:", "invalid ISO"):
         assert expected in done.stderr, done.stderr
+
+
+def test_parallel_upserts_lose_no_entry(tmp_path: Path) -> None:
+    with ThreadPoolExecutor(8) as pool:
+        done = list(
+            pool.map(
+                lambda i: run("upsert", "--id", f"e{i}", "--title", "t", home=tmp_path), range(8)
+            )
+        )
+    assert all(d.returncode == 0 for d in done), [d.stderr for d in done]
+    assert "8 initiatives" in run("validate", home=tmp_path).stdout

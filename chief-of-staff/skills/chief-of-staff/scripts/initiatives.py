@@ -16,13 +16,15 @@
     uv run initiatives.py [--home <setup>] prune --done-ids <id1,id2,...>
 
 Schema-validated and atomic (writes `.part` then renames), so coordinators never leave corrupt YAML.
-`factory.py` overlays live GitHub and Omnigent state onto every entry; missing files are ignored.
+`factory.py` overlays live GitHub and Omnigent state onto every entry; missing files are ignored. A changing command locks `<manifest>.lock`, so parallel writers lose no
+update. See ../references/factory-dashboard.md for how the dashboard reads the manifest.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import json
 import re
 import sys
@@ -88,7 +90,7 @@ def validate_entry(raw: Any, idx: int) -> tuple[dict[str, Any] | None, list[str]
         eid_label = tag
     else:
         eid_label = eid
-    unknown = sorted(set(raw) - ALLOWED_KEYS)
+    unknown = sorted(str(k) for k in set(raw) - ALLOWED_KEYS)
     if unknown:
         errors.append(f"{eid_label}: unknown key(s): {', '.join(unknown)}")
     title = raw.get("title")
@@ -146,11 +148,12 @@ def validate_entry(raw: Any, idx: int) -> tuple[dict[str, Any] | None, list[str]
 
 def load_manifest(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     """Load and validate an initiatives manifest. Missing file returns ([], [])."""
-    if not path.exists():
-        return [], []
     try:
-        raw = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as e:
+        if not path.exists():
+            return [], []
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # ValueError covers bad UTF-8 and impossible YAML dates.
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as e:
         return [], [f"{path.name}: {e}"]
     if raw is None:
         return [], []
@@ -188,7 +191,7 @@ def save_manifest(path: Path, entries: list[dict[str, Any]]) -> None:
         clean_entries.append(out)
     text = yaml.safe_dump({"initiatives": clean_entries}, sort_keys=False, allow_unicode=True)
     part = path.with_name(path.name + ".part")
-    part.write_text(text)
+    part.write_text(text, encoding="utf-8")
     part.replace(path)
 
 
@@ -330,6 +333,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
+    if args.cmd in ("validate", "list"):
+        return _run(args, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(path.name + ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _run(args, path)
+
+
+def _run(args: argparse.Namespace, path: Path) -> int:
     entries, warnings = load_manifest(path)
     if args.cmd == "validate":
         if warnings:
