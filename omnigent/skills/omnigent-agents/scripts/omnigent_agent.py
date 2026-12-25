@@ -927,8 +927,8 @@ _UNIT_SECONDS = {
 
 
 # A cloud vendor's daily allowance is spent (#5379): the record that cools its pool down, in the same file as the
-# harness records. It needs both a daily allowance, quota or limit and a word saying it ran out, so prose that only
-# names a daily limit records nothing.
+# harness records. It needs the vendor's refusal of "today's allowance", or both a daily allowance, quota or limit
+# and a word saying it ran out, so prose that only names a daily limit records nothing.
 DAILY_QUOTA_REASON = "daily quota"
 DAILY_QUOTA = re.compile(
     r"\bdaily(?![a-z])[\w\s()-]{0,60}?(?<![a-z])(?:allowance|quota|limit)(?![a-z])",
@@ -941,18 +941,24 @@ QUOTA_SPENT = re.compile(
 )
 
 
+# claude.ai's refusal of a new cloud environment: "You've used today's allowance of remote agent environment time,
+# so a new environment can't start right now."
+TODAY_SPENT = re.compile(r"\bused(?: up)? today['\u2019]s allowance\b", re.IGNORECASE)
+
+
 def daily_quota_reset(text: str, now: float) -> float | None:
     """When the daily-quota exhaustion in `text` ends, else None for text that reports none: the reset it names, or
     the next 00:00 UTC."""
-    if not (DAILY_QUOTA.search(text) and QUOTA_SPENT.search(text)):
+    if not (TODAY_SPENT.search(text) or (DAILY_QUOTA.search(text) and QUOTA_SPENT.search(text))):
         return None
-    # ponytail: a vendor that resets later is picked once more, fails and is recorded again
+    # ponytail: a vendor that resets later is picked once more, fails and is recorded again; a per-pool reset
+    # hour in the loop config if that costs too many starts
     return harness_reset_time(text, now) or (now // 86400 + 1) * 86400
 
 
 def harness_availability_path() -> Path:
     """Where verifier harnesses found unavailable (a usage limit, a login refusal) are recorded, one file per host
-    account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`)."""
+    account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`) or cloud pool name."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
     return cache / "verifier-harnesses.json"
 
@@ -964,6 +970,20 @@ def harness_availability_state() -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return state if isinstance(state, dict) else {}
+
+
+def write_harness_availability(state: dict[str, Any]) -> None:
+    """Replace the record file in one step, so a concurrent start never reads half of it. A write that fails is
+    dropped: the next failed start records again."""
+    path = harness_availability_path()
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def record_harness_unavailable(
@@ -1002,12 +1022,7 @@ def record_harness_unavailable(
         "recorded_at": now,
         "detail": detail[:240],
     }
-    path = harness_availability_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state))
-    except OSError:
-        pass
+    write_harness_availability(state)
     return until
 
 
@@ -1017,10 +1032,7 @@ def clear_harness_unavailable(harness: str) -> None:
     if harness not in state:
         return
     del state[harness]
-    try:
-        harness_availability_path().write_text(json.dumps(state))
-    except OSError:
-        pass
+    write_harness_availability(state)
 
 
 def agy_model_group(model: str | None) -> str:
@@ -1394,6 +1406,22 @@ def record_pool_cooldown(
                 f"cloud pool {pool.name!r} is cooling down until {utc_minute(until)} (daily quota)"
             )
     return ""
+
+
+def record_session_cooldown(info: dict, items: list[dict]) -> str:
+    """``record_pool_cooldown`` for a failed session: its ``last_task_error`` and what the harness reported since
+    the last user message, never the assistant's own words, which may only quote a refusal."""
+    texts = [str((info.get("last_task_error") or {}).get("message") or "")]
+    for item in reversed(items):
+        if item.get("role") == "user":
+            break
+        if item.get("role") != "assistant":
+            texts.append(text_of(item))
+    return record_pool_cooldown(
+        _known_cloud_pools(str(info.get("workspace") or "") or None),
+        (str(info.get("harness") or ""), str(info.get("agent_name") or "")),
+        texts,
+    )
 
 
 def cooldown_report() -> str:
@@ -8239,6 +8267,14 @@ def start(
             survivors.append(sid)
             print(f"abandoned session {sid} survives: {e}", file=sys.stderr)
 
+    def died(sid: str) -> str:
+        """The error a session failed with, for the start's own failure: a vendor's refusal is only there."""
+        try:
+            error = (og.info(sid).get("last_task_error") or {}).get("message")
+        except Fail:
+            return ""
+        return f" ({error})" if error else ""
+
     def failed(reason: str) -> Fail:
         left = f"; abandoned sessions survive: {', '.join(survivors)}" if survivors else ""
         return Fail(reason + left)
@@ -8452,9 +8488,10 @@ def start(
             )
             raise
         except Fail as e:
+            why = died(sid)
             abandon(sid)
-            raise failed(f"start failed: {sid}: {e}") from e
-        reasons.append(f"{sid}: brief not in history after {confirm_seconds:.0f}s")
+            raise failed(f"start failed: {sid}: {e}{why}") from e
+        reasons.append(f"{sid}: brief not in history after {confirm_seconds:.0f}s{died(sid)}")
         abandon(sid)
     raise failed("start failed: " + "; ".join(reasons))
 
@@ -8685,17 +8722,7 @@ def wait(
             cooled = ""  # the pool a spent daily quota just cooled down
             if status == "failed":
                 error = (info.get("last_task_error") or {}).get("message") or "(no last_task_error)"
-                since_user: list[str] = [error]
-                for item in reversed(items):
-                    if item.get("role") == "user":
-                        break
-                    if item.get("role") != "assistant":
-                        since_user.append(text_of(item))
-                if cooled := record_pool_cooldown(
-                    _known_cloud_pools(str(info.get("workspace") or "") or None),
-                    (str(info.get("harness") or ""), str(info.get("agent_name") or "")),
-                    since_user,
-                ):
+                if cooled := record_session_cooldown(info, items):
                     print(cooled, file=sys.stderr)
                 elif harness_name := harness_of_session(info):
                     texts = [error] + [
@@ -10915,6 +10942,10 @@ def watch(
                 and (before is not None or key[0] == "blocked")
             ):
                 changes.append(line)
+                if key[0] == "failed":  # a failure ``wait`` never saw cools its pool too
+                    with contextlib.suppress(Fail):
+                        if cooled := record_session_cooldown(og.info(sid), og.items(sid)):
+                            print(cooled, file=sys.stderr)
         if changes:
             return changes
         first = False

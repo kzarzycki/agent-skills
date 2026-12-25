@@ -143,3 +143,98 @@ def test_a_session_that_fails_on_the_daily_quota_cools_its_pool(
     assert omnigent_agent.pool_cooldown("claude-cloud") is not None
     assert omnigent_agent.pool_cooldown("agy-cloud") is None
     assert og.posts == 1  # neither relaunched nor resumed
+
+
+VENDOR = (
+    "You've used today's allowance of remote agent environment time, so a new environment can't start"
+    " right now."
+)
+
+
+@pytest.mark.parametrize("text", [VENDOR, VENDOR.replace("'", "\u2019")])
+def test_the_vendors_own_refusal_cools_the_pool_and_fails_over(
+    clock: list[float], text: str
+) -> None:
+    assert cool("claude-cloud", text)
+    assert pick(preferred="claude-cloud", spillover_only=True).pool.name == "agy-cloud"
+
+
+def failed_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
+) -> tuple[FakeOmnigent, str]:
+    og = FakeOmnigent(status="failed")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    info = og.info
+    og.info = lambda s: {  # type: ignore[method-assign]
+        **info(s),
+        "harness": "acp:claude-cloud",
+        "last_task_error": {"message": error},
+    }
+    monkeypatch.setattr(omnigent_agent, "_known_cloud_pools", lambda *_: POOLS)
+    return og, sid
+
+
+def test_a_cooled_session_is_not_relaunched_where_it_otherwise_would_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = f"{omnigent_agent.SETUP_FAILED}: {VENDOR}"
+    assert omnigent_agent.recovery(error, []) == "setup"
+    og, sid = failed_session(tmp_path, monkeypatch, error)
+    relaunched: list[str] = []
+    with pytest.raises(omnigent_agent.Fail, match="ended \\(failed\\)"):
+        omnigent_agent.wait(
+            og,
+            sid,
+            tmp_path / "r.md",
+            relaunch=lambda: relaunched.append(sid) or sid,  # type: ignore[func-returns-value]
+        )
+    assert relaunched == []
+    assert og.posts == 1
+
+
+def test_the_refusal_is_read_from_the_sessions_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, sid = failed_session(tmp_path, monkeypatch, "boom")
+    items = og.items
+    og.items = lambda s: [*items(s), {"type": "error", "content": [{"text": VENDOR}]}]  # type: ignore[method-assign]
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    assert omnigent_agent.pool_cooldown("claude-cloud") is not None
+
+
+def test_watch_records_a_failure_wait_never_saw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, sid = failed_session(tmp_path, monkeypatch, VENDOR)
+    info = og.info
+    looks: list[str] = []
+    # running at watch's first look, failed from then on
+    og.info = lambda s: (  # type: ignore[method-assign]
+        looks.append(s) or ({**info(s), "status": "running"} if len(looks) == 1 else info(s))
+    )
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    assert "failed" in omnigent_agent.watch(og, [sid])[0]
+    assert omnigent_agent.pool_cooldown("claude-cloud") is not None
+
+
+def test_a_start_that_loses_its_brief_names_the_sessions_error(tmp_path: Path) -> None:
+    og = FakeOmnigent(deaf={0, 1, 2, 3})
+    info = og.info
+    og.info = lambda s: {**info(s), "last_task_error": {"message": VENDOR}}  # type: ignore[method-assign]
+    with pytest.raises(omnigent_agent.Fail, match="used today's allowance"):
+        omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+
+
+def test_the_record_file_is_replaced_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    cool("claude-cloud")
+    path = omnigent_agent.harness_availability_path()
+    before = path.read_text()
+
+    def interrupted(*_: object) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(omnigent_agent.os, "replace", interrupted)
+    cool("agy-cloud")
+    assert path.read_text() == before
+    assert list(path.parent.glob("*.tmp")) == []
