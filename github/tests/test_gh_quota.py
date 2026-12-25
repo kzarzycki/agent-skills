@@ -824,6 +824,24 @@ def test_a_binary_gh_keeps_the_shim_on_path_so_its_own_calls_count(
     assert done.returncode == 0 and logged_args(log)[-2:] == ["-c 'gh -c true'", "-c true"]
 
 
+def test_find_system_gh_takes_a_binary_over_a_wrapper_and_skips_every_shim(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = setup
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(SCRIPTS / "gh", other / "gh")
+    env = wrapped(env, tmp_path)
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    (binary / "gh").write_bytes(b"\x7fELF")
+    (binary / "gh").chmod(0o755)
+    path = f"{tmp_path / 'shims'}:{other}:{tmp_path / 'launcher'}:{binary}"
+    assert gq.find_system_gh(path) == binary / "gh"
+    assert gq.find_system_gh(f"{other}:{tmp_path / 'launcher'}") == tmp_path / "launcher" / "gh"
+    assert gq.find_system_gh(str(other)) is None
+
+
 def test_rate_runs_the_launcher_ahead_of_a_binary_gh_and_skips_every_shim(
     setup: tuple[dict[str, str], Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
