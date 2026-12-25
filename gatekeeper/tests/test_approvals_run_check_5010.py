@@ -144,3 +144,19 @@ def test_a_stopped_check_that_does_not_end_refuses(monkeypatch, steps) -> None:
     monkeypatch.setattr(helper, "KILL_WAIT_SECONDS", 0.2)
     with pytest.raises(approvals.Refused, match=r"the check itself \(pid \d+\) did not end"):
         approvals.run_check(["sleep", "60"], budget=0.2)
+
+
+def test_an_interrupted_check_that_does_not_end_warns_and_raises_its_own_error(
+    monkeypatch, capsys, steps
+) -> None:
+    helper = approvals.job_helper
+
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(helper, "stop_job_processes", lambda *_, **__: [])
+    monkeypatch.setattr(helper, "KILL_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(POPEN, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        approvals.run_check(["sleep", "60"])
+    assert "the check itself" in capsys.readouterr().err
