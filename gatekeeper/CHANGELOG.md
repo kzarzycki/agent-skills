@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.192 - 2026-12-25
+
+- `incubating.stale_days` (whole number, 1 or more; default `30`) is now in `SCHEMA` and documented in the policy settings tables, and `.github/workflows/incubating-nightly.yml` reads it from `.gatekeeper.yml` instead of the hardcoded `STALE_DAYS` constant (#1331).
+- `job.py` writes `loop-exit <pid> <n>` (matching its `run <pid>` marker) instead of a bare `exit <n>` line at the end of a detached job's log, so a command printing `exit 0` cannot end `wait-for --log --pid` early (#1607).
+- `select_affected.py` in the gatekeeper skill selects the tests a change affects in a repo of any language, from targets, dependencies and naming rules declared in `.agents/affected-tests.yml`, and answers `full` whenever it can't tell (#5374).
+- `select_affected.py` also takes per-target `template`s, a `max_suites` cap, `--platform` splits, a `graph_command` for generated targets, skip lists, a known-suites check and `--extra-suite` (#5377).
+
 ## 0.37.191 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.

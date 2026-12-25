@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.192 - 2026-12-25
+
+- `agent-hygiene` finds a checkout's `agent-sync` or `agent:sync` task through mise, so an included or file task counts, but only one the checkout itself defines, and runs `apm` through mise when mise manages it. A checkout where `mise tasks ls` fails (an untrusted or unreadable config) is now reported to its manager, not installed with plain `apm` (#5365).
+- The real-mise test of agent-hygiene clears `CI`, `GITHUB_ACTIONS` and `MISE_YES`, so its untrusted-config case passes in GitHub Actions too (#5385).
+
 ## 0.37.191 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
