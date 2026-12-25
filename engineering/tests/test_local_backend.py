@@ -558,3 +558,42 @@ def test_an_agent_job_py_is_still_closing_is_listed_as_ended(world, capsys, monk
         patched.setattr(backend, "job", draining)
         assert backend.main(["list"]) == 0
     assert f"{agent} ended codex" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("also_the_job", [False, True], ids=["close", "by-hand"])
+def test_an_agent_whose_record_cannot_be_read_refuses_every_start_and_names_the_way_out(
+    world, capsys, monkeypatch, also_the_job
+) -> None:
+    monkeypatch.setenv("STUB", "hang")
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    pid = child_pid(world)
+    folder = world.home / backend.STATE / agent
+    record = folder / "job.json"
+    saved = record.read_bytes()
+    (folder / "agent.json").write_text("{")
+    if also_the_job:
+        record.write_bytes(b"")
+    try:
+        assert world.start() == 1
+        err = capsys.readouterr().err
+        assert f"`close {agent}`" in err and f"delete {folder}" in err
+        assert not gone(pid)
+    finally:
+        record.write_bytes(saved)  # else nothing can stop the stub
+    assert backend.main(["close", agent, "--timeout", "0.2"]) == 0
+    assert world.start() == 0
+
+
+def test_a_record_a_close_takes_while_a_start_reads_it_refuses_nothing(
+    world, capsys, monkeypatch
+) -> None:
+    ended(world, capsys)
+
+    def closed_meanwhile(agent: str) -> None:
+        (world.home / backend.STATE / agent / "agent.json").unlink()
+
+    world.report = world.repo / "tmp/other.md"
+    with monkeypatch.context() as patched:
+        patched.setattr(backend, "agent_record", closed_meanwhile)
+        assert world.start() == 0

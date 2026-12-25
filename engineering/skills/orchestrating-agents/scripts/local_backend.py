@@ -142,10 +142,17 @@ def claims() -> Iterator[None]:
 
 
 def claimant(report: Path) -> str:
-    """The agent not yet closed whose report or question file ``report``'s would be, else ''."""
+    """The agent not yet closed whose report or question file ``report``'s would be, else ''. Refused where a record
+    can't be read, since its agent may hold any report."""
     mine = {str(report), f"{report}{QUESTION}"}
     for meta in (Path.home() / STATE).glob("*/agent.json"):
         found = agent_record(meta.parent.name)
+        if found is None and meta.exists():  # else a `close` took it meanwhile
+            agent = meta.parent.name
+            raise Refused(
+                f"{agent}'s record can't be read, so no report is known to be free: `close {agent}`, or where that"
+                f" refuses too, delete {meta.parent} once no process of it is left"
+            )
         if found and mine & {found["report"], found["report"] + QUESTION}:
             return meta.parent.name
     return ""

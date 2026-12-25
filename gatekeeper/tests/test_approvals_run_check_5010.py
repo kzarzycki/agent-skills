@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 from approvals_harness import approvals
+
+POPEN = subprocess.Popen  # the class: a fixture below replaces the name
 
 
 @pytest.fixture
@@ -69,3 +72,75 @@ def test_an_interrupted_check_raises_its_own_error_and_says_what_was_left(
         approvals.run_check(["true"])
     assert "may still run" in capsys.readouterr().err
     assert unlisted == []
+
+
+def refuse_group_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a sandbox that denies `killpg` leaves it."""
+    real = os.killpg
+
+    def denied(pgid: int, sig: int) -> None:
+        if sig:
+            raise PermissionError("denied")
+        real(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", denied)
+    monkeypatch.setattr(approvals.job_helper, "KILL_WAIT_SECONDS", 0.2)
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch):
+    """Every check's process, killed afterwards whatever the test refused it."""
+    started: list = []
+    real = approvals.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(approvals.subprocess, "Popen", popen)
+    yield started
+    for step in started:
+        step.kill()
+        step.wait()
+
+
+@pytest.mark.parametrize("path", ["timeout", "interrupted"])
+def test_a_check_that_cannot_be_signalled_is_named_and_never_waited_on_without_end(
+    unlisted, monkeypatch, capsys, steps, path
+) -> None:
+    refuse_group_signals(monkeypatch)
+    if path == "interrupted":
+
+        def interrupted(*_, **__):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(POPEN, "communicate", interrupted)
+    began = time.monotonic()
+    if path == "timeout":
+        with pytest.raises(approvals.Refused, match="may still run.*did not end"):
+            approvals.run_check(["sleep", "60"], budget=0.2)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            approvals.run_check(["sleep", "60"])
+        assert "may still run" in capsys.readouterr().err
+    assert time.monotonic() - began < 30
+    assert steps[0].poll() is None  # it does run on, as said
+
+
+def test_what_survives_sigkill_is_named_and_the_check_never_waited_on_without_end(
+    monkeypatch, steps
+) -> None:
+    helper = approvals.job_helper
+    left = [helper.ProcInfo(4242, 1, 4242, "D", "stuck")]
+    monkeypatch.setattr(helper, "stop_job_processes", lambda *_, **__: left)
+    monkeypatch.setattr(helper, "KILL_WAIT_SECONDS", 0.2)
+    with pytest.raises(approvals.Refused, match="may still run, after SIGKILL: pid 4242"):
+        approvals.run_check(["sleep", "60"], budget=0.2)
+
+
+def test_a_stopped_check_that_does_not_end_refuses(monkeypatch, steps) -> None:
+    helper = approvals.job_helper
+    monkeypatch.setattr(helper, "stop_job_processes", lambda *_, **__: [])
+    monkeypatch.setattr(helper, "KILL_WAIT_SECONDS", 0.2)
+    with pytest.raises(approvals.Refused, match=r"the check itself \(pid \d+\) did not end"):
+        approvals.run_check(["sleep", "60"], budget=0.2)

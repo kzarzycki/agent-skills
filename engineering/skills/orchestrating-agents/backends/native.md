@@ -46,7 +46,8 @@ offered: it isn't proven here.
 | `list` | the agents not closed yet |
 | `close <id>` | stops the CLI and everything it started (gatekeeper skill's `job.py`, whose docstring names a macOS limit). Where the job record can't be read it refuses and names the folder to delete by hand once no process is left |
 
-A report or question file already at the path, or another open agent's claim on it, refuses the start. Nothing resumes an
+A report or question file already at the path, another open agent's claim on it, or an agent whose record can't be read
+(so its claim can't be told) refuses the start. Nothing resumes an
 agent: answer a question in a new brief.
 
 Permissions are set by flags, over the developer's own defaults, and nobody can approve anything:

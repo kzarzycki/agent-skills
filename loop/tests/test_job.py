@@ -349,33 +349,6 @@ def test_stop_never_signals_its_own_callers_group(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
 
 
-def test_bsd_ps_eww_fallback_matches_job_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify the macOS (no /proc) environment scan parses `ps eww` output."""
-    job = load_job_module()
-    monkeypatch.setattr(job.Path, "is_dir", lambda self: str(self) != "/proc")
-
-    fake_out = (
-        "  101 /usr/bin/python3 worker.py PATH=/usr/bin AGENT_JOB_ID=job-abc123 HOME=/tmp\n"
-        "  102 /usr/bin/python3 other.py AGENT_JOB_ID=job-abc1234\n"
-        "  103 /usr/bin/sleep 60 AGENT_JOB_ID=job-abc123\n"
-    )
-    arguments = fake_out
-    for env in (
-        " PATH=/usr/bin AGENT_JOB_ID=job-abc123 HOME=/tmp",
-        " AGENT_JOB_ID=job-abc1234",
-        " AGENT_JOB_ID=job-abc123",
-    ):
-        arguments = arguments.replace(env, "", 1)
-
-    def ps(cmd, **_):
-        return subprocess.CompletedProcess(
-            cmd, 0, stdout=fake_out if cmd[1] == "eww" else arguments, stderr=""
-        )
-
-    monkeypatch.setattr(job.subprocess, "run", ps)
-    assert job.pids_with_job_id("job-abc123") == {101, 103}
-
-
 def test_verifier_md_starts_no_hand_written_setsid() -> None:
     """The rule reaching the lead and the verifier is tests/test_loop_rule_registry.py's job-helper."""
     text = " ".join(VERIFIER_MD.read_text(encoding="utf-8").split())
@@ -444,6 +417,7 @@ def test_stale_record_refuses_to_signal_reused_pgid_or_guardian_pid(tmp_path: Pa
             "leader_start_id": "proc:0",
             "guardian_pid": 99999999,
             "guardian_pgid": 99999999,
+            "group_emptied": False,  # a guardian that crashed never saw it empty
         }
         running_reused_path = tmp_path / "reused_running.json"
         running_reused_path.write_text(json.dumps(reused_running), encoding="utf-8")
@@ -455,6 +429,15 @@ def test_stale_record_refuses_to_signal_reused_pgid_or_guardian_pid(tmp_path: Pa
         assert pid_exists(unrelated.pid), (
             "unrelated process must not be signaled on start-id mismatch"
         )
+        # one that did see it empty leaves nothing under that number to stop
+        running_reused_path.write_text(
+            json.dumps({**reused_running, "group_emptied": True}), encoding="utf-8"
+        )
+        res_emptied = run_job(
+            "stop", "--record", str(running_reused_path), "--host-md", str(empty_host)
+        )
+        assert res_emptied.returncode == 0, res_emptied.stderr
+        assert pid_exists(unrelated.pid), "a group seen empty must not be signalled"
 
         # Case C: Queued (waiting_lock) record whose guardian_pid was reused by an unrelated process.
         reused_queued = {

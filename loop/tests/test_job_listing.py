@@ -6,8 +6,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -20,11 +20,6 @@ job = load_job_module()
 
 PS_GONE = None  # no `ps` on PATH at all
 PS_FAILS = "#!/bin/sh\necho 'ps: operation not permitted' >&2\nexit 1\n"
-# procps takes `ps eww -axo`, macOS's spelling, only written its own way
-PS_MACOS = f"""#!/bin/sh
-[ "$1" = eww ] && exec {shutil.which("ps")} axeww -o pid=,command=
-exec {shutil.which("ps")} "$@"
-"""
 
 
 def no_proc(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,9 +37,31 @@ def broken_ps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str | Non
     monkeypatch.setenv("PATH", str(bin_dir))
 
 
-def macos_ps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The `ps` route on this host: /proc hidden from the module, `ps` answering as macOS's does."""
-    broken_ps(monkeypatch, tmp_path, PS_MACOS)
+def block(argv: list[bytes], env: list[bytes], path: bytes = b"/bin/x") -> bytes:
+    """A KERN_PROCARGS2 block as macOS lays it out, the path NUL-padded to eight bytes."""
+    head = struct.pack("i", len(argv)) + path
+    head += b"\0" * (8 - len(head) % 8)
+    return head + b"".join(e + b"\0" for e in [*argv, *env, b"", b"apple=1"])
+
+
+def macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The macOS route: /proc hidden from the module. Where the host has no sysctl to answer, its blocks are built
+    from /proc."""
+    real = Path("/proc/self").is_dir()
+    no_proc(monkeypatch)
+    if not real:
+        return
+
+    def procargs(pid: int) -> bytes | None:
+        try:
+            argv, env = (
+                Path(f"/proc/{pid}/{name}").read_bytes() for name in ("cmdline", "environ")
+            )
+        except OSError:
+            return None
+        return block(argv.split(b"\0")[:-1], env.split(b"\0")[:-1])
+
+    monkeypatch.setattr(job, "_procargs", procargs)
 
 
 def alive(pid: int) -> bool:
@@ -186,7 +203,7 @@ def test_a_nested_start_keeps_every_outer_id() -> None:
     assert job.nested_env({"X": "1"}) == {"X": "1"}
 
 
-@pytest.mark.parametrize("route", ["proc", "ps"])
+@pytest.mark.parametrize("route", ["proc", "macos"])
 def test_a_job_is_found_by_an_ancestors_id(tmp_path: Path, monkeypatch, route) -> None:
     ids = {"mine": "job-a,job-x,job-b", "longer": "job-xy", "other": "ajob-x,job-a"}
     # macOS's `ps` hides the environment of a system binary such as /bin/sleep
@@ -196,8 +213,8 @@ def test_a_job_is_found_by_an_ancestors_id(tmp_path: Path, monkeypatch, route) -
         for name, value in ids.items()
     }
     try:
-        if route == "ps":
-            macos_ps(monkeypatch, tmp_path)
+        if route == "macos":
+            macos(monkeypatch)
         found = job.pids_with_job_id("job-x")
         assert {name for name, p in procs.items() if p.pid in found} == {"mine"}
     finally:
@@ -224,7 +241,7 @@ def test_stopping_the_outer_job_stops_one_started_inside_it_without_a_subreaper(
     # no subreaper, and no start ids, which were read from /proc and `ps` spells another way
     forced = {"subreaper": False, "leader_start_id": None, "guardian_start_id": None}
     outer.write_text(json.dumps({**record, **forced}))
-    macos_ps(monkeypatch, tmp_path)
+    macos(monkeypatch)
     assert job.main(["stop", "--record", str(outer), "--timeout", "3"]) == 0
     monkeypatch.undo()
     until(
@@ -232,20 +249,74 @@ def test_stopping_the_outer_job_stops_one_started_inside_it_without_a_subreaper(
     )
 
 
+# the guardian, telling each poll of its leader ("p") and of its group ("w"), and starting only once the member is up
+POLLED = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import job
+member, polls = job.Path(sys.argv[2]), job.Path(sys.argv[3])
+def told(letter, real):
+    def call(*args, **kwargs):
+        with polls.open("a") as out:
+            out.write(letter)
+        return real(*args, **kwargs)
+    return call
+real_popen = job.subprocess.Popen
+def popen(*args, **kwargs):
+    proc = real_popen(*args, **kwargs)
+    while not (member.is_file() and member.read_text().strip()):
+        time.sleep(0.02)
+    proc.poll = told("p", proc.poll)
+    job.subprocess.Popen = real_popen
+    return proc
+job.subprocess.Popen = popen
+job.wait_for_group_exit = told("w", job.wait_for_group_exit)
+sys.exit(job.main(sys.argv[4:]))
+"""
+
+
 @pytest.mark.parametrize("leader", ["waits", "has ended"])
-def test_a_nested_guardian_stops_its_group_on_term(started, tmp_path: Path, leader) -> None:
-    pid_file = tmp_path / "member"
+def test_a_nested_guardian_stops_its_group_on_term_and_not_before(tmp_path: Path, leader) -> None:
+    pid_file, record, polls = tmp_path / "member", tmp_path / "job.json", tmp_path / "polls"
     end = "wait" if leader == "waits" else "exit 0"
     # the member ignores TERM and, once the leader ends, only the group ties it to the job
     script = f"(trap '' TERM; exec sleep 60) & echo $! > {pid_file}; {end}"
-    record = started(script, env=under("job-outer"))
-    member = int(wait_for_file(pid_file))
-    data = json.loads(record.read_text())
-    if leader == "has ended":
-        until(lambda: not alive(data["pid"]), "the leader ends")
-    os.kill(data["guardian_pid"], signal.SIGTERM)
-    until(lambda: not alive(member), "the member ends")
-    until(lambda: json.loads(record.read_text())["status"] == "exited", "the record closes")
+    read, write = os.pipe()
+    args = ["_guard", "--record", str(record), "--job-id", "job-inner", "--ready-fd", str(write)]
+    helpers = [str(GATEKEEPER_JOB_SCRIPT.parent), str(pid_file), str(polls)]
+    guardian = subprocess.Popen(
+        [sys.executable, "-c", POLLED, *helpers, *args, "--", "sh", "-c", script],
+        env={**os.environ, job.ANCESTORS_ENV: "job-outer"},
+        pass_fds=(write,),
+        start_new_session=True,
+    )
+    os.close(write)
+    data: dict = {}
+    try:
+        assert os.read(read, 64)
+        data = json.loads(record.read_text())
+        member = int(wait_for_file(pid_file))
+        if leader == "has ended":
+            until(lambda: json.loads(record.read_text())["exit_code"] == 0, "the leader is reaped")
+        counted = "p" if leader == "waits" else "w"
+        # a second poll: what the first one did with no stop request is done
+        until(
+            lambda: (
+                polls.read_text().count(counted) >= 2
+                or json.loads(record.read_text())["status"] == "exited"
+            ),
+            "the guardian polls twice",
+        )
+        assert alive(member), "a poll with no stop request stopped the job"
+        guardian.send_signal(signal.SIGTERM)
+        until(lambda: not alive(member), "the member ends")
+        until(lambda: json.loads(record.read_text())["status"] == "exited", "the record closes")
+    finally:
+        os.close(read)
+        with contextlib.suppress(KeyError, OSError):
+            os.killpg(data["pgid"], signal.SIGKILL)
+        guardian.kill()
+        guardian.wait()
 
 
 def test_a_term_to_a_top_level_guardian_leaves_its_job_running(started, tmp_path: Path) -> None:
@@ -322,49 +393,138 @@ def test_an_ownership_check_ps_cannot_answer_is_an_error_not_someone_elses_proce
         child.wait()
 
 
-def ps_reads(monkeypatch: pytest.MonkeyPatch, *reads: tuple[str, str]) -> list[str]:
-    """macOS's route with `ps` answering each (with environment, arguments alone) pair in turn, the last one again."""
-    asked: list[str] = []
+ID = b"AGENT_JOB_ID=job-x"
+
+
+@pytest.mark.parametrize(
+    "argv, env, mine",
+    [
+        ([b"worker"], [b"HOME=/h", ID], True),
+        ([b"worker"], [b"AGENT_JOB_ANCESTORS=job-a,job-x"], True),
+        ([b"worker", b"", b""], [ID], True),
+        ([b"worker", ID], [b"HOME=/h"], False),
+        ([b"worker", b"", ID], [b"HOME=/h"], False),
+        ([b"worker"], [b"MESSAGE=checking " + ID + b" now"], False),
+        ([b"worker"], [b"MESSAGE=x AGENT_JOB_ANCESTORS=job-x"], False),
+        ([b"worker"], [ID + b"y"], False),
+    ],
+    ids=[
+        "env",
+        "ancestor",
+        "empty-args",
+        "argv",
+        "argv-after-empty",
+        "in-a-value",
+        "ancestor-in-a-value",
+        "longer",
+    ],
+)
+def test_only_a_whole_environment_entry_names_the_job(argv, env, mine) -> None:
+    assert job._carries(job._environment(block(argv, env)), "job-x") is mine
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        b"",
+        b"\x01\x00",
+        struct.pack("i", 1) + b"/bin/x",
+        struct.pack("i", -1) + b"/bin/x\0\0x\0" + ID + b"\0",
+        struct.pack("i", 3) + b"/bin/x\0\0a\0" + ID + b"\0",
+        struct.pack("i", 1) + b"/bin/x\0\0a\0" + ID,
+    ],
+    ids=["nothing", "half-a-count", "no-path-end", "negative", "short-of-argc", "entry-cut"],
+)
+def test_a_block_cut_short_names_no_job(cut) -> None:
+    assert not job._carries(job._environment(cut), "job-x")
+
+
+def test_the_entries_end_at_the_empty_one() -> None:
+    assert job._environment(block([b"w"], [b"A=1"])) == [b"A=1"]
+
+
+@pytest.mark.parametrize("answers", [(0, 0), (-1, 0), (0, -1)], ids=["read", "no-size", "no-block"])
+def test_the_block_is_asked_of_sysctl_for_that_pid(monkeypatch, answers) -> None:
+    import ctypes
+
+    raw, asked = block([b"w"], [ID]), []
+
+    class Libc:
+        def sysctl(self, mib, n, old, size, new, newlen):
+            asked.append((list(mib), n))
+            if old is None:
+                size._obj.value = (
+                    len(raw) + 64
+                )  # the size asked for is a bound, the read says how much
+                return answers[0]
+            ctypes.memmove(old, raw, len(raw))
+            size._obj.value = len(raw)
+            return answers[1]
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_, **__: Libc())
+    assert job._procargs(4242) == (raw if answers == (0, 0) else None)
+    assert asked[0] == ([1, 49, 4242], 3)
+
+
+def test_a_pid_whose_block_cannot_be_read_is_skipped(monkeypatch) -> None:
     no_proc(monkeypatch)
-
-    def run(cmd, **_):
-        turn = min(len(asked) // 2, len(reads) - 1)
-        asked.append(cmd[1])
-        return subprocess.CompletedProcess(cmd, 0, stdout=reads[turn][cmd[1] != "eww"], stderr="")
-
-    monkeypatch.setattr(job.subprocess, "run", run)
-    return asked
+    listed = [job.ProcInfo(pid, 1, pid, "S", "w") for pid in (7, 8)]
+    monkeypatch.setattr(job, "_procargs", lambda pid: None if pid == 7 else block([b"w"], [ID]))
+    assert job.pids_with_job_id("job-x", listed) == {8}
 
 
-@pytest.mark.parametrize("named", ["AGENT_JOB_ID=job-x", "AGENT_JOB_ANCESTORS=job-a,job-x"])
-def test_a_command_that_only_mentions_a_jobs_id_is_not_the_jobs(monkeypatch, named) -> None:
-    argv = f"7 echo {named} now\n"
-    ps_reads(monkeypatch, (f"7 echo {named} now HOME=/h\n", argv))
-    assert job.pids_with_job_id("job-x") == set()
-    ps_reads(monkeypatch, (f"7 echo {named} now HOME=/h {named}\n", argv))
-    assert job.pids_with_job_id("job-x") == {7}
+def group_of(*pids: int, leader_pid: int = 500) -> list:
+    return [job.ProcInfo(pid, 1, leader_pid, "S", "w") for pid in pids]
 
 
-def test_a_process_that_changed_between_the_reads_is_read_again(monkeypatch) -> None:
-    stale = ("7 sh -c x AGENT_JOB_ID=job-x\n", "7 sleep 9\n")
-    fresh = ("7 sleep 9 AGENT_JOB_ID=job-x\n", "7 sleep 9\n")
-    asked = ps_reads(monkeypatch, stale, fresh)
-    assert job.pids_with_job_id("job-x") == {7}
-    assert asked == ["eww", "-ww"] * 2
+def watched(monkeypatch, *listings: list) -> dict:
+    """The record of a job this process guards, and `listings` answered in turn to it."""
+    answers = iter(listings)
+    monkeypatch.setattr(job, "list_processes", lambda: next(answers))
+    monkeypatch.setattr(job, "pids_with_job_id", lambda *_: set())
+    return job.make_record(
+        500, ["x"], job_id="job-x", guardian_pid=os.getpid(), leader_start_id="old"
+    )
 
 
-@pytest.mark.parametrize("argv", ["7 sleep 9\n", "7 sh -c\n"], ids=["other", "prefix-of-a-word"])
-def test_one_that_never_reads_the_same_twice_is_an_error_not_ours_and_not_gone(
-    monkeypatch, argv
+def test_a_group_seen_empty_is_never_the_jobs_again(monkeypatch) -> None:
+    record = watched(monkeypatch, [], group_of(7))
+    assert job.inspect_job_processes(record)[1] == "absent"
+    found, status, *_ = job.inspect_job_processes(
+        record
+    )  # the number reused, by a group with no leader
+    assert (found, status) == ([], "absent")
+
+
+def test_a_leaderless_group_never_seen_empty_is_still_the_jobs(monkeypatch) -> None:
+    """Its members hide their environment; the live guardian is what ties them to the job."""
+    record = watched(monkeypatch, group_of(7), group_of(7))
+    for _ in range(2):
+        found, status, *_ = job.inspect_job_processes(record)
+        assert ([p.pid for p in found], status) == ([7], "owned")
+
+
+def test_only_the_jobs_guardian_notes_an_empty_group(monkeypatch) -> None:
+    record = watched(monkeypatch, [])
+    record["guardian_pid"] = os.getpid() + 1
+    job.inspect_job_processes(record)
+    assert job.GROUP_EMPTIED not in record
+
+
+def test_the_guardian_saves_that_its_group_emptied_while_a_descendant_keeps_it(
+    started, tmp_path: Path
 ) -> None:
-    ps_reads(monkeypatch, ("7 sh -cx AGENT_JOB_ID=job-x\n", argv))
-    with pytest.raises(job.ListingError, match="pid 7 names the job and changed"):
-        job.pids_with_job_id("job-x")
-
-
-def test_one_gone_by_the_second_read_and_one_that_names_no_job_are_left_out(monkeypatch) -> None:
-    ps_reads(monkeypatch, ("7 sh AGENT_JOB_ID=job-x\n8 new HOME=/h\n", "8 other\n"))
-    assert job.pids_with_job_id("job-x") == set()
+    pid_file = tmp_path / "away"
+    away = "import os,time; os.setsid(); open(os.environ['F'],'w').write(str(os.getpid())); time.sleep(60)"
+    record = started(
+        f'F={pid_file} {sys.executable} -c "{away}" >/dev/null 2>&1 & while [ ! -s {pid_file} ]; do sleep 0.02; done'
+    )
+    pid = int(wait_for_file(pid_file))
+    try:
+        until(lambda: json.loads(record.read_text()).get(job.GROUP_EMPTIED), "the record notes it")
+        assert json.loads(record.read_text())["status"] == "running"
+    finally:
+        os.kill(pid, signal.SIGKILL)
 
 
 def dead_listing(*_, **__):
