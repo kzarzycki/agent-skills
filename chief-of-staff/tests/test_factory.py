@@ -639,7 +639,7 @@ def test_a_session_below_a_parent_loop_nests_under_it() -> None:
         "mine": False,
     }
     html = render(page_data(sessions=[s("c", "a"), s("a", "b"), s("b", "a")]))
-    tree = html[html.index('id="lineage"') :]
+    tree = html[html.index('id="tree"') :]
     assert tree.index("t-b") < tree.index("t-a") < tree.index("t-c") or tree.index(
         "t-a"
     ) < tree.index("t-c")

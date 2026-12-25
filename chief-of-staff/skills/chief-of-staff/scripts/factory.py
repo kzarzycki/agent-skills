@@ -14,7 +14,7 @@ their short names, older names and Omnigent project ids that map to them, words 
 (optional) and the address it binds. A setup whose titles name private repos keeps the default 127.0.0.1.
 
 Sources: the Omnigent API (live sessions, the newest 1,000 with archived ones, hosts, question
-cards, the circuit breaker's status, usage totals) every 60 s; GitHub GraphQL
+cards, scheduled tasks, the circuit breaker's status, usage totals) every 60 s; GitHub GraphQL
 (issues, PRs, checks, tags of dashboard.repos; about 12 points a repo) every 5 min while someone has the page open, hourly
 otherwise; Prometheus (Omnigent's spend by attribute and per PR, burn rate, breaker events and rate limits, when
 dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass; the open asks (factory_asks.py)
@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cos_values
 import factory_asks
+import factory_sessions
 import factory_work
 import initiatives as init_mod
 from factory_work import compute_progress, ts
@@ -1116,6 +1117,10 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         cards, by_pr = [n for n in STATE.get("needs", []) if n["source"] == "inbox"], LAST_BY_PR[0]
     LAST_BY_PR[0] = by_pr
     guard = limits(og, errors)
+    try:
+        failing = factory_sessions.failing_tasks(og, LINK, clean)
+    except Exception as e:  # noqa: BLE001 — keep the last list and say why it is stale
+        errors["scheduled tasks"], failing = clean(str(e), 200), STATE.get("failing_tasks", [])
     due = now - gh_cache.get("at", 0) >= (GH_FAST if now - LAST_VIEW[0] < VIEWED else GH_SLOW)
     if due:  # stamped even when a repo fails: a failing repo is retried on the normal cadence, not every pass
         gh_cache["at"], gh_cache["errors"] = now, {}
@@ -1171,6 +1176,7 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         "work": work,
         "sessions": sessions,
         "hosts": hosts,
+        "failing_tasks": failing,
         "spend": money,
         "prometheus": bool(PROM),  # unset: the page shows no Prometheus panels at all
         **guard,
