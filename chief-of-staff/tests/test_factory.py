@@ -1271,3 +1271,29 @@ def test_a_pass_survives_a_manifest_loader_that_raises(
     monkeypatch.setattr(factory, "limits", lambda *a: {})
     monkeypatch.setattr(factory, "spend", lambda: None)
     assert "unforeseen" in factory.collect(None, None, {"at": NOW}, NOW)["errors"]["initiatives"]
+
+
+@pytest.mark.parametrize(
+    ("labels", "keep", "reason"),
+    [
+        ({"omnigent.keep": " updater binary stale "}, True, "updater binary stale"),
+        ({"omnigent.keep": ""}, False, None),
+        ({"omnigent.keep": "  \n "}, False, None),
+        ({}, False, None),
+        ({"omni.keep": "true"}, True, None),
+        ({"omnigent.keep": "secretplan_v2 broke"}, True, "[private] broke"),
+    ],
+)
+def test_a_session_is_kept_for_its_omnigent_keep_reason(
+    tmp_path: Path, factory, labels: dict, keep: bool, reason: str | None
+) -> None:
+    factory.configure(values(tmp_path, "dashboard:\n  redact: [secretplan\\w*]\n"))
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            if path.startswith("/v1/sessions"):
+                return {"data": [{"id": "s1", "status": "idle", "labels": labels}]}
+            return {"hosts": []}
+
+    (row,), *_ = factory.collect_omnigent(Og(), str, 0)
+    assert (row["keep"], row["keep_reason"]) == (keep, reason)

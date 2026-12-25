@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.183 - 2026-12-25
+
+- **`loop_config.py check` accepts `tracker: local`** in `.gatekeeper.yml`, the gatekeeper's local-ticket setup (#5284).
+
 ## 0.37.182 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.

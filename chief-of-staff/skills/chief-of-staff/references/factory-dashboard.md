@@ -39,7 +39,7 @@ The count is the open asks and nothing else: each is live work blocked on the ow
 
 `scripts/factory_work.py` puts every open PR and every live session but a coordinator's (role `manager`, or a title that is only `CoS`, `Chief of Staff`, `PM` or `Project Manager`) in exactly one row of three lists:
 
-- **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions. A PR that closes no issue shows in the epic or issue whose session works on it.
+- **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions (role `brainstorm` or `direct`, or one with no role that the owner opened or that is kept: `omnigent.keep`, legacy `omni.keep`). A PR that closes no issue shows in the epic or issue whose session works on it.
 - **Parked**, folded: the same kinds of row whose epic or issue carries `loop:hold`, or whose manifest entry is paused.
 - **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, one-offs and any kind of session the page does not know.
 

@@ -626,6 +626,7 @@ def collect_omnigent(og, asks, now):
         items = items_of(s, repo)
         role = role_of(s)
         line = clean(labels.get("status.line", ""), 140)
+        keep_reason = clean(labels.get("omnigent.keep"))
         row = {
             "id": s["id"],
             "link": LINK + s["id"],
@@ -645,7 +646,9 @@ def collect_omnigent(og, asks, now):
                 or labels.get("omnigent.created_by_session_id")
                 or labels.get("omnigent.scheduled_task_origin")
             ),
-            "keep": str(labels.get("omni.keep") or "").lower() in ("1", "true", "yes"),
+            "keep": bool(keep_reason)
+            or str(labels.get("omni.keep") or "").lower() in ("1", "true", "yes"),
+            "keep_reason": keep_reason or None,
             "direct": role == "direct" or labels.get("omni.role") == "direct",
             "initiative": clean(
                 labels.get("inherit.initiative") or labels.get("omni.initiative") or "", 80
