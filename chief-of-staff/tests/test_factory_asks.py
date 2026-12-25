@@ -90,23 +90,48 @@ def test_a_done_owner_step_closes_and_the_count_drops_while_the_issue_stays_open
     factory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     done = {"yes": False}
-    held = [ask(done_check="github_secret:TOKEN"), ask(id="a2", blocked_ref="o/a#2")]
+    still_open = [ask(done_check="github_secret:TOKEN"), ask(id="a2", blocked_ref="o/a#2")]
 
     def ask_py(verb: str, repo_name: str, home: Path):
-        left = [a for a in held if not (done["yes"] and a["id"] == "a1")]
-        return left if verb == "list" else {"closed": held[:1] if done["yes"] else [], "open": left}
+        if verb == "list":  # as ask.py does: a done ask stays listed until a check closes it
+            return list(still_open)
+        closed = [a for a in still_open if done["yes"] and a["id"] == "a1"]
+        still_open[:] = [a for a in still_open if a not in closed]
+        return {"closed": closed, "open": list(still_open)}
 
     monkeypatch.setattr(factory.factory_asks, "ask_py", ask_py)
     repos = [repo(issues=[issue(941), issue(2)])]
 
-    def count(now: float) -> int:
-        asks = factory.factory_asks.github_asks(["o/a"], tmp_path, now, True, {}, {})
-        return len(queue(factory, asks, repos)["asks"])
+    def shown(now: float, reconcile: bool = True) -> list[str]:
+        asks = factory.factory_asks.github_asks(["o/a"], tmp_path, now, reconcile, {}, {})
+        return sorted(a["id"] for a in queue(factory, asks, repos)["asks"])
 
-    assert count(NOW) == 2
+    assert shown(NOW) == ["a1", "a2"]
     done["yes"] = True
-    assert count(NOW + 61) == 1
+    assert shown(NOW + 61, reconcile=False) == ["a1", "a2"]  # listing alone closes nothing
+    assert shown(NOW + 61) == ["a2"]
     assert [i["number"] for i in repos[0]["issues"]] == [941, 2]
+
+
+def test_github_asks_are_still_collected_when_omnigent_fails(
+    factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(*a: Any) -> None:
+        raise OSError("omnigent is down")
+
+    monkeypatch.setattr(factory, "collect_omnigent", down)
+    monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory, "spend", lambda: None)
+    monkeypatch.setattr(factory, "STATE", {"sessions": [], "hosts": [{"name": "last good"}]})
+    monkeypatch.setattr(factory, "LAST_BY_PR", [{}])
+    monkeypatch.setattr(factory, "LAST_GITHUB_ASKS", {})
+    monkeypatch.setattr(factory.factory_asks, "store", lambda home: factory.factory_asks.GITHUB)
+    monkeypatch.setattr(factory.factory_asks, "ask_py", lambda verb, repo_name, home: [ask()])
+    data = factory.collect(None, None, {"at": NOW}, NOW)
+    assert data["errors"] == {"omnigent": "omnigent is down"}
+    assert data["hosts"] == [{"name": "last good"}]
+    assert [a["id"] for a in data["asking"]] == ["a1"]
+    assert [a["id"] for a in data["action_queue"]["asks"]] == ["a1"]
 
 
 def test_a_card_ask_over_by_github_is_withdrawn_never_answered(
