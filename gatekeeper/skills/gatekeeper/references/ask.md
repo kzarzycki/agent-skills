@@ -7,12 +7,14 @@ An ask means one thing: live work is blocked on the owner. A parked item with no
 uv run ask.py open --kind decision|approval|owner_step --ref <ref> [--question <text>] [--urgency urgent]
                    [--done-check <predicate>] [--id <id>]
 uv run ask.py close <id> [--ref <ref>] [--note <the answer>]
-uv run ask.py list [--ref <ref>]
-uv run ask.py check [--ref <ref>]
+uv run ask.py list [--ref <ref>] [--repo <owner/name>]
+uv run ask.py check [--ref <ref>] [--repo <owner/name>]
 ```
 
 `open`, `close` and `list` print JSON. `check` closes every ask that is over, prints `{"closed": [...], "open": [...]}`
 and exits 3 while one is still open. A refusal exits 1.
+`--repo` reads that repo's GitHub store from anywhere, for a reader with no checkout of it, such as a dashboard; a done
+check that needs the checkout (`path_exists`) then leaves its ask open. It is refused where an adapter holds the asks.
 
 ## Schema
 

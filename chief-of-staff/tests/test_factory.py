@@ -676,7 +676,7 @@ def test_a_session_below_a_parent_loop_nests_under_it() -> None:
     assert "Older (0)" in tree
 
 
-def test_action_queue_groups_cards_splits_approvals_and_flags_stale_board_items(
+def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
     tmp_path: Path, factory
 ) -> None:
     (tmp_path / "board.md").write_text(
@@ -849,15 +849,14 @@ def test_action_queue_groups_cards_splits_approvals_and_flags_stale_board_items(
         }
     ]
     bullets = factory.board_items(repos, sessions, {archived_id})
-    q = factory.build_action_queue(raw_cards, repos, sessions, bullets, {}, now)
-    # Merge card for #10 deduplicates PR #10; PR #11 (risk:high + CI pass) adds a second approval.
-    assert [a["kind"] for a in q["approvals"]] == ["merge", "merge"]
-    assert q["approvals"][0]["recommended"] == "(Recommended) Merge now"
-    assert "PR #11" in q["approvals"][1]["title"]
-    # Two brainstorm cards collapse into one card_group row with redaction intact.
-    assert len(q["card_groups"]) == 1 and q["card_groups"][0]["count"] == 2
-    assert "[private]" in q["card_groups"][0]["cards"][0]["question"]
-    assert q["card_groups"][0]["cards"][0]["recommended"] == "(Recommended) 2-zone"
+    asking, _ = factory.factory_asks.card_asks(raw_cards, None, now, False)
+    q = factory.build_action_queue(raw_cards, repos, asking, bullets, {}, now)
+    # Three cards are three asks, the longest waiting first; neither risk:high PR is one by itself.
+    assert [a["id"] for a in q["asks"]] == ["question_b1", "question_b2", "question_merge1"]
+    assert {a["kind"] for a in q["asks"]} == {"decision"}
+    assert "[private]" in q["asks"][0]["question"]
+    assert q["asks"][0]["recommended"] == "(Recommended) 2-zone"
+    assert q["held_prompts"] == [] and q["backlog"] == []
     # Closed PR #99 and archived session deadbeef move to parked.stale; manager board ask is redacted.
     assert len(q["parked"]["active"]) == 2 and len(q["parked"]["stale"]) == 2
     assert any("[private]" in b["ask"] and b["board"] == "app" for b in q["parked"]["active"])
@@ -1047,11 +1046,11 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
     bad = "<script>alert(1)</script>"
     data = page_data(
         action_queue={
-            "approvals": [
+            "asks": [
                 {
-                    "kind": "merge",
-                    "source": "card",
                     "id": "q1",
+                    "kind": "approval",
+                    "urgency": "urgent",
                     "repo": "app",
                     "title": "Merge PR #42 " + bad,
                     "question": "Ready to merge?",
@@ -1061,24 +1060,14 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
                     "created_at": 1,
                 }
             ],
-            "card_groups": [
+            "backlog": [
                 {
-                    "session": "s2",
-                    "link": "https://a.invalid/c/s2",
-                    "title": "Brainstorm Alpha",
+                    "kind": "issue",
                     "repo": "app",
-                    "host": "h1",
-                    "count": 3,
-                    "oldest_at": 1,
-                    "cards": [
-                        {
-                            "id": "c1",
-                            "header": "Scope",
-                            "question": "Pick scope?",
-                            "recommended": "Minimal",
-                            "created_at": 1,
-                        }
-                    ],
+                    "number": 8,
+                    "title": "Parked idea",
+                    "url": "https://github.com/o/app/issues/8",
+                    "updated": "2026-01-01T00:00:00Z",
                 }
             ],
             "parked": {
@@ -1147,7 +1136,8 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
     html = render(data)
     assert "<script>" not in html and "&lt;script&gt;" in html
     assert "Needs You Now" in html and "★ Rec: Merge" in html
-    assert "3 cards" in html and "Brainstorm Alpha" in html
+    assert "1 ask<" in html and "urgent" in html
+    assert "Owner backlog (1)" in html and "Parked idea" in html
     assert "1 resolved/stale hidden" in html
     assert "65%" in html and "Initiative Alpha" in html and "Stale Thread" in html
 
@@ -1304,7 +1294,7 @@ def test_a_draft_high_risk_pr_waits_for_no_approval(tmp_path: Path, factory, dra
     inits, ref_to_init = factory.build_initiatives([], repos, [], [], NOW)
     queue = factory.build_action_queue([], repos, [], [], ref_to_init, NOW)
     assert (inits[0]["state"] == "needs_you") is not draft
-    assert [a["id"] for a in queue["approvals"]] == ([] if draft else ["pr-a-5"])
+    assert queue["asks"] == []  # a PR waiting for a merge go is an ask only once one is opened
 
 
 @pytest.mark.parametrize(

@@ -114,3 +114,4 @@ Read the file before acting on its subject; the names in the middle column are i
 | [references/leads.md](references/leads.md) | A child's message without a server, Top-level leads, Placement by needs, Verifiers on another host | starting a lead or a session on another host |
 | [references/messaging.md](references/messaging.md) | Relaying to a lead, Settle it (withdraw the card), Checking an owner's words, Broadcasting | before a `relay`, `withdraw`, `owner-said` or `broadcast` |
 | [references/watching.md](references/watching.md) | Waiting on a run or a PR, One wake per child, Waiting on a condition, Reading a session, Reading a report, Watching sessions, Subscribing to sessions, Waiting on a PR or a time | waiting on anything, or reading a session |
+| [references/ask-store.md](references/ask-store.md) | The ask fields on a card, `ask_store_adapter.py` | an `ask.py` call is refused, or an ask is opened or closed here |

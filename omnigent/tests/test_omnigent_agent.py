@@ -10566,3 +10566,27 @@ def test_a_verifier_start_with_no_positive_budget_line_is_refused_before_a_sessi
         assert omnigent_agent.main(argv) == 1
         assert "Budget: N tool calls" in capsys.readouterr().err
     assert og.sessions == {}
+
+
+@pytest.mark.parametrize(
+    "said, cards, flagged",
+    [
+        ("USER NEEDED: pick one", [], True),
+        ("USER NEEDED: pick one", [{"elicitation_id": "question_1", "params": {}}], False),
+        ("DONE: merged", [], False),
+    ],
+)
+def test_observe_flags_a_user_needed_ending_with_no_open_ask(
+    said: str, cards: list, flagged: bool
+) -> None:
+    class Ended:
+        def info(self, sid: str) -> dict:
+            return {"status": "idle", "title": "t", "pending_elicitations": cards}
+
+        def items(self, sid: str) -> list[dict]:
+            return [
+                {"type": "message", "role": "assistant", "id": "i", "content": [{"text": said}]}
+            ]
+
+    _, line = omnigent_agent.observe(Ended(), "s", {})
+    assert (omnigent_agent.MISSED_ASK in line) is flagged

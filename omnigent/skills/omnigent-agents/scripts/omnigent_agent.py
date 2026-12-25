@@ -3973,6 +3973,17 @@ def cards_of(info: dict) -> list[str]:
     return [_asks(e) for e in info.get("pending_elicitations") or [] if not holds_input(e)]
 
 
+MISSED_ASK = "(missed ask: ended USER NEEDED with no open ask)"
+
+
+def missed_ask(info: dict, items: list[dict]) -> bool:
+    """Whether the turn ended ``USER NEEDED`` with nothing open for the owner to answer, neither a
+    card nor a held prompt, so they are never told."""
+    if info.get("pending_elicitations"):
+        return False
+    return ending_of(last_said(items)) == "USER NEEDED"
+
+
 def send_to_confirm(og: Omnigent, sid: str, text: str, *, prefix: bool = True) -> None:
     """Send a message the caller then looks for in the history. A timeout is no failure here: a slow
     server takes the message after the client gave up, and the history decides."""
@@ -10180,7 +10191,8 @@ def observe(
         (last is not None and last.get("role") != "user")
         or time.monotonic() - idle_since[sid][1] >= IDLE_GRACE_SECONDS
     ):
-        return ("ended", str(last.get("id")) if last else ""), f"{head}: turn ended{tail}"
+        flag = f" {MISSED_ASK}" if missed_ask(info, items) else ""
+        return ("ended", str(last.get("id")) if last else ""), f"{head}: turn ended{flag}{tail}"
     if (quiet := stuck_minutes(info, items)) is not None:
         # keyed by the newest item, so one stuck stretch is news once and a new item ends it
         return ("stuck", str(lid)), f"{head}: stuck (no activity for {quiet} min){tail}"

@@ -37,11 +37,6 @@ h1{font-size:21px;font-weight:700;letter-spacing:-.01em;margin:0}
 .sub:first-child{margin-top:2px}
 .qrow{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px 12px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;margin:6px 0;background:var(--card)}
 .qrow.hot{border-left:3.5px solid var(--bad)}
-.qrow.card-grp{border-left:3.5px solid var(--warn);display:block;padding:0}
-.qrow.card-grp>summary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;padding:9px 10px;cursor:pointer;list-style:none}
-.qrow.card-grp>summary::-webkit-details-marker{display:none}
-.qrow.card-grp .cg-body{border-top:1px solid var(--line);padding:6px 12px 9px;background:var(--card2)}
-.cg-item{padding:5px 0;border-top:1px solid var(--line);font-size:13px}.cg-item:first-child{border-top:0}
 .qmain{flex:1;min-width:220px}
 .qtop{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .qask{font-size:13px;color:var(--t2);margin-top:3px;overflow-wrap:anywhere}
@@ -58,8 +53,8 @@ h1{font-size:21px;font-weight:700;letter-spacing:-.01em;margin:0}
 .init.st-stale{border-left:3.5px solid var(--warn)}
 .init.st-active{border-left:3.5px solid var(--s2)}
 .init.st-paused{border-left:3.5px solid var(--t2);opacity:.88}
-.qrow.card-grp>summary::before,.init>summary::before{content:"▸";color:var(--t2);font-size:12px;margin-right:4px;transition:transform .1s}
-.qrow.card-grp[open]>summary::before,.init[open]>summary::before{transform:rotate(90deg)}
+.init>summary::before{content:"▸";color:var(--t2);font-size:12px;margin-right:4px;transition:transform .1s}
+.init[open]>summary::before{transform:rotate(90deg)}
 .init>summary{cursor:pointer;list-style:none;padding:10px 12px;display:flex;align-items:flex-start;gap:4px}
 .init>summary>.init-wrap{flex:1;min-width:0}
 .init>summary::-webkit-details-marker{display:none}
@@ -94,7 +89,6 @@ details.sec[open]>summary::before,details.sub-d[open]>summary::before{transform:
 .badge{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:1px 8px 1px 6px;border-radius:999px;border:1px solid var(--line);white-space:nowrap;color:var(--t1);background:var(--card)}
 .badge i{width:7px;height:7px;border-radius:50%;display:inline-block}
 .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:1px 6px;border-radius:5px;white-space:nowrap}
-.tag.merge{background:var(--bad-bg);color:var(--bad)}.tag.spec{background:var(--warn-bg);color:var(--warn)}
 .tag.approval{background:var(--bad-bg);color:var(--bad)}.tag.issue{background:var(--warn-bg);color:var(--warn)}
 .tag.cards{background:var(--warn-bg);color:var(--warn)}
 .kind{display:inline-block;min-width:4.4em;margin-right:6px;font-size:10.5px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;padding:0 5px;border-radius:4px;border:1px solid var(--line);color:var(--t2);text-align:center;vertical-align:1px}
@@ -180,8 +174,7 @@ function visitDelta(d, now) {
   const inits = d.initiatives || [];
   const moved = inits.filter(i => (i.updated || 0) > base).length;
   const q = d.action_queue || {};
-  const newCards = (q.card_groups || []).reduce((n, g) => n + g.cards.filter(c => (c.created_at || 0) > base).length, 0)
-    + (q.approvals || []).filter(x => (x.created_at || 0) > base).length;
+  const newCards = (q.asks || []).filter(x => (x.created_at || 0) > base).length;
   if (!moved && !newCards) return "";
   const parts = [];
   if (newCards) parts.push(newCards + " new action" + (newCards === 1 ? "" : "s"));
@@ -189,29 +182,12 @@ function visitDelta(d, now) {
   return '<div class="digest">Since you last looked ('+ago(base)+'): <b>'+parts.join(" · ")+'</b></div>';
 }
 
-function deriveQueue(d) {
-  if (d.action_queue) return d.action_queue;
-  const inbox = (d.needs || []).filter(n => n.source === "inbox");
-  const board = (d.needs || []).filter(n => n.source === "board");
-  const byS = {};
-  inbox.forEach(c => { (byS[c.session || c.title] = byS[c.session || c.title] || []).push(c); });
-  return {
-    approvals: [],
-    card_groups: Object.values(byS).map(cs => ({
-      session: cs[0].session, link: cs[0].link, title: cs[0].title, repo: cs[0].repo, host: "",
-      count: cs.length, oldest_at: cs[0].created_at || d.asof,
-      cards: cs.map(c => ({id: c.id||"", header: c.header||"", question: c.question||c.ask||"", recommended: c.recommended||"", created_at: c.created_at||d.asof}))
-    })),
-    parked: {active: board.map(b => ({...b, board: "board", stale: false, stale_reason: ""})), stale: []}
-  };
-}
-
 function render() {
   const d = D, now = Date.now()/1000, repos = d.repos || [];
-  const q = deriveQueue(d);
-  const approvals = q.approvals || [], cardGroups = q.card_groups || [];
+  const q = d.action_queue || {};
+  const asks = q.asks || [], owned = q.backlog || [], held = q.held_prompts || [];
+  const urgent = asks.filter(x => x.urgency === "urgent").length;
   const parkedActive = (q.parked && q.parked.active) || [], parkedStale = (q.parked && q.parked.stale) || [];
-  const totalCards = cardGroups.reduce((n, g) => n + g.count, 0);
   const inits = d.initiatives || [];
   const openInits = inits.filter(i => i.state !== "done");
   const staleInits = openInits.filter(i => i.state === "stale" || i.card_stale);
@@ -237,52 +213,40 @@ function render() {
 
   let h = visitDelta(d, now);
   h += '<div class="tiles">'
-    + tile("needs", approvals.length, "Quick approvals", approvals.length ? "hot" : "", approvals.length ? "merge / spec / blocking" : "none waiting")
-    + tile("needs", cardGroups.length, "Threads w/ cards", cardGroups.length ? "warn" : "", totalCards ? totalCards+" unanswered card"+(totalCards===1?"":"s") : "all answered")
+    + tile("needs", asks.length, "Needs you now", asks.length ? "hot" : "", asks.length ? (urgent ? urgent+" urgent" : "open asks") : "none waiting")
+    + tile("needs", owned.length, "Owner backlog", "", "parked, not counted")
     + tile("initiatives", openInits.length, "Active initiatives", staleInits.length ? "warn" : "", (staleInits.length ? staleInits.length+" stale · " : "")+pausedInits.length+" paused")
     + tile("ops", running.length, "Sessions running", "", (d.hosts||[]).filter(x=>x.status==="online").length+" hosts · "+inflight.length+" PRs in flight", "pulse")
     + '</div>';
 
-  // Zone 1: Needs You Now (Zero-Trash Action Queue)
-  const needsTotal = approvals.length + cardGroups.length;
+  // Zone 1: Needs You Now — the open asks, and nothing else
+  const KIND = {decision: ["cards", "decision"], approval: ["approval", "approval"], owner_step: ["issue", "owner step"]};
   let nz = "";
-  if (!needsTotal) {
-    nz += '<div class="clear-box">✓ All clear — no live approvals or unanswered question cards.</div>';
+  if (!asks.length) {
+    nz += '<div class="clear-box">✓ All clear — no open asks.</div>';
   } else {
-    if (approvals.length) {
-      nz += '<div class="sub">Quick approvals ('+approvals.length+')</div>' + approvals.map(ap => {
-        const badgeCls = {merge:"merge", spec:"spec", approval:"approval", issue:"issue"}[ap.kind] || "approval";
-        const actLink = ap.session_link ? a(ap.session_link, "Open Card ↗", "btn primary") : "";
-        const ghLink = ap.url && ap.url !== ap.session_link ? a(ap.url, "GitHub ↗", "btn") : "";
-        return '<div class="qrow hot"><div class="qmain"><div class="qtop">'
-          + '<span class="tag '+badgeCls+'">'+esc(ap.kind)+'</span>'
-          + (ap.repo ? '<span class="chip">'+esc(ap.repo)+'</span>' : '')
-          + '<b>'+a(ap.url || ap.session_link, esc(ap.title))+'</b>'
-          + '<span class="small muted">'+ago(ap.created_at)+'</span></div>'
-          + (ap.question ? '<div class="qask clamp">'+esc(ap.question)+'</div>' : '')
-          + (ap.recommended ? '<div class="meta"><span class="chip rec">★ Rec: '+esc(cleanRec(ap.recommended))+'</span></div>' : '')
-          + '</div><div class="qact">'+ghLink+actLink+'</div></div>';
-      }).join("");
-    }
-    if (cardGroups.length) {
-      nz += '<div class="sub">Open question cards — grouped by thread ('+cardGroups.length+' thread'+(cardGroups.length===1?'':'s')+' · '+totalCards+' cards)</div>'
-        + cardGroups.map(g => {
-          const cid = "cg-" + esc(g.session);
-          const staleMark = (now - (g.oldest_at || now)) >= ((d.stale_hours || 24) * 3600);
-          return '<details class="qrow card-grp" id="'+cid+'"'+(isOpen(cid, false)?" open":"")+'><summary>'
-            + '<div class="qtop"><span class="tag cards">'+g.count+' card'+(g.count===1?'':'s')+'</span>'
-            + '<b>'+esc(g.title)+'</b>'
-            + (g.repo ? '<span class="chip">'+esc(g.repo)+'</span>' : '')
-            + (g.host ? '<span class="chip">'+esc(g.host)+'</span>' : '')
-            + '<span class="small '+(staleMark?'st-warn':'muted')+'">'+ago(g.oldest_at)+(staleMark?' · waiting':'')+'</span></div>'
-            + '<div class="qact">'+a(g.link, "Answer ↗", "btn primary")+'</div>'
-            + '</summary><div class="cg-body">' + g.cards.map(c =>
-              '<div class="cg-item">'+(c.header ? '<b>'+esc(c.header)+'</b> — ' : '')+esc(c.question)
-              + (c.recommended ? ' <span class="chip rec">★ '+esc(cleanRec(c.recommended))+'</span>' : '')
-              + ' <span class="small muted">'+ago(c.created_at)+'</span></div>'
-            ).join("") + '</div></details>';
-        }).join("");
-    }
+    nz += asks.map(x => {
+      const [cls, label] = KIND[x.kind] || KIND.decision;
+      const actLink = x.session_link ? a(x.session_link, "Answer ↗", "btn primary") : "";
+      const ghLink = x.url && x.url !== x.session_link ? a(x.url, "GitHub ↗", "btn") : "";
+      return '<div class="qrow hot"><div class="qmain"><div class="qtop">'
+        + (x.urgency === "urgent" ? '<span class="chip st-bad">urgent</span>' : '')
+        + '<span class="tag '+cls+'">'+label+'</span>'
+        + (x.repo ? '<span class="chip">'+esc(x.repo)+'</span>' : '')
+        + '<b>'+a(x.url, esc(x.title))+'</b>'
+        + '<span class="small muted">'+ago(x.created_at)+'</span></div>'
+        + (x.question ? '<div class="qask clamp">'+esc(x.question)+'</div>' : '')
+        + (x.recommended ? '<div class="meta"><span class="chip rec">★ Rec: '+esc(cleanRec(x.recommended))+'</span></div>' : '')
+        + '</div><div class="qact">'+ghLink+actLink+'</div></div>';
+    }).join("");
+  }
+  if (held.length) {
+    nz += '<div style="margin-top:10px">' + sub("needs-held", "Permission prompts, not asks ("+held.length+")",
+      rows(held, p => R('<span class="chip st-warn">held</span>', a(p.link, esc(p.title))+" "+esc(p.question), ago(p.created_at))), false) + '</div>';
+  }
+  if (owned.length) {
+    nz += '<div style="margin-top:10px">' + sub("needs-backlog", "Owner backlog ("+owned.length+") — parked, not counted above",
+      rows(owned, x => R('<span class="chip">'+esc(x.repo)+'</span>', kind(x.kind)+a(x.url, "#"+x.number+" "+esc(x.title)), "updated "+ago(x.updated))), false) + '</div>';
   }
   const boardRow = n => R('<span class="chip'+(n.urgent?' st-bad':'')+'">'+(n.urgent?"urgent":"reminder")+'</span>'+(n.board && n.board !== "board" ? '<span class="chip">'+esc(n.board)+'</span>' : ''),
     '<span class="clamp">'+esc(n.ask)+'</span>', n.stale_reason ? '<span class="chip st-warn">'+esc(n.stale_reason)+'</span>' : '');
@@ -294,8 +258,8 @@ function render() {
       + (parkedStale.length ? sub("needs-parked-stale", "Resolved / stale ("+parkedStale.length+")", rows(parkedStale, boardRow)) : ""), false) + '</div>';
   }
   h += '<section class="zone" id="needs"><div class="zone-head"><div class="zone-title">'
-    + (needsTotal ? '🔴 Needs You Now' : '🟢 Needs You Now')
-    + '<span class="sm">'+approvals.length+' approval'+(approvals.length===1?'':'s')+' · '+cardGroups.length+' card thread'+(cardGroups.length===1?'':'s')+'</span></div></div>'
+    + (asks.length ? '🔴 Needs You Now' : '🟢 Needs You Now')
+    + '<span class="sm">'+asks.length+' ask'+(asks.length===1?'':'s')+(d.ask_store ? ' · from '+(d.ask_store === "cards" ? "question cards" : "GitHub") : '')+'</span></div></div>'
     + '<div class="zone-body">'+nz+'</div></section>';
 
   // Zone 2: Active Initiatives & Estimated Progress

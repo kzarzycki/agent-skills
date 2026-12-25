@@ -12,6 +12,7 @@
     uv run scripts/loop.py claim --pr <pr>            # building starts: claim the PR's issues, assign them, write its `Owner:` record; refused while a plan is due
     uv run scripts/loop.py record waiting <pr> --on <what> [--within 4h|2d]  # a `Waiting on:` record and its `Deadline:`; --clear ends it
     uv run scripts/loop.py session-field              # the account's `Session` issue field: a note, else its id recorded in the policy
+    uv run scripts/loop.py ask-guard <report> [--ref <ref>]  # a turn that ends `USER NEEDED` has an open ask
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
     uv run scripts/loop.py spec-challenge <issue>     # the skill that challenges its spec once, or `none (<why>)`
     uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q] [--angle <name>]  # a verifier report's lines
@@ -1181,6 +1182,31 @@ def claim_pr(number: int) -> int:
     return 1 if found else 0
 
 
+# an ending line opening `USER NEEDED`, never one quoted in a `>` quote or backticks
+USER_NEEDED = re.compile(r"^(?:(?![>`])\W)*USER NEEDED\b", re.MULTILINE)
+
+
+def ask_guard(report: Path, ref: str | None) -> int:
+    """Refuse a turn's last message that ends `USER NEEDED` while the gatekeeper's `ask.py` holds no open ask (for
+    `ref` when given), since nothing then tells the owner."""
+    if not USER_NEEDED.search(report.read_text(encoding="utf-8")):
+        return 0
+    command = [sys.executable, str(installed("gatekeeper") / "ask.py"), "list"]
+    said = subprocess.run(
+        [*command, *(["--ref", ref] if ref else [])], capture_output=True, text=True, check=False
+    )
+    if said.returncode:
+        print(f"not checked, the open asks could not be read: {said.stderr.strip()}")
+        return 3
+    if json.loads(said.stdout):
+        return 0
+    print(
+        "missed ask: this turn ends `USER NEEDED` with no open ask, so the owner is never told: open one with"
+        " `ask.py open` (or a question card carrying `ask`), then end the turn"
+    )
+    return 1
+
+
 def release(number: int) -> int:
     """Parked or dropped: release this session's early claim (`claim --release`), remove each assignee the loop added
     (assigned_by_loop), and keep a claim a person made."""
@@ -1773,6 +1799,9 @@ def main(argv: list[str]) -> int:
     releasing.add_argument("issue", type=int)
     challenging = commands.add_parser("spec-challenge")
     challenging.add_argument("issue", type=int)
+    guarding = commands.add_parser("ask-guard")
+    guarding.add_argument("report", type=Path)
+    guarding.add_argument("--ref")
     stamping = commands.add_parser("stamp")
     stamping.add_argument("report", type=Path)
     stamping.add_argument("--pass", dest="number", type=int, required=True)
@@ -1794,6 +1823,8 @@ def main(argv: list[str]) -> int:
         except gatekeeper.Refused as exc:
             print(exc)
             return 1
+    if args.command == "ask-guard":  # ask.py picks its own store
+        return ask_guard(args.report, args.ref)
     # the policy's adapters, read at the first port call, as gatekeeper.py's main does
     gatekeeper.running, gatekeeper.using = True, None
     try:
