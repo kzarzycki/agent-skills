@@ -96,6 +96,32 @@ POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
 VOICED = {"owner": "Approved by the owner."}
+# any other line that may stand atop a record (record_lines): one plain sentence. It starts with a letter and holds no
+# `:`, `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
+LEADING = re.compile(r"[^\W\d_][^:<`]*")
+# what says an agent session runs `approve` (provenance): the runner's variables, then the harnesses' own
+AGENT_ENVS = (
+    "OMNIGENT_SESSION_ID",
+    "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_CI",
+    "AGENT_SESSION_ID",
+    "CURSOR_AGENT",
+    "ANTIGRAVITY_SESSION_ID",
+)
+# where that session's link, else its id, is read. OMNIGENT_RUNNER_PRIMARY_SESSION_ID is no name for it: it is the root
+# of the session tree, which may be another session
+AGENT_NAMES = (
+    "LOOP_SESSION_URL",
+    "OMNIGENT_SESSION_URL",
+    "OMNIGENT_SESSION_LINK",
+    "OMNIGENT_SESSION_ID",
+    "AGENT_SESSION_ID",
+    "ANTIGRAVITY_SESSION_ID",
+)
+AGENT_NAME = re.compile(r"(?:https?://)?[A-Za-z0-9][A-Za-z0-9._~:/-]*")
+QUESTION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MERGE_LABEL = "approved:merge"
 # the go on a high-risk head, an approver's, a commit status on that one commit (approve merge), so no
 # push carries it over but merges of the base a verifier pass says change no logic (carried_go)
@@ -3383,12 +3409,25 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
+def record_lines(body: str, *headings: str) -> list[str]:
+    """A record's lines as a parser reads them, from the one of `headings` it opens with; none for any other comment.
+    At most one line may stand atop the heading: VOICED's, or a plain sentence (LEADING), whose words decide nothing
+    (#5304). A folded record shows that sentence and one summary line before the fold, no more, since `machine` drops
+    what stands between them: longer prose that folds a record quotes it."""
+    lines = machine(body).strip().splitlines()
+    if lines and lines[0].strip() not in headings:
+        if lines[0].strip() not in VOICED.values():
+            folded = machine(body) != body
+            top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
+            if len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
+                return []
+        lines = lines[1:]
+    return lines if lines and lines[0].strip() in headings else []
+
+
 def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
     """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
-    lines = machine(body).strip().splitlines()
-    if lines and lines[0].strip() in VOICED.values():  # the plain line atop a merge record
-        lines = lines[1:]
-    if not lines or lines[0].strip() != f"{kind}: {point}":
+    if not (lines := record_lines(body, f"{kind}: {point}")):
         return None
     return {
         key.strip().lower(): value.strip()
@@ -3866,7 +3905,8 @@ def ask_py(*args: str) -> Any:
         why = said.stderr.strip()
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         why = str(exc)
-    print(f"open asks not read (`ask.py {' '.join(args)}`): {why[-300:]}", file=sys.stderr)
+    what = "question card" if args[:1] == ("card",) else "open asks"
+    print(f"{what} not read (`ask.py {' '.join(args)}`): {why[-300:]}", file=sys.stderr)
     return None
 
 
@@ -6186,10 +6226,7 @@ def recorded_go(
     for note in reversed(notes(pull)):
         if after is not None and not (note.get("createdAt") or "") > after:
             continue
-        lines = machine(note["body"]).strip().splitlines()
-        if lines and lines[0].strip() in VOICED.values():
-            lines = lines[1:]
-        if not lines or lines[0].strip() not in {"Approved: merge", WITHDRAWN}:
+        if not (lines := record_lines(note["body"], "Approved: merge", WITHDRAWN)):
             continue
         found = fields("\n".join(lines))
         if (
@@ -6264,12 +6301,55 @@ def refused_carry(context: str) -> str:
     return ""
 
 
-def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None = None) -> int:
+class Provenance(NamedTuple):
+    """How an approval was given: `voice`, the sentence a person reads atop its record, and `given`, the record's
+    `Given:` value. It informs a reader and decides nothing: `By: owner` and the comment's author do."""
+
+    voice: str
+    given: str
+
+
+def provenance(question_id: str | None = None) -> Provenance:
+    """How the approval being recorded was given, read from what this process can see (#5304): a question card, an agent
+    session, else a person's terminal. A card counts as verified only when the ask store's adapter reads it
+    `answered`; any other status it reads is refused, and a card nothing here can read is said to be unverified. An
+    agent session is never said to act on a delegation, which nothing here can tell from the person's own word."""
+    if question_id is not None:
+        if not QUESTION_ID.fullmatch(question_id):
+            raise Refused(f"--question-id {question_id!r} is no question card's id")
+        card = ask_py("card", question_id)
+        status = "unchecked" if card is None else str(card.get("status") or "unknown")
+        if status not in ("answered", "unchecked"):
+            raise Refused(
+                f"question card {question_id} is `{status}`, not `answered`: only the owner's own answer on it is their"
+                " word, so nothing is recorded"
+            )
+        checked = "verified" if status == "answered" else "unverified"
+        return Provenance("Approved by the owner on a card.", f"card {question_id} ({checked})")
+    if any(os.environ.get(name) for name in AGENT_ENVS):
+        named = (os.environ.get(name, "").strip() for name in AGENT_NAMES)
+        session = next((name for name in named if AGENT_NAME.fullmatch(name)), "")
+        return Provenance(
+            "Recorded by an agent session, with no card.",
+            "agent, no card" + (f" ({session})" if session else ""),
+        )
+    if login := viewer():
+        return Provenance(f"Approved by {login}.", f"terminal ({login})")
+    return Provenance("Approved from a terminal.", "terminal (login unknown)")
+
+
+def go(
+    number: int,
+    head: str,
+    withdraw: bool = False,
+    waive: list[str] | None = None,
+    question_id: str | None = None,
+) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
     head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
-    they waive on it (waived_angles). Whether the go counts is
+    they waive on it (waived_angles), and `question_id` the card they gave it on (provenance). Whether the go counts is
     decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
     if pull["state"] != "OPEN":
@@ -6293,15 +6373,18 @@ def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None =
         )
         print(f"PR #{number}: the approver's go on {head} is withdrawn")
         return 0
+    given = provenance(question_id).given
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
         fold(
+            # not the provenance's own sentence yet: a gatekeeper before #5304 reads a merge record only under this one
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
             f"Approved: merge\nBy: owner\nHead: {head}"
             + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
-            + (f"\n{UNSTATUSED}" if refused is not None else ""),
+            + (f"\n{UNSTATUSED}" if refused is not None else "")
+            + f"\nGiven: {given}",
         ),
     )
     if refused is not None:
@@ -6413,7 +6496,12 @@ def breakglass_post(number: int, head: str) -> dict[str, Any]:
 
 
 def breakglass(
-    number: int, head: str, reason: str, expires: str | None = None, withdraw: bool = False
+    number: int,
+    head: str,
+    reason: str,
+    expires: str | None = None,
+    withdraw: bool = False,
+    question_id: str | None = None,
 ) -> int:
     """approve breakglass: the owner's word that this exact head may land with a red or missing required check, once
     land verifies the proof (breakglass_verify): the status BREAKGLASS on the commit and a record naming the head, the
@@ -6448,14 +6536,16 @@ def breakglass(
     until = parse_time(expires) if expires else utcnow() + timedelta(hours=BREAKGLASS_HOURS)
     if until is None or until <= utcnow():
         raise Refused(f"--expires {expires!r} is no future ISO 8601 time")
+    given = provenance(question_id).given
     post_status(head, BREAKGLASS, f"The owner's break-glass on {head[:12]}")
     comment(
         number,
         fold(
-            VOICED["owner"],
+            VOICED["owner"],  # as go()'s
             f"Break-glass for {head[:7]}.",
             f"Approved: {BREAKGLASS}\nBy: owner\nHead: {head}\nProof: {proof_hash(found[-1])}\n"
-            f"Expires: {until.astimezone(timezone.utc).strftime(ISO)}\nReason: {reason.strip()}",
+            f"Expires: {until.astimezone(timezone.utc).strftime(ISO)}\nReason: {reason.strip()}\n"
+            f"Given: {given}",
         ),
     )
     print(f"PR #{number}: the owner's break-glass is on {head}, until {until.strftime(ISO)}")
@@ -7776,7 +7866,17 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
                 ]
                 issue = {**issue, "labels": {**issue["labels"], "nodes": labels}}
                 continue
-            approve(point, number, value)
+            login = (added[-1].get("actor") or {}).get("login")
+            approve(
+                point,
+                number,
+                value,
+                # the person who labelled gave it, whoever runs this
+                given=Provenance(
+                    f"Approved by {login or 'an account GitHub no longer names'}.",
+                    f"label ({login or 'login unknown'})",
+                ),
+            )
             recorded = True
             print(
                 f"#{number}: recorded the approver's `{name}`, added after the {point}'s last edit, as their approval"
@@ -12845,6 +12945,8 @@ def approve(
     seen: str | None = None,
     closing: str | None = None,
     withdraw: bool = False,
+    question_id: str | None = None,
+    given: Provenance | None = None,
 ) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
     format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
@@ -12852,7 +12954,8 @@ def approve(
     record of the point is superseded and minimized. With `seen`, the version the approver's label was checked against
     (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
     also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
-    reads (closing) in place of a new verifier pass."""
+    reads (closing) in place of a new verifier pass. The record says how the approval was given: `given`, else what
+    provenance reads, with `question_id` the card it was given on."""
     if closing and (point != "spec" or withdraw):
         raise Refused(
             "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
@@ -12921,9 +13024,11 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
+    given = given or provenance(question_id)
     comment(
         number,
-        fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
+        # the heading stays the comment's first line, which every reader finds it by; the sentence is the one under it
+        fold(f"Approved: {point}", given.voice, f"By: owner\n{record}Given: {given.given}\n"),
     )
     for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
@@ -18135,6 +18240,11 @@ def main(argv: list[str]) -> int:
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
+    approving.add_argument(
+        "--question-id",
+        metavar="ID",
+        help="the question card the owner approved on, which the record then names",
+    )
     # merge only: a verifier angle the approver waives on that head (waived_angles)
     approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
@@ -18462,6 +18572,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 f"approve no longer takes `--by {args.by}` (#3181): drop it, since the record is written the same"
                 " whoever gives it, and an approval by a bot counts for nothing"
             )
+        if args.question_id is not None and args.withdraw:
+            raise Refused(
+                "--question-id names the card an approval was given on: not with --withdraw"
+            )
         if args.point == BREAKGLASS:
             if not args.head:
                 raise Refused(
@@ -18470,7 +18584,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             if not args.withdraw and not args.reason:
                 raise Refused("approve breakglass needs --reason <one line>")
             return breakglass(
-                args.number, args.head, args.reason or "", args.expires, args.withdraw
+                args.number,
+                args.head,
+                args.reason or "",
+                args.expires,
+                args.withdraw,
+                args.question_id,
             )
         if args.point != "merge" and args.head:
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
@@ -18483,9 +18602,16 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.withdraw, args.waive_angle)
+            go(args.number, args.head, args.withdraw, args.waive_angle, args.question_id)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
+            else approve(
+                args.point,
+                args.number,
+                None,
+                args.closes,
+                withdraw=args.withdraw,
+                question_id=args.question_id,
+            )
         )
     if args.command == "write-pending":
         return write_pending(args.numbers)

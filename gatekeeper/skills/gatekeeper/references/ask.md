@@ -10,10 +10,13 @@ uv run ask.py close <id> [--ref <ref>] [--note <the answer>]
 uv run ask.py close --approval spec|plan|merge --ref <ref>
 uv run ask.py list [--ref <ref>] [--repo <owner/name>] [--adapter]
 uv run ask.py check [--ref <ref>] [--repo <owner/name>]
+uv run ask.py card <id>
 ```
 
 `open`, `close` and `list` print JSON. `check` closes every ask that is over, prints `{"closed": [...], "open": [...]}`
 and exits 3 while one is still open. A refusal exits 1.
+`card` prints a question card's `{"status": ...}` as an adapter reads it, for `approve --question-id`; `unchecked` with a
+built-in store, which holds no card.
 `list --adapter` prints only what an adapter holds, `[]` with a built-in store.
 `--repo` uses that repo's GitHub store from anywhere, for a script with no checkout of it, such as a dashboard; a done
 check that needs the checkout (`path_exists`) then leaves its ask open. It is refused where an adapter holds the asks.
@@ -76,5 +79,8 @@ skill; `ask.py` finds it by that name and imports nothing from it. The adapter, 
   configured here); exit 10 when it does not. Any other exit refuses the `ask.py` call.
 - `open|close|list|check ...`: `ask.py`'s own arguments, passed through with the adapter's output and exit code, so an
   adapter keeps the verbs, the JSON and the exit codes above.
+- `card <id>`: exit 0 with `{"status": "answered"}` only when the owner answered that card themselves, else with the
+  card's own status (`waiting`, `cancelled`, `resolved_by_session`, `unknown`). Any other exit says the card can't be
+  read here, and the approval is then recorded as `unverified`.
 
 With no adapter installed, the built-in stores serve.

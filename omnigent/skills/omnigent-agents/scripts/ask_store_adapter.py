@@ -4,7 +4,7 @@ adapter). `selected` exits 0 where the loop config says `backend: omnigent`, els
 question card (`sys_ask_user_question`) with its `ask` metadata; no GitHub label is set or cleared.
 references/ask-store.md has the mapping.
 
-`open`, `close`, `list` and `check` take `ask.py`'s own arguments. `ask.py`'s code is reused for the parser, the
+`open`, `close`, `list`, `check` and `card` take `ask.py`'s own arguments. `ask.py`'s code is reused for the parser, the
 verbs and the done checks, so both read an ask the same way."""
 
 from __future__ import annotations
@@ -259,6 +259,18 @@ def open_ask(store: OmnigentStore, args: Any) -> Ask:
     }
 
 
+def card_status(og: Any, card: str) -> dict[str, str]:
+    """The status of a card the running session posted: `answered` only when the owner answered it themselves."""
+    sid = own_session()
+    if not sid:
+        raise LookupError(
+            "no running session is named, and a card is read from the one that posted it"
+        )
+    found = og.call("GET", f"/v1/sessions/{sid}/questions/{card}")
+    status = "resolved_by_session" if found.get("resolved_by") else found.get("status")
+    return {"status": str(status or "unknown")}
+
+
 def serve(argv: list[str]) -> int:
     module = ask_py()
     args = module.parser().parse_args(argv)
@@ -271,6 +283,9 @@ def serve(argv: list[str]) -> int:
         )
         return 1
     try:
+        if args.verb == "card":
+            print(json.dumps(card_status(og, args.id)))
+            return 0
         store = OmnigentStore(og, module)
         if args.verb == "check":
             return module.check_asks(store, args)

@@ -159,3 +159,35 @@ def test_open_outside_a_session_is_refused(adapter: Any, capsys, monkeypatch) ->
     assert adapter.main(["open", "--kind", "decision", "--ref", "o/r#1"]) == 1
     assert "sys_ask_user_question" in capsys.readouterr().err
     assert adapter.server.posted == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"status": "answered"}, "answered"),
+        ({"status": "waiting"}, "waiting"),
+        ({"status": "answered", "resolved_by": "b" * 32}, "resolved_by_session"),
+        ({}, "unknown"),
+    ],
+)
+def test_card_reads_the_status_of_a_card_this_session_posted(
+    adapter: Any, capsys, monkeypatch, answer: dict, status: str
+) -> None:
+    asked = []
+    monkeypatch.setattr(
+        adapter.server, "call", lambda *args: asked.append(args) or answer, raising=False
+    )
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": status})
+    assert asked == [("GET", f"/v1/sessions/{ME}/questions/question_1")]
+
+
+def test_card_outside_a_session_or_unread_says_so_and_prints_no_status(
+    adapter: Any, capsys, monkeypatch
+) -> None:
+    def refused(*_args: Any) -> dict:
+        raise OSError("no route")
+
+    monkeypatch.setattr(adapter.server, "call", refused)
+    assert run(adapter, capsys, "card", "question_1") == (1, None)
+    monkeypatch.delenv("OMNIGENT_SESSION_ID")
+    assert run(adapter, capsys, "card", "question_1") == (1, None)

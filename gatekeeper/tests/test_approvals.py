@@ -2029,7 +2029,7 @@ def test_the_owners_approval_is_recorded_labelled_and_clears_needs_owner(
     monkeypatch.setattr(approvals, "issue_node", lambda _n: specced(1, "kind:bug", "needs-owner"))
     assert approvals.main(["approve", "spec", "1"]) == 0
     assert github == [
-        ("comment", 1, f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n"),
+        ("comment", 1, f"Approved: spec\nBy: owner\nSpec: {TEXTED}\nGiven: terminal (loop)\n"),
         ("label", 1, "approved:spec", True),
         ("label", 1, "needs-owner", False),
     ]
@@ -2240,7 +2240,7 @@ def test_an_edit_after_the_owners_label_is_never_recorded_under_it(
     assert sent == []
     monkeypatch.setattr(approvals, "issue_node", lambda _n: spec)
     approvals.adopted([spec], loop)
-    assert sent[0] == f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n"
+    assert sent[0] == f"Approved: spec\nBy: owner\nSpec: {TEXTED}\nGiven: label (octocat)\n"
 
 
 def test_approve_refuses_the_coordinator(
@@ -2261,9 +2261,7 @@ def test_approve_merge_posts_the_owners_go_on_the_head_and_a_record_it_writes_wh
     assert [(s["context"], s["description"]) for s in hub[HEAD]] == [
         ("owner", f"The approver's go on {HEAD[:12]}")
     ]
-    assert github == [
-        ("comment", 7, f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\n")
-    ]
+    assert github == [("comment", 7, OWNER_RECORD)]
 
 
 def test_approve_merge_refuses_a_closed_pr(
@@ -6383,7 +6381,9 @@ def test_a_merge_that_may_have_changed_the_prs_code_carries_nothing(
 
 APPROVER_GO = f"The approver's go on {HEAD[:12]}"
 LABELLED_HIGH = HELD + "`risk:high` is on PR #7"
-OWNER_RECORD = f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\n"
+OWNER_RECORD = (
+    f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\nGiven: terminal (loop)\n"
+)
 
 
 @pytest.fixture
@@ -7985,7 +7985,7 @@ def test_over_rest_the_owners_label_is_recorded_only_when_nothing_changed_the_sp
     )
     spec["updatedAt"] = PUSHED
     approvals.adopted([spec], loop)
-    assert sent == [f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n"]
+    assert sent == [f"Approved: spec\nBy: owner\nSpec: {TEXTED}\nGiven: label (octocat)\n"]
 
 
 def test_approve_over_rest_records_the_text_and_minimizes_nothing_it_cannot_tell_it_may(
@@ -8003,7 +8003,7 @@ def test_approve_over_rest_records_the_text_and_minimizes_nothing_it_cannot_tell
     assert github[0] == (
         "comment",
         1,
-        f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n{approvals.CHANGED['spec']}",
+        f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n{approvals.CHANGED['spec']}Given: terminal (loop)\n",
     )
     assert not any(call[0] == "minimize" for call in github)
 

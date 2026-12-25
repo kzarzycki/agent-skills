@@ -464,6 +464,8 @@ def parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="only what an adapter holds: a built-in store's asks show on the item itself",
             )
+    card = verbs.add_parser("card", help="the status of a question card an adapter holds")
+    card.add_argument("id")
     return top
 
 
@@ -479,6 +481,9 @@ def main(argv: list[str]) -> int:
             )
         if adapter:
             return subprocess.run([sys.executable, str(adapter), *argv], check=False).returncode
+        if args.verb == "card":  # a built-in store holds no card to check
+            print(json.dumps({"status": "unchecked"}))
+            return 0
         if getattr(args, "adapter", False):
             print("[]")
             return 0
