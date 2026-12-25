@@ -39,8 +39,10 @@ nothing: what counts is `By: owner` and who wrote the comment.
 
 `verified` says the owner answered that card, not what they chose: whoever records it reads the answer. An agent
 session is told by its environment (the harness's variables, and the runner's through `ask.py session`), so one that hides it reads as a terminal. A `merge` or `breakglass`
-record carries `Given:` too, still under `Approved by the owner.`, since an older gatekeeper finds the record only
-under that line. Readers take such a record under any one plain sentence.
+record carries the same sentence as its first line, above its `Approved:` line, and `Given:` too. Readers take such a
+record under any one plain sentence, older records' `Approved by the owner.` included. A gatekeeper older than the
+first release with `Given:` finds it only under that old line, so a repo's CI and landing host upgrade before anyone
+records a go or a break-glass with a newer one.
 
 A spec or plan is named by its text, the sha256 of the issue's or comment's body as GitHub stores it (line ends read
 as `

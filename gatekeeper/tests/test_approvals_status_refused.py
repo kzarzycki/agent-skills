@@ -296,7 +296,7 @@ def test_another_status_failure_still_stops(
     monkeypatch.setattr(approvals, "post_status", down)
     head = risky(mergify, 7)
     assert approvals.main(["approve", "merge", "7", "--head", head]) != 0
-    assert not notes_on(mergify, 7, approvals.VOICED["owner"])
+    assert not notes_on(mergify, 7, "Approved: merge")
 
 
 def test_a_land_after_an_eviction_at_the_same_head_hands_over_again(

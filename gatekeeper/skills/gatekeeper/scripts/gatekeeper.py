@@ -93,8 +93,8 @@ LEGACY_POLICY_FILES = (
     Path("docs/agents/loop.md"),
 )
 POINTS = ("spec", "plan")
-# the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
-# (`By: owner` is the wire format of an approver's word, whoever the approver is)
+# `By: owner` is the wire format of an approver's word, whoever the approver is; its sentence is the line that opened
+# every `merge` and `breakglass` record written before they said how they were given (provenance), still read
 VOICED = {"owner": "Approved by the owner."}
 # any other line that may stand atop a record (record_lines): one plain sentence. It starts with a letter and holds no
 # `:`, `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
@@ -6398,18 +6398,17 @@ def go(
         print(f"PR #{number}: the approver's go on {head} is withdrawn")
         refresh_own(number)  # a green status from before must not outlive the go
         return 0
-    given = provenance(question_id).given
+    given = provenance(question_id)
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
         fold(
-            # not the provenance's own sentence yet: a gatekeeper before #5304 reads a merge record only under this one
-            VOICED["owner"],
+            given.voice,
             f"Go to merge {head[:7]}.",
             f"Approved: merge\nBy: owner\nHead: {head}"
             + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
             + (f"\n{UNSTATUSED}" if refused is not None else "")
-            + f"\nGiven: {given}",
+            + f"\nGiven: {given.given}",
         ),
     )
     if refused is not None:
@@ -6561,16 +6560,16 @@ def breakglass(
     until = parse_time(expires) if expires else utcnow() + timedelta(hours=BREAKGLASS_HOURS)
     if until is None or until <= utcnow():
         raise Refused(f"--expires {expires!r} is no future ISO 8601 time")
-    given = provenance(question_id).given
+    given = provenance(question_id)
     post_status(head, BREAKGLASS, f"The owner's break-glass on {head[:12]}")
     comment(
         number,
         fold(
-            VOICED["owner"],  # as go()'s
+            given.voice,
             f"Break-glass for {head[:7]}.",
             f"Approved: {BREAKGLASS}\nBy: owner\nHead: {head}\nProof: {proof_hash(found[-1])}\n"
             f"Expires: {until.astimezone(timezone.utc).strftime(ISO)}\nReason: {reason.strip()}\n"
-            f"Given: {given}",
+            f"Given: {given.given}",
         ),
     )
     print(f"PR #{number}: the owner's break-glass is on {head}, until {until.strftime(ISO)}")

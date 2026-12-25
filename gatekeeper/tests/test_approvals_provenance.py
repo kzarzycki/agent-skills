@@ -1,6 +1,5 @@
 """approvals.py: an approval's record says how it was given (`Given:`), and a record is found by its structured lines
-under any one plain sentence, never by the sentence itself (#5304, Release 1: `merge` and `breakglass` records keep
-their old first line until every reader is this one)."""
+under any one plain sentence, never by the sentence itself (#5304)."""
 
 from __future__ import annotations
 
@@ -57,7 +56,9 @@ def counts(point: str, body: str, monkeypatch: pytest.MonkeyPatch, **fields: Any
     pr = pull()
     pr["comments"]["nodes"].append(comment)
     if point == "merge":
-        return approvals.recorded_go(pr, HEAD, None) == "owner"
+        found = approvals.recorded_go(pr, HEAD, None)
+        assert found in ("owner", None), found
+        return found == "owner"
     status = {"context": "breakglass", "state": "success", "creator": {"login": "loop"}}
     monkeypatch.setattr(approvals, "statuses", lambda _head: [status])
     monkeypatch.setattr(approvals, "proofs_on", lambda *_a: [{}])
@@ -351,8 +352,7 @@ def test_every_record_says_how_it_was_given_and_still_counts(
             issue if point == "spec" else issue["comments"]["nodes"][0]
         )
     else:
-        # Release 1: a reader before #5304 takes these under the old sentence alone
-        assert body.splitlines()[0] == OLD
+        assert body.splitlines()[0] == voice
         assert found["head"] == HEAD
 
 
