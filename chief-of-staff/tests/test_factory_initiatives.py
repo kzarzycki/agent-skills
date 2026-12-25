@@ -119,6 +119,11 @@ def group(w: dict, key: str) -> dict:
     return next(g for g in w["other_work"] if g["key"] == key)
 
 
+def ready(w: dict) -> list[int]:
+    """What the Ready to build tab counts, in its order."""
+    return [i["number"] for g in w["ready"] for i in g["items"]]
+
+
 def only(w: dict) -> dict:
     [row] = rows(w)
     return row
@@ -190,7 +195,8 @@ def test_every_pr_and_session_is_in_exactly_one_row(factory) -> None:
         "other": {"sess-busy-worker", "sess-alert", "sess-one-off", "sess-mystery"},
     }
     assert group(w, "dependencies")["failing_ci"] == 1
-    assert [b["number"] for b in w["backlog"]] == [7, 10]  # the unstarted epic at stage Idea too
+    assert [e["number"] for e in w["unstarted_epics"]] == [7]  # at stage Idea too
+    assert ready(w) == [10]
 
 
 def test_an_epics_children_show_inside_it_only(factory) -> None:
@@ -249,7 +255,7 @@ def test_sessions_that_start_each_other_are_still_shown_once(factory) -> None:
 def test_an_issue_is_in_flight_once_someone_works_on_it(factory, s: dict, flight: bool) -> None:
     w = work(factory, [repo(issues=[issue(8, stage="Spec approved")])], [s])
     assert [r["id"] for r in w["main"]] == (["issue-a-8"] if flight else [])
-    assert [b["number"] for b in w["backlog"]] == ([] if flight else [8])
+    assert ready(w) == ([] if flight else [8])
 
 
 @pytest.mark.parametrize(
@@ -272,11 +278,11 @@ def test_held_issues_nobody_works_on_stay_in_the_owner_backlog(factory) -> None:
     held = {"labels": ["loop:hold"]}
     repos = [repo(issues=[epic(1, **held), issue(2, stage="Spec approved", **held)])]
     w = work(factory, repos)
-    assert w["backlog"] == [] and rows(w) == []
+    assert w["ready"] == [] and w["unstarted_epics"] == [] and rows(w) == []
     assert len(factory.owner_backlog(repos)) == 2
 
 
-def test_a_manifest_entry_with_no_work_waits_in_the_backlog_and_leaves_its_epic_there(
+def test_a_manifest_entry_with_no_work_is_unstarted_and_leaves_its_epic_so(
     factory,
 ) -> None:
     entries = [
@@ -285,7 +291,7 @@ def test_a_manifest_entry_with_no_work_waits_in_the_backlog_and_leaves_its_epic_
     ]
     w = work(factory, [repo(issues=[epic(1)])], manifest=entries)
     assert [e["id"] for e in w["unstarted"]] == ["idea", "x"] and rows(w) == []
-    assert [b["number"] for b in w["backlog"]] == [1]
+    assert [e["number"] for e in w["unstarted_epics"]] == [1]
 
 
 # ---- states ----------------------------------------------------------------------------------------------------
@@ -650,8 +656,8 @@ def test_the_folded_headers_count_every_row(factory) -> None:
     assert '<details class="fold" id="parked"><summary>Parked (1)' in html
     assert "Check for remaining work, then close or add a story." in html
     assert "no progress yet" in html and "progress: running now" in html
-    pane = html[html.index('id="backlog"') :].split('id="shipped"')[0]
-    assert "#7 issue 7" in pane and "Backlog (2)" in html
+    pane = html[html.index('id="ready"') :].split('id="shipped"')[0]
+    assert "#7 issue 7" in pane and "#10 issue 10" in pane and "Ready to build (1)" in html
 
 
 def test_the_page_escapes_what_a_row_carries(factory) -> None:

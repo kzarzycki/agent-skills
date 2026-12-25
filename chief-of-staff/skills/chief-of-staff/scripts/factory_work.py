@@ -3,7 +3,8 @@
 `partition` puts every open PR and every live session but a coordinator's in exactly one row of `main` (started epics
 and standalone work), `parked` (the same, on `loop:hold` or paused in the manifest) or `other_work` (the folded
 groups). A row's state comes from open asks, holds, running sessions, closed stories and merged PRs, never from
-GitHub's `updatedAt`, which a comment or a bot edit moves. It reads and writes nothing."""
+GitHub's `updatedAt`, which a comment or a bot edit moves. An approved issue nobody works on is in no row: it is in
+`ready`, and its epic's row counts it. It reads and writes nothing."""
 
 from __future__ import annotations
 
@@ -413,8 +414,17 @@ def story_count(work: Work, row: Row) -> tuple[int, int, int]:
     return done, total, unknown
 
 
-def shape(work: Work, row: Row, asks: list[dict], now: float, days: dict, clean: Callable) -> dict:
-    """The row as the page reads it, with its state, last progress and sort values."""
+def shape(
+    work: Work,
+    row: Row,
+    asks: list[dict],
+    ready: set[Ref],
+    now: float,
+    days: dict,
+    clean: Callable,
+) -> dict:
+    """The row as the page reads it, with its state, last progress and sort values. Its issues in `ready` count toward
+    all of these, and are listed in the Ready to build tab instead."""
     refs = {*row.roots, *row.issues, *row.stories}
     refs |= {ref for sid in row.sessions for ref in work.items[sid]}
     refs |= {r for x in row.entry.get("prs") or [] if (r := work.ref(x))}
@@ -519,6 +529,7 @@ def shape(work: Work, row: Row, asks: list[dict], now: float, days: dict, clean:
         "urgent": any(a["urgency"] == "urgent" for a in asks),
         "asked_at": min((a["created_at"] for a in asks if a["created_at"]), default=None),
         "stories": [done, total],
+        "ready": sum(1 for ref in row.issues if ref in ready),
         "progress_ratio": done / total if total else None,
         "last_progress_at": last,
         "created_at": min(opened, default=None),
@@ -553,6 +564,7 @@ def shape(work: Work, row: Row, asks: list[dict], now: float, days: dict, clean:
                 "needs_owner": i.get("needs_owner", False),
             }
             for ref, i in issues
+            if ref not in ready
         ],
         "sessions": [
             {
@@ -587,21 +599,63 @@ def ordered(rows: list[dict]) -> list[dict]:
     return [{**r, "order": n} for n, r in enumerate(sorted(rows, key=default_order))]
 
 
-def backlog(work: Work) -> list[dict]:
-    """The issues nobody has started and nobody holds: approved specs, and epics at any stage. A held one is in the
-    Owner backlog."""
-    out = []
-    for ref, i in work.issues.items():
-        if HOLD in (i.get("labels") or []) or work.prs_of[ref]:
-            continue
-        if i.get("epic"):
-            waiting = ref not in work.issue_row
-        else:
-            waiting = i.get("stage") == "Spec approved" and not work.on_it(ref)
-        if waiting:
-            keys = ("number", "title", "url", "stage", "status", "epic", "updated")
-            out.append({"repo": work.name(ref), **{k: i.get(k) for k in keys}})
-    return out
+def is_ready(work: Work, ref: Ref) -> bool:
+    """An approved issue nobody works on: no open PR, no session on it, not on hold. An epic is one only while it has
+    no row, since a started one is work in progress itself."""
+    i = work.issues[ref]
+    return (
+        i.get("stage") == "Spec approved"
+        and HOLD not in (i.get("labels") or [])
+        and not work.prs_of[ref]
+        and not work.on_it(ref)
+        and not (i.get("epic") and ref in work.issue_row)
+    )
+
+
+def listed(work: Work, ref: Ref) -> dict:
+    i = work.issues[ref]
+    keys = ("number", "title", "url", "stage", "status", "epic", "updated")
+    return {
+        "repo": work.name(ref),
+        **{k: i.get(k) for k in keys},
+        "bug": "kind:bug" in (i.get("labels") or []),
+        "approved_at": ts(i.get("approved_at")) or None,
+    }
+
+
+def ready_groups(work: Work, ready: set[Ref], shown: list[dict]) -> list[dict]:
+    """The Ready to build tab: one group per epic or manifest entry, in the order of its rows, then the standalone
+    issues. In a group bugs come first, then the longest wait since approval."""
+    by_row: dict[int, list[Ref]] = {}
+    for ref in ready:
+        by_row.setdefault(id(work.issue_row.get(ref)), []).append(ref)
+    groups = [
+        {"id": s["id"], "title": s["title"], "link": s["link"], "parked": s["state"] == "parked"}
+        | {"items": by_row[id(row)]}
+        for row, s in zip(work.rows, shown, strict=True)
+        if id(row) in by_row
+    ]
+    if alone := by_row.get(id(None)):
+        groups.append(
+            {"id": None, "title": "Standalone", "link": "", "parked": False, "items": alone}
+        )
+    for g in groups:
+        items = [listed(work, ref) for ref in g["items"]]
+        items.sort(key=lambda i: (not i["bug"], i["approved_at"] or INF, i["repo"], i["number"]))
+        g["items"] = [{**i, "order": n} for n, i in enumerate(items)]
+    return groups
+
+
+def unstarted_epics(work: Work, ready: set[Ref]) -> list[dict]:
+    """The epics nobody has started that no approved spec covers and nobody holds. A held one is in the Owner backlog."""
+    return [
+        listed(work, ref)
+        for ref, i in work.issues.items()
+        if i.get("epic")
+        and ref not in work.issue_row
+        and ref not in ready
+        and HOLD not in (i.get("labels") or [])
+    ]
 
 
 def partition(
@@ -616,8 +670,8 @@ def partition(
     epic_days: int,
     standalone_days: int,
 ) -> tuple[dict, dict[str, str]]:
-    """({main, parked, other_work, caps, backlog, unstarted}, "owner/repo#N" or session id -> its row's id). `asks`
-    are the open ones as the page counts them: `ref`, `session`, `urgency` and `created_at`."""
+    """({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, "owner/repo#N" or session id -> its row's
+    id). `asks` are the open ones as the page counts them: `ref`, `session`, `urgency` and `created_at`."""
     work = Work(repos, sessions, aliases)
     groups, unstarted = split(work, manifest)
     everything = [*work.rows, *(row for rows in groups.values() for row in rows)]
@@ -631,10 +685,11 @@ def partition(
         row = (by_ref.get(ref) if ref else None) or work.session_row.get(ask.get("session") or "")
         if row:
             waiting.setdefault(id(row), []).append(ask)
+    ready = {ref for ref in work.issues if is_ready(work, ref)}
     days = {"epic": epic_days, "standalone": standalone_days}
 
     def shaped(rows: list[Row]) -> list[dict]:
-        return [shape(work, row, waiting.get(id(row), []), now, days, clean) for row in rows]
+        return [shape(work, row, waiting.get(id(row), []), ready, now, days, clean) for row in rows]
 
     shown = shaped(work.rows)
     other = []
@@ -653,7 +708,8 @@ def partition(
             for r in repos
             if (issues := bool(r.get("issues_capped"))) | (prs := bool(r.get("prs_capped")))
         ],
-        "backlog": backlog(work),
+        "ready": ready_groups(work, ready, shown),
+        "unstarted_epics": unstarted_epics(work, ready),
         "unstarted": [
             {k: clean(e.get(k) or "", 160) for k in ("id", "title", "summary", "paused")}
             for e in unstarted

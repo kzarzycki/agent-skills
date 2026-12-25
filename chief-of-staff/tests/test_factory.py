@@ -598,36 +598,6 @@ def test_the_spend_section_shows_when_anything_fills_it(k: dict, shown: bool) ->
     assert ('id="spend"' in render(page_data(**k))) is shown
 
 
-def test_a_claim_gap_names_its_cost() -> None:
-    pr = {
-        "number": 5,
-        "title": "p",
-        "url": "https://github.com/o/r/pull/5",
-        "stage": "Building",
-        "ci": None,
-        "hold": False,
-        "draft": True,
-        "updated": None,
-        "issues": [],
-        "sessions": [],
-        "claim": "unclaimed",
-        "cost": 2.5,
-    }
-    repo = {
-        "repo": "r",
-        "full": "o/r",
-        "prs": [pr],
-        "issues": [],
-        "merged": [],
-        "completed": [],
-        "tags": [],
-        "issues_capped": False,
-    }
-    html = render(page_data(repos=[repo]))
-    gaps = html[html.index('id="gaps"') : html.index('id="backlog"')]
-    assert "unclaimed" in gaps and "$2.50" in gaps
-
-
 def test_a_group_chip_regroups_the_spend_table() -> None:
     row = {
         "harness": "acp",

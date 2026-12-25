@@ -175,17 +175,32 @@ def issue_stage(issue, pr_stages):
     return "Spec approved" if {l["name"] for l in issue["labels"]["nodes"]} & SPEC_OK else "Idea"
 
 
+def approved_at(issue):
+    """When the issue's spec was approved: the last time `approved:spec` was added, else the last approval label it
+    carries. None when it carries none, or GitHub's answer has no such event."""
+    on = {l["name"] for l in issue["labels"]["nodes"]} & SPEC_OK
+    on = on & {"approved:spec"} or on
+    return max(
+        (
+            e["createdAt"]
+            for e in (issue.get("approvals") or {}).get("nodes", [])
+            if (e.get("label") or {}).get("name") in on
+        ),
+        default=None,
+    )
+
+
 def roll_up(own, children):
     """An epic is as far along as its least advanced open story; with none open, its own stage."""
     return min(children, key=STAGES.index) if children else own
 
 
 def next_step(children):
-    """What an epic's open stories wait on before anyone can build them, e.g. '2 stories need a spec'."""
+    """Where an epic's open stories with no PR stand, e.g. '2 stories need a spec · 1 with an approved spec'."""
     idea, ready = children.count("Idea"), children.count("Spec approved")
     return " · ".join(
         ([f"{idea} {'story needs' if idea == 1 else 'stories need'} a spec"] if idea else [])
-        + ([f"{ready} ready to build"] if ready else [])
+        + ([f"{ready} with an approved spec"] if ready else [])
     )
 
 
@@ -215,7 +230,7 @@ ISSUE_CAP, PR_CAP = (
     100,
     60,
 )  # the newest open ones read per repo; the page says when a repo reaches one
-ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number}}"
+ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number}}"
 GQL = (
     """query($o:String!,$n:String!,$q:String!,$h:String!){
  tracked: search(type:ISSUE, query:$q, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
@@ -363,6 +378,7 @@ def shape_repo(full, r, sessions_by_pr, now):
                 if p["mergedAt"]
             ],
             "created": i.get("createdAt"),
+            "approved_at": approved_at(i),
             "updated": i["updatedAt"],
             "children": [],
             "sessions": with_team(
@@ -867,8 +883,9 @@ def board_items(repos, sessions, ended_ids):
 
 
 def partition_work(manifest, repos, sessions, asks, now):
-    """Active Initiatives: ({main, parked, other_work, caps, backlog, unstarted}, ref or session id -> row id), with
-    every open PR and every live session but a coordinator's in exactly one row (factory_work.py has the rules).
+    """Active Initiatives: ({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, ref or session id
+    -> row id), with every open PR and every live session but a coordinator's in exactly one row, and every idle
+    approved issue in `ready` instead (factory_work.py has the rules).
     `asks` are `shape_asks`'s rows."""
     return factory_work.partition(
         manifest,
@@ -1310,7 +1327,7 @@ def check():
     )
     assert (
         next_step(["Idea", "Idea", "Spec approved", "Building"])
-        == "2 stories need a spec · 1 ready to build"
+        == "2 stories need a spec · 1 with an approved spec"
     )
     assert next_step(["Idea"]) == "1 story needs a spec" and next_step(["Building"]) == ""
     assert clean("secretplan spx ghp_abcdefghijkl") == "[private] spx [redacted]"
