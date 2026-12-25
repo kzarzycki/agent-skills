@@ -308,6 +308,7 @@ ONE = "targets: [{name: a, paths: [a], tests: [t]%s}]"
         (ONE % ", depends_on: [b]", "names no target: b"),
         (ONE % ", paths: [b]", "repeated key: paths"),
         (ONE % ", naming_rules: {}", "naming_rules must be a list"),
+        ("full_suite_globs: ['*.{yml,json}']\n" + ONE % "", "list each alternative"),
         (ONE % ", naming_rules: [{source: '{a}', test: '{b}'}]", "source lacks: b"),
         (
             "targets: [{name: a, paths: [a], tests: [t]}, {name: a, paths: [b], tests: [t]}]",

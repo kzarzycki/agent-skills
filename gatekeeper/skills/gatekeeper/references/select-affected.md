@@ -46,8 +46,8 @@ targets:
 | `targets[].depends_on` | targets whose changes also select this one, transitively; cycles are fine |
 | `targets[].naming_rules` | narrows a target to single suites: `source` (a changed file), `test` (the file that must exist) and `suite` (what to select; default `test`) |
 
-Globs are relative to the repo root. `*` and `?` stay inside one path segment, `**` crosses them, and `[` is
-literal. `*.md` is therefore the root's markdown only; write `**/*.md` for all of it. In a `naming_rules` entry
+Globs are relative to the repo root. `*` and `?` stay inside one path segment, `**` crosses them, `[` is
+literal, and there is no `{a,b}`: list each alternative. `*.md` is therefore the root's markdown only; write `**/*.md` for all of it. In a `naming_rules` entry
 `{x}` captures part of one segment and `{**x}/` any number of directories, none included.
 
 ## What it selects

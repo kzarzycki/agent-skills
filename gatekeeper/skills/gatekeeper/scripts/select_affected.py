@@ -65,6 +65,9 @@ def compile_glob(glob: str) -> re.Pattern[str]:
     segment and `{**x}/` any number of directories; everything else, `[` included, is literal."""
     if glob.endswith("/"):
         glob += "**"
+    if "{" in TOKEN.sub("", glob) or "}" in TOKEN.sub("", glob):
+        # `{a,b}` would be literal and match nothing, so a full_suite_globs entry would never fire
+        raise ConfigError(f"{glob}: braces only name a placeholder, list each alternative")
     out, seen, at = [], set(), 0
     for match in TOKEN.finditer(glob):
         out.append(re.escape(glob[at : match.start()]))
