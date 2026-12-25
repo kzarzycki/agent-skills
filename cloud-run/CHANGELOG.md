@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.190 - 2026-12-25
 
 - `claude_cloud.py` `start`, `run`, `setup` and `check` refuse where the `harnesses:` list leaves `claude` out; without the omnigent-agents skill that reads it, they refuse where a config file may set the list (#5010).

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.190 - 2026-12-25
 
 - `loop_config.py` reports a config file that isn't UTF-8 as a config error naming it, not a traceback (#5010).
