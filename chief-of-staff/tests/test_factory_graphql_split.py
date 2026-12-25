@@ -113,6 +113,12 @@ def test_gh_repo_splits_into_three_independent_queries_and_merges_identically(
 def test_each_subquery_is_disjoint_and_never_monolithic(factory) -> None:
     assert factory.GQL_QUERIES == (factory.GQL_ISSUES, factory.GQL_OPEN_PRS, factory.GQL_HISTORY)
 
+    for query in (factory.GQL_ISSUES, factory.GQL_OPEN_PRS):
+        assert "$cursor:String" in query
+        assert "after:$cursor, orderBy:{field:CREATED_AT," in query
+        assert "pageInfo{hasNextPage endCursor}" in query
+    assert factory.GQL_ISSUES.count("@include(if:$first)") == 2
+
     assert "tracked: search(type:ISSUE," in factory.GQL_ISSUES
     assert "held: search(type:ISSUE," in factory.GQL_ISSUES
     assert f"issues(states:OPEN, first:{factory.PAGE_SIZE}, after:$cursor," in factory.GQL_ISSUES

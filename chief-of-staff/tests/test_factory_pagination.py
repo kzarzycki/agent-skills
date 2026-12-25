@@ -23,24 +23,25 @@ def fake_github(factory, monkeypatch, issues: list[int], prs: list[int], size: i
     """A `gh api graphql` that serves the two open lists `size` at a time; returns each call's (query, variables)."""
     calls: list[tuple[str, dict[str, str]]] = []
 
-    def connection(numbers, cursor):
-        start = int(cursor or 0)
-        more = start + size < len(numbers)
-        return {
-            "nodes": [{"number": n} for n in numbers[start : start + size]],
-            "pageInfo": {"hasNextPage": more, "endCursor": str(start + size)},
-        }
+    def connection(query, numbers, cursor):
+        # like GitHub: only what the query asks for comes back, and only a query that passes the cursor on moves
+        start = int(cursor or 0) if "after:$cursor" in query else 0
+        page = {"nodes": [{"number": n} for n in numbers[start : start + size]]}
+        if "pageInfo{hasNextPage endCursor}" in query:
+            more = start + size < len(numbers)
+            page["pageInfo"] = {"hasNextPage": more, "endCursor": str(start + size)}
+        return page
 
     def run(cmd, **kwargs):
         args = dict(a.split("=", 1) for a in cmd[4::2])
         query = args.pop("query")
         calls.append((query, args))
         if query == factory.GQL_ISSUES:
-            data = {"repository": {"issues": connection(issues, args.get("cursor"))}}
+            data = {"repository": {"issues": connection(query, issues, args.get("cursor"))}}
             if args.get("first") != "false":
                 data |= {"tracked": {"nodes": [{"number": 1}]}, "held": {"nodes": []}}
         elif query == factory.GQL_OPEN_PRS:
-            data = {"repository": {"open": connection(prs, args.get("cursor"))}}
+            data = {"repository": {"open": connection(query, prs, args.get("cursor"))}}
         else:
             data = {"repository": {"done": {"nodes": []}}}
         return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"data": data}), stderr="")
@@ -111,6 +112,22 @@ def test_an_item_that_moves_between_pages_is_listed_once(factory, monkeypatch) -
     fake_github(factory, monkeypatch, [], [1, 2, 2, 3], size=2)
 
     assert numbers(factory.gh_repo("owner-a/repo-a")["open"]) == [1, 2, 3]
+
+
+def test_the_pages_come_back_newest_update_first(factory, monkeypatch) -> None:
+    def run(cmd, **kwargs):
+        args = dict(a.split("=", 1) for a in cmd[4::2])
+        first = "cursor" not in args
+        nodes = [{"number": 1 if first else 2, "updatedAt": f"2026-01-0{1 if first else 2}"}]
+        page = {"nodes": nodes, "pageInfo": {"hasNextPage": first, "endCursor": "1"}}
+        query = cmd[4].removeprefix("query=")
+        key = {factory.GQL_ISSUES: "issues", factory.GQL_OPEN_PRS: "open"}.get(query, "done")
+        data = {"repository": {key: page}, "tracked": {}, "held": {}}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"data": data}), stderr="")
+
+    monkeypatch.setattr(factory.subprocess, "run", run)
+
+    assert numbers(factory.gh_repo("owner-a/repo-a")["open"]) == [2, 1]
 
 
 def test_a_failing_later_page_fails_the_repo(factory, monkeypatch) -> None:

@@ -236,11 +236,11 @@ GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String
  tracked: search(type:ISSUE, query:$q, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
  held: search(type:ISSUE, query:$h, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
  repository(owner:$o,name:$n){
- issues(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:UPDATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ @ISSUE@ } }
+ issues(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ @ISSUE@ } }
 }}""".replace("@ISSUE@", ISSUE).replace("@PAGE@", str(PAGE_SIZE))
 GQL_OPEN_PRS = """query($o:String!,$n:String!,$cursor:String){
  repository(owner:$o,name:$n){
- open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:UPDATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
+ open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
 }}""".replace("@PAGE@", str(PAGE_SIZE))
 GQL_HISTORY = """query($o:String!,$n:String!){
  repository(owner:$o,name:$n){
@@ -277,13 +277,14 @@ def _gh_graphql(query, variables):
 
 
 def _gh_pages(query, variables, key, later=()):
-    """The first response of `query`, its `key` connection holding the nodes of every page; `later` are the variables
-    pages after the first add. `capped` on the connection says MAX_PAGES ran out with pages left."""
+    """The first response of `query`, its `key` connection holding the nodes of every page, newest update first; `later`
+    are the variables pages after the first add. Pages are read by creation time, which never changes, so an item
+    updated mid-read can't jump behind the cursor. `capped` on the connection says MAX_PAGES ran out with pages left."""
     first = data = _gh_graphql(query, variables)
     nodes, pages = {}, 1
     while True:
         page = data["repository"][key]
-        # by number: an item updated between two pages moves to the front and pushes another onto the next page
+        # by number: an item opened between two pages pushes another onto the next page
         nodes.update((n["number"], n) for n in page["nodes"])
         info = page.get("pageInfo") or {}
         if not info.get("hasNextPage") or pages >= MAX_PAGES:
@@ -291,7 +292,7 @@ def _gh_pages(query, variables, key, later=()):
         data = _gh_graphql(query, [*variables, *later, ("-f", "cursor", info["endCursor"])])
         pages += 1
     first["repository"][key] = {
-        "nodes": list(nodes.values()),
+        "nodes": sorted(nodes.values(), key=lambda n: n.get("updatedAt", ""), reverse=True),
         "capped": bool(info.get("hasNextPage")),
     }
     return first
@@ -474,7 +475,7 @@ def shape_repo(full, r, sessions_by_pr, now):
             i["status"] = epic_status([own, *kids], i["progress"][0])
         elif i[
             "epic"
-        ]:  # every story closed, or its open ones past the newest 100: shipped ones still count
+        ]:  # every story closed, or its open ones past the page bound: shipped ones still count
             i["status"] = epic_status([own], i["progress"][0])
         return i
 
@@ -1520,7 +1521,7 @@ def check():
         "refs": {"nodes": []},
         "issues": {"nodes": [i(1)]},
         "tracked": {"nodes": [i(1), i(2, labels={"nodes": [{"name": "epic"}]}), {}]},
-    }  # an old epic the newest 100 missed
+    }  # an old epic the open list missed
     shaped = shape_repo("owner-a/infra", r, {}, 0)["issues"]
     assert [(x["number"], x["epic"]) for x in shaped] == [(1, False), (2, True)]
     lead, worker = "a" * 32, "b" * 32
