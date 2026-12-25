@@ -418,7 +418,9 @@ def test_start_pushes_runs_claude_under_a_pseudo_terminal_prints_the_session_and
     assert cc.start(str(task), path=str(root)) == 7
 
 
-def test_start_wraps_claude_in_script_as_each_platform_takes_it(tmp_path: Path) -> None:
+def test_start_wraps_claude_in_script_as_each_platform_takes_it(
+    tmp_path: Path, world: World
+) -> None:
     root = make_repo(tmp_path)
     (root / ".claude/settings.local.json").write_text(
         '{"remote": {"defaultEnvironmentId": "env_x"}}'
@@ -508,7 +510,7 @@ def test_headers_hands_each_login_token_to_the_output_one_at_a_time(
     assert say.clean(f"{access} {refresh}") == "[secret] [secret]"
 
 
-def test_the_session_url_is_read_through_terminal_escapes(tmp_path: Path) -> None:
+def test_the_session_url_is_read_through_terminal_escapes(tmp_path: Path, world: World) -> None:
     root = make_repo(tmp_path)
     (root / ".claude/settings.local.json").write_text(
         '{"remote": {"defaultEnvironmentId": "env_x"}}'
