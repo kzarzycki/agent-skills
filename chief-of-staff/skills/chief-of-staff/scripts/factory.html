@@ -50,9 +50,17 @@ h1{font-size:21px;font-weight:700;letter-spacing:-.01em;margin:0}
 .fchip.on{background:var(--t1);border-color:var(--t1);color:var(--card)}
 .init{border:1px solid var(--line);border-radius:10px;margin:7px 0;background:var(--card);overflow:hidden}
 .init.st-needs_you{border-left:3.5px solid var(--bad)}
-.init.st-stale{border-left:3.5px solid var(--warn)}
-.init.st-active{border-left:3.5px solid var(--s2)}
-.init.st-paused{border-left:3.5px solid var(--t2);opacity:.88}
+.init.st-stalled{border-left:3.5px solid var(--warn)}
+.init.st-moving{border-left:3.5px solid var(--s2)}
+.init.st-all_stories_done{border-left:3.5px solid var(--good)}
+.init.st-parked{border-left:3.5px solid var(--t2);opacity:.88}
+.sorts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:2px 0 8px;font-size:12.5px;color:var(--t2)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.note{font-size:12.5px;color:var(--warn);margin:2px 0 8px}
+details.fold{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
+details.fold>summary{font-weight:600;padding:3px 0}
+details.fold>summary::before{content:"▸";display:inline-block;width:1em;color:var(--t2);transition:transform .1s}
+details.fold[open]>summary::before{transform:rotate(90deg)}
 .init>summary::before{content:"▸";color:var(--t2);font-size:12px;margin-right:4px;transition:transform .1s}
 .init[open]>summary::before{transform:rotate(90deg)}
 .init>summary{cursor:pointer;list-style:none;padding:10px 12px;display:flex;align-items:flex-start;gap:4px}
@@ -114,6 +122,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const cleanRec = s => String(s || "").replace(/^\(Recommended\)\s*/i, "");
 const ago = t => { if (!t) return "never"; const s = Math.max(0, Date.now()/1000 - (typeof t === "string" ? Date.parse(t)/1000 : t));
   return s < 90 ? Math.round(s)+"s ago" : s < 5400 ? Math.round(s/60)+"m ago" : s < 129600 ? Math.round(s/3600)+"h ago" : Math.round(s/86400)+"d ago"; };
+const day = t => new Date(t*1000).toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
 const KIND = {epic:"◆ Epic", issue:"○ Issue", pr:"⇄ PR", draft:"⇄ Draft"};
 const kind = k => '<span class="kind k-'+k+'">'+KIND[k]+'</span>';
 const ik = i => kind(i.epic ? "epic" : "issue");
@@ -143,11 +152,34 @@ let TAB = storeGet("factory.tab", "repos");
 function setGroup(g) { GROUP = g; storeSet("factory.group", g); rerender(); }
 function setFilter(f) { FILTER = f; storeSet("factory.filter", f); rerender(); }
 function setTab(t) { TAB = t; storeSet("factory.tab", t); rerender(); }
-function rerender() { const y = scrollY; render(); scrollTo(0, y); }
+const SORTS = (() => { try { return JSON.parse(storeGet("factory.sort", "{}")) || {}; } catch (_) { return {}; } })();
+// What each key sorts by. `state` is the order the collector gave: needs you, moving, all stories done, stalled.
+const SORT_KEYS = {state: ["State", r => r.order], progress: ["Progress", r => r.progress_ratio], recency: ["Recency", r => r.last_progress_at],
+  age: ["Age", r => r.created_at], repo: ["Repo", r => r.repo], cost: ["Cost", r => r.cost]};
+const sortOf = scope => { const [k, dir] = Array.isArray(SORTS[scope]) ? SORTS[scope] : [];
+  return SORT_KEYS[k] ? [k, dir === "desc" ? "desc" : "asc"] : scope === "main" ? ["state", "asc"] : ["recency", "asc"]; };
+function setSort(scope, key) { const [k, dir] = sortOf(scope); SORTS[scope] = [key, k === key && dir === "asc" ? "desc" : "asc"]; storeSet("factory.sort", JSON.stringify(SORTS)); rerender(); }
+function sorted(list, scope) {
+  const [key, dir] = sortOf(scope), val = SORT_KEYS[key][1], sign = dir === "desc" ? -1 : 1, none = v => v == null || v === "";
+  return [...list].sort((x, y) => { const p = val(x), q = val(y);
+    if (none(p) || none(q)) return none(p) - none(q) || x.order - y.order;  // no value sorts last both ways
+    return sign * (typeof p === "string" ? p.localeCompare(q) : p - q) || x.order - y.order; });
+}
+const sortBar = scope => { const [key, dir] = sortOf(scope); return '<div class="sorts" role="group" aria-label="Sort"><span>Sort</span>' + Object.entries(SORT_KEYS).map(([k, [label]]) => { const on = k === key;
+  return '<button type="button" class="fchip'+(on?' on':'')+'" id="sort-'+scope+'-'+k+'" data-sort="'+k+'" data-scope="'+scope+'" aria-pressed="'+on+'" aria-label="Sort by '+label.toLowerCase()+(on ? (dir === "asc" ? ", ascending" : ", descending") : "")+'">'+label+(on ? (dir === "asc" ? " ↑" : " ↓") : "")+'</button>'; }).join("") + '</div>'; };
+// A render replaces every element, so the focus goes back to the same control: a keyboard user keeps their place.
+function focused() {
+  const el = document.activeElement; if (!el || !el.closest) return null;
+  if (el.id) return () => document.getElementById(el.id);
+  for (const k of ["filter", "tab"]) if (el.dataset && el.dataset[k]) return () => document.querySelector("button[data-"+k+'="'+el.dataset[k]+'"]');
+  const d = el.tagName === "SUMMARY" && el.closest("details"); return d && d.id ? () => { const n = document.getElementById(d.id); return n && n.querySelector("summary"); } : null;
+}
+function rerender() { const y = scrollY, back = focused(); render(); scrollTo(0, y); const el = back && back(); if (el) el.focus({preventScroll: true}); }
 document.addEventListener("toggle", e => { if (e.target && e.target.id) { OPEN[e.target.id] = e.target.open; storeSet("factory.open", JSON.stringify(OPEN)); } }, true);
 document.addEventListener("click", e => {
   if (e.target && e.target.classList && e.target.classList.contains("clamp")) e.target.classList.toggle("open");
   const g = e.target && e.target.closest && e.target.closest("[data-group]"); if (g) { setGroup(g.dataset.group); return; }
+  const o = e.target && e.target.closest && e.target.closest("[data-sort]"); if (o && o.dataset.sort) { setSort(o.dataset.scope, o.dataset.sort); return; }
   const f = e.target && e.target.closest && e.target.closest("[data-filter]"); if (f) { setFilter(f.dataset.filter); return; }
   const t = e.target && e.target.closest && e.target.closest("[data-tab]"); if (t) { setTab(t.dataset.tab); return; }
 });
@@ -171,8 +203,8 @@ function visitDelta(d, now) {
   storeSet("factory.visitBase", String(base));
   storeSet("factory.lastVisit", String(Math.floor(now)));
   if (!base) return "";
-  const inits = d.initiatives || [];
-  const moved = inits.filter(i => (i.updated || 0) > base).length;
+  const work = d.work || {}, inits = (work.main || []).concat(work.parked || []);
+  const moved = inits.filter(i => (i.last_progress_at || 0) > base).length;
   const q = d.action_queue || {};
   const newCards = (q.asks || []).filter(x => (x.created_at || 0) > base).length;
   if (!moved && !newCards) return "";
@@ -188,12 +220,10 @@ function render() {
   const asks = q.asks || [], owned = q.backlog || [], held = q.held_prompts || [];
   const urgent = asks.filter(x => x.urgency === "urgent").length;
   const parkedActive = (q.parked && q.parked.active) || [], parkedStale = (q.parked && q.parked.stale) || [];
-  const inits = d.initiatives || [];
-  const openInits = inits.filter(i => i.state !== "done");
-  const staleInits = openInits.filter(i => i.state === "stale" || i.card_stale);
-  const pausedInits = openInits.filter(i => i.state === "paused");
+  const work = d.work || {}, main = work.main || [], parkedRows = work.parked || [], otherWork = work.other_work || [];
+  const stalled = main.filter(i => i.state === "stalled").length;
   const inflight = repos.flatMap(r => (r.prs || []).map(p => ({...p, repo: r.repo})));
-  const backlog = repos.flatMap(r => (r.issues || []).filter(i => i.stage === "Spec approved" && !(i.prs||[]).length && !(i.children||[]).length).map(i => ({...i, repo: r.repo})));
+  const backlog = work.backlog || [], unstarted = work.unstarted || [];
   const shipped = repos.flatMap(r => r.merged || []), done = repos.flatMap(r => r.completed || []), tags = repos.flatMap(r => r.tags || []);
   const running = (d.sessions || []).filter(s => s.status === "running");
   const gaps = repos.flatMap(r => (r.prs || []).map(p => ({...p, k: p.draft ? "draft" : "pr", repo: r.repo})).concat((r.issues || []).filter(i => !i.epic).map(i => ({...i, k: "issue", repo: r.repo}))))
@@ -215,7 +245,7 @@ function render() {
   h += '<div class="tiles">'
     + tile("needs", asks.length, "Needs you now", asks.length ? "hot" : "", asks.length ? (urgent ? urgent+" urgent" : "open asks") : "none waiting")
     + tile("needs", owned.length, "Owner backlog", "", "parked, not counted")
-    + tile("initiatives", openInits.length, "Active initiatives", staleInits.length ? "warn" : "", (staleInits.length ? staleInits.length+" stale · " : "")+pausedInits.length+" paused")
+    + tile("initiatives", main.length, "Active initiatives", stalled ? "warn" : "", [stalled ? stalled+" stalled" : "", parkedRows.length ? parkedRows.length+" parked" : ""].filter(Boolean).join(" · ") || "none stalled")
     + tile("ops", running.length, "Sessions running", "", (d.hosts||[]).filter(x=>x.status==="online").length+" hosts · "+inflight.length+" PRs in flight", "pulse")
     + '</div>';
 
@@ -262,34 +292,13 @@ function render() {
     + '<span class="sm">'+asks.length+' ask'+(asks.length===1?'':'s')+(d.ask_store ? ' · from '+(d.ask_store === "cards" ? "question cards" : "GitHub") : '')+'</span></div></div>'
     + '<div class="zone-body">'+nz+'</div></section>';
 
-  // Zone 2: Active Initiatives & Estimated Progress
-  const counts = {
-    all: openInits.length,
-    needs_you: openInits.filter(i => i.state === "needs_you").length,
-    stale: staleInits.length,
-    active: openInits.filter(i => i.state === "active").length,
-    paused: pausedInits.length,
-    done: inits.filter(i => i.state === "done").length
-  };
-  const activeFilter = counts[FILTER] != null ? FILTER : "all";
-  const shownInits = inits.filter(i =>
-    activeFilter === "all" ? i.state !== "done"
-    : activeFilter === "stale" ? (i.state === "stale" || i.card_stale)
-    : i.state === activeFilter
-  );
-  const fchips = [["all","All"], ["needs_you","Needs You"], ["stale","Stale"], ["active","Active"], ["paused","Paused"], ...(counts.done ? [["done","Done"]] : [])]
-    .map(([k, lbl]) => '<button type="button" class="fchip'+(activeFilter===k?' on':'')+'" data-filter="'+k+'">'+lbl+' ('+counts[k]+')</button>').join("");
-  h += '<section class="zone" id="initiatives"><div class="zone-head"><div class="zone-title">🚀 Active Initiatives'
-    + '<span class="sm">'+openInits.length+' active'+(staleInits.length ? ' · '+staleInits.length+' stale' : '')+'</span></div>'
-    + '<div class="filters">'+fchips+'</div></div><div class="zone-body">'
-    + rows(shownInits, initRow, "No initiatives match this filter.")
-    + '</div></section>';
+  h += workZone(main, parkedRows, otherWork, work.caps || []);
 
   // Zone 3: Ops Tabs below the fold
   const opsTabs = [
     ["repos", "Work by Repo ("+repos.length+")"],
     ["gaps", "Claim Gaps ("+gaps.length+")"],
-    ["backlog", "Backlog ("+backlog.length+")"],
+    ["backlog", "Backlog ("+(backlog.length+unstarted.length)+")"],
     ["shipped", "Shipped 48h ("+(shipped.length+done.length)+")"],
     ...(showSpend ? [["spend", "Spend & Breaker"]] : []),
     ["pulse", "Sessions & Hosts ("+running.length+")"],
@@ -307,6 +316,7 @@ function render() {
     + '</div>';
   ops += '<div class="ops-pane'+(activeTab==="backlog"?"":" off")+'" id="backlog">'
     + groupBy(backlog, "repo", i => R(istage(i), ik(i)+a(i.url, "#"+i.number+" "+esc(i.title)), "updated "+ago(i.updated)))
+    + (unstarted.length ? '<div class="sub">Manifest entries with no work yet ('+unstarted.length+')</div>' + rows(unstarted, e => R('<span class="chip">'+esc(e.id)+'</span>', esc(e.title), e.paused ? '<span class="chip">⏸ '+esc(e.paused)+'</span>' : '', esc(e.summary))) : '')
     + '</div>';
   ops += '<div class="ops-pane'+(activeTab==="shipped"?"":" off")+'" id="shipped">'
     + groupBy(recent, "repo", p => R('<span class="chip st-good">✓</span>', kind(p.k)+a(p.url, "#"+p.number+" "+esc(p.title)), p.verb+" "+ago(p.at)))
@@ -327,19 +337,46 @@ function render() {
 
 const tile = (id, n, label, cls, note, tab="") => '<a class="tile'+(cls?' '+cls:'')+'" href="#'+id+'"'+(tab ? ' data-tab="'+tab+'"' : '')+'><b>'+n+'</b><span>'+esc(label)+'<br>'+esc(note)+'</span></a>';
 
+// Zone 2: Active Initiatives, with what is parked and all other work folded below it. Sorting orders a list, never
+// moves a row to another one.
+const STATE = {needs_you: ["Needs you", "st-bad"], moving: ["Moving", "st-good"], all_stories_done: ["All stories done", "st-good"], stalled: ["Stalled", "st-warn"], parked: ["Parked", ""]};
+function workZone(main, parked, other, caps) {
+  const count = s => main.filter(i => i.state === s).length, shown = Object.keys(STATE).filter(s => s !== "parked");
+  const active = shown.includes(FILTER) ? FILTER : "all";
+  const chips = [["all", "All", main.length], ...shown.map(s => [s, STATE[s][0], count(s)])]
+    .map(([k, label, n]) => '<button type="button" class="fchip'+(active===k?' on':'')+'" data-filter="'+k+'" aria-pressed="'+(active===k)+'">'+label+' ('+n+')</button>').join("");
+  const list = (rows_, scope) => rows(sorted(rows_, scope), initRow);
+  const capped = caps.map(c => esc(c.repo)+" "+[c.issues ? "issues" : "", c.prs ? "PRs" : ""].filter(Boolean).join(" and ")).join(", ");
+  const total = other.reduce((n, g) => n + g.rows.length, 0);
+  const label = g => esc(g.title)+" ("+g.rows.length+(g.key === "dependencies" ? ' · <span class="'+(g.failing_ci ? "st-bad" : "")+'">'+g.failing_ci+" failing CI</span>" : "")+")";
+  return '<section class="zone" id="initiatives"><div class="zone-head"><div class="zone-title">🚀 Active Initiatives'
+    + '<span class="sm">epics and standalone work</span></div><div class="filters" role="group" aria-label="Show">'+chips+'</div></div><div class="zone-body">'
+    + (caps.length ? '<div class="note">Showing newest 100 open issues / 60 open PRs per repo (capped in: '+capped+')</div>' : '')
+    + sortBar("main")
+    + rows(sorted(main.filter(i => active === "all" || i.state === active), "main"), initRow, active === "all" ? "No work in progress." : "Nothing in this state.")
+    + (parked.length ? '<details class="fold" id="parked"'+(isOpen("parked", false)?" open":"")+'><summary>Parked ('+parked.length+')</summary>'+list(parked, "main")+'</details>' : '')
+    + '<details class="fold" id="other-work"'+(isOpen("other-work", false)?" open":"")+'><summary>Other work ('+total+') <span class="sm">'+other.map(label).join(" · ")+'</span></summary>'
+    + other.map(g => sub("other-"+g.key, label(g), g.rows.length ? sortBar(g.key)+list(g.rows, g.key) : '<div class="muted small">Nothing here.</div>')).join("")
+    + '</details></div></section>';
+}
+
 function initRow(it) {
-  const id = "init-" + esc(it.id);
-  const barCls = it.state === "done" ? "done" : it.state === "needs_you" ? "bad" : it.state === "stale" ? "warn" : "";
+  const id = "init-" + esc(it.id), [stateName, stateCls] = STATE[it.state] || [it.state, ""];
+  const barCls = it.state === "all_stories_done" ? "done" : it.state === "needs_you" ? "bad" : it.state === "stalled" ? "warn" : "";
   const pctTip = esc((it.progress_detail || it.stage) + " (" + it.pct_source + (it.override_stale ? ", manifest override expired" : "") + ")");
-  const chips = [];
+  const chips = ['<span class="chip '+stateCls+'">'+esc(stateName)+'</span>'];
+  if (it.asks) chips.push('<span class="chip st-bad">'+it.asks+' open ask'+(it.asks===1?'':'s')+(it.urgent?' · urgent':'')+'</span>');
   if (it.running) chips.push('<span class="chip st-good">● '+it.running+' running</span>');
-  if (it.cards) chips.push('<span class="chip '+(it.card_stale?'st-bad':'st-warn')+'">'+it.cards+' card'+(it.cards===1?'':'s')+(it.card_stale?' · stale':'')+'</span>');
-  if (it.state === "stale") chips.push('<span class="chip st-warn">🟡 quiet '+ago(it.updated)+'</span>');
+  if (it.source === "pr" && it.ci) chips.push(ci(it.ci));
+  if (!it.running && it.status) chips.push(status(it.status));
   if (it.paused) chips.push('<span class="chip">⏸ '+esc(it.paused)+'</span>');
   if (it.owner) chips.push('<span class="chip">'+esc(it.owner)+'</span>');
-  if (it.source !== "manifest") chips.push('<span class="chip" title="auto-discovered ('+esc(it.source)+')">'+esc(it.source)+'</span>');
+  if (it.source !== "manifest") chips.push('<span class="chip">'+esc(it.source)+'</span>');
   (it.repos || []).forEach(r => chips.push('<span class="chip">'+esc(r)+'</span>'));
-  if (it.updated && it.state !== "stale") chips.push('<span>'+ago(it.updated)+'</span>');
+  if (it.stories && it.stories[1]) chips.push('<span>'+it.stories[0]+'/'+it.stories[1]+' done</span>');
+  if (it.cost != null) chips.push('<span title="cost of its PRs\' sessions, 7 days">'+usd(it.cost)+'</span>');
+  chips.push('<span title="a story closed or a PR merged">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
+  if (it.created_at) chips.push('<span>opened '+ago(it.created_at)+'</span>');
 
   let body = "";
   if ((it.prs || []).length) {
@@ -370,6 +407,7 @@ function initRow(it) {
     + '<span class="init-name">'+(it.link ? a(it.link, esc(it.title)) : esc(it.title))+'</span></div>'
     + '<div class="init-r" title="'+pctTip+'"><span class="pbar '+barCls+'"><i style="width:'+Math.min(100, Math.max(0, Number(it.pct)||0))+'%"></i></span>'
     + '<span class="pct">'+esc(it.pct)+'%'+(it.override_stale ? '~' : '')+'</span></div></div>'
+    + (it.prompt ? '<div class="init-sub"><b>'+esc(it.prompt)+'</b></div>' : '')
     + '<div class="init-sub">'+(it.summary ? '<span class="init-sum">'+esc(it.summary)+'</span>' : '')+chips.join("")+'</div>'
     + '</div></summary><div class="init-body">'+body+'</div></details>';
 }

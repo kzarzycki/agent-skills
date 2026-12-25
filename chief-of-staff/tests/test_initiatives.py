@@ -99,10 +99,12 @@ def test_upsert_pause_resume_prune_and_remove_cli(tmp_path: Path) -> None:
     snap.write_text(
         json.dumps(
             {
-                "initiatives": [
-                    {"id": "finished-one", "state": "done"},
-                    {"id": "widget-rewrite", "state": "active"},
-                ]
+                "work": {
+                    "main": [
+                        {"id": "finished-one", "source": "manifest", "finished": True},
+                        {"id": "widget-rewrite", "source": "manifest", "finished": False},
+                    ]
+                }
             }
         )
     )

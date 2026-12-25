@@ -1,6 +1,6 @@
 # Factory Dashboard
 
-One page for what runs across the factory: **Needs You Now** (the open asks, with the Owner backlog and board reminders apart), **Active Initiatives** with stage pills and estimated `%` progress (combining deterministic auto-discovery with an optional `initiatives.yml` manifest), and below-the-fold **Ops tabs** (work by repo, claim gaps, backlog, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
+One page for what runs across the factory: **Needs You Now** (the open asks, with the Owner backlog and board reminders apart), **Active Initiatives** (started epics and standalone work, each with a state from real progress; parked and all other work folded below), and below-the-fold **Ops tabs** (work by repo, claim gaps, backlog, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
 
     uv run scripts/factory.py --home <setup>           # serve on dashboard.bind:dashboard.port
     uv run scripts/factory.py --home <setup> --once    # collect once, print the JSON
@@ -21,7 +21,7 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.redact` | words (regular expressions) shown as `[private]` in every title |
 | `dashboard.prometheus` | Prometheus API URL for the spend tables; unset: no Prometheus calls and no such tables |
 | `dashboard.initiatives` | optional structured initiatives manifest path (default `initiatives.yml`, beside home); missing file is ignored |
-| `dashboard.stale_hours` | hours of unparked silence before an active initiative is marked stale (default `24`) |
+| `dashboard.epic_moving_days`, `dashboard.standalone_moving_days` | days a closed story or merged PR keeps an epic (default `14`) or standalone work (default `5`) `moving` |
 | `dashboard.bind`, `dashboard.port` | where it serves, `127.0.0.1:8765` by default; a setup whose titles name private repos keeps 127.0.0.1 |
 
 ## Needs You Now
@@ -35,14 +35,35 @@ The count is the open asks and nothing else: each is live work blocked on the ow
 - **Owner backlog**, outside the count: open issues labelled `loop:hold`, and a held PR only when it closes no issue and every session on it is archived.
 - **Parked / Board reminders**: `## Needs the owner` bullets from root `board.md` and `managers[*].board`, in a collapsed drawer. A bullet whose `#N` is closed or merged, or whose session is archived, is flagged `stale` and hidden behind a nested toggle.
 
-## Active Initiatives & Estimated Progress
+## Active Initiatives
 
-A 2-layer hybrid guarantees nothing drops even if no manifest is maintained, while allowing coordinators to curate cross-repo or pre-repo initiatives:
+`scripts/factory_work.py` puts every open PR and every live session but a coordinator's (role `manager`, or a title that is only `CoS`, `Chief of Staff`, `PM` or `Project Manager`) in exactly one row of three lists:
 
-1. **Optional manifest (`initiatives.yml`)**: managed atomically via `scripts/initiatives.py` (`upsert`, `pause`, `resume`, `prune`, `validate`). Each entry names `id`, `title`, optional `owner`, `summary`, `label`, `epics`, `issues`, `prs`, `sessions`, `paused`, and `progress_override`. Live GitHub and Omnigent state overlays every entry on each 60 s pass; a `progress_override` older than 48 h or older than the latest live transition automatically decays back to the deterministic rubric.
-2. **Deterministic auto-discovery (zero-drop fallback)**: any unclaimed work is automatically grouped by `inherit.initiative` / `omni.initiative` label, active GitHub Epics, owner-interactive / `--direct` sessions (`omni.keep`, `omni.role=direct`, open cards, or recent `mine` threads — excluding coordinator roots: role `manager`, or a title that is only `CoS`, `Chief of Staff`, `PM` or `Project Manager`), and unattached active leads/PRs. A manifest entry counts as done only when it lists work and all of it is closed or merged.
+- **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions. A PR that closes no issue shows in the epic or issue whose session works on it.
+- **Parked**, folded: the same kinds of row whose epic or issue carries `loop:hold`, or whose manifest entry is paused.
+- **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, one-offs and any kind of session the page does not know.
 
-**Estimated `%` rubric:** `Brainstorm (10%, 15% with open cards) → Spec (25%) → Build (50%) → Verify (75%) → Merge (90%) → Done (100%)`. Multi-item and epic initiatives roll up across closed stories (100%) and open items. A session's `status.progress` label (0–100) or fresh manifest `progress_override` overrides the rubric. Unparked initiatives idle beyond `dashboard.stale_hours` (or with cards unanswered that long) show an amber `stale` badge; explicit `paused` suppresses it.
+An epic nobody has started, and a manifest entry with no work, are in the **Backlog** tab beside the approved specs; one on `loop:hold` is in the Owner backlog.
+
+**State**, the first that holds. GitHub's `updatedAt` counts for none, since a comment moves it:
+
+| State | When |
+|---|---|
+| needs you | an open ask on it |
+| parked | `loop:hold`, or paused in the manifest |
+| all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
+| moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
+| stalled | none of these |
+
+Each row shows the date of its last real progress: running now, the last story closed or PR merged, or none yet.
+
+**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first. The browser keeps each list's sort.
+
+**Cap**: a repo's newest 100 open issues and 60 open PRs are read; a note names each repo that reaches either.
+
+**Manifest (`initiatives.yml`, optional)**: managed atomically via `scripts/initiatives.py` (`upsert`, `pause`, `resume`, `prune`, `validate`). Each entry names `id`, `title`, optional `owner`, `summary`, `label`, `epics`, `issues`, `prs`, `sessions`, `paused`, and `progress_override`, and takes the work it lists before anything is discovered. `prune` removes entries whose listed work is all closed or merged.
+
+**Estimated `%` rubric:** `Brainstorm (10%, 15% with an open ask) → Spec (25%) → Build (50%) → Verify (75%) → Merge (90%) → Done (100%)`. Multi-item and epic rows roll up across closed stories (100%) and open items. A session's `status.progress` label (0–100) or a manifest `progress_override` newer than 48 h and than the latest live transition overrides the rubric.
 
 ## Sources
 
