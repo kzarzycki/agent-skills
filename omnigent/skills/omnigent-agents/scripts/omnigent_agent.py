@@ -487,7 +487,9 @@ RUNNER_LOGS = Path.home() / ".omnigent" / "logs" / "runner"
 # Both nudges open with NO_REPORT, so OWN_LINES finds either however the rest is worded.
 NO_REPORT = "Your turn ended without the report."
 # `claude -p` prints nothing until it ends, so wait-for's default stall limit kills a healthy verifier pass (#5301)
-CLOUD_VERIFIER_STALL = " (add `--stall 0` for a `cloud_verifier.py verify` run, which may print nothing until it ends)"
+CLOUD_VERIFIER_STALL = (
+    " (add `--stall 0` for a `cloud_verifier.py verify` run, which may print nothing until it ends)"
+)
 # What a cloud session's nudge says in place of "poll a run you started detached": that run died.
 CLOUD_RUN_NUDGE = (
     "A run you started in the background may not have outlived your turn (a cloud VM may not): check"
