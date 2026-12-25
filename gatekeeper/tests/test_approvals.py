@@ -6436,7 +6436,7 @@ def test_a_merge_that_may_have_changed_the_prs_code_carries_nothing(
 APPROVER_GO = f"The approver's go on {HEAD[:12]}"
 LABELLED_HIGH = HELD + "`risk:high` is on PR #7"
 OWNER_RECORD = (
-    f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\nGiven: terminal (loop)\n"
+    f"Approved by loop.\nApproved: merge\nBy: owner\nHead: {HEAD}\nGiven: terminal (loop)\n"
 )
 
 

@@ -56,7 +56,7 @@ def test_the_owners_record_pins_the_head_the_proof_hash_and_the_expiry(
     assert (mark["context"], mark["state"]) == ("breakglass", "success")
     assert mark["description"] == f"The owner's break-glass on {HEAD[:12]}"
     record = posted["pull"]["comments"]["nodes"][-1]["body"]
-    assert record.startswith("Approved by the owner.\n")
+    assert record.startswith("Approved by loop.\n")
     machine = approvals.machine(record)
     assert "Approved: breakglass\nBy: owner\nHead: " + HEAD in machine
     proof = posted["pull"]["comments"]["nodes"][0]
