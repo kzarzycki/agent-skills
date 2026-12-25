@@ -886,6 +886,7 @@ def test_without_the_reader_a_local_file_that_may_set_the_list_refuses(
 ) -> None:
     root = make_repo(tmp_path)
     (root / "mine.yml").write_text("harnesses: [codex]\n")
+    (root / "mine").write_text("cloud:\n  env: x\n")
     (root / ".agents/loop.local.yml").write_bytes(text.encode())
     no_reader(monkeypatch)
     with pytest.raises(cc.NotAllowed):
@@ -899,6 +900,7 @@ def test_without_the_reader_a_local_file_that_may_set_the_list_refuses(
         "# harnesses: [claude]\n  # setup: {\ncloud:\n  env: x\n",
         "cloud:\n  setup_script: .agents/scripts/cloud-setup.sh\n",
         "setup: none.yml  # mine\ncloud:\n  env: x\n",
+        "\ufeff# harnesses: [claude]\ncloud:\n  env: x\n",
     ],
 )
 def test_without_the_reader_a_local_file_that_cannot_set_the_list_goes_on(
@@ -907,6 +909,14 @@ def test_without_the_reader_a_local_file_that_cannot_set_the_list_goes_on(
     root = make_repo(tmp_path)
     (root / "none.yml").write_text("cloud:\n  env: y\n")
     (root / ".agents/loop.local.yml").write_text(text)
+    assert cc.list_file(root) is None
+
+
+def test_without_the_reader_setup_is_judged_in_a_local_file_only_as_the_reader_reads_it(
+    tmp_path: Path, world: World
+) -> None:
+    root = make_repo(tmp_path)
+    (root / ".agents/loop.yml").write_text("cloud:\n  setup: true\n")
     assert cc.list_file(root) is None
 
 
