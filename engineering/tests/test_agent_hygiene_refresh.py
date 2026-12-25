@@ -412,6 +412,8 @@ def test_real_mise_finds_only_the_checkouts_own_sync_task(tmp_path, monkeypatch)
     top = tmp_path.resolve() / "real"
     for name in [n for n in os.environ if n.startswith(("MISE_", "__MISE"))]:
         monkeypatch.delenv(name)
+    for name in ("CI", "GITHUB_ACTIONS", "MISE_YES"):  # mise trusts every config under CI (#5385)
+        monkeypatch.delenv(name, raising=False)
     for name in ("DATA", "CACHE", "CONFIG", "STATE"):
         monkeypatch.setenv(f"MISE_{name}_DIR", str(top / name.lower()))
     monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(top))
