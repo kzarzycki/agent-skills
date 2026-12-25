@@ -6,7 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import FakeOmnigent, omnigent_agent
+from test_omnigent_agent import (
+    FakeOmnigent,
+    omnigent_agent,
+    quick_grace,  # noqa: F401 - the fixture
+)
 from test_omnigent_cloud_pool_balance_5357 import (
     POOLS_YML,
     _run_cli,
@@ -218,8 +222,11 @@ def test_watch_records_a_failure_wait_never_saw(
     assert omnigent_agent.pool_cooldown("claude-cloud") is not None
 
 
-def test_a_start_that_loses_its_brief_names_the_sessions_error(tmp_path: Path) -> None:
-    og = FakeOmnigent(deaf={0, 1, 2, 3})
+def test_a_start_that_loses_its_brief_names_the_sessions_error(
+    tmp_path: Path,
+    quick_grace: None,  # noqa: F811
+) -> None:
+    og = FakeOmnigent(deaf={0, 1})
     info = og.info
     og.info = lambda s: {**info(s), "last_task_error": {"message": VENDOR}}  # type: ignore[method-assign]
     with pytest.raises(omnigent_agent.Fail, match="used today's allowance"):
