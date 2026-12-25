@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- `board.py` refuses a move to `Ready` while the issue's spec is not approved, and shows a `loop:hold` issue as `Needs owner` (#5286).
+
 ## 0.37.184 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.

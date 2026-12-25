@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- `migrate_needs_owner.py` moves `needs-owner` items to asks and `loop:hold`, writing nothing until `--apply` names an approved dry run; intake skips an item with an open ask (#5286).
+- **Factory Dashboard.** Sessions & Hosts keeps running and failed sessions and failing scheduled tasks expanded, and folds idle sessions, offline hosts and the session tree under headers with their counts (#5300).
+- **Factory Dashboard.** A project manager's session and cards show its own repo, from the `managers` entries of `cos.yml`, instead of the chief of staff's. A card's waiting time is the `created_at` the server gives it; a card with none shows `time unknown` and is listed last, instead of taking its session's last activity (#5322).
+
 ## 0.37.184 - 2026-12-25
 
 - **Factory Dashboard.** Needs You Now counts open asks only, urgent first; parked `loop:hold` issues are listed as the Owner backlog outside the count; asks that are over close themselves (#5285).
