@@ -2567,7 +2567,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
     assert out[0].startswith("Review PR #7 as the verifier, pass 3, following ")
     assert out[0].endswith("verifier.md.")
     assert out[1:] == [
-        "- Protocol: the `verify` skill; the parameters below are its run parameters",
+        f"- Protocol: the `verify` skill — read `{os.path.relpath(REPOSITORY / 'loop/skills/verify/SKILL.md')}` as a file, not through the Skill tool (it sets `disable-model-invocation: true`); the parameters below are its run parameters",
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
@@ -2689,7 +2689,7 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
     tree = "/there/repo/tmp/loop/pr7-v2-tree"
     assert capsys.readouterr().out.splitlines() == [
         f"Review PR #7 as the verifier, pass 2, following {tree}/loop/skills/engineering-loop/verifier.md.",
-        "- Protocol: the `verify` skill; the parameters below are its run parameters",
+        f"- Protocol: the `verify` skill — read `{tree}/loop/skills/verify/SKILL.md` as a file, not through the Skill tool (it sets `disable-model-invocation: true`); the parameters below are its run parameters",
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",

@@ -68,7 +68,8 @@ def test_far_maps_into_the_tree_and_does_not_raise(
     assert loop.brief(7, None, [], far=Path("/abs")) == 0
     out = capsys.readouterr().out
     assert f"following /abs/tmp/loop/pr7-v1-tree/{ROLE}." in out
-    assert f"read `/abs/tmp/loop/pr7-v1-tree/{PROTOCOL}` as a file" in out
+    assert f"/abs/tmp/loop/pr7-v1-tree/{PROTOCOL}" not in out
+    assert "read your installed `verify/SKILL.md` as a file" in out
     assert f"uv run /abs/tmp/loop/pr7-v1-tree/{RUNNER} 2870" in out
 
 
