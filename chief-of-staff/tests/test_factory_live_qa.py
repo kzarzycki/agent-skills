@@ -404,3 +404,104 @@ def test_a_coordinators_ask_marks_the_one_initiative_it_is_linked_to(
     assert {i for i, r in rows(data).items() if r["state"] == "needs_you"} == marked
     [ask] = data["action_queue"]["asks"]  # listed either way
     assert ask["initiative_id"] == next(iter(marked), None)
+
+
+HUB = "https://github.com/acme/"
+
+
+def asking(sid: str, question: str = "Which one?", ref: str = "") -> dict:
+    made = card(sid)
+    made["params"]["ask_user_question"]["questions"][0]["question"] = question
+    if ref:
+        made["params"]["ask_user_question"]["ask"] = {"kind": "decision", "blocked_ref": ref}
+    return made
+
+
+def marked(data: dict) -> set[str]:
+    """The rows that need the owner, which the one ask's own row must agree with."""
+    found = {i for i, r in rows(data).items() if r["state"] == "needs_you"}
+    [ask] = data["action_queue"]["asks"]
+    assert ask["initiative_id"] == next(iter(found), None) and "links" not in ask
+    return found
+
+
+def two_initiatives(collect, sessions: list, asked: dict) -> dict:
+    """Epic 1 with story 2, its PR 50 and its merged PR 40; issue 9 with PR 51; issue 7, on which nobody works."""
+    epic = issue(
+        1,
+        labels=nodes({"name": "epic"}),
+        subIssuesSummary={"total": 1, "completed": 0},
+        subIssues=nodes(in_repo(2, closedAt=None)),
+    )
+    issues = [epic, issue(2, parent=in_repo(1)), issue(7), issue(9)]
+    [(sid, made)] = asked.items()
+    return collect(
+        sessions,
+        issues,
+        [pr(50, "", 2), pr(51, "", 9)],
+        merged=[pr(40, "Part of #2", mergedAt=at(20)), pr(41, "", mergedAt=at(20))],
+        cards={sid: [made]},
+    )
+
+
+@pytest.mark.parametrize(
+    "ref, row",
+    [
+        ("acme/app#1", {"epic-app-1"}),
+        ("acme/app#2", {"epic-app-1"}),
+        ("acme/app#50", {"epic-app-1"}),
+        ("acme/app#40", {"epic-app-1"}),  # merged
+        ("acme/app#7", set()),  # in no row: never the manager's claim instead
+    ],
+)
+def test_a_managers_card_marks_the_initiative_it_names(collect, ref: str, row: set) -> None:
+    """Whatever the manager claims and its question links."""
+    pm = session(PM, "PM", inherit__work_items="acme/app#9")
+    data = two_initiatives(collect, [pm], {PM: asking(PM, f"See {HUB}app/issues/9", ref)})
+    assert marked(data) == row
+
+
+@pytest.mark.parametrize(
+    "links, row",
+    [
+        (["app/issues/1"], {"epic-app-1"}),
+        (["app/issues/2", "app/pull/50/files", "app/pull/40"], {"epic-app-1"}),
+        (["app/pull/51#issuecomment-3"], {"issue-app-9"}),
+        (["app/issues/1", "app/issues/9"], set()),
+        (["app/issues/1", "app/issues/7"], set()),
+        (["app/issues/1", "app/pull/41"], set()),
+        (["app/issues/1", "untracked/issues/1"], set()),
+        (["app/issues/7"], set()),
+        ([], set()),
+    ],
+    ids=["epic", "all-of-one", "pr", "two", "one-in-no-row", "stray-pr", "untracked", "none", "no"],
+)
+def test_a_managers_card_that_names_nothing_marks_the_one_initiative_it_links(
+    collect, links: list, row: set
+) -> None:
+    question = " ".join(["Go?", "x" * 300, *(f"[it]({HUB}{x})" for x in links)])
+    data = two_initiatives(collect, [session(PM, "PM")], {PM: asking(PM, question)})
+    assert marked(data) == row
+
+
+def test_a_managers_links_outrank_its_own_claims(collect) -> None:
+    pm = session(PM, "PM", inherit__work_items="acme/app#9")
+    for links, row in (("app/issues/1", {"epic-app-1"}), ("app/issues/7", set())):
+        data = two_initiatives(collect, [pm], {PM: asking(PM, f"Go? {HUB}{links}")})
+        assert marked(data) == row
+
+
+def test_a_link_moves_a_chats_card_but_not_a_builders(collect) -> None:
+    question = f"Go? {HUB}app/issues/1"
+    chat = session(LEAD, "Notes", omni__role="direct")
+    assert marked(two_initiatives(collect, [chat], {LEAD: asking(LEAD, question)})) == {
+        "epic-app-1"
+    }
+    builder = session(LEAD, "Lead", omni__role="lead", inherit__work_items="acme/app#9")
+    assert marked(two_initiatives(collect, [builder], {LEAD: asking(LEAD, question)})) == {
+        "issue-app-9"
+    }
+    both = f"{question} {HUB}app/issues/9"
+    assert marked(two_initiatives(collect, [chat], {LEAD: asking(LEAD, both)})) == {
+        f"sess-{LEAD[:12]}"
+    }

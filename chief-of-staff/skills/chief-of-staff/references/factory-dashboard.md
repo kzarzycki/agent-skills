@@ -22,7 +22,7 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.redact` | words (regular expressions) shown as `[private]` in every title |
 | `dashboard.prometheus` | Prometheus API URL for the spend tables; unset: no Prometheus calls and no such tables |
 | `dashboard.initiatives` | optional structured initiatives manifest path (default `initiatives.yml`, beside home); missing file is ignored |
-| `dashboard.epic_moving_days`, `dashboard.standalone_moving_days` | days a closed story or merged PR keeps an epic (default `14`) or standalone work (default `5`) `moving` |
+| `dashboard.epic_moving_days`, `dashboard.standalone_moving_days` | days a closed story or merged PR keeps an epic (default `14`) or standalone work (default `5`) `moving`; the standalone one is also how long an unused chat of the owner's stays in the main list |
 | `dashboard.bind`, `dashboard.port` | where it serves, `127.0.0.1:8765` by default; a setup whose titles name private repos keeps 127.0.0.1 |
 
 ## Needs You Now
@@ -42,7 +42,9 @@ The count is the open asks and nothing else: each is live work blocked on the ow
 
 - **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions (role `brainstorm` or `direct`, or one with no role that the owner opened or that is kept: `omnigent.keep`, legacy `omni.keep`). A PR that declares no issue shows in the epic or issue whose session works on it.
 - **Parked**, folded: the same kinds of row whose epic or issue carries `loop:hold`, or whose manifest entry is paused.
-- **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, scheduled and one-off runs (Omnigent's schedule label, or a title that opens with `alert:`, `job:`, `one-off:`, `scheduled:` or `triage:`) and any kind of session the page does not know.
+- **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; **your idle chats**; idle workers and verifiers; alerts, scheduled and one-off runs (Omnigent's schedule label, or a title that opens with `alert:`, `job:`, `one-off:`, `scheduled:` or `triage:`) and any kind of session the page does not know.
+
+**Your idle chats**: a standalone brainstorm or direct session of the owner's moves to Other work once neither it nor any live session under it was used for `dashboard.standalone_moving_days`, oldest use first, and returns when one is used again. A running session or an open question on or under it keeps it in the main list. Nothing is archived; leads and issues never move.
 
 **What ties work to an issue**: a PR closes it (GitHub's own link), or a line of its body opens with `Closes`, `Fixes`, `Resolves` or `Part of` and the ref; a session claims it, or a PR on it (Stages lists the records that count). A plain `#N` ties nothing, nor does a coordinator that started two sessions. A session that claims no work shows with the nearest session above it that has a row; one that claims other work never does.
 
@@ -54,7 +56,7 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 
 | State | When |
 |---|---|
-| needs you | an open ask on it: the ask names its issue or PR, or, naming none, is asked by a session in the row, or by a coordinator all of whose claims are in it |
+| needs you | an open ask on it (**Whose ask it is**, below) |
 | parked | `loop:hold`, or paused in the manifest |
 | all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
 | moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
@@ -62,7 +64,14 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 
 Each row shows the date of its last real progress: running now, the last story closed or PR merged, or none yet.
 
-**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first. The browser keeps each list's sort.
+**Whose ask it is**, the first that holds:
+
+1. The ask names an issue or PR (`blocked_ref`), whoever posted it: that item's row. An item in no row: the asking session's row, if it has one.
+2. It names none and its session works in an epic, an issue or a manifest entry: that row.
+3. The GitHub issue and PR URLs in its question are all in one row: that row. A merged PR is in the row of the issues it declares.
+4. Otherwise the asking session's own row. A coordinator has none: its ask is on the one row that holds all its claims when the question links nothing, else on no row (it still shows in Needs You Now).
+
+**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
 
 **Cap**: a repo's newest 100 open issues and 60 open PRs are read; a note names each repo that reaches either.
 

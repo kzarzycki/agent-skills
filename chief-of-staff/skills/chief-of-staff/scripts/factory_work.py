@@ -2,7 +2,7 @@
 
 `partition` puts every open PR and every live session but a coordinator's in exactly one row of `main` (started epics
 and standalone work), `parked` (the same, on `loop:hold` or paused in the manifest) or `other_work` (the folded
-groups). A row's state comes from open asks, holds, running sessions, closed stories and merged PRs, never from
+groups, the owner's idle chats among them). A row's state comes from open asks, holds, running sessions, closed stories and merged PRs, never from
 GitHub's `updatedAt`, which a comment or a bot edit moves. An approved issue nobody works on is in no row: it is in
 `ready`, and its epic's row counts it. It reads and writes nothing."""
 
@@ -22,6 +22,7 @@ CLOSE_PROMPT = "Check for remaining work, then close or add a story."
 GROUPS = {
     "prs": "PRs without issue/epic",
     "dependencies": "Dependency updates",
+    "chats": "Your idle chats",
     "helpers": "Idle workers & verifiers",
     "other": "Alerts, one-offs & other",
 }
@@ -199,6 +200,11 @@ class Work:
         self.issues = {(r["full"], i["number"]): i for r in repos for i in r.get("issues") or []}
         self.prs = {(r["full"], p["number"]): p for r in repos for p in r.get("prs") or []}
         self.sessions = {s["id"]: s for s in sessions if not is_coordinator(s)}
+        self.started: dict[
+            str | None, list[dict]
+        ] = {}  # a session -> all it started, coordinators too
+        for s in sessions:
+            self.started.setdefault(s.get("parent"), []).append(s)
         self.closed = {
             (r["full"], n): ts(at)
             for r in repos
@@ -352,6 +358,17 @@ class Work:
             if sid not in self.session_row and kind_of(s) == kind
         ]
 
+    def with_below(self, sids: Iterable[str]) -> list[dict]:
+        """These sessions and every live one under them, whichever row shows it."""
+        found: dict[str, dict] = {}
+        todo = [self.sessions[sid] for sid in sids]
+        while todo:
+            s = todo.pop()
+            if s["id"] not in found:
+                found[s["id"]] = s
+                todo += self.started.get(s["id"], [])
+        return list(found.values())
+
     def on_it(self, ref: Ref) -> bool:
         """Whether a session works on the issue: a live lead, direct session, worker or verifier, or a running
         session of a kind this page does not know; an alert that names it does not."""
@@ -469,6 +486,26 @@ def below(work: Work, sid: str, others: set[str]) -> bool:
         seen.add(up)
         up = work.sessions[up].get("parent")
     return False
+
+
+def last_used(work: Work, row: Row) -> float | None:
+    """When a row of the owner's own chat, or any session under it, was last used; None when one's time is unknown."""
+    times = [s.get("updated") or s.get("created") for s in work.with_below(row.sessions)]
+    return max(map(float, times)) if all(times) else None
+
+
+def is_idle_chat(work: Work, row: Row, asking: set[str | None], now: float, window: float) -> bool:
+    """A standalone brainstorm or direct session of the owner's, unused for the window, with nothing running or
+    waiting for the owner on it or under it."""
+    if row.source != "direct":
+        return False
+    if any(
+        s.get("status") == "running" or s.get("cards") or s["id"] in asking
+        for s in work.with_below(row.sessions)
+    ):
+        return False
+    used = last_used(work, row)
+    return used is not None and now - used >= window
 
 
 def story_count(work: Work, row: Row) -> tuple[int, int, int]:
@@ -678,9 +715,9 @@ def default_order(row: dict) -> tuple:
     return rank, last, opened, row["id"]
 
 
-def ordered(rows: list[dict]) -> list[dict]:
-    """In the default order, each with its place in it (`order`), which the page sorts `state` by."""
-    return [{**r, "order": n} for n, r in enumerate(sorted(rows, key=default_order))]
+def ordered(rows: list[dict], key: Callable[[dict], tuple] = default_order) -> list[dict]:
+    """In this order, each with its place in it (`order`), which the page sorts `state` by."""
+    return [{**r, "order": n} for n, r in enumerate(sorted(rows, key=key))]
 
 
 def is_ready(work: Work, ref: Ref) -> bool:
@@ -754,8 +791,9 @@ def partition(
     epic_days: int,
     standalone_days: int,
 ) -> tuple[dict, dict[str, str]]:
-    """({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, "owner/repo#N" or session id -> its row's
-    id). `asks` are the open ones as the page counts them: `ref`, `session`, `urgency` and `created_at`."""
+    """({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, ask id -> the id of the row it is on).
+    `asks` are the open ones as the page counts them: `id`, `ref`, `links` (the issues and PRs its question links),
+    `session`, `urgency` and `created_at`."""
     work = Work(repos, sessions, aliases)
     groups, unstarted = split(work, manifest)
     everything = [*work.rows, *(row for rows in groups.values() for row in rows)]
@@ -764,21 +802,49 @@ def partition(
         for ref in [*row.issues, *row.prs, *row.roots, *sorted(row.stories)]:
             by_ref.setdefault(ref, row)
 
-    def row_on(sid: str | None) -> Row | None:
-        """The session's row; a coordinator, which has none, stands for the one row all it claims is in."""
-        if sid in work.session_row:
-            return work.session_row[sid]
-        found = {id(r): r for ref in work.claims.get(sid or "", ()) if (r := by_ref.get(ref))}
-        return next(iter(found.values())) if len(found) == 1 else None
+    def one(found: Iterable[Row | None]) -> Row | None:
+        """The row, when all of these are the same one."""
+        rows = {id(r): r for r in found}
+        return next(iter(rows.values())) if len(rows) == 1 else None
+
+    def row_at(ref: Ref | None) -> Row | None:
+        """The item's row; a merged PR, which no row lists, is in the one row of the issues it declares."""
+        if ref in by_ref:
+            return by_ref[ref]
+        return one(by_ref.get(i) for i in work.works_on.get(ref, ())) if ref else None
+
+    def row_of(ask: dict) -> Row | None:
+        """The row of the item the ask names. An ask that names none is on the epic, issue or manifest entry its
+        session works on, else on the one row everything its question links is in. With no such row it is on its
+        session's own; a coordinator has none, and stands for the one row all it claims is in unless the question
+        links something."""
+        sid = ask.get("session")
+        own = work.session_row.get(sid)
+        if ref := work.ref(ask.get("ref")):
+            return row_at(ref) or own
+        if own and (own.roots or own.entry):
+            return own
+        links = ask.get("links") or []
+        if row := one(row_at(work.ref(x)) for x in links):
+            return row
+        if own or links:
+            return own
+        return one(r for ref in work.claims.get(sid or "", ()) if (r := by_ref.get(ref)))
 
     waiting: dict[int, list[dict]] = {}
+    asked_on: dict[str, str] = {}
     for ask in asks:
-        ref = work.ref(ask.get("ref"))
-        row = (by_ref.get(ref) if ref else None) or row_on(ask.get("session"))
-        if row:
+        if row := row_of(ask):
             waiting.setdefault(id(row), []).append(ask)
+            asked_on[ask.get("id")] = clean(row.id, 80)
     ready = {ref for ref in work.issues if is_ready(work, ref)}
     days = {"epic": epic_days, "standalone": standalone_days}
+
+    asking = {ask.get("session") for ask in asks}
+    for row in list(work.rows):
+        if is_idle_chat(work, row, asking, now, standalone_days * DAY) and id(row) not in waiting:
+            work.rows.remove(row)
+            groups["chats"].append(row)
 
     def shaped(rows: list[Row]) -> list[dict]:
         return [shape(work, row, waiting.get(id(row), []), ready, now, days, clean) for row in rows]
@@ -786,11 +852,17 @@ def partition(
     shown = shaped(work.rows)
     other = []
     for key, title in GROUPS.items():
-        rows = ordered(shaped(groups[key]))
+        rows = shaped(groups[key])
+        if key == "chats":  # oldest first, by use: a chat closes no story
+            rows = [
+                {**r, "last_used_at": last_used(work, row)}
+                for r, row in zip(rows, groups[key], strict=True)
+            ]
+            rows = ordered(rows, lambda r: (r["last_used_at"], r["id"]))
+        else:
+            rows = ordered(rows)
         failing = sum(1 for r in rows if r["ci"] == "fail")
         other.append({"key": key, "title": title, "failing_ci": failing, "rows": rows})
-    row_of = {f"{full}#{n}": clean(row.id, 80) for (full, n), row in by_ref.items()}
-    row_of |= {sid: clean(row.id, 80) for sid in work.claims if (row := row_on(sid))}
     return {
         "main": ordered([r for r in shown if r["state"] != "parked"]),
         "parked": ordered([r for r in shown if r["state"] == "parked"]),
@@ -806,4 +878,4 @@ def partition(
             {k: clean(e.get(k) or "", 160) for k in ("id", "title", "summary", "paused")}
             for e in unstarted
         ],
-    }, row_of
+    }, asked_on
