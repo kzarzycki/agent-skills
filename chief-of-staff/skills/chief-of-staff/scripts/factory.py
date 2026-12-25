@@ -536,12 +536,16 @@ def role_of(s):
     return "lead" if re.search(r"\blead\b", t) else "other"
 
 
+def pr_refs(s):
+    """The `owner/repo#N` entries of a session's omni.pr label: one, or several joined by commas."""
+    return [r.strip() for r in (s.get("labels") or {}).get("omni.pr", "").split(",") if r.strip()]
+
+
 def pr_of(s, repo):
-    """(owner/repo, number) a session works on: its omni.pr label, else a PR number in its title."""
-    lab = (s.get("labels") or {}).get("omni.pr", "")
-    m = re.match(r"([\w.-]+/[\w.-]+)#(\d+)$", lab)
-    if m:
-        return ALIASES.get(m.group(1), m.group(1)), int(m.group(2))
+    """(owner/repo, number) a session works on: its omni.pr label's first PR, else a PR number in its title."""
+    for ref in pr_refs(s):
+        if m := re.match(r"([\w.-]+/[\w.-]+)#(\d+)$", ref):
+            return ALIASES.get(m.group(1), m.group(1)), int(m.group(2))
     title = s.get("title") or ""
     for m in re.finditer(r"([\w.-]+/)?([\w.-]+)#(\d+)\b", title):
         named = ALIASES.get(m.group(2), m.group(2))
@@ -575,13 +579,13 @@ def handed_down(s, by_id):
 
 def items_of(s, repo, inherited=False):
     """Every (owner/repo, number) a session works on. Recorded first: its `inherit.work_items` label
-    (space-separated refs, inherited from the session that started it), the PR Omnigent links to it, and its
-    omni.pr label. `inherited` leaves the first out (`handed_down`). ponytail: a lead, worker or verifier falls
+    (space-separated refs, inherited from the session that started it), the PR Omnigent links to it, and every PR of
+    its omni.pr label. `inherited` leaves the first out (`handed_down`). ponytail: a lead, worker or verifier falls
     back to pr_of's title guess while sessions predate the label; drop the fallback once leads and the gatekeeper
     write it. Any other session's title, an alert's too, only mentions what it names."""
     labels, found = s.get("labels") or {}, []
     refs = [] if inherited else labels.get("inherit.work_items", "").split()
-    refs.append(labels.get("omni.pr", ""))
+    refs += pr_refs(s)
     if pr := s.get("pull_request"):
         refs.append(f"{pr.get('repository')}#{pr.get('number')}")
     for ref in refs:
