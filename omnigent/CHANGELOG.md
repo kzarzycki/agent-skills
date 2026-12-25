@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.190 - 2026-12-25
+
+- `loop_config.py` reports a config file that isn't UTF-8 as a config error naming it, not a traceback (#5010).
+
 ## 0.37.189 - 2026-12-25
 
 - `omnigent_agent.py start` and `run` refuse a verifier for a PR without `--pr`, so its session always records the PR as `omni.pr`; `send --pr` adds the PR to a worker or verifier started before it existed, a start keeps the PRs a session already lists, and the readers of `omni.pr` (`replaced`, the activity telemetry's `--pr`) take several PRs. A cloud session's brief says to link the PR it opens with `sys_session_link_pr` (#5343).
