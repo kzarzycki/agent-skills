@@ -1203,7 +1203,8 @@ def read_required(base: str) -> Required:
     except subprocess.CalledProcessError as error:
         if "(HTTP 403)" not in (error.stderr or "") or PLAN_LIMIT not in error.stderr:
             raise
-        print(f"GitHub enforces no rules on {base} here (its plan has none)")
+        # stderr: `check merge`'s first stdout line is its result, which a status description quotes
+        print(f"GitHub enforces no rules on {base} here (its plan has none)", file=sys.stderr)
         rulesets = ""
     protection = gh(
         "api",
