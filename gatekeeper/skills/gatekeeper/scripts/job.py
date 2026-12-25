@@ -60,7 +60,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -255,13 +255,13 @@ def _start_id(pid: int) -> str | None:
     return None
 
 
-def _live_task(process: Path) -> Path | None:
-    """A task of the `/proc` entry `process` that still runs. A process whose main thread alone has ended
+def _live_tasks(process: Path) -> Iterator[Path]:
+    """The tasks of the `/proc` entry `process` that still run. A process whose main thread alone has ended
     (`pthread_exit`) reads as a zombie while its other threads run on."""
     try:
         tasks = list((process / "task").iterdir())
     except OSError:
-        return None
+        return
     for task in tasks:
         try:
             text = (task / "stat").read_text(encoding="utf-8", errors="replace")
@@ -269,8 +269,22 @@ def _live_task(process: Path) -> Path | None:
             continue
         state = text[text.rfind(")") + 1 :].split()[:1]
         if state and state[0] not in ("Z", "X", "x"):
-            return task
-    return None
+            yield task
+
+
+def _live_task(process: Path) -> Path | None:
+    """The first of `_live_tasks`, None where none runs."""
+    return next(_live_tasks(process), None)
+
+
+def _task_read(process: Path, name: str) -> bytes:
+    """`name` as the first running task that gives it reads, b"" where none does: a task can end between its
+    `stat` and this read."""
+    for task in _live_tasks(process):
+        with contextlib.suppress(OSError):
+            if data := (task / name).read_bytes():
+                return data
+    return b""
 
 
 def _proc_environ(process: Path) -> bytes:
@@ -284,11 +298,10 @@ def _proc_environ(process: Path) -> bytes:
         return data
     try:
         text = (process / "stat").read_text(encoding="utf-8", errors="replace")
-        if text[text.rfind(")") + 1 :].split()[:1] == ["Z"] and (task := _live_task(process)):
-            return (task / "environ").read_bytes()
     except OSError:
-        pass
-    return b""
+        return b""
+    ended = text[text.rfind(")") + 1 :].split()[:1] == ["Z"]
+    return _task_read(process, "environ") if ended else b""
 
 
 def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
@@ -314,10 +327,8 @@ def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
         if len(fields) < 3:
             continue
         state = fields[0]
-        source = entry
-        if state == "Z" and (task := _live_task(entry)):
-            source = task  # only its main thread ended: its command line is read there
-        elif state.startswith(("Z", "X")):
+        headless = state == "Z" and _live_task(entry) is not None  # only its main thread ended
+        if not headless and state.startswith(("Z", "X")):
             continue
         try:
             ppid = int(fields[1])
@@ -326,7 +337,7 @@ def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
             continue
         cmd = ""
         with contextlib.suppress(OSError):
-            raw = (source / "cmdline").read_bytes()
+            raw = _task_read(entry, "cmdline") if headless else (entry / "cmdline").read_bytes()
             if raw:
                 cmd = " ".join(p.decode("utf-8", errors="replace") for p in raw.split(b"\x00") if p)
         if not cmd:

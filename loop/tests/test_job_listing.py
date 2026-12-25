@@ -1033,7 +1033,7 @@ def test_a_stops_own_first_listing_reads_the_note(tmp_path: Path, monkeypatch) -
 
 # a gate check, run as an unprivileged user, that leaves a child in a session of its own with its main thread ended
 UNPRIVILEGED = """
-import os, subprocess, sys, tempfile, time
+import contextlib, os, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import gatekeeper as g
@@ -1054,19 +1054,27 @@ leader = '''
 import subprocess, sys, time
 from pathlib import Path
 child = subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+Path("pid.new").write_text(str(child.pid))
+Path("pid.new").rename("pid")  # at once, so it can be ended however the check goes
 while Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
     time.sleep(0.02)
-Path("pid").write_text(str(child.pid))
+Path("headless").touch()
 '''
 with tempfile.TemporaryDirectory() as d:
     os.environ["HOME"] = d
     env = {"HOME": d, "PATH": "/usr/bin:/bin"}
-    code, _ = g.run_check([python, "-c", leader, worker], cwd=d, env=env, budget=3)
-    child = int((Path(d) / "pid").read_text())
-    alive = g.job_helper._live_task(Path("/proc", str(child))) is not None
-    if alive:
-        os.kill(child, 9)
-    print(f"code {code} alive {alive}")
+    pid_file = Path(d) / "pid"
+    try:
+        code, _ = g.run_check([python, "-c", leader, worker], cwd=d, env=env, budget=3)
+        if not (Path(d) / "headless").exists():
+            print(f"code {code}: the child had not ended its main thread within the budget (a slow runner?)")
+        else:
+            child = int(pid_file.read_text())
+            print(f"code {code} alive {g.job_helper._live_task(Path('/proc', str(child))) is not None}")
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 9)
 """
 
 
@@ -1086,3 +1094,43 @@ def test_an_unprivileged_gate_check_does_not_pass_over_a_detached_child_without_
     if done.stdout.startswith("skip: "):
         pytest.skip(done.stdout.removeprefix("skip: ").strip())
     assert done.stdout.strip() == "code 124 alive False", done.stderr
+
+
+def two_tasks_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: set[str]) -> None:
+    """A headless process whose tasks 8 then 9 both run by their stat, each name in ``gone`` (task/file) ending
+    before that file is read."""
+    proc_tree(tmp_path, "Z", {"7": "Z", "8": "S", "9": "S"})
+    task, listed, read = tmp_path / "7/task", Path.iterdir, Path.read_bytes
+    monkeypatch.setattr(
+        Path, "iterdir", lambda p: iter([task / n for n in "789"]) if p == task else listed(p)
+    )
+
+    def read_bytes(path: Path) -> bytes:
+        if f"{path.parent.name}/{path.name}" in gone:
+            raise ProcessLookupError(3, "ended")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+@pytest.mark.parametrize(
+    "gone, found",
+    [({"8/environ"}, b"AGENT_JOB_ID=job-h\0"), ({"8/environ", "9/environ"}, b"")],
+    ids=["the-next-one-answers", "none-left"],
+)
+def test_an_environment_is_asked_of_each_running_task_in_turn(
+    tmp_path: Path, monkeypatch, gone, found
+) -> None:
+    two_tasks_in_order(tmp_path, monkeypatch, gone)
+    assert job._proc_environ(tmp_path / "7") == found
+
+
+@pytest.mark.parametrize(
+    "gone, command", [({"8/cmdline"}, "worker -x"), ({"8/cmdline", "9/cmdline"}, "w")]
+)
+def test_a_command_line_is_asked_of_each_running_task_in_turn(
+    tmp_path: Path, monkeypatch, gone, command
+) -> None:
+    two_tasks_in_order(tmp_path, monkeypatch, gone)
+    [found] = job._list_processes_proc(tmp_path)
+    assert found.command == command
