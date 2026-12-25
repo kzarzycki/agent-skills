@@ -497,6 +497,7 @@ def test_a_native_subagents_wait_message_and_close_name_the_harnesss_own_tools(
     # an id is a name, never a path to someone's record
     record = {"report": "r.md", "workspace": str(world.repo), "harness": "claude"}
     (world.home / ".agents/x.json").write_text(json.dumps(record))
+    (world.home / agents.SESSIONS).mkdir()
     for argv in (["wait", "x"], ["message", "x", "go on"], ["close", "x"], ["close", "../x"]):
         assert agents.main(argv) == 1
         assert "with that harness's tools" in capsys.readouterr().err
@@ -565,6 +566,20 @@ def test_a_session_that_does_not_start_leaves_no_report_and_no_record(
     assert "the session did not start" in capsys.readouterr().err
     assert not omnigent.report.exists()
     assert not list((omnigent.home / agents.SESSIONS).glob("*.json"))
+
+
+def test_a_server_that_cannot_be_asked_is_one_line_and_exit_1(
+    omnigent: World, capsys, monkeypatch
+) -> None:
+    driver = agents.driver()
+
+    def down(*_a: object) -> None:
+        raise driver.Fail("the server is down")
+
+    monkeypatch.setattr(driver, "Omnigent", down)
+    omnigent.config("backend: omnigent\nharnesses: [claude]\n")
+    assert omnigent.start(role="worker") == 1
+    assert capsys.readouterr().err == "agents: the server is down\n"
 
 
 def test_only_a_cloud_worker_reports_on_its_pr(omnigent: World, capsys, monkeypatch) -> None:

@@ -105,6 +105,23 @@ def test_an_auto_workers_fallback_runs_its_own_model(og) -> None:
     assert og.made == ["claude"] and list(og.overrides.values()) == ["claude-opus-5-5"]
 
 
+def test_an_auto_workers_candidate_must_satisfy_every_checkout_that_decides(
+    og, monkeypatch
+) -> None:
+    """A start on another host is held to the calling checkout's list too, so its candidates are."""
+    config(
+        "harnesses: [codex, claude]\nagents:\n"
+        "  worker: {harness: codex, fallback: [{harness: claude}]}\n"
+    )
+    reader = omnigent_agent.LOOP_CONFIG
+    theirs = reader.Config([reader.Layer("checkout", "theirs", {"harnesses": ["claude"]})])
+    configs = omnigent_agent.harness_configs
+    monkeypatch.setattr(omnigent_agent, "harness_configs", lambda *a: [*configs(*a), theirs])
+    argv = ["start", "auto", "child", "b.md", str(Path.cwd() / "r.md"), "--role", "worker"]
+    assert omnigent_agent.main(argv) == 0
+    assert og.made == ["claude"]
+
+
 def test_a_start_agents_py_chose_keeps_its_record_and_asks_nothing_again(og, monkeypatch) -> None:
     monkeypatch.setattr(
         omnigent_agent.CHOICE, "choose", lambda *_a, **_k: pytest.fail("it chose again")
