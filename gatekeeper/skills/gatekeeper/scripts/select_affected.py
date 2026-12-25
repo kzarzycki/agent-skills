@@ -7,6 +7,8 @@
 
     uv run select_affected.py (--base <ref> | --files <path>... | paths on stdin)
         [--config <file>] [--format json|lines|args] [--template <t>] [--full-token <t>]
+        [--platform <name>] [--max-suites <n>] [--skip-file <file>] [--known-suites <file>]
+        [--extra-suite <name>]...
 
 references/select-affected.md has the config, the output and how to wire it into `checks.changed`.
 When it can't tell, the answer is `full`. Exit 0 for any selection, 2 for a usage or config error
@@ -28,6 +30,7 @@ import yaml
 
 CONFIG = ".agents/affected-tests.yml"
 FULL_TOKEN = "__FULL__"
+COMMAND_TIMEOUT = 300  # seconds, for graph_command and known_suites_command
 PLACEHOLDER = re.compile(r"\{(\*\*)?([A-Za-z_]\w*)\}")
 TOKEN = re.compile(r"\{\*\*[A-Za-z_]\w*\}/?|\{[A-Za-z_]\w*\}|\*\*/|\*\*|\*|\?")
 
@@ -38,6 +41,10 @@ class ConfigError(Exception):
 
 class GitError(Exception):
     pass
+
+
+class CommandError(Exception):
+    """A configured command (graph_command, known_suites_command) gave no usable answer."""
 
 
 class Rule(NamedTuple):
@@ -52,12 +59,19 @@ class Target(NamedTuple):
     tests: list[str]
     depends_on: list[str]
     rules: list[Rule]
+    template: str | None
 
 
 class Config(NamedTuple):
     full: list[re.Pattern[str]]
     ignore: list[re.Pattern[str]]
     targets: list[Target]
+    max_suites: int | None
+    platforms: dict[str, list[str]]
+    skip_suites: list[str]
+    known_suites: list[str] | None
+    known_suites_command: str | None
+    list_files: list[Path]  # files the config points at; a change to one is a config change
 
 
 def compile_glob(glob: str) -> re.Pattern[str]:
@@ -162,21 +176,73 @@ def rule(value: Any, where: str) -> Rule:
     return Rule(globs([source], f"{where}.source")[0], test, suite)
 
 
-def load(path: Path) -> Config:
+def parse_yaml(text: str) -> Any:
+    return yaml.load(text, Loader=UniqueKeys)
+
+
+def read_yaml(path: Path) -> Any:
     try:
-        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeys)
+        return parse_yaml(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError, TypeError) as error:
         raise ConfigError(f"can't read {path}: {' '.join(str(error).split())}") from error
-    top = table(raw, "the config", ("targets",), ("full_suite_globs", "ignore_globs"))
-    if not isinstance(top["targets"], list) or not top["targets"]:
+
+
+def read_names(path: Path) -> list[str]:
+    """One suite name per line; blank lines and lines starting with `#` don't count."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise ConfigError(f"can't read {path}: {' '.join(str(error).split())}") from error
+    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
+def output_of(root: Path, command: str, key: str) -> str:
+    """The stdout of a configured command, run at the repo root without a shell."""
+    try:
+        run = subprocess.run(
+            shlex.split(command),
+            cwd=root,
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            timeout=COMMAND_TIMEOUT,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise CommandError(f"{key} failed: {' '.join(str(error).split())}") from error
+    if run.returncode:
+        said = " ".join(run.stderr.split())[-300:]
+        raise CommandError(f"{key} exited {run.returncode}: {said}".rstrip(": "))
+    return run.stdout
+
+
+def template_problem(template: str) -> str | None:
+    if "{suite}" not in template:
+        return "needs {suite}"
+    try:
+        shlex.split(template)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def targets_of(value: Any) -> list[Target]:
+    if not isinstance(value, list) or not value:
         raise ConfigError("targets must be a non-empty list")
     targets = []
-    for index, value in enumerate(top["targets"]):
+    for index, entry in enumerate(value):
         where = f"targets[{index}]"
-        keys = table(value, where, ("name", "paths", "tests"), ("depends_on", "naming_rules"))
+        keys = table(
+            entry, where, ("name", "paths", "tests"), ("depends_on", "naming_rules", "template")
+        )
         rules = keys.get("naming_rules", [])
         if not isinstance(rules, list):
             raise ConfigError(f"{where}.naming_rules must be a list")
+        template = None
+        if "template" in keys:
+            template = string(keys["template"], f"{where}.template")
+            problem = template_problem(template)
+            if problem:
+                raise ConfigError(f"{where}.template: {problem}")
         targets.append(
             Target(
                 string(keys["name"], f"{where}.name"),
@@ -184,6 +250,7 @@ def load(path: Path) -> Config:
                 strings(keys["tests"], f"{where}.tests"),
                 strings(keys.get("depends_on", []), f"{where}.depends_on"),
                 [rule(r, f"{where}.naming_rules[{i}]") for i, r in enumerate(rules)],
+                template,
             )
         )
     names = [target.name for target in targets]
@@ -193,11 +260,66 @@ def load(path: Path) -> Config:
     unknown = sorted({d for target in targets for d in target.depends_on} - set(names))
     if unknown:
         raise ConfigError(f"depends_on names no target: {', '.join(unknown)}")
-    return Config(
-        globs(top.get("full_suite_globs", []), "full_suite_globs"),
-        globs(top.get("ignore_globs", []), "ignore_globs"),
-        targets,
+    return targets
+
+
+def generated_targets(root: Path, command: str) -> list[Target]:
+    output = output_of(root, command, "graph_command")
+    try:
+        return targets_of(table(parse_yaml(output), "its output", ("targets",), ())["targets"])
+    except (yaml.YAMLError, TypeError, ConfigError) as error:
+        raise CommandError(f"graph_command output: {' '.join(str(error).split())}") from error
+
+
+def load(path: Path, root: Path | None = None) -> Config:
+    """The config; `root` is where its relative files are and its commands run."""
+    root = path.parent if root is None else root
+    top = table(
+        read_yaml(path),
+        "the config",
+        (),
+        (
+            "targets",
+            "graph_command",
+            "full_suite_globs",
+            "ignore_globs",
+            "max_suites",
+            "platforms",
+            "skip_suites",
+            "known_suites",
+            "known_suites_command",
+        ),
     )
+    if ("targets" in top) == ("graph_command" in top):
+        raise ConfigError("the config needs exactly one of targets and graph_command")
+    if "known_suites" in top and "known_suites_command" in top:
+        raise ConfigError("give known_suites or known_suites_command, not both")
+    cap = top.get("max_suites")
+    if "max_suites" in top and (type(cap) is not int or cap < 1):
+        raise ConfigError("max_suites must be a whole number above 0")
+    platforms, list_files = top.get("platforms", {}), []
+    if isinstance(platforms, str):
+        list_files.append(root / platforms)
+        platforms = read_yaml(root / platforms)
+    if not isinstance(platforms, dict) or not all(isinstance(k, str) for k in platforms):
+        raise ConfigError("platforms must map suite or target names to platform lists")
+    platforms = {key: strings(value, f"platforms.{key}") for key, value in platforms.items()}
+    known = top.get("known_suites")
+    command = top.get("known_suites_command")
+    full = globs(top.get("full_suite_globs", []), "full_suite_globs")
+    ignore = globs(top.get("ignore_globs", []), "ignore_globs")
+    skip = strings(top.get("skip_suites", []), "skip_suites")
+    if "known_suites" in top:
+        known = strings(known, "known_suites")
+    if "known_suites_command" in top:
+        command = string(command, "known_suites_command")
+    # last, so a config error is reported before a command runs
+    targets = (
+        generated_targets(root, string(top["graph_command"], "graph_command"))
+        if "graph_command" in top
+        else targets_of(top["targets"])
+    )
+    return Config(full, ignore, targets, cap, platforms, skip, known, command, list_files)
 
 
 def git(root: Path, *args: str) -> str:
@@ -274,12 +396,14 @@ def narrowed(root: Path, target: Target, files: list[str]) -> list[tuple[str, st
     return suites
 
 
-def select(config: Config, root: Path, changed: list[str], config_path: str) -> dict[str, Any]:
+def select(
+    config: Config, root: Path, changed: list[str], config_paths: set[str]
+) -> dict[str, Any]:
     full, unmapped, causes = [], [], []
     direct: dict[str, list[str]] = {}
     for path in changed:
         owners = [target for target in config.targets if matches(path, target.paths)]
-        if path == config_path:
+        if path in config_paths:
             full.append(f"the selector's config changed: {path}")
             causes.append(path)
         elif matches(path, config.full):
@@ -313,8 +437,11 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
 
     names: list[str] = []
     reasons: dict[str, list[str]] = {}
+    owners_of: dict[str, list[Target]] = {}
 
-    def pick(suite: str, why: str) -> None:
+    def pick(target: Target, suite: str, why: str) -> None:
+        if target not in owners_of.setdefault(suite, []):
+            owners_of[suite].append(target)
         if why not in reasons.setdefault(suite, []):
             reasons[suite].append(why)
 
@@ -329,7 +456,7 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
             own = narrowed(root, target, direct[target.name])
         if own is not None:
             for suite, path in own:
-                pick(suite, f"naming rule of {target.name} for {path}")
+                pick(target, suite, f"naming rule of {target.name} for {path}")
             continue
         why = (
             [f"{target.name} changed: {', '.join(direct[target.name])}"]
@@ -355,7 +482,7 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
                     )
             for suite in found:
                 for reason in why:
-                    pick(suite, reason)
+                    pick(target, suite, reason)
     if not reasons:
         return result(
             "full",
@@ -363,7 +490,108 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
             full_files=changed_files,
         )
     changed_in = ", ".join(t.name for t in config.targets if t.name in direct)
-    return result("selected", f"changed: {changed_in}", names, list(reasons), suite_reasons=reasons)
+    answer = result(
+        "selected", f"changed: {changed_in}", names, list(reasons), suite_reasons=reasons
+    )
+    return answer | {"owners": owners_of, "changed": changed_files}
+
+
+def parents(suite: str) -> list[str]:
+    """`a/b/c`, `a/b`, `a`: a name and the ones it is nested in."""
+    parts = suite.split("/")
+    return ["/".join(parts[:end]) for end in range(len(parts), 0, -1)]
+
+
+def platforms_of(config: Config, suite: str, owners: list[Target]) -> set[str] | None:
+    """The platforms a suite is assigned to; None means every platform."""
+    for name in parents(suite):
+        if name in config.platforms:
+            return set(config.platforms[name])
+    if not owners or any(target.name not in config.platforms for target in owners):
+        return None
+    return {tag for target in owners for tag in config.platforms[target.name]}
+
+
+def finish(
+    config: Config, root: Path, answer: dict[str, Any], args: argparse.Namespace
+) -> dict[str, Any]:
+    """What happens to a selection, in order: extras, platform, skips, existence, cap."""
+    owners: dict[str, list[Target]] = answer.pop("owners", {})
+    changed: list[str] = answer.pop("changed", [])
+    if answer["mode"] == "full":
+        return answer
+    suites: list[str] = answer["suites"]
+    reasons: dict[str, list[str]] = answer["suite_reasons"]
+    for suite in args.extra_suite:
+        if suite not in suites:
+            suites.append(suite)
+        if "extra-suite" not in reasons.setdefault(suite, []):
+            reasons[suite].append("extra-suite")
+    if not suites:
+        return answer
+    if answer["mode"] == "none":
+        answer |= {"mode": "selected", "reason": f"extra-suite; {answer['reason']}"}
+
+    def keep(kept: list[str]) -> None:
+        answer["suites"] = kept
+        answer["suite_reasons"] = {suite: reasons[suite] for suite in kept}
+
+    if args.platform is not None:
+        tagged = {tag for tags in config.platforms.values() for tag in tags}
+        if config.platforms and args.platform not in tagged:
+            return result(
+                "full", f"no platform assignment names {args.platform}", full_files=changed
+            )
+        here = []
+        for suite in suites:
+            on = platforms_of(config, suite, owners.get(suite, []))
+            if on is None or args.platform in on:
+                here.append(suite)
+        keep(suites := here)
+        if not suites:
+            return result("none", f"no selected suite runs on platform {args.platform}")
+
+    quarantined = set(config.skip_suites)
+    if args.skip_file is not None:
+        quarantined |= set(read_names(Path(args.skip_file)))
+    skipped = [suite for suite in suites if quarantined.intersection(parents(suite))]
+    if skipped:
+        keep(suites := [suite for suite in suites if suite not in skipped])
+        if not suites:
+            reason = f"every selected suite is skipped: {', '.join(skipped)}"
+            return result("none", reason) | {"skipped": skipped}
+        answer["skipped"] = skipped
+
+    known = config.known_suites
+    try:
+        if args.known_suites is not None:
+            known = read_names(Path(args.known_suites))
+        elif config.known_suites_command is not None:
+            output = output_of(root, config.known_suites_command, "known_suites_command")
+            known = [line.strip() for line in output.splitlines() if line.strip()]
+    except CommandError as error:
+        return result("full", str(error), full_files=changed)
+    if known is not None:
+        # a suite that others are nested in runs their tests, so it exists too
+        existing = {name for entry in known for name in parents(entry)}
+        unmatched = [suite for suite in suites if suite not in existing]
+        if unmatched:
+            reason = f"selected suite(s) not among the known suites: {', '.join(unmatched)}"
+            return result("full", reason, full_files=changed)
+
+    cap = config.max_suites if args.max_suites is None else args.max_suites
+    if cap is not None and len(suites) > cap:
+        reason = f"{len(suites)} suites selected, more than max_suites {cap}"
+        return result("full", reason, full_files=changed)
+
+    templates: dict[str, list[str]] = {}
+    for suite in suites:
+        declared = [target.template for target in owners.get(suite, [])]
+        if any(declared):
+            templates[suite] = list(dict.fromkeys(t or args.template for t in declared))
+    if templates:
+        answer["suite_templates"] = templates
+    return answer
 
 
 def render(answer: dict[str, Any], form: str, template: str, full_token: str) -> str:
@@ -372,11 +600,12 @@ def render(answer: dict[str, Any], form: str, template: str, full_token: str) ->
         return json.dumps(answer, indent=2)
     if answer["mode"] == "full":
         return full_token
+    per_suite = answer.get("suite_templates", {})
+    picked = [(suite, t) for suite in answer["suites"] for t in per_suite.get(suite, [template])]
     if form == "lines":
-        return "\n".join(template.replace("{suite}", suite) for suite in answer["suites"])
-    parts = shlex.split(template)
+        return "\n".join(t.replace("{suite}", suite) for suite, t in picked)
     return shlex.join(
-        part.replace("{suite}", suite) for suite in answer["suites"] for part in parts
+        part.replace("{suite}", suite) for suite, t in picked for part in shlex.split(t)
     )
 
 
@@ -389,18 +618,28 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--format", choices=("json", "lines", "args"), default="json")
     parser.add_argument("--template", default="{suite}", help="e.g. --only-testing:{suite}")
     parser.add_argument("--full-token", default=FULL_TOKEN, help="printed for `full`")
+    parser.add_argument("--platform", help="keep the suites this platform runs")
+    parser.add_argument("--max-suites", type=int, help="more selected suites than this is `full`")
+    parser.add_argument("--skip-file", help="quarantined suites, one a line")
+    parser.add_argument("--known-suites", help="every suite that exists, one a line")
+    parser.add_argument(
+        "--extra-suite", action="append", default=[], help="also run this suite; repeatable"
+    )
     # argparse reads `--template --only-testing:{suite}` as two options, so join them
     words = list(sys.argv[1:] if argv is None else argv)
     if "--template" in words[:-1]:
         at = words.index("--template")
         words[at : at + 2] = [f"--template={words[at + 1]}"]
     args = parser.parse_args(words)
-    if "{suite}" not in args.template:
-        parser.error("--template needs {suite}")
-    try:
-        shlex.split(args.template)
-    except ValueError as error:
-        parser.error(f"--template: {error}")
+    problem = template_problem(args.template)
+    if problem:
+        parser.error(f"--template: {problem}")
+    if args.max_suites is not None and args.max_suites < 1:
+        parser.error("--max-suites must be above 0")
+    if "" in args.extra_suite:
+        parser.error("--extra-suite can't be empty")
+    if args.platform == "":
+        parser.error("--platform can't be empty")
     if not args.full_token:
         parser.error("--full-token can't be empty, which means no test")
     if args.base is None and args.files is None and sys.stdin.isatty():
@@ -417,13 +656,16 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.config).resolve() if args.config else root / CONFIG
     code = 0
     try:
-        config = load(path)
-        try:
-            config_path = path.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            config_path = ""
+        config = load(path, root)
+        lists = [root / name for name in (args.skip_file, args.known_suites) if name]
+        config_paths = set()
+        for file in [path, *config.list_files, *lists]:
+            try:
+                config_paths.add(file.resolve().relative_to(root.resolve()).as_posix())
+            except ValueError:
+                pass  # outside the repo, so never among the changed files
         if args.base is not None:
-            answer = select(config, root, changed_since(root, args.base), config_path)
+            answer = select(config, root, changed_since(root, args.base), config_paths)
         else:
             given = args.files if args.files is not None else sys.stdin.read().splitlines()
             changed = [p.removeprefix("./") for p in given if p]
@@ -431,7 +673,10 @@ def main(argv: list[str] | None = None) -> int:
                 # an empty pipe is as likely a failed producer as an empty change
                 answer = result("full", "no path on stdin")
             else:
-                answer = select(config, root, changed, config_path)
+                answer = select(config, root, changed, config_paths)
+        answer = finish(config, root, answer, args)
+    except CommandError as error:
+        answer = result("full", str(error))
     except ConfigError as error:
         answer, code = result("full", f"invalid config: {error}"), 2
     except GitError as error:

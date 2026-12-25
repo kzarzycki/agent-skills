@@ -57,15 +57,60 @@ A helper that several targets' tests use belongs in its own target they `depends
 | `targets[].tests` | the identifiers the runner takes; an entry with `*` is a glob, replaced by the files it matches |
 | `targets[].depends_on` | targets whose changes also select this one, transitively; cycles are fine |
 | `targets[].naming_rules` | narrows a target to single suites: `source` (a changed file), `test` (the file that must exist) and `suite` (what to select; default `test`) |
+| `targets[].template` | wraps this target's suites in `lines` and `args`, instead of `--template` |
+| `graph_command` | a command that prints the `targets`, in place of `targets` |
+| `max_suites` | more selected suites than this selects `full`; `--max-suites` overrides it |
+| `platforms` | a suite or target name to its platforms, inline or the path of a YAML or JSON file holding that mapping |
+| `skip_suites` | quarantined suites, removed from a selection |
+| `known_suites` | every suite that exists |
+| `known_suites_command` | a command that prints every suite that exists, one a line (not with `known_suites`) |
 
 Globs are relative to the repo root. `*` and `?` stay inside one path segment, `**` crosses them, `[` is
 literal, and there is no `{a,b}`: list each alternative. `*.md` is therefore the root's markdown only; write `**/*.md` for all of it. In a `naming_rules` entry
 `{x}` captures part of one segment and `{**x}/` any number of directories, none included.
 
+## Suite names and runners
+
+A suite is whatever string the runner takes: `tests` and `suite` may name a bundle (`CoreTests`), a nested suite
+(`CoreTests/MoneyTests`, `"{bundle}/{**dir}/{name}"`) or a free function (`"AppTests/launches()"`; an entry
+with `*` is read as a glob). Where runners take different arguments, give each target its `template`:
+
+```yaml
+max_suites: 40
+platforms: {app: [ios], core: [ios, linux], "AppTests/launches()": [ios]}
+skip_suites: [AppTests/FlakyTests]
+targets:
+  - {name: core, paths: ["core/**"], tests: [CoreTests], template: "--filter {suite}"}
+  - {name: app, paths: ["app/**"], tests: [AppTests], template: "-only-testing:{suite}"}
+```
+
+A suite declared by two targets is printed once in each of their templates. The JSON answer then also has
+`suite_templates`, for the suites of targets that declare one.
+
+`graph_command` runs at the repo root without a shell, is split like a shell line and prints JSON or YAML of the
+shape `{"targets": [...]}`, each entry as above. `known_suites_command` runs the same way. Each has 300 seconds.
+Both run code from the checkout under test, as the repo's other checks do.
+
+## What happens to a selection
+
+In this order, and none of it to a `full` answer:
+
+1. `--extra-suite <name>` (repeatable) appends an acceptance or smoke suite with the reason `extra-suite`; it
+   turns `none` into `selected`. Skips and platforms apply to it too.
+2. `--platform <name>` keeps the suites of that platform. A suite takes the entry of its own name or of the
+   nearest name it is nested in, else its targets' entries. With no entry it runs on every platform. Nothing
+   left is `none`; a name no entry lists is `full`, since it is more likely a typo than an empty platform.
+3. `skip_suites` and `--skip-file <file>` (one name a line, `#` comments) remove a suite and what is nested in
+   it, and list them in `skipped`. Nothing left is `none`, naming them. A skip can't cut a test out of a whole
+   suite that was selected, and a `full` run skips nothing: the runner's own quarantine has to cover both.
+4. `known_suites`, `known_suites_command` or `--known-suites <file>` (which wins): a selected name that is neither
+   known nor holds a known one is `full`, since many runners pass after running no test for an unknown name.
+5. `max_suites`: a longer list than this is `full`, since a long filter can be slower than the whole suite.
+
 ## What it selects
 
-- `full`: a changed file matches `full_suite_globs`, or neither `ignore_globs` nor any target's `paths`
-  (listed in `unmapped`); the config file itself changed, so a PR can't narrow its own run; git failed; no
+- `full`: a generator or lookup command is missing, fails or prints something else; a changed file matches `full_suite_globs`, or neither `ignore_globs` nor any target's `paths`
+  (listed in `unmapped`); the config file or a list file it or a flag names changed, so a PR can't narrow its own run; git failed; no
   path arrived on stdin; a `tests` glob matches no file; or the affected targets declare no test. An invalid
   config is `full` too, and exits 2.
 - `none`: nothing changed, or every changed file is ignored.

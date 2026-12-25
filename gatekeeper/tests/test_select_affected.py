@@ -404,3 +404,321 @@ def test_base_counts_a_deleted_file(repo, capsys) -> None:
     git(repo, "rm", "-q", "Tool/main.swift")
     git(repo, "commit", "-qm", "delete")
     assert json.loads(run(capsys, "--base", "base")[1])["suites"] == ["ToolTests"]
+
+
+# #5377: templates, cap, platforms, generated graph, skips, known suites, extras
+
+MONEY = "Sources/Core/Money.swift"
+NARROW = ["CoreTests/MoneyTests", "FeatureTests", "AppTests"]
+
+
+def ask(capsys, *args: str, config: str = SWIFT, files: tuple[str, ...] = (MONEY,)) -> dict:
+    write(Path.cwd(), "c.yml", text=config)
+    code, out = run(capsys, "--config", "c.yml", *args, "--files", *files)
+    assert code == 0, out
+    return json.loads(out)
+
+
+def emit(root: Path, output: str, code: int = 0, name: str = "gen.py") -> str:
+    """A command that prints `output` and exits `code`, as a config value."""
+    write(root, name, text=f"import sys\nsys.stdout.write({output!r})\nsys.exit({code})\n")
+    return json.dumps(f"{sys.executable} {name}")
+
+
+def test_a_target_template_wraps_its_own_suites(repo, capsys) -> None:
+    text = SWIFT.replace(
+        "tests: [AppTests]", "tests: [AppTests, 'Flows/login()']\n    template: '-only {suite}'"
+    )
+    write(repo, "c.yml", text=text)
+    args = ("--config", "c.yml", "--template", "--filter={suite}", "--files", MONEY)
+    assert run(capsys, "--format", "lines", *args)[1].splitlines() == [
+        "--filter=CoreTests/MoneyTests",
+        "--filter=FeatureTests",
+        "-only AppTests",
+        "-only Flows/login()",
+    ]
+    assert run(capsys, "--format", "args", *args)[1] == (
+        "--filter=CoreTests/MoneyTests --filter=FeatureTests -only AppTests -only 'Flows/login()'"
+    )
+    assert json.loads(run(capsys, *args)[1])["suite_templates"] == {
+        "AppTests": ["-only {suite}"],
+        "Flows/login()": ["-only {suite}"],
+    }
+
+
+def test_a_suite_two_targets_declare_takes_both_templates(repo, capsys) -> None:
+    text = (
+        "targets: [{name: a, paths: [f], tests: [t], template: 'a:{suite}'},"
+        " {name: b, paths: [f], tests: [t]}]"
+    )
+    write(repo, "c.yml", text=text)
+    out = run(capsys, "--config", "c.yml", "--format", "args", "--files", "f")[1]
+    assert out == "a:t t"
+
+
+def test_no_new_keys_when_no_feature_is_used(repo, capsys) -> None:
+    assert set(ask(capsys)) == {
+        "mode",
+        "reason",
+        "targets",
+        "suites",
+        "unmapped",
+        "suite_reasons",
+        "full_files",
+    }
+
+
+@pytest.mark.parametrize("where", ["config", "flag", "flag-over-config"])
+def test_max_suites(repo, capsys, where) -> None:
+    def at(cap: int) -> dict:
+        if where == "config":
+            return ask(capsys, config=f"max_suites: {cap}\n" + SWIFT)
+        config = "max_suites: 1\n" + SWIFT if where == "flag-over-config" else SWIFT
+        return ask(capsys, "--max-suites", str(cap), config=config)
+
+    assert at(3)["suites"] == NARROW
+    over = at(2)
+    assert over["mode"] == "full"
+    assert over["reason"] == "3 suites selected, more than max_suites 2"
+    assert over["suites"] == [] and over["full_files"] == [MONEY]
+
+
+def test_max_suites_counts_after_extras_and_skips(repo, capsys) -> None:
+    cap = ("--max-suites", "3")
+    assert ask(capsys, *cap, "--extra-suite", "Smoke")["mode"] == "full"
+    skipped = ask(
+        capsys, *cap, "--extra-suite", "Smoke", config="skip_suites: [AppTests]\n" + SWIFT
+    )
+    assert skipped["suites"] == ["CoreTests/MoneyTests", "FeatureTests", "Smoke"]
+
+
+PLATFORMS = "platforms: {App: [ios], Feature: [ios, mac], CoreTests: [linux]}\n"
+
+
+@pytest.mark.parametrize(
+    ("platform", "suites"),
+    [
+        ("ios", ["FeatureTests", "AppTests"]),
+        ("mac", ["FeatureTests"]),
+        ("linux", ["CoreTests/MoneyTests"]),
+    ],
+)
+def test_platform_keeps_its_suites(repo, capsys, platform, suites) -> None:
+    answer = ask(capsys, "--platform", platform, config=PLATFORMS + SWIFT)
+    assert answer["suites"] == suites
+    assert list(answer["suite_reasons"]) == suites
+
+
+def test_a_suite_entry_beats_its_target_and_unassigned_runs_everywhere(repo, capsys) -> None:
+    text = "platforms: {App: [ios], AppTests: [mac]}\n" + SWIFT
+    assert ask(capsys, "--platform", "mac", config=text)["suites"] == NARROW
+    assert ask(capsys, "--platform", "ios", config=text)["suites"] == NARROW[:2]
+    assert ask(capsys, "--platform", "ios")["suites"] == NARROW
+
+
+def test_platform_with_nothing_left_is_none(repo, capsys) -> None:
+    text = "platforms: {App: [ios], Tool: [linux]}\n" + SWIFT
+    answer = ask(capsys, "--platform", "linux", config=text, files=("App/App.swift",))
+    assert answer["mode"] == "none"
+    assert answer["reason"] == "no selected suite runs on platform linux"
+    assert answer["suites"] == []
+
+
+def test_an_unknown_platform_is_full(repo, capsys) -> None:
+    answer = ask(capsys, "--platform", "ois", config=PLATFORMS + SWIFT)
+    assert answer["mode"] == "full" and "ois" in answer["reason"]
+
+
+def test_platforms_from_a_file_and_a_change_to_it_is_full(repo, capsys) -> None:
+    write(repo, "p.yml", text="App: [ios]\n")
+    text = "platforms: p.yml\n" + SWIFT
+    assert ask(capsys, "--platform", "ios", config=text)["suites"] == NARROW
+    assert ask(capsys, config=text, files=("p.yml",))["reason"] == (
+        "the selector's config changed: p.yml"
+    )
+
+
+GRAPH = json.dumps({"targets": [{"name": "lib", "paths": ["lib/**"], "tests": ["LibTests"]}]})
+
+
+@pytest.mark.parametrize(
+    "output", [GRAPH, "targets:\n- {name: lib, paths: ['lib/**'], tests: [LibTests]}\n"]
+)
+def test_graph_command_supplies_the_targets(repo, capsys, output) -> None:
+    answer = ask(capsys, config=f"graph_command: {emit(repo, output)}", files=("lib/a",))
+    assert answer["suites"] == ["LibTests"]
+
+
+def test_graph_command_runs_at_the_repo_root(repo, capsys, monkeypatch) -> None:
+    write(repo, ".agents/affected-tests.yml", text=f"graph_command: {emit(repo, GRAPH)}")
+    monkeypatch.chdir(repo / "App")
+    assert json.loads(run(capsys, "--files", "lib/a")[1])["suites"] == ["LibTests"]
+
+
+@pytest.mark.parametrize(
+    ("output", "exit_code", "message"),
+    [
+        (GRAPH, 3, "graph_command exited 3"),
+        ("[", 0, "graph_command output"),
+        ("[a]", 0, "must be a mapping"),
+        ("targets: []", 0, "non-empty list"),
+        ("targets: [{name: a}]", 0, "lacks: paths"),
+    ],
+)
+def test_a_failing_graph_command_is_full(repo, capsys, output, exit_code, message) -> None:
+    answer = ask(capsys, config=f"graph_command: {emit(repo, output, exit_code)}")
+    assert answer["mode"] == "full"
+    assert message in answer["reason"]
+
+
+def test_a_missing_graph_tool_is_full(repo, capsys) -> None:
+    answer = ask(capsys, config="graph_command: no-such-generator --json")
+    assert answer["mode"] == "full"
+    assert "graph_command failed" in answer["reason"]
+
+
+def test_a_hanging_graph_command_is_full(repo, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sa, "COMMAND_TIMEOUT", 0.2)
+    write(repo, "slow.py", text="import time\ntime.sleep(30)\n")
+    answer = ask(capsys, config=f"graph_command: {json.dumps(sys.executable + ' slow.py')}")
+    assert answer["mode"] == "full" and "timed out" in answer["reason"]
+
+
+def test_skip_list_from_config_and_file(repo, capsys) -> None:
+    write(repo, "skip.txt", text="# flaky\n\n  AppTests  \n")
+    text = "skip_suites: [FeatureTests]\n" + SWIFT
+    answer = ask(capsys, "--skip-file", "skip.txt", config=text)
+    assert answer["mode"] == "selected"
+    assert answer["suites"] == ["CoreTests/MoneyTests"]
+    assert answer["skipped"] == ["FeatureTests", "AppTests"]
+    assert list(answer["suite_reasons"]) == ["CoreTests/MoneyTests"]
+
+
+def test_skipping_a_bundle_skips_what_is_nested_in_it(repo, capsys) -> None:
+    assert ask(capsys, config="skip_suites: [CoreTests]\n" + SWIFT)["suites"] == NARROW[1:]
+    assert ask(capsys, config="skip_suites: [Core]\n" + SWIFT)["suites"] == NARROW
+
+
+def test_skipping_everything_is_none_and_names_it(repo, capsys) -> None:
+    text = "skip_suites: [AppTests]\n" + SWIFT
+    answer = ask(capsys, config=text, files=("App/App.swift",))
+    assert answer["mode"] == "none"
+    assert answer["reason"] == "every selected suite is skipped: AppTests"
+    assert answer["skipped"] == ["AppTests"] and answer["suites"] == []
+    out = run(capsys, "--config", "c.yml", "--format", "args", "--files", "App/App.swift")[1]
+    assert out == ""
+
+
+def test_a_changed_skip_or_known_file_is_full(repo, capsys) -> None:
+    write(repo, "list.txt", text="AppTests\n")
+    for flag in ("--skip-file", "--known-suites"):
+        # unmapped would be `full` too, so the file is ignored here
+        config = SWIFT.replace('"docs/**"', '"docs/**", "list.txt"')
+        answer = ask(capsys, flag, "list.txt", config=config, files=("list.txt",))
+        assert answer["reason"] == "the selector's config changed: list.txt"
+
+
+@pytest.mark.parametrize("flag", ["--skip-file", "--known-suites"])
+def test_a_missing_list_file_is_refused_with_full(repo, capsys, flag) -> None:
+    code, out = run(capsys, flag, "none.txt", "--files", MONEY)
+    assert code == 2
+    assert json.loads(out)["mode"] == "full"
+
+
+@pytest.mark.parametrize("source", ["config", "command", "file"])
+def test_known_suites(repo, capsys, source) -> None:
+    def against(*known: str) -> dict:
+        if source == "config":
+            return ask(capsys, config=f"known_suites: {json.dumps(list(known))}\n" + SWIFT)
+        if source == "command":
+            command = emit(repo, "".join(f"{name}\n" for name in known))
+            return ask(capsys, config=f"known_suites_command: {command}\n" + SWIFT)
+        write(repo, "known.txt", text="".join(f"{name}\n" for name in known))
+        return ask(capsys, "--known-suites", "known.txt")
+
+    assert against(*NARROW)["suites"] == NARROW
+    missing = against(*NARROW[:2])
+    assert missing["mode"] == "full"
+    assert missing["reason"] == "selected suite(s) not among the known suites: AppTests"
+    assert missing["full_files"] == [MONEY]
+
+
+def test_a_parent_of_a_known_suite_exists_but_a_child_does_not(repo, capsys) -> None:
+    write(repo, "known.txt", text="CoreTests/A\nFeatureTests/B\nAppTests\n")
+    flag = ("--known-suites", "known.txt")
+    assert ask(capsys, *flag, files=("Sources/Core/Plain.swift",))["mode"] == "selected"
+    assert "CoreTests/MoneyTests" in ask(capsys, *flag)["reason"]
+
+
+def test_known_suites_checks_what_the_runner_gets(repo, capsys) -> None:
+    text = "skip_suites: [AppTests]\nplatforms: {Feature: [mac], App: [ios]}\n" + SWIFT
+    write(repo, "known.txt", text="CoreTests/MoneyTests\n")
+    answer = ask(capsys, "--known-suites", "known.txt", "--platform", "ios", config=text)
+    assert answer["suites"] == ["CoreTests/MoneyTests"]
+
+
+def test_a_failing_known_suites_command_is_full(repo, capsys) -> None:
+    command = emit(repo, "AppTests\n", 1)
+    answer = ask(capsys, config=f"known_suites_command: {command}\n" + SWIFT)
+    assert answer["mode"] == "full"
+    assert "known_suites_command exited 1" in answer["reason"]
+    assert answer["full_files"] == [MONEY]
+
+
+def test_a_list_file_skips_blank_and_comment_lines(tmp_path) -> None:
+    write(tmp_path, "l.txt", text="# a\n\n  #b\n c \n")
+    assert sa.read_names(tmp_path / "l.txt") == ["c"]
+
+
+def test_extra_suites_are_appended_once_with_a_reason(repo, capsys) -> None:
+    answer = ask(capsys, "--extra-suite", "Smoke", "--extra-suite", "AppTests")
+    assert answer["suites"] == [*NARROW, "Smoke"]
+    assert answer["suite_reasons"]["Smoke"] == ["extra-suite"]
+    assert answer["suite_reasons"]["AppTests"][-1] == "extra-suite"
+
+
+def test_an_extra_suite_promotes_none_and_leaves_full(repo, capsys) -> None:
+    extra = ("--extra-suite", "Smoke")
+    answer = ask(capsys, *extra, files=("README.md",))
+    assert answer["mode"] == "selected" and answer["suites"] == ["Smoke"]
+    assert answer["reason"] == "extra-suite; every changed file is ignored"
+    full = ask(capsys, *extra, files=("Makefile",))
+    assert full["mode"] == "full" and full["suites"] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("max_suites: 0", "whole number"),
+        ("max_suites: true", "whole number"),
+        ("platforms: [a]", "must map"),
+        ("platforms: {a: ios}", "platforms.a"),
+        ("skip_suites: a", "skip_suites"),
+        ("known_suites: [a]\nknown_suites_command: x", "not both"),
+        ("graph_command: x", "exactly one"),
+    ],
+)
+def test_invalid_new_keys_are_refused(repo, capsys, text, message) -> None:
+    write(repo, "bad.yml", text=f"{text}\n{ONE % ''}")
+    code, out = run(capsys, "--config", "bad.yml", "--files", "a")
+    assert code == 2
+    assert message in json.loads(out)["reason"]
+
+
+@pytest.mark.parametrize("template", ["x", "'{suite}"])
+def test_an_invalid_target_template_is_refused(repo, capsys, template) -> None:
+    write(repo, "bad.yml", text=ONE % f", template: {json.dumps(template)}")
+    code, out = run(capsys, "--config", "bad.yml", "--files", "a")
+    assert code == 2 and "targets[0].template" in json.loads(out)["reason"]
+
+
+def test_a_config_with_neither_targets_nor_graph_command(repo, capsys) -> None:
+    write(repo, "bad.yml", text="max_suites: 1")
+    assert run(capsys, "--config", "bad.yml", "--files", "a")[0] == 2
+
+
+@pytest.mark.parametrize("args", [["--max-suites", "0"], ["--extra-suite", ""], ["--platform", ""]])
+def test_new_usage_errors(repo, args) -> None:
+    with pytest.raises(SystemExit) as error:
+        sa.main([*args, "--files", "a"])
+    assert error.value.code == 2
