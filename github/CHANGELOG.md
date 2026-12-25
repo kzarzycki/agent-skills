@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.190 - 2026-12-25
+
+- Add `ci_duration.py` under `gh-quota` to monitor GitHub Actions job queue wait vs execution durations, runner minutes (GitHub-hosted vs self-hosted), YAML budget breaches with slowest-step breakdowns, and `> 2x` trailing-baseline regressions in Markdown, JSON, and Prometheus formats (#5354).
+
 ## 0.37.189 - 2026-12-25
 
 - gh-quota's shim records a PR created with `gh pr create` (or a `gh api` POST to a repository's pulls) inside an Omnigent session on that session's `omni.pr` label, leaving gh's stdout and exit code alone; outside a session it does nothing (#5343).
