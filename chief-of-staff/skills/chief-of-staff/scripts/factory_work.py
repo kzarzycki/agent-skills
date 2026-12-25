@@ -27,6 +27,21 @@ GROUPS = {
 }
 # The whole title, never a word in it: a lead called "PM export bug" is work, not a coordinator.
 COORDINATOR_TITLE = re.compile(r"\s*(chief of staff|cos|pm|project manager)\s*", re.IGNORECASE)
+# An alert or a one-off run, by the prefix its starter titles it with; one the scheduler starts may carry no other mark.
+ONE_OFF_TITLE = re.compile(r"\s*(alert|job|one-off|scheduled|triage)\s*:", re.IGNORECASE)
+# What a harness, a plugin or Omnigent said to a session, never what the session says of its work.
+INTERNAL_TEXT = re.compile(
+    r"\s*(\[System\b|<(system-reminder|task-notification|command-|local-command)|self-compact prompt\b"
+    r"|the [\w-]+ plugin sent a message|this session is being continued from a previous)",
+    re.IGNORECASE,
+)
+# A PR's own word on what it works on: a line that opens with it, never a mention.
+DECLARES = re.compile(
+    r"(?<![\w-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of)\b:?\s+\[?"
+    r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d+)\b",
+    re.IGNORECASE,
+)
+NOT_SAID = re.compile(r"<!--.*?(?:-->|\Z)|^\s*(```|~~~).*?(?:^\s*\1|\Z)", re.DOTALL | re.MULTILINE)
 DEPENDENCY_BOT = re.compile(r"(^|[/-])(renovate|dependabot)\b", re.IGNORECASE)
 DEPENDENCY_BRANCH = re.compile(r"(renovate|dependabot)/")
 
@@ -58,6 +73,22 @@ def is_coordinator(s: dict) -> bool:
     return s.get("role") == "manager" or bool(COORDINATOR_TITLE.fullmatch(s.get("title") or ""))
 
 
+def is_one_off(s: dict) -> bool:
+    """An alert or a scheduled or one-off run."""
+    return bool(s.get("scheduled") or ONE_OFF_TITLE.match(s.get("title") or ""))
+
+
+def declared_refs(body: str | None, repo: str) -> list[Ref]:
+    """The issues a PR body declares: its lines that open with `Closes`, `Fixes`, `Resolves` or `Part of` and a ref. A
+    plain `#N`, a quote, a comment and a code block declare nothing."""
+    found: list[Ref] = []
+    for line in NOT_SAID.sub("", body or "").splitlines():
+        line = re.sub(r"^\s*(?:[-*+]\s+)?[*_]{0,2}", "", line)
+        if DECLARES.match(line):
+            found += [(m[1] or m[2] or repo, int(m[3])) for m in DECLARES.finditer(line)]
+    return list(dict.fromkeys(found))
+
+
 def is_dependency(author: str | None, branch: str | None, labels: Iterable[str]) -> bool:
     """A dependency-update PR, by its bot author, its branch or its label."""
     return bool(
@@ -71,7 +102,7 @@ def kind_of(s: dict) -> str:
     """lead, direct (the owner's own brainstorm or direct session), helper (worker, verifier) or other, where an
     alert, a scheduled run and every kind this page does not know land."""
     role = s.get("role") or "other"
-    if s.get("scheduled"):
+    if is_one_off(s):
         return "other"
     if role == "lead":
         return "lead"
@@ -180,18 +211,34 @@ class Work:
         self.prs_of: dict[Ref, set[Ref]] = {}  # an issue -> its open PRs
         for r in repos:
             for p in r.get("landed") or []:
-                for n in p.get("issues") or []:
-                    self.landed.setdefault((r["full"], n), set()).add((r["full"], p["number"]))
+                for ref in self.declared(r["full"], p):
+                    self.landed.setdefault(ref, set()).add((r["full"], p["number"]))
         for (full, n), i in self.issues.items():
             for p in i.get("landed") or []:
-                self.closed.setdefault((full, p["number"]), ts(p["at"]))
-                self.landed.setdefault((full, n), set()).add((full, p["number"]))
+                merged = (p.get("repo") or full, p["number"])
+                self.closed.setdefault(merged, ts(p["at"]))
+                self.landed.setdefault((full, n), set()).add(merged)
             self.prs_of[(full, n)] = {
                 (full, p) for p in i.get("prs") or [] if (full, p) in self.prs
             }
         for (full, n), p in self.prs.items():
-            for i in p.get("issues") or []:
-                self.prs_of.setdefault((full, i), set()).add((full, n))
+            for ref in self.declared(full, p):
+                self.prs_of.setdefault(ref, set()).add((full, n))
+        self.works_on: dict[Ref, set[Ref]] = {}  # an open or merged PR -> the issues it declares
+        for r in repos:
+            for p in [*(r.get("prs") or []), *(r.get("landed") or [])]:
+                self.works_on[(r["full"], p["number"])] = set()
+        for issue_prs in (self.prs_of, self.landed):
+            for ref, prs in issue_prs.items():
+                for pr in prs:
+                    self.works_on.setdefault(pr, set()).add(ref)
+        # a session, a coordinator too -> what it claims: the refs it records, and the items whose record names it
+        self.claims: dict[str, set[Ref]] = {
+            s["id"]: {ref for x in s.get("items") or [] if (ref := self.ref(x))} for s in sessions
+        }
+        for ref, x in [*self.issues.items(), *self.prs.items()]:
+            if x.get("lead") in self.claims:
+                self.claims[x["lead"]].add(ref)
         self.items: dict[str, list[Ref]] = {}
         self.on: dict[Ref, set[str]] = {}  # an issue or PR -> the live sessions linked to it
         for sid, s in self.sessions.items():
@@ -200,7 +247,8 @@ class Work:
                 self.on.setdefault(ref, set()).add(sid)
         for ref, x in [*self.issues.items(), *self.prs.items()]:
             for s in x.get("sessions") or []:
-                if s["id"] in self.sessions:
+                # a lead's record brings all it started, those it put on other work too
+                if s["id"] in self.sessions and not self.astray(s["id"], {ref}):
                     self.on.setdefault(ref, set()).add(s["id"])
         self.rows: list[Row] = []
         self.issue_row: dict[Ref, Row] = {}
@@ -209,6 +257,31 @@ class Work:
 
     def name(self, ref: Ref) -> str:
         return self.repos[ref[0]].get("repo") or ref[0]
+
+    def declared(self, full: str, pr: dict) -> set[Ref]:
+        """The issues a PR closes or is part of."""
+        named = {ref for x in pr.get("refs") or [] if (ref := self.ref(x))}
+        return named | {(full, n) for n in pr.get("issues") or []}
+
+    def astray(self, sid: str, refs: set[Ref]) -> bool:
+        """Whether the session is on other work than these items: it, else the nearest session above it that claims any,
+        claims none of them, no PR on them and, unless it is a lead, no PR that declares no issue. Then only its claims
+        place it, never who started it."""
+        up, seen = sid, set()
+        while up in self.sessions and not self.claims[up] and up not in seen:
+            seen.add(up)
+            up = self.sessions[up].get("parent")
+        if not (claims := self.claims[up] if up in self.sessions else set()):
+            return False
+        leads = (
+            kind_of(self.sessions[up]) == "lead"
+        )  # its PR that declares no issue is work of its own
+        return not any(
+            ref in refs
+            or self.works_on.get(ref, set()) & refs
+            or (ref in self.works_on and not self.works_on[ref] and not leads)
+            for ref in claims
+        )
 
     def ref(self, raw: str | None) -> Ref | None:
         m = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", raw or "")
@@ -255,14 +328,20 @@ class Work:
         return row
 
     def descend(self) -> None:
-        """Put each session left over in the row of the nearest session above it that has one."""
-        for sid in self.sessions:
+        """Put each session left over in the row of the nearest session above it that has one, unless it is astray
+        from that row, or an alert or a one-off run."""
+        for sid, s in self.sessions.items():
+            if is_one_off(s):
+                continue
             up, seen = sid, set()
             while up in self.sessions and up not in self.session_row and up not in seen:
                 seen.add(up)
                 up = self.sessions[up].get("parent")
             row = self.session_row.get(up) if up != sid else None
-            if row:
+            if not row:
+                continue
+            refs = {*row.roots, *row.issues, *row.stories, *row.linked_prs, *self.claims[up]}
+            if not refs or not self.astray(sid, refs):
                 row.linked_sessions.add(sid)
                 self.place(row)
 
@@ -278,7 +357,7 @@ class Work:
         session of a kind this page does not know; an alert that names it does not."""
         found = {ref} | self.prs_of.get(ref, set())
         return any(
-            kind_of(s) != "other" or (s.get("status") == "running" and not s.get("scheduled"))
+            kind_of(s) != "other" or (s.get("status") == "running" and not is_one_off(s))
             for f in found
             for s in (self.sessions[sid] for sid in self.on.get(f, ()))
         )
@@ -339,7 +418,11 @@ def split(work: Work, manifest: list[dict]) -> tuple[dict[str, list[Row]], list[
     for row in list(work.rows):
         mine = {ref for sid in row.sessions for ref in work.items[sid] if ref in work.prs}
         row.linked_prs |= {
-            ref for ref in mine if ref not in work.pr_row and not work.prs[ref].get("dependency")
+            ref
+            for ref in mine
+            if ref not in work.pr_row
+            and not work.works_on[ref]
+            and not work.prs[ref].get("dependency")
         }
         row.linked_sessions |= {sid for ref in row.linked_prs for sid in work.on.get(ref, ())}
         work.place(row)
@@ -500,10 +583,11 @@ def shape(
     ]
     names = {work.name(ref) for ref, _ in [*issues, *prs]}
     names |= {s["repo"] for s in mine if s.get("repo")}
+    said = next((s["line"] for s in mine if s.get("line")), "")
     summary = (
         row.entry.get("summary")
         or next((i["next"] for _, i in issues if i.get("next")), "")
-        or next((s["line"] for s in mine if s.get("line")), "")
+        or ("" if INTERNAL_TEXT.match(said) else said)
     )
     link = next((x["url"] for _, x in [*issues, *prs] if x.get("url")), "") or next(
         (s["link"] for s in mine if s.get("link")), ""
@@ -679,10 +763,18 @@ def partition(
     for row in everything:
         for ref in [*row.issues, *row.prs, *row.roots, *sorted(row.stories)]:
             by_ref.setdefault(ref, row)
+
+    def row_on(sid: str | None) -> Row | None:
+        """The session's row; a coordinator, which has none, stands for the one row all it claims is in."""
+        if sid in work.session_row:
+            return work.session_row[sid]
+        found = {id(r): r for ref in work.claims.get(sid or "", ()) if (r := by_ref.get(ref))}
+        return next(iter(found.values())) if len(found) == 1 else None
+
     waiting: dict[int, list[dict]] = {}
     for ask in asks:
         ref = work.ref(ask.get("ref"))
-        row = (by_ref.get(ref) if ref else None) or work.session_row.get(ask.get("session") or "")
+        row = (by_ref.get(ref) if ref else None) or row_on(ask.get("session"))
         if row:
             waiting.setdefault(id(row), []).append(ask)
     ready = {ref for ref in work.issues if is_ready(work, ref)}
@@ -698,7 +790,7 @@ def partition(
         failing = sum(1 for r in rows if r["ci"] == "fail")
         other.append({"key": key, "title": title, "failing_ci": failing, "rows": rows})
     row_of = {f"{full}#{n}": clean(row.id, 80) for (full, n), row in by_ref.items()}
-    row_of |= {sid: clean(row.id, 80) for sid, row in work.session_row.items()}
+    row_of |= {sid: clean(row.id, 80) for sid in work.claims if (row := row_on(sid))}
     return {
         "main": ordered([r for r in shown if r["state"] != "parked"]),
         "parked": ordered([r for r in shown if r["state"] == "parked"]),

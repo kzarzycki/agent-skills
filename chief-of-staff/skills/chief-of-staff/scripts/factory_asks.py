@@ -137,12 +137,14 @@ def ask_py(verb: str, repo: str, home: Path):
     return run(script("gatekeeper", "ask.py"), [verb, "--repo", repo], home)
 
 
+def open_cards(home: Path) -> list[dict]:
+    """Every open card as an ask; none for the GitHub store, whose items carry `needs-owner`."""
+    return run(adapter_path(), ["list"], home) if store(home) == CARDS else []
+
+
 def carded_refs(home: Path) -> frozenset[str]:
-    """The lower-cased `owner/repo#12` of every item an open card blocks; empty for the GitHub store, whose items
-    carry `needs-owner`."""
-    if store(home) != CARDS:
-        return frozenset()
-    return frozenset(a["blocked_ref"].lower() for a in run(adapter_path(), ["list"], home))
+    """The lower-cased `owner/repo#12` of every item an open card blocks."""
+    return frozenset(a["blocked_ref"].lower() for a in open_cards(home))
 
 
 def github_asks(repos, home: Path, now: float, reconcile: bool, last: dict, errors: dict) -> list:
