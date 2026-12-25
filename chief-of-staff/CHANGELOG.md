@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.187 - 2026-12-25
 
 - Factory Dashboard, Active Initiatives (#5337): a chat of the owner's that nobody used for `dashboard.standalone_moving_days` (5), nor any session under it, folds into Other work as `Your idle chats`, oldest first, and returns when used; one that runs or has an open question stays. A project manager's card marks the initiative of the item it names (`blocked_ref`), or, naming none, the one initiative that holds every issue and PR its question links.
