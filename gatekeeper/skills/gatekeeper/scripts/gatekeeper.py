@@ -485,6 +485,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "required": list,
         # the full check plus the PR's selected tests (was `checks.affected`)
         "changed": str,
+        # prints the tests a changed source file reaches, for `rerun-tests` (changed_tests)
+        "changed_map": str,
         "report": str,
         # the environment variables the check reads, cleared for its run unless `checks.full` sets them
         "env": list,
@@ -1506,6 +1508,7 @@ CHECK_KEYS = {
     "not_ready_exit": "machine_exit",
     "required": "required_checks",
     "changed": "affected_tests",
+    "changed_map": "affected_map",
     "env": "local_ci_env",
     "pack_staleness": "pack_staleness",
     "report": "test_report",
@@ -14854,15 +14857,16 @@ def fix_since(red: str, base: str | None) -> set[str]:
     Without a `base`, every file that differs between `red` and HEAD."""
     here = selection_base(None) if base else None
     if base is None or here is None:
-        return set(git("diff", "--name-only", red, "HEAD").splitlines())
+        return set(git("diff", "--name-only", "--no-renames", red, "HEAD").splitlines())
     try:
         red_base = git("merge-base", base, red).strip()
     except subprocess.CalledProcessError:
         raise Refused(
             f"rerun-tests: {red} and the base {base} share no history here: fetch the red run's head with its history"
         ) from None
-    touched = set(git("diff", "--name-only", red_base, red).splitlines()) | set(
-        git("diff", "--name-only", here, "HEAD").splitlines()
+    # --no-renames: a moved source file's old path is a change too (changed_tests)
+    touched = set(git("diff", "--name-only", "--no-renames", red_base, red).splitlines()) | set(
+        git("diff", "--name-only", "--no-renames", here, "HEAD").splitlines()
     )
     return {name for name in touched if blob_of(red, name) != blob_of("HEAD", name)}
 
@@ -14879,13 +14883,69 @@ def reselected(test: str, changed: set[str]) -> bool:
     )
 
 
-def rerun_plan(failed: list[str], changed: set[str]) -> tuple[bool, list[str]]:
-    """What a red reruns: (True, []) when the change since the red reselects every failed test, so the rerun is those
-    tests plus what the change reaches; else (False, the flake candidates), the failed tests nothing reselects, and the
-    rerun is the red run's whole selection, in its order. A red with no test id (its tests never started) has
-    nothing to reselect: the whole selection."""
-    stuck = [test for test in failed if not reselected(test, changed)]
-    return (bool(failed) and not stuck), (stuck or list(failed))
+def source_files(changed: set[str], text: str) -> list[str]:
+    """The files among `changed` that code under test may come from: all but docs, prose and agent config (NON_PRODUCT
+    and the `select.non_product` globs of .gatekeeper.yml's `text`), a `select.build_inputs` match always one."""
+    select = settings(text).get("select") or {}
+    quiet = (*NON_PRODUCT, *select.get("non_product", []))
+    inputs = select.get("build_inputs", [])
+    return sorted(
+        path
+        for path in changed
+        if any(fnmatch.fnmatch(path, glob) for glob in inputs)
+        or not any(fnmatch.fnmatch(path, glob) for glob in quiet)
+    )
+
+
+def changed_tests(changed: set[str], text: str) -> set[str] | None:
+    """The test files and directories the changed source files reach, by .gatekeeper.yml's `checks.changed_map`: the
+    command runs once per file, its path the last argument, and prints one test file, directory or node id a line.
+    None (can't tell) when there is a source file and no `checks.changed_map`, or the command fails or names no test
+    for one of them."""
+    sources = source_files(changed, text)
+    if not sources:
+        return set()
+    written = check_setting(text, "affected_map")
+    if not written:
+        return None
+    _, words, sets = command_line(written, "checks.changed_map")
+    reached: set[str] = set()
+    for path in sources:
+        try:
+            done = subprocess.run(
+                [*words, path],
+                capture_output=True,
+                text=True,
+                cwd=toplevel(),
+                env=os.environ | sets,
+                timeout=run_budget(),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        named = {line.split("::", 1)[0].strip().rstrip("/") for line in done.stdout.splitlines()}
+        named.discard("")
+        if done.returncode or not named:
+            return None
+        reached |= named
+    return reached
+
+
+def rerun_plan(
+    failed: list[str], changed: set[str], reached: set[str] | None
+) -> tuple[bool, list[str]]:
+    """What a red reruns: (True, []) when the change since the red reselects every failed test, by its own file
+    (reselected) or by a source file that reaches it (`reached`, changed_tests; a directory holds the tests under it), so
+    the rerun is those tests plus what the change reaches; else (False, the flake candidates), the failed tests nothing
+    reselects, and the rerun is the red run's whole selection, in its order. With `reached` None (can't tell) no test is
+    a candidate. A red with no test id (its tests never started) has nothing to reselect: the whole selection."""
+    stuck = [
+        test
+        for test in failed
+        if not reselected(test, changed | (reached or set()))
+        and not any(test.startswith(f"{name}/") for name in reached or ())
+    ]
+    return (bool(failed) and not stuck), ([] if reached is None else stuck)
 
 
 # rerun-tests' exit when the rerun ran no test (EX_TEMPFAIL, "try again"): a rerun that never started says nothing about
@@ -14964,12 +15024,13 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     output (failed_tests_of), its head `red` and its base (`--base`, else the merge base now), recomputing the
     selection from those inputs: nothing is stored. Under the project's `checks.changed` (affected_tests),
     which gives the same selection in the same order on the same base:
-    - the change since the red reselects every failed test (rerun_plan): the selection against `red`, the failed tests
-      plus what the change reaches;
+    - the change since the red reselects every failed test (rerun_plan: its own file changed, or a source file that
+      `checks.changed_map` maps to it): the selection against `red`, the failed tests plus what the change reaches;
     - otherwise (nothing changed, or a change that misses a failed test): the selection against HEAD's own base now,
-      the red run's whole selection (after a rebase, its PR files on the newer base, not the files the base moved). A failed test the change did not reselect (rerun_plan's flake candidates) that passes there is a flake only when
+      the red run's whole selection (after a rebase, its PR files on the newer base, not the files the base moved). A failed
+      test the change did not reselect (rerun_plan's flake candidates) that passes there is a flake only when
       the whole selection exits green (a `Flaky:` issue, the run counted green); a failed test the change did reselect
-      is never named one, and a red whole selection is red again, whichever candidates passed: the change caused it. Never the failed tests alone, and never the whole
+      is never named one (nor is any while a changed source file's tests are unknown, changed_tests), and a red whole selection is red again, whichever candidates passed: the change caused it. Never the failed tests alone, and never the whole
       suite. One line says which and why; the exit is the run's.
     The selection is the red run's own, so its command comes from the red head's .gatekeeper.yml, never the base's: a head
     behind its base lacks a task the base's line names (ponytail: the R1 record would name the command too, but only a
@@ -14989,7 +15050,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     if narrowing(text) is None:
         did_not_run(f"{red}'s {POLICY} names no `checks.changed` selector")
         return DID_NOT_RUN
-    fixed, candidates = rerun_plan(failed, fix_since(red, base))
+    changed = fix_since(red, base)
+    reached = changed_tests(changed, text)
+    fixed, candidates = rerun_plan(failed, changed, reached)
     # HEAD's own base now, past any rebase: the whole selection is the PR's files, not the ones the base moved
     here = selection_base(None) if given is not None else base
     if fixed:
@@ -15004,11 +15067,14 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
         return DID_NOT_RUN if code is None else code
     for test in candidates:
         print(f"rerun-tests: flake candidate: {test}", file=sys.stderr)
-    print(
-        f"rerun-tests: nothing changed reselects {len(candidates)} failed test(s), so the red run's whole selection"
-        " runs: alone, a test that fails only after others would pass",
-        file=sys.stderr,
+    why = (
+        "can't tell which tests the changed source files reach (`checks.changed_map`), so no failed test is a flake"
+        " candidate and the red run's whole selection runs"
+        if reached is None
+        else f"nothing changed reselects {len(candidates)} failed test(s), so the red run's whole selection runs: alone,"
+        " a test that fails only after others would pass"
     )
+    print(f"rerun-tests: {why}", file=sys.stderr)
     code = rerun(red, here or base, text, red_ran)
     if code is None:
         return DID_NOT_RUN
