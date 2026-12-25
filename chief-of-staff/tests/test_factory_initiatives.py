@@ -495,23 +495,14 @@ def test_the_shaped_records_carry_real_progress(factory) -> None:
     assert row["progress_ratio"] == 0.5 and row["created_at"] == pytest.approx(NOW - 9 * DAY, abs=1)
 
 
-@pytest.mark.parametrize(
-    "issues, prs, caps",
-    [
-        (99, 59, []),
-        (100, 59, [{"repo": "a", "issues": True, "prs": False}]),
-        (99, 60, [{"repo": "a", "issues": False, "prs": True}]),
-    ],
-)
-def test_a_repo_that_reaches_the_cap_is_named(factory, issues: int, prs: int, caps: list) -> None:
-    raw = raw_repo([raw_issue(n) for n in range(issues)], [raw_pr(1000 + n) for n in range(prs)])
+@pytest.mark.parametrize("issues, prs", [(False, False), (True, False), (False, True)])
+def test_a_repo_that_reaches_the_cap_is_named(factory, issues: bool, prs: bool) -> None:
+    raw = raw_repo([raw_issue(n) for n in range(101)], [raw_pr(1000 + n) for n in range(61)])
+    raw["issues"]["capped"], raw["open"]["capped"] = issues, prs
     w = work(factory, [factory.shape_repo("o/a", raw, {}, NOW)])
-    assert w["caps"] == caps
-    assert "issues(states:OPEN, first:100," in factory.GQL
-    assert "pullRequests(states:OPEN, first:60," in factory.GQL
-    html = render(w)
-    said = "Showing newest 100 open issues / 60 open PRs per repo (capped in: a "
-    assert (said in html) is bool(caps)
+    assert w["caps"] == ([{"repo": "a", "issues": issues, "prs": prs}] if issues or prs else [])
+    said = "Showing only the newest 1,000 open issues or PRs (capped in: a "
+    assert (said in render(w)) is (issues or prs)
 
 
 # ---- order -----------------------------------------------------------------------------------------------------
