@@ -17,9 +17,6 @@ dependencies:
   - git: kzarzycki/agent-skills/github
     ref: github-v0.37.189-dev
     skills: [gh-quota, github-project-board-setup, github-tracker]
-  - git: kzarzycki/agent-skills/chief-of-staff
-    ref: chief-of-staff-v0.37.189-dev
-    skills: [chief-of-staff]
   - git: kzarzycki/agent-skills/omnigent
     ref: omnigent-v0.37.189-dev
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]

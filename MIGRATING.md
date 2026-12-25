@@ -9,6 +9,24 @@
 | `update-delta-audit` in `experimental` | in `vendoring` |
 | `tools/capability_pack/`, `python -m tools.capability_pack.<module>` | `vendoring/skills/vendoring/scripts/capability_pack/`, run with that `scripts/` folder on `PYTHONPATH`; `python -m tools.capability_pack.cli` alone still works, for `bump-pack.yml` |
 
+## `engineering` no longer installs `chief-of-staff` (#5307)
+
+A project that got the `chief-of-staff` skill only through `engineering` loses its files at the next `apm install` on
+the release with this change. A project that uses it declares it beside `engineering` in `apm.yml`, at the same
+release's `X.Y.Z`, before it upgrades:
+
+```yaml
+dependencies:
+  apm:
+  - git: kzarzycki/agent-skills/engineering
+    ref: engineering-vX.Y.Z
+  - git: kzarzycki/agent-skills/chief-of-staff
+    ref: chief-of-staff-vX.Y.Z
+    skills: [chief-of-staff]
+```
+
+A Claude Code plugin install does the same with `/plugin install chief-of-staff@kzarzycki-agent-skills`.
+
 ## `.gatekeeper.yml`
 
 A key the gatekeeper no longer reads is refused, with one line naming the key that replaces it, and no alias keeps it
