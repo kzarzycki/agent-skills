@@ -373,9 +373,8 @@ def _environment(block: bytes) -> list[bytes]:
         return []
     # the path and its NULs, at least one, fill a multiple of 8: an empty first argument's NUL comes after them
     args = head + ((path_end - head) // 8 + 1) * 8
-    if block[path_end:args].strip(
-        b"\0"
-    ):  # not that layout: whatever NULs follow the path are padding
+    # skipped bytes that aren't all NUL are not that layout: then whatever NULs follow the path are padding
+    if block[path_end:args].strip(b"\0"):
         rest = block[path_end:].lstrip(b"\0")
     else:
         rest = block[args:]
