@@ -594,6 +594,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "not_ready_exit": _int,
         "required": _strings,
         "changed": _command,
+        "changed_map": _command,
         "env": _strings,
         "pack_staleness": ("warn", "refuse"),
         "report": _text,
