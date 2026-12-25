@@ -448,6 +448,25 @@ def test_a_head_proof_description_says_default_for_no_value_and_fits_github() ->
     assert len(approvals.proof_line(record, ["UNSET", "LONG"])) == approvals.DESCRIBED
 
 
+def test_the_status_local_ci_records_proves_the_test_it_ran_and_a_default_one_proves_none(
+    checkout: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5306: `proved` reads the status `local-ci --record --head-proof` itself writes."""
+    gated = add(ENV_LOOP, "loop", "gate: GATE_UI_TESTS=0 mise run check:all\n")
+    checkout["loop"] = add(gated, "loop", HEAD_PROOF + "  test_paths: [e2e/**]\n")
+    proof = approvals.head_proof(checkout["loop"])
+    monkeypatch.setattr(approvals, "tree_of", lambda _head: TREE)
+    monkeypatch.setenv("GATE_UI_TESTS", "e2e/test_login.py")
+    assert approvals.main(["local-ci", "--record", "--head-proof"]) == 0
+    assert approvals.proved(HEAD, proof)
+    assert approvals.proved(HEAD, proof, ["test_logout", "test_login"])
+    assert not approvals.proved(HEAD, proof, ["test_logout"])
+    record = {"tree": TREE, "head": HEAD, "env": {}}
+    hub[HEAD] = [status("gate-ui", approvals.proof_line(record, ["GATE_UI_TESTS"]))]
+    assert not approvals.proved(HEAD, proof)
+    assert approvals.proved(HEAD, {key: proof[key] for key in ("status", "env")})
+
+
 def test_a_head_proof_description_names_no_home_directory() -> None:
     scope = f"{Path.home()}/work/app"
     record = {"tree": TREE, "head": HEAD, "env": {"GATE_SCOPE": scope}}

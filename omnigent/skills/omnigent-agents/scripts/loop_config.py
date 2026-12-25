@@ -654,7 +654,14 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "require_trail": _bool,
         "remote": _text,
         "pre_land": _command,
-        "head_proof": Required("status", "env", status=_text, env=_strings),
+        "head_proof": Required(
+            "status",
+            "env",
+            status=_text,
+            env=_strings,
+            test_paths=_strings,
+            exempt_paths=_strings,
+        ),
     },
     "select": {
         "build_inputs": _strings,

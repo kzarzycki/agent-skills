@@ -104,7 +104,8 @@ publishes the pass as the commit status `<context>` instead of `gate`, described
 <name>=<value> ...` for the `env` names it ran with (`default` for none), so the verifier reads the values off the head.
 `land` reads it, the one status a decision reads for a pass: a green status of that context on the head commit itself, naming the head's tree,
 by the account running this or a writer. A status on an older head never counts, since a status belongs to one commit.
-Which tests prove a change is the project's rule (the PR's own acceptance tests); `land` checks only that a head proof exists.
+Which tests prove a change is the project's rule (the PR's own acceptance tests); `land` checks only that a head proof exists,
+unless `head_proof.test_paths` is set: then the diff and the status must name an end-to-end test ([policy-keys.md](policy-keys.md)).
 Narrowed mode: the policy's `checks.changed` (narrowing). Its
 command is the whole narrowed check: the project's selector plus its cheap whole-repo lint and type checks, reading the
 base from the variable `checks.gate_base` names, else `GATE_BASE`. `affected-tests` runs it against `--base <rev>` (a PR's

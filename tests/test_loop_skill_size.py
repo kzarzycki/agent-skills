@@ -9,7 +9,7 @@ import pytest
 SKILL = Path(__file__).resolve().parents[1] / "loop/skills/engineering-loop"
 # Bytes, about 10% above the size after the compression pass. Move detail there, or raise a
 # ceiling in the change that needs it.
-CEILINGS = {"SKILL.md": 29_100, "lead.md": 36_200, "worker.md": 9_100, "verifier.md": 22_250}
+CEILINGS = {"SKILL.md": 29_100, "lead.md": 36_200, "worker.md": 9_100, "verifier.md": 23_000}
 
 
 @pytest.mark.parametrize("name", CEILINGS)

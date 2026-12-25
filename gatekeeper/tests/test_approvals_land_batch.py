@@ -124,6 +124,246 @@ def test_with_head_proof_land_refuses_a_head_without_its_status_and_lands_it_onc
     assert lands["merged"]() == ["7"]
 
 
+# --- land.head_proof.test_paths: a product change brings an end-to-end test (#5306) ---
+
+E2E_PROOF = HEAD_PROOF + '  test_paths: ["tests/e2e/**", "**/*UITests/**"]\n'
+NO_TEST = "adds or changes no end-to-end test"
+NOT_NAMED = "names none of"
+NO_STATUS = "has no green `gate-ui` status"
+
+
+def change(path: str, status: str = "modified", changes: int = 3, **more: Any) -> dict[str, Any]:
+    return {"filename": path, "status": status, "changes": changes, **more}
+
+
+PRODUCT = change("src/app.py")
+LOGIN = change("tests/e2e/test_login.py")
+REFACTOR = "Behaviour change: no (test_login)\n"
+
+
+def e2e_land(
+    lands: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    changes: list[dict[str, Any]] | None,
+    ran: str | None = "GATE_UI_TESTS=test_login",
+    *,
+    policy: str = E2E_PROOF,
+    says: str = "",
+    satisfied: str = "yes",
+) -> str:
+    """PR #7 with these REST `changes`, a head proof that `ran` this and a verdict that `says` this, landed: "" when it
+    merged, else the refusal, which `check merge` gives too."""
+    put_policy(lands["work"], add(GITHUB_RULE, "loop", policy))
+    head = lands["open"](7, {"7.txt": "7\n"})
+    review = verdict_on(head, satisfied=satisfied)
+    review["body"] += says
+    pr = lands["pulls"][7]
+    pr["reviews"] = {"nodes": [review]}
+    if changes is not None:
+        pr["changes"] = changes
+    if ran is not None:
+        description = f"Tree {approvals.tree_of(head)} on {head[:12]}: {ran}"[: approvals.DESCRIBED]
+        hub[head] = [status("gate-ui", description)]
+    gaps = approvals.late_gaps(pr, (lands["work"] / ".gatekeeper.yml").read_text())
+    code, lines = lands["land"]("7")
+    assert lands["merged"]() == ([] if gaps else ["7"]), lines
+    assert code == (1 if gaps else 0)
+    if gaps:
+        assert gaps == lines
+    return "\n".join(gaps)
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        LOGIN,
+        change("tests/e2e/test_login.py", "added"),
+        change("tests/e2e/test_login.py", "renamed", 2, previous_filename="tests/e2e/test_old.py"),
+        change("app/AppUITests/test_login.swift", "added"),
+        change("AppUITests/test_login.swift", "added"),
+    ],
+    ids=["modified", "added", "renamed and edited", "second glob", "`**/` at the root"],
+)
+def test_a_product_change_with_the_end_to_end_test_that_ran_on_its_head_lands(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], test: dict[str, Any]
+) -> None:
+    assert e2e_land(lands, hub, [PRODUCT, test]) == ""
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [],
+        [change("tests/e2e/test_login.py", "removed")],
+        [change("tests/e2e/test_login.py", "renamed", 0, previous_filename="tests/e2e/test_a.py")],
+        [change("tests/unit/test_login.py", "added")],
+        [change("docs/login.md")],
+    ],
+    ids=["no test", "deleted only", "renamed only", "a unit test", "docs"],
+)
+def test_a_product_change_without_an_added_or_changed_end_to_end_test_is_refused(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], others: list[dict[str, Any]]
+) -> None:
+    refusal = e2e_land(lands, hub, [PRODUCT, *others])
+    assert NO_TEST in refusal and "`src/app.py`" in refusal
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [change("src/guide.md", "renamed", 0, previous_filename="src/app.py")],
+        [change("tests/e2e/app.py", "renamed", 0, previous_filename="src/app.py")],
+    ],
+)
+def test_product_code_moved_into_an_exempt_or_test_folder_is_still_a_product_change(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], changes: list[dict[str, Any]]
+) -> None:
+    assert NO_TEST in e2e_land(lands, hub, changes)
+
+
+@pytest.mark.parametrize(
+    ("ran", "refused"),
+    [
+        (None, NO_STATUS),
+        ("default", NO_STATUS),
+        ("GATE_UI_TESTS=test_logout", NOT_NAMED),
+        ("GATE_UI_TESTS=test_login_admin", NOT_NAMED),
+        ("GATE_UI_TESTS=re-test_login", NOT_NAMED),
+        ("test_login=smoke", NOT_NAMED),
+        ("GATE_UI_TESTS=tests/e2e/test_login.py::test_ok", ""),
+        ("GATE_UI_TESTS=test_a,test_login", ""),
+        ("GATE_UI_TESTS=" + "x" * 62, NOT_NAMED),  # one character short of GitHub's limit
+        ("GATE_UI_TESTS=" + "x" * 63, ""),  # at it: the name may have been cut off
+    ],
+)
+def test_the_head_proof_names_the_changed_end_to_end_test(
+    lands: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    ran: str | None,
+    refused: str,
+) -> None:
+    refusal = e2e_land(lands, hub, [PRODUCT, LOGIN], ran)
+    assert refused in refusal and bool(refusal) == bool(refused)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [change("README.md"), change("docs/a.png"), change("uv.lock"), change(".github/w.yml")],
+        [LOGIN],
+        [change("tests/e2e/test_login.py", "removed")],
+        [LOGIN, change("guide/a.md")],
+    ],
+    ids=["exempt only", "tests only", "a deleted test only", "both"],
+)
+def test_a_pr_of_exempt_files_and_tests_alone_needs_no_end_to_end_test_of_its_own(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], changes: list[dict[str, Any]]
+) -> None:
+    assert e2e_land(lands, hub, changes, "GATE_UI_TESTS=smoke") == ""
+
+
+def test_a_default_head_proof_is_refused_on_an_exempt_pr_too_unless_no_env_could_name_a_test(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
+) -> None:
+    readme = [change("README.md")]
+    refusal = e2e_land(lands, hub, readme, "default")
+    assert NO_STATUS in refusal and refusal.endswith("a status saying `default` names none")
+    no_env = 'head_proof:\n  status: gate-ui\n  env: []\n  test_paths: ["tests/e2e/**"]\n'
+    assert e2e_land(lands, hub, readme, "default", policy=no_env) == ""
+
+
+@pytest.mark.parametrize(
+    ("exempt", "path", "lands_it"),
+    [
+        ("[vendor/**]", "vendor/x.py", True),
+        ("[vendor/**]", "README.md", False),
+        ("[]", "README.md", False),
+    ],
+)
+def test_exempt_paths_replaces_the_default_list(
+    lands: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    exempt: str,
+    path: str,
+    lands_it: bool,
+) -> None:
+    policy = E2E_PROOF + f"  exempt_paths: {exempt}\n"
+    refusal = e2e_land(lands, hub, [change(path)], policy=policy)
+    assert (refusal == "") == lands_it and (lands_it or NO_TEST in refusal)
+
+
+@pytest.mark.parametrize(
+    ("says", "ran", "refused"),
+    [
+        (REFACTOR, "GATE_UI_TESTS=test_login", ""),
+        ("Behaviour change: no (`test_login`).\n", "GATE_UI_TESTS=test_login", ""),
+        (REFACTOR, "GATE_UI_TESTS=test_logout", NOT_NAMED),
+        (REFACTOR, "default", NO_STATUS),
+        (REFACTOR, None, NO_STATUS),
+        ("", "GATE_UI_TESTS=test_login", NO_TEST),
+        ("Behaviour change: no\n", "GATE_UI_TESTS=test_login", NO_TEST),
+        ("Behaviour change: yes (test_login)\n", "GATE_UI_TESTS=test_login", NO_TEST),
+        # quoted above the closing block, it is no verdict line
+        ("\nRisk: low\n", "GATE_UI_TESTS=test_login", NO_TEST),
+    ],
+)
+def test_a_refactor_lands_on_the_covering_test_its_verdict_and_its_head_proof_both_name(
+    lands: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    says: str,
+    ran: str | None,
+    refused: str,
+) -> None:
+    says = REFACTOR + says if says.startswith("\n") else says
+    refusal = e2e_land(lands, hub, [PRODUCT], ran, says=says)
+    assert refused in refusal and bool(refusal) == bool(refused)
+
+
+def test_only_the_newest_satisfied_verdict_on_the_head_itself_attests_a_refactor() -> None:
+    def review(commit: str, number: int, says: str = "", **kwargs: Any) -> dict[str, Any]:
+        found = verdict_on(commit, heading=f"Verifier (claude), pass {number}", **kwargs)
+        return found | {"body": found["body"] + says}
+
+    def attested(*reviews: dict[str, Any]) -> str | None:
+        return approvals.unchanged_behaviour(pull(reviews=reviews))
+
+    old, clean = "b" * 40, "0 blocker, 0 major, 0 minor"
+    assert attested(review(HEAD, 1, REFACTOR)) == "test_login"
+    assert attested(review(old, 1, REFACTOR)) is None
+    assert attested(review(HEAD, 1, REFACTOR), review(HEAD, 2)) is None
+    assert attested(review(HEAD, 1), review(HEAD, 2, REFACTOR)) == "test_login"
+    assert attested(review(HEAD, 1, REFACTOR, counts=clean, satisfied="no")) is None
+    assert attested(review(HEAD, 1, REFACTOR, counts="0 blocker, 1 major, 0 minor")) is None
+    other = review(HEAD, 1, "Behaviour change: no (test_logout)\n")
+    other["body"] = other["body"].replace("(claude)", "(codex)")
+    assert attested(review(HEAD, 1, REFACTOR), other) is None  # two families, two tests
+    assert attested() is None
+
+
+def test_a_file_list_github_cannot_give_whole_is_refused(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_number: int) -> list[dict[str, Any]]:
+        raise ValueError
+
+    monkeypatch.setattr(approvals, "pr_changes", refuse)
+    assert "GitHub can't give every file" in e2e_land(lands, hub, None)
+    pr = lands["pulls"][7]
+    proof = {"status": "gate-ui", "env": ["E"], "test_paths": ["tests/e2e/**"]}
+    pr["changes"], pr["files"]["totalCount"] = [LOGIN], 2
+    assert "GitHub can't give every file" in approvals.e2e_tests(pr, proof)
+    pr["changes"] = [LOGIN] * approvals.REST_FILE_CAP
+    assert "GitHub can't give every file" in approvals.e2e_tests(pr, proof)
+
+
+@pytest.mark.parametrize("extra", ["", "  test_paths: []\n", "  exempt_paths: [docs/**]\n"])
+def test_without_test_paths_the_head_proof_alone_is_asked_as_before(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], extra: str
+) -> None:
+    """No file list is read (the fake GitHub refuses one) and a `default` run still proves the head."""
+    assert e2e_land(lands, hub, None, "default", policy=HEAD_PROOF + extra) == ""
+
+
 def test_a_held_lock_waits_naming_its_age_and_a_stale_one_is_broken(lands: dict[str, Any]) -> None:
     lands["open"](7, {"7.txt": "7\n"})
     held = lock_commit(lands, 10 * 60)
