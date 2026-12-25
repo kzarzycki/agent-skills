@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.183 - 2026-12-25
+
+- **`ask.py`: one record of work blocked on the owner.** `open`, `close`, `list` and `check`, stored as a comment with
+  `needs-owner` on the GitHub issue or PR, as an `asks:` block in a local ticket file (`tracker: local`, now accepted in
+  `.gatekeeper.yml`), or by a runner's own
+  adapter when an installed one claims the checkout (#5284).
+- **The known-flake check reads every open `Flaky:` issue** (#5288). It stopped at 200 without a word, so a repeat flake past them counted against the PR as a new red.
+- **A source-only fix is no longer reported as a flake** (#5290). `rerun-tests` asked only whether the failed test's own file changed. It now also asks the new `checks.changed_map` command which tests each changed source file reaches, and with no map, or a file it names no test for, a changed source file means it can't tell: no `flake candidate:` line.
+
 ## 0.37.182 - 2026-12-24
 
 - No changes in this package; bumped in lockstep.
