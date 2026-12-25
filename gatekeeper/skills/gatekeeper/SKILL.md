@@ -47,6 +47,9 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 ## Files
 
 - `scripts/gatekeeper.py`: the CLI, the policy reader and the gate.
+- `scripts/ask.py`: `uv run <this skill's folder>/scripts/ask.py open|close|list|check`, the one record of live work
+  blocked on the owner, in one store per setup. Read [references/ask.md](references/ask.md) before opening or closing
+  an ask, or writing its Omnigent adapter.
 - `scripts/init.py`: `uv run init.py --rung <1|2|3|gatekeeper|solo|team> [--repo DIR] [--gate-cmd CMD] [--dry-run] [--check] [--allow-downgrade]` scaffolds `.gatekeeper.yml` for one rung of the adoption ladder (the merge check and `reviewed_by`; at rung 3 the risk levels and `verifier.cross_family`). It only adds keys the repo has not set, keeps comments, writes nothing on a rerun, and refuses a lower rung than the repo's or a file that is no YAML mapping (exit 1). Run it on a repo's first day or to move it up a rung; `--check` runs `check setup` on the result.
 - `scripts/github_adapter.py`: the GitHub adapter. The gatekeeper reaches the tracker, the
   forge and the evidence store only through ports, each served by the adapter the policy's
@@ -203,7 +206,8 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## No pass budget
 
-The gatekeeper counts no verifier passes and reads no `.agents/loop.yml`: `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (the loop skill's pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
+The gatekeeper counts no verifier passes and reads nothing from `.agents/loop.yml` to judge a change (`ask.py`
+reads its `backend` to pick a store): `check merge` asks only whether the head has a fresh `SATISFIED: yes` verdict with no blocker or major open that meets `verifier.cross_family`, with its review threads resolved, and `record verdict` takes any pass number. A `SATISFIED: no` fails the check at any pass; only an approver's go overrides it, or a narrowed change with a clean `SATISFIED: yes`. How many passes a lead may spend is the loop's `workflow.max_passes` (the loop skill's pass budget); `verifier.max_passes` and `loop.cap` in `.gatekeeper.yml` are refused, naming it (MIGRATING.md).
 
 ## A spec-only finding
 

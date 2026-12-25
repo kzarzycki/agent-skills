@@ -944,7 +944,7 @@ def sections(data: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
     for name, value in data.items():
         if value is None:
             data[name] = {}
-        elif not isinstance(value, dict):
+        elif not isinstance(value, dict) and (name, value) != ("tracker", "local"):
             raise Refused(f"{file} has a setting `{name}` outside a section")
     return data
 
@@ -1571,10 +1571,10 @@ def check_setting(policy: str | None, key: str) -> Any:
 def tracker_sections(section: Any, file: str = str(POLICY)) -> dict[str, dict[str, str]]:
     """`tracker:`'s subsections, checked against TRACKED: each subsection's names with their text. `components` and
     `categories` name a label bare (`billing`) or in full (`area:billing`)."""
-    if section is None:
+    if section in (None, "local"):  # `tracker: local`: tickets are files (ask.py), with no label or board facts
         return {}
     if not isinstance(section, dict):
-        raise Refused(f"{file}'s `tracker` must be a section")
+        raise Refused(f"{file}'s `tracker` must be a section or `local`")
     data = {name: {} if value is None else value for name, value in section.items()}
     for name, value in data.items():
         if not isinstance(value, dict):

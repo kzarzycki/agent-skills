@@ -859,6 +859,8 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
             errors += [f"{where}: {key}: {GATEKEEPER_MOVED[key]}"] if strict else []
         elif key == "branches":
             errors += _target_errors(value, where, strict)
+        elif key == "tracker" and value == "local":  # tickets are files (the gatekeeper's ask.py)
+            continue
         elif key not in GATEKEEPER_SCHEMA:
             near = difflib.get_close_matches(str(key), list(GATEKEEPER_SCHEMA), n=1)
             hint = (
