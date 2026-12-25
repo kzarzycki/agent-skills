@@ -486,11 +486,13 @@ def _blank_code_spans(text: str) -> str:
 RUNNER_LOGS = Path.home() / ".omnigent" / "logs" / "runner"
 # Both nudges open with NO_REPORT, so OWN_LINES finds either however the rest is worded.
 NO_REPORT = "Your turn ended without the report."
+# `claude -p` prints nothing until it ends, so wait-for's default stall limit kills a healthy verifier pass (#5301)
+CLOUD_VERIFIER_STALL = " (add `--stall 0` for a `cloud_verifier.py verify` run, which may print nothing until it ends)"
 # What a cloud session's nudge says in place of "poll a run you started detached": that run died.
 CLOUD_RUN_NUDGE = (
     "A run you started in the background may not have outlived your turn (a cloud VM may not): check"
     " whether it finished and posted its result, restart it only if it did not, and wait on it in"
-    f" the foreground with `wait-for --budget 570`, called again on `still running` ({LOOP}'s verifier.md, its long-run rule),"
+    f" the foreground with `wait-for --budget 570`{CLOUD_VERIFIER_STALL}, called again on `still running` ({LOOP}'s verifier.md, its long-run rule),"
 )
 NUDGE = NO_REPORT + " Poll any long run you started detached, then write the report to {report}."
 # A cloud worker's report: a comment on the PR its last message links (wait --pr).
@@ -1925,7 +1927,8 @@ DETACH_LINE = f"A long run follows {LOOP}'s verifier.md, A long or locked run is
 CLOUD_RUN_LINE = (
     "A run may not outlive the turn that started it, since a cloud VM may be replaced between turns: start it"
     f" detached as {LOOP}'s verifier.md's recipe says (its log, pid and exit in files), then wait on it in"
-    " this turn, in the foreground: `omnigent_agent.py wait-for --log <log> --pid <pid> --budget 570`, called again"
+    " this turn, in the foreground: `omnigent_agent.py wait-for --log <log> --pid <pid> --budget 570`"
+    f"{CLOUD_VERIFIER_STALL}, called again"
     " on `still running`, each call under the 10-minute tool limit, never a short `wait-for`, `until grep` or `sleep`"
     " loop. A claude-cloud session is not woken when a detached run ends (a tracked background task has woken one, a detached pid"
     " never does: #2611), so never end a turn waiting on a detached run, nor on a Bash `run_in_background` one: end the"
