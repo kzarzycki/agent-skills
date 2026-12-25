@@ -210,6 +210,9 @@ APPROVALS, GATEKEEPER = "loop:approvals", "gatekeeper"
 LAND = "land"
 # every status the loop posts itself: a wait on the base's required checks never waits for them, a head_proof can't take them
 OWN = {APPROVALS, GATEKEEPER, LAND}
+# seconds land waits in all, and between reads, for the project's workflow to turn the gate's own required statuses
+# green where this account may not write them (settle_own, #2238)
+OWN_WAIT, OWN_POLL = 120, 10
 # a URL in a `## Demo` comment; gh's --attach embeds a video or image as a bare user-attachments one, which plays inline
 URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
 ATTACHMENT = "https://github.com/user-attachments/"
@@ -6261,6 +6264,8 @@ def refused_carry(context: str) -> str:
         return "; land goes on without it, and a `land` run on the host that lands writes it"
     if context == PUBLISHED:
         return f"; the record is on origin, and {WRITE_PENDING} writes the status"
+    if context in (APPROVALS, GATEKEEPER):
+        return "; the project's approvals workflow writes it"
     return ""
 
 
@@ -6292,6 +6297,7 @@ def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None =
             ),
         )
         print(f"PR #{number}: the approver's go on {head} is withdrawn")
+        refresh_own(number)  # a green status from before must not outlive the go
         return 0
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
@@ -8456,14 +8462,13 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
         held = outside_holds(pull, loop)
         print("\n".join([why, *held]))
         return 1 if held else OUTSIDE
-    if point == "merge":
-        base = pull["baseRefName"]
-        judge_with_base(base, fetch=True)
     quoted = command and point == "merge"
     # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
     # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
     on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
     with on_the_way:
+        if point == "merge":
+            judge_with_base(pull["baseRefName"], fetch=True)
         found, issues = gated(point, pull, tracker, loop)
         if (
             point == "merge" and not found
@@ -8505,10 +8510,11 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
             print(line, file=sys.stderr)
         held, after = [line for line in held if ROW_COVERED not in line], []
     code = 1 if found or red else WAITING if waiting else 0
-    lines = held + found + waiting + after + used
+    # a red base refuses the merge, so it comes before what the PR only waits for, and before any advice
+    lines = held + found + red + waiting + after + used
     if quoted and not code and not lines:
         lines = [f"PR #{pull['number']}: every proof holds"]
-    for line in lines + advice + red:
+    for line in lines + advice:
         print(line)
     return code
 
@@ -11539,12 +11545,125 @@ def evicted_at(pull: dict[str, Any], head: str) -> str | None:
     return max(times) if times else None
 
 
+def own_statuses(head: str) -> dict[str, dict[str, Any]]:
+    """The newest of each status the approvals workflow posts (APPROVALS, GATEKEEPER) on `head`, by context."""
+    found: dict[str, dict[str, Any]] = {}
+    for status in statuses(head):  # newest first
+        if status.get("context") in (APPROVALS, GATEKEEPER):
+            found.setdefault(status["context"], status)
+    return found
+
+
+def refresh_own(number: int, stale_only: bool = False) -> bool:
+    """Make the gate's own statuses on PR #number's head say what `check merge` says now, since the run of the
+    project's workflow that wrote them may be from before the proof just recorded (#2163). True unless the head is
+    left with a status only that workflow can refresh: GitHub refused the write, or this checkout may not judge the
+    PR (judge_with_base: a PR's own code never writes its status). The proof is already recorded, so nothing here
+    raises. `stale_only`: a head whose statuses are all green is left as it is, without judging it."""
+    try:
+        pull = pull_request(number)
+        if pull["state"] != "OPEN" or pull["isDraft"]:
+            return True  # the workflow posts none on a draft
+        with policy_from(pull["baseRefName"]):
+            before = own_statuses(pull["headRefOid"])
+            # those its base requires, and those already there
+            wanted = sorted(
+                (required_checks(pull["baseRefName"]) | set(before)) & {APPROVALS, GATEKEEPER}
+            )
+            if not wanted or (
+                stale_only
+                and all(before.get(name, {}).get("state") == "success" for name in wanted)
+            ):
+                return True
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                code = checked("merge", pull, command=True)
+            return post_own(pull, wanted, before, code, said.getvalue())
+    except (Refused, subprocess.CalledProcessError, OSError, ValueError) as exc:
+        why = " ".join(str(getattr(exc, "stderr", None) or exc).split())
+        print(f"PR #{number}: its `{APPROVALS}` status was not refreshed: {why}")
+        return False
+
+
+def post_own(
+    pull: dict[str, Any], wanted: list[str], before: dict[str, Any], code: int, said: str
+) -> bool:
+    """Post `check merge`'s exit and first line as the `wanted` statuses, as the project's workflow does; False when
+    GitHub refuses. A status that changed since `before` was read is left alone: the workflow judged the head
+    meanwhile, and may have seen a check finish that this run did not."""
+    head = pull["headRefOid"]
+    state = {0: "success", OUTSIDE: "success", WAITING: "pending"}.get(code, "failure")
+    line = public((said.strip().splitlines() or [f"check merge exited {code}"])[0])[:DESCRIBED]
+    now = own_statuses(head)
+    for name in wanted:
+        held = now.get(name)
+        if held != before.get(name) or (
+            held and (held.get("state"), held.get("description")) == (state, line)
+        ):
+            continue
+        if unwritten(head, name, line, state) is not None:
+            return False
+        print(f"PR #{pull['number']}: `{name}` is {state} on {head}: {line}")
+    return True
+
+
+def refresh_recorded(head: str) -> None:
+    """The end of `record checks --record` and `affected-tests --record`: refresh_own for the branch's PR while its head
+    is `head`. Those verbs comment nothing, so where only the project's workflow can refresh the status they post the
+    `Local check passed` comment, the event that workflow starts on, once per head."""
+    if KEEP.get():
+        return
+    try:
+        one_repo()  # `affected-tests` has not chosen the forge's remote yet
+        if (pr := current_pr()) is None:
+            return
+        pull = pull_request(pr)
+        if pull["headRefOid"] != head or refresh_own(pr, stale_only=True):
+            return
+        if not any(
+            machine(note["body"]).strip().splitlines()[:1] == [CHECKED]
+            and fields(note["body"]).get("head", "").lower() == head.lower()
+            for note in notes(pull)
+        ):
+            comment(pr, fold(CHECKED, f"A check pass is recorded on {head[:7]}.", f"Head: {head}"))
+    except (Refused, subprocess.CalledProcessError, OSError, ValueError) as exc:
+        why = " ".join(str(getattr(exc, "stderr", None) or exc).split())
+        print(f"the `{APPROVALS}` status on {head} was not refreshed: {why}")
+
+
+def settle_own(pull: dict[str, Any], base: str, why: str, wait: bool = True) -> None:
+    """Before land merges or queues a PR it judged as `check merge` does: turn green each of the gate's own statuses
+    `base` requires that is not, since GitHub merges nothing on a run of the workflow from before the last proof
+    (#4443, #2163). One this account may not write is waited for, OWN_WAIT seconds at most, as the workflow answers
+    the proof (#2238); one still not green then is Refused by name. Without `wait` (Mergify, which waits for the
+    required statuses itself) nothing is waited for."""
+    head = pull["headRefOid"]
+
+    def late(names: set[str]) -> dict[str, str]:
+        held = own_statuses(head) if names else {}
+        found = {name: held.get(name, {}).get("state") or "missing" for name in sorted(names)}
+        return {name: state for name, state in found.items() if state != "success"}
+
+    left = late(required_checks(base) & {APPROVALS, GATEKEEPER})
+    left = {name: state for name, state in left.items() if unwritten(head, name, why) is not None}
+    deadline = time.monotonic() + OWN_WAIT
+    while wait and (left := late(set(left))):
+        if time.monotonic() + OWN_POLL > deadline:
+            raise Refused(
+                f"PR #{pull['number']}: {base} requires "
+                + ", ".join(f"`{name}`, which is {state}" for name, state in left.items())
+                + f" on {head} after {OWN_WAIT} s, though every proof holds: the project's approvals workflow has not"
+                " refreshed it"
+            )
+        time.sleep(OWN_POLL)
+
+
 def hand_over(number: int) -> None:
-    """The end of `approve merge` and `record verdict` under `land.queue: mergify`: when `check merge` passes on the PR's
-    head, land it (`land --only`, so the hand-over is mergify_step's, and a PR already queued at its head is left
-    alone); when something is still missing, print what it is (checked) and queue nothing. A draft, a closed PR and a
-    base with another queue are left to `land`, as before. The record is already written, so a refusal here changes
-    no exit code."""
+    """The end of `approve merge` and `record verdict`: the gate's own statuses are made current (refresh_own), and
+    under `land.queue: mergify`, when `check merge` passes on the PR's head, the PR lands (`land --only`, so the
+    hand-over is mergify_step's, and a PR already queued at its head is left alone); when something is still missing,
+    print what it is (checked) and queue nothing. A draft, a closed PR and a base with another queue are left to
+    `land`, as before. The record is already written, so a refusal here changes no exit code."""
+    refresh_own(number)
     pull = pull_request(number)
     if pull["state"] != "OPEN" or pull["isDraft"]:
         return
@@ -11872,6 +11991,9 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                 print(
                     f"{where}: its selection is the whole suite ({alone}): queued in a batch of its own"
                 )
+            settle_own(
+                pull, pull["baseRefName"], "check merge passed, queued for Mergify", wait=False
+            )
             refused = handing_over(unwritten, head, LAND, MERGIFY_QUEUED.format(head))
             if QUEUED not in labels:
                 handing_over(label, number, QUEUED, add=True)
@@ -12546,10 +12668,20 @@ def required_state(
 
 
 def enqueue(pull: dict[str, Any], method: str) -> tuple[int, bool]:
-    """Put the PR in the GitHub merge queue (merging with `method`) pinned to the head the proofs judged: exit 0 once
-    it is in (and True: the queue holds it), 1 when GitHub refuses, or when its head moved as it went in (the forge
-    port's REST answer reads it again)."""
+    """Put the PR in the GitHub merge queue (merging with `method`) pinned to the head the proofs judged, once the
+    gate's own statuses its base requires are green there (settle_own): exit 0 once it is in (and True: the queue holds
+    it), 1 when GitHub refuses, or when its head moved as it went in (the forge port's REST answer reads it again)."""
     where, head = f"PR #{pull['number']}", pull["headRefOid"]
+    try:
+        settle_own(pull, pull["baseRefName"], "check merge passed, for the merge queue")
+    except Refused as exc:
+        print(exc)
+        mark(pull, "refused", "checks")
+        return 1, False
+    except subprocess.CalledProcessError as exc:
+        print(f"{where}: its `{APPROVALS}` status at {head} was not refreshed: {stderr_of(exc)}")
+        mark(pull, "refused", "github")
+        return 1, False
     # before the enqueue, so no PR the queue merges lacks it: the bare land's trail follows it (queue_trail)
     label(pull["number"], QUEUED, add=True)
     try:
@@ -12712,8 +12844,8 @@ def merges(
     base's new tip. Each landed PR gets a `Landed` comment. Right before its merge call a PR's head gets the `land`
     status naming the nonce of the lock commit `held` ends with, which the base's ruleset can require, so only a land
     merges (#1289); a merge GitHub then refuses, or leaves open, turns it to an error. The gate's own statuses the base
-    requires (`loop:approvals`, `gatekeeper`) are posted green with it, so a run of the project's workflow from before
-    a go holds no merge this land judged (#4443)."""
+    requires (`loop:approvals`, `gatekeeper`) are made green with it (settle_own), so a run of the project's workflow
+    from before a go holds no merge this land judged (#4443)."""
     local, done = signed(loop), []
 
     def owned() -> str | None:
@@ -12756,8 +12888,7 @@ def merges(
                 # the gate's own statuses the base requires: land just judged this head as `check merge` does, and
                 # the project's workflow may still show its run from before the go, which GitHub's merge would wait
                 # on (#4443)
-                for own in sorted(required_checks(base) & {APPROVALS, GATEKEEPER}):
-                    unwritten(head, own, f"check merge passed under the lock {lock_name(base)}")
+                settle_own(pull, base, f"check merge passed under the lock {lock_name(base)}")
                 try:
                     owned()
                     port("forge").merge(pull["number"], method, head)
@@ -18397,7 +18528,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.local:
             os.environ[LOCAL_VAR] = "1"
         try:
-            return affected_tests(args.base, args.record, list_only=args.list_only)
+            code = affected_tests(args.base, args.record, list_only=args.list_only)
+            if args.record and not args.list_only and not code:
+                refresh_recorded(git("rev-parse", "HEAD").strip())
+            return code
         finally:
             if args.local:
                 os.environ.pop(LOCAL_VAR, None)
@@ -18534,11 +18668,14 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             asked_steps(args)
         held = ASKED.set(tuple(dict.fromkeys(args.step or ())))
         try:
-            return (
-                local_ci(args.pr, proof, args.run, args.head, args.base, args.rerun)
-                if leads_its_session()
-                else detach(argv)
-            )
+            if not leads_its_session():
+                return detach(argv)
+            code = local_ci(args.pr, proof, args.run, args.head, args.base, args.rerun)
+            if args.record and not code:
+                refresh_recorded(git("rev-parse", "HEAD").strip())
+            elif not code:
+                refresh_own(args.pr, stale_only=True)
+            return code
         finally:
             ASKED.reset(held)
     if args.command == "land":
