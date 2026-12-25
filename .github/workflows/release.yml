@@ -185,6 +185,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      tags: ${{ steps.push.outputs.tags }}
     env:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
     steps:
@@ -256,6 +258,14 @@ jobs:
           for tag in $TAGS; do
             uv run python -m capability_pack.cli release-check "${tag%-v*}" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # #5350: this repo runs its own packs, so each release checks how far its pins trail and opens a bump
+  self-bump:
+    needs: tag
+    if: needs.tag.outputs.tags != ''
+    uses: ./.github/workflows/self-bump.yml
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:
