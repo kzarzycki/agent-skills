@@ -926,6 +926,30 @@ _UNIT_SECONDS = {
 }
 
 
+# A cloud vendor's daily allowance is spent (#5379): the record that cools its pool down, in the same file as the
+# harness records. It needs both a daily allowance, quota or limit and a word saying it ran out, so prose that only
+# names a daily limit records nothing.
+DAILY_QUOTA_REASON = "daily quota"
+DAILY_QUOTA = re.compile(
+    r"\bdaily(?![a-z])[\w\s()-]{0,60}?(?<![a-z])(?:allowance|quota|limit)(?![a-z])",
+    re.IGNORECASE,
+)
+QUOTA_SPENT = re.compile(
+    r"\b429\b|\bexhaust|\bexceeded\b|\breached\b|\bused up\b|\brun out\b|\bresource_exhausted\b"
+    r"|\btoo many requests\b",
+    re.IGNORECASE,
+)
+
+
+def daily_quota_reset(text: str, now: float) -> float | None:
+    """When the daily-quota exhaustion in `text` ends, else None for text that reports none: the reset it names, or
+    the next 00:00 UTC."""
+    if not (DAILY_QUOTA.search(text) and QUOTA_SPENT.search(text)):
+        return None
+    # ponytail: a vendor that resets later is picked once more, fails and is recorded again
+    return harness_reset_time(text, now) or (now // 86400 + 1) * 86400
+
+
 def harness_availability_path() -> Path:
     """Where verifier harnesses found unavailable (a usage limit, a login refusal) are recorded, one file per host
     account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`)."""
@@ -965,6 +989,9 @@ def record_harness_unavailable(
             prev_until = float(prev.get("until", 0.0))
         except (TypeError, ValueError):
             prev_until = 0.0
+        # a live daily-quota cooldown stays one whatever is recorded over it, so its pool still fails over
+        if prev_until > now and prev.get("reason") == DAILY_QUOTA_REASON:
+            reason = DAILY_QUOTA_REASON
         if prev_until > until:
             until = prev_until
             has_reset = bool(prev.get("has_reset")) or has_reset
@@ -1030,12 +1057,17 @@ def harness_unavailable(
     return found
 
 
+def utc_minute(at: float) -> str:
+    """Epoch seconds as `2026-01-31 14:05Z`."""
+    return f"{datetime.fromtimestamp(at, timezone.utc):%Y-%m-%d %H:%MZ}"
+
+
 def format_unavailable(entry: dict[str, Any]) -> str:
     """Short human-readable reason for an unavailability record (written into `Harnesses:` and stderr)."""
     reason = str(entry.get("reason") or "unavailable")
     until = entry.get("until")
     if isinstance(until, (int, float)) and until > 0:
-        stamp = f"{datetime.fromtimestamp(float(until), timezone.utc):%Y-%m-%d %H:%MZ}"
+        stamp = utc_minute(float(until))
         word = "resets" if entry.get("has_reset") else "until"
         return f"{reason}, {word} {stamp}"
     return reason
@@ -1335,6 +1367,45 @@ def active_cloud_counts(og: Omnigent, pools: Sequence[CloudPool]) -> dict[str, i
     return counts
 
 
+def pool_cooldown(name: str, now: float | None = None) -> float | None:
+    """When cloud pool `name`'s daily-quota cooldown ends, else None."""
+    entry = harness_unavailable(name, now=now)
+    if entry is None or entry["reason"] != DAILY_QUOTA_REASON:
+        return None
+    return float(entry["until"])
+
+
+def record_pool_cooldown(
+    pools: Sequence[CloudPool], names: Iterable[str], texts: Iterable[str]
+) -> str:
+    """Cool down the pool that one of `names` (an agent, harness or pool name) belongs to when one of `texts`
+    reports its daily quota spent; returns the line saying so, '' when nothing was recorded."""
+    words = {n for n in names if n}
+    pool = next((p for p in pools if words & {p.name, p.agent, p.harness_id}), None)
+    if pool is None:
+        return ""
+    now = time.time()
+    for text in texts:
+        if (reset := daily_quota_reset(text, now)) is not None:
+            until = record_harness_unavailable(
+                pool.name, DAILY_QUOTA_REASON, reset=reset, detail=text, now=now
+            )
+            return (
+                f"cloud pool {pool.name!r} is cooling down until {utc_minute(until)} (daily quota)"
+            )
+    return ""
+
+
+def cooldown_report() -> str:
+    """Each live daily-quota cooldown, one per line."""
+    found = [
+        f"{name}: cooling down until {utc_minute(until)}"
+        for name in sorted(harness_availability_state())
+        if (until := pool_cooldown(name)) is not None
+    ]
+    return "\n".join(found) or "no cloud pool is cooling down"
+
+
 def select_cloud_pool(
     pools: Sequence[CloudPool],
     counts: Mapping[str, int],
@@ -1348,6 +1419,7 @@ def select_cloud_pool(
     refusal: Callable[[CloudPool], str] | None = None,
     can_run: Callable[[CloudPool], str] | None = None,
     model: str | None = None,
+    cooling: Callable[[CloudPool], float | None] = lambda pool: pool_cooldown(pool.name),
 ) -> PoolSelection:
     """Select an eligible cloud pool using vendor-generic load balancing.
 
@@ -1357,6 +1429,8 @@ def select_cloud_pool(
       (`active < soft_cap`); spills over to the least-loaded eligible under-cap pool once `preferred` hits `soft_cap`.
     - Otherwise (automatic balancing): selects the least-loaded eligible pool under `soft_cap`, ranking by
       `(same_family_penalty, over_cap, active / (soft_cap * weight), priority, active, index)`.
+    - A pool `cooling` returns a time for (its daily quota is spent) is skipped, a `preferred` one too, so the
+      start fails over; with no pool left, the `Fail` lists each cooldown's end. `explicit` ignores cooldowns.
     - `cross_family`:
       - `'required'`: excludes pools whose model family matches `author` (or is unknown); fails if none remain.
       - `'preferred'`: ranks cross-family pools ahead of same-family pools, falling back only if none is eligible.
@@ -1386,6 +1460,7 @@ def select_cloud_pool(
 
     eligible: list[tuple[int, CloudPool]] = []
     skipped: dict[str, str] = {}
+    cooled: dict[str, str] = {}
     for idx, pool in enumerate(pools):
         if not pool.enabled:
             skipped[pool.name] = "disabled"
@@ -1395,6 +1470,10 @@ def select_cloud_pool(
             continue
         if refusal is not None and (why := refusal(pool)):
             skipped[pool.name] = why
+            continue
+        if (until := cooling(pool)) is not None:
+            cooled[pool.name] = utc_minute(until)
+            skipped[pool.name] = f"cooling down until {cooled[pool.name]}"
             continue
         if can_run is not None and (why := can_run(pool)):
             skipped[pool.name] = why
@@ -1414,7 +1493,11 @@ def select_cloud_pool(
             (p for p in pools if preferred in (p.name, p.agent, p.harness_id)),
             None,
         )
-        if pref_pool_cfg is not None and pref_pool_cfg.name in skipped:
+        if (
+            pref_pool_cfg is not None
+            and pref_pool_cfg.name in skipped
+            and pref_pool_cfg.name not in cooled
+        ):
             why = skipped[pref_pool_cfg.name]
             if why == "disabled":
                 where = f" in {pref_pool_cfg.source}" if pref_pool_cfg.source else ""
@@ -1423,6 +1506,14 @@ def select_cloud_pool(
                 )
             raise Fail(f"cloud pool {pref_pool_cfg.name!r} cannot run: {why}")
 
+    if not eligible and cooled:
+        ends = ", ".join(f"{name} until {at}" for name, at in cooled.items())
+        others = ", ".join(f"{n} ({why})" for n, why in skipped.items() if n not in cooled)
+        raise Fail(
+            f"every usable cloud pool is cooling down on its daily quota: {ends}"
+            + (f"; also skipped: {others}" if others else "")
+            + ". Retry after the earliest, or clear with `omnigent_agent.py pool-cooldown clear [pool]`"
+        )
     if not eligible:
         details = ", ".join(f"{name} ({why})" for name, why in skipped.items()) or "none configured"
         raise Fail(f"no eligible cloud pool is available: {details}")
@@ -1469,7 +1560,12 @@ def select_cloud_pool(
     pref_pool = next(
         (p for p in pools if preferred and preferred in (p.name, p.agent, p.harness_id)), None
     )
-    if pref_pool is not None and chosen.name != pref_pool.name:
+    if pref_pool is not None and pref_pool.name in cooled:
+        why = (
+            f"failover from {pref_pool.name} (cooling down until {cooled[pref_pool.name]})"
+            f" -> {chosen.name} ({chosen_active}/{chosen.soft_cap})"
+        )
+    elif pref_pool is not None and chosen.name != pref_pool.name:
         pref_active = all_counts[pref_pool.name]
         if pref_active >= pref_pool.soft_cap:
             why = (
@@ -8586,9 +8682,22 @@ def wait(
                 raise Asked(str(question))
             if banner := agy_quota_banner(info, items):
                 raise agy_quota_failure(sid, banner)
+            cooled = ""  # the pool a spent daily quota just cooled down
             if status == "failed":
                 error = (info.get("last_task_error") or {}).get("message") or "(no last_task_error)"
-                if harness_name := harness_of_session(info):
+                since_user: list[str] = [error]
+                for item in reversed(items):
+                    if item.get("role") == "user":
+                        break
+                    if item.get("role") != "assistant":
+                        since_user.append(text_of(item))
+                if cooled := record_pool_cooldown(
+                    _known_cloud_pools(str(info.get("workspace") or "") or None),
+                    (str(info.get("harness") or ""), str(info.get("agent_name") or "")),
+                    since_user,
+                ):
+                    print(cooled, file=sys.stderr)
+                elif harness_name := harness_of_session(info):
                     texts = [error] + [
                         text_of(i)
                         for i in reversed(items)
@@ -8600,7 +8709,8 @@ def wait(
                                 harness_name, failure[0], reset=failure[1], detail=snippet
                             )
                             break
-                kind = recovery(error, items, code)
+                # a fresh or resumed session on a spent allowance fails the same way
+                kind = None if cooled else recovery(error, items, code)
                 if kind == "setup" and kind not in recovered and relaunch:
                     old, sid = sid, relaunch()
                     recovered[kind] = (
@@ -11894,6 +12004,13 @@ def parser() -> argparse.ArgumentParser:
         "signature", description="print <harness>/<model>/<effort> of the session this runs in"
     )
     p = sub.add_parser(
+        "pool-cooldown",
+        description="the cloud pools cooling down on a spent daily quota: show them, or clear one (or all) so starts"
+        " pick it again",
+    )
+    p.add_argument("action", choices=["show", "clear"])
+    p.add_argument("pool", nargs="?", help="the pool to clear; every cooling one when left out")
+    p = sub.add_parser(
         "agy-quota",
         description="the recorded Antigravity quota-out, kept per model group (gemini, partner): show it, or clear it"
         " after a plan upgrade so a gemini start is no longer refused",
@@ -12131,6 +12248,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             raise Fail("--direct needs --top-level: it marks a lead the owner drives in person")
         if args.cmd == "ssh":
             return ssh_step(args.host, args.why, args.command, args.server)
+        if args.cmd == "pool-cooldown":
+            if args.action == "clear":
+                for name in [args.pool] if args.pool else list(harness_availability_state()):
+                    if pool_cooldown(name) is not None:
+                        clear_harness_unavailable(name)
+            print(cooldown_report())
+            return 0
         if args.cmd == "agy-quota":
             if args.action == "clear":
                 clear_agy_quota()
@@ -13008,6 +13132,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     caller=getattr(args, "calling_checkout", ""),
                 )
             except Fail as e:
+                launched_pools = _known_cloud_pools(str(workspace))
+                if cooled := record_pool_cooldown(launched_pools, (args.agent,), (str(e),)):
+                    raise Fail(f"{e} ({cooled}; the next pool start picks another vendor)") from e
                 if verifier and (failure := classify_harness_failure(str(e))):
                     harness_name = harness_for(args.agent) or args.agent
                     until = record_harness_unavailable(
