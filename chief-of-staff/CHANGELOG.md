@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.189 - 2026-12-25
+
+- The factory dashboard reads every PR of a session's `omni.pr` label, not only a label holding one (#5343).
+
 ## 0.37.188 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
