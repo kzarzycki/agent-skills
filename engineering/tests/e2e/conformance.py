@@ -105,13 +105,14 @@ class InstalledFixture:
 
 def source_manifest() -> dict[str, str]:
     """Every skill file an install deploys: engineering's and those of the packages it depends on. APM deploys
-    skills into one directory, so a folder name two packages hold is deployed from the last one only, whole."""
+    skills into one directory, so a folder name two packages hold is deployed from the last one only, whole, and a
+    folder with no SKILL.md (engineering's old-path forwarders) is no skill, so APM deploys nothing from it."""
     deployed: dict[str, dict[str, str]] = {}
     for package in (PACKAGE, *_dependencies()):
         skills = package / "skills"
         if not skills.is_dir():  # guards-hooks ships no skill
             continue
-        for folder in sorted(path for path in skills.iterdir() if path.is_dir()):
+        for folder in sorted(path.parent for path in skills.glob("*/SKILL.md")):
             deployed[folder.name] = {
                 f"{folder.name}/{path}": digest for path, digest in file_manifest(folder).items()
             }

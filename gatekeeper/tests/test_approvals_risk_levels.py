@@ -77,7 +77,7 @@ def test_high_risk_lands_on_the_gates_where_its_level_says_so_and_the_rating_sti
     policy(risk_rows(high_when="verifier: true", high="merge: gates"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
     code, out, err = check_merge(capsys)
-    assert (code, out) == (0, [])
+    assert (code, out) == (0, ["PR #7: every proof holds"])
     assert "PR #7: risk: high (`risk:high` is on PR #7); merge: gates" in err
     # the same PR under the defaults waits for the go
     policy(risk_rows(high_when="verifier: true"))
@@ -146,7 +146,7 @@ def test_a_high_level_asking_an_approvers_own_go_waits_for_it(
     assert "PR #7: risk: high (`risk:high` is on PR #7); merge: approval" in err
     # a low PR under the same policy is the gates' alone
     state["pull"] = judged_pr(judging("low — fine"))
-    assert check_merge(capsys)[:2] == (0, [])
+    assert check_merge(capsys)[:2] == (0, ["PR #7: every proof holds"])
 
 
 def test_the_strictest_action_and_the_highest_level_are_what_the_rating_reports(
@@ -264,7 +264,7 @@ def test_under_spec_auto_a_verifier_rating_waits_for_the_go_unless_its_level_lan
     )
     state["pull"] = authored(judged_pr(judging("high — it changes the gate")))
     code, out, err = check_merge(capsys)
-    assert (code, out) == (0, [])
+    assert (code, out) == (0, ["PR #7: every proof holds"])
     assert f"PR #7: risk: high ({why}); merge: gates" in err
 
 
@@ -498,7 +498,7 @@ def test_the_gate_raises_no_label_that_would_ask_more_than_the_level_it_shows(
     )
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, err = check_merge(capsys)
-    assert (code, out, added) == (0, [], [])
+    assert (code, out, added) == (0, ["PR #7: every proof holds"], [])
     assert "PR #7: risk: critical (it matches a risk rule (path `app.py`)); merge: gates" in err
     # where `high` asks no more than the gates, the label shows the rating
     policy(

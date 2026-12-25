@@ -26,6 +26,12 @@ Each package has two, with no one asking for a release (#2678):
   tags start the tag check and the consumer-sync PR; `-dev` and `-next` tags start neither. Consumers pin stable
   (`^<package>-v(\d+\.\d+\.\d+)$` never matches a `-dev` or `-next` tag).
 
+This repository's own `apm.yml` pins `-dev` tags and follows them by itself (#5350): after tagging, the Release
+workflow calls [self-bump.yml](../.github/workflows/self-bump.yml), which opens one ready `claude/ready-pack-bump-*` PR
+once the pins are 10 releases behind, replaces an open one that falls as far behind again, and turns the run red when
+they trail by more than 30. It merges nothing. It runs from the Release workflow because GitHub sends no event for a
+push of more than three tags, so a promotion's one push of every package's tag may start no tag check.
+
 A project picks its line with one `extends` entry in its Renovate config, and the preset holds the regex for the pack
 pin in `apm.yml` (`- git: owner/repo/<package>` followed by `ref: <package>-vX.Y.Z[-dev]`), so a change to the tag
 format reaches every project through the preset (#2766):
