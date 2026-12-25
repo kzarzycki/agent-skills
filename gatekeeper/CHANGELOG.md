@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.192 - 2026-12-25
 
 - `incubating.stale_days` (whole number, 1 or more; default `30`) is now in `SCHEMA` and documented in the policy settings tables, and `.github/workflows/incubating-nightly.yml` reads it from `.gatekeeper.yml` instead of the hardcoded `STALE_DAYS` constant (#1331).
