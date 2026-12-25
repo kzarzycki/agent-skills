@@ -126,6 +126,7 @@ def test_a_quoted_record_is_no_approval(point: str, monkeypatch: pytest.MonkeyPa
             f"~~~\n{lines(point)}\n~~~",
             f"<!--\n{lines(point)}\n-->",
             f"See <!--\n{lines(point)}\n-->",
+            f"As in `\n{lines(point)}\n`",
             f"- {voice}\n{lines(point)}",
             f"The record says:\n{lines(point)}",
         ):
