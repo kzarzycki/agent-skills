@@ -5,6 +5,16 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- **A proof recorded after a push no longer leaves `loop:approvals` stale.** `record approval merge`, `record verdict`,
+  `record checks` and `affected-tests --record` post `check merge`'s new answer on the head as `loop:approvals` and `gatekeeper`,
+  and `land` makes the ones the base requires green before GitHub's and Mergify's queues too, not only its own (#2163).
+- **`land` waits for a stale `loop:approvals` it may not write**, up to 2 minutes, then refuses naming the status (#2238).
+- **`check merge`'s first stdout line is always its reason**: the note that a plan enforces no rules goes to stderr, and
+  a red base comes before any advice (#2238).
+- `check build`, `check merge` and `land` refuse an item an open ask names, `approve` closes the asks it answers, and `ask.py` gains `close --approval`, `list --adapter` and `open --repo` (#5286).
+
 ## 0.37.184 - 2026-12-25
 
 - `ask.py list|check --repo <owner/name>` reads one repo's GitHub store with no checkout of it (#5285).
