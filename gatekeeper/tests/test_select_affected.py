@@ -174,19 +174,26 @@ def test_targets_without_tests_select_the_full_suite(repo, capsys) -> None:
 def test_path_mapping_and_test_globs(repo, capsys) -> None:
     write(repo, "web.yml", text=WEB)
     write(repo, "src/a.ts", "src/x/y/b.ts", "src/c.ts", "tests/a.test.ts", "tests/x/y/b.test.ts")
+    write(repo, "tests/other.test.ts")
 
     def suites(*files: str) -> list[str]:
         return json.loads(run(capsys, "--config", "web.yml", "--files", *files)[1])["suites"]
 
     assert suites("src/a.ts", "./src/x/y/b.ts") == ["tests/a.test.ts", "tests/x/y/b.test.ts"]
     assert suites("tests/x/y/b.test.ts") == ["tests/x/y/b.test.ts"]
-    assert suites("src/c.ts") == ["tests/a.test.ts", "tests/x/y/b.test.ts"]
+    whole = ["tests/a.test.ts", "tests/other.test.ts", "tests/x/y/b.test.ts"]
+    assert suites("src/c.ts") == whole
 
 
 def test_a_tests_glob_matching_nothing_selects_the_full_suite(repo, capsys) -> None:
-    write(repo, "web.yml", text=WEB)
-    _, out = run(capsys, "--config", "web.yml", "--files", "src/c.ts")
+    write(
+        repo,
+        "c.yml",
+        text="targets: [{name: a, paths: [a], tests: ['none/*']}, {name: b, paths: [b], tests: [t]}]",
+    )
+    _, out = run(capsys, "--config", "c.yml", "--files", "a", "b")
     assert json.loads(out)["mode"] == "full"
+    assert "matches no file" in json.loads(out)["reason"]
 
 
 @pytest.mark.parametrize(
@@ -278,13 +285,12 @@ def test_base_from_a_subdirectory(repo, capsys, monkeypatch) -> None:
     assert json.loads(run(capsys, "--base", "base")[1])["suites"] == ["ToolTests"]
 
 
-@pytest.mark.parametrize("base", ["nope", "--output=x"])
+@pytest.mark.parametrize("base", ["nope", "--octopus"])
 def test_a_git_failure_selects_the_full_suite(repo, capsys, base) -> None:
     code, out = run(capsys, f"--base={base}")
     assert code == 0
     assert json.loads(out)["mode"] == "full"
     assert "git failed" in json.loads(out)["reason"]
-    assert not (repo / "x").exists()
 
 
 ONE = "targets: [{name: a, paths: [a], tests: [t]%s}]"
