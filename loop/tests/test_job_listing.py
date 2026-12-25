@@ -303,7 +303,7 @@ def test_a_nested_guardian_stops_its_group_on_term_and_not_before(tmp_path: Path
         # a second poll: what the first one did with no stop request is done
         until(
             lambda: (
-                polls.read_text().count(counted) >= 2
+                (polls.exists() and polls.read_text().count(counted) >= 2)
                 or json.loads(record.read_text())["status"] == "exited"
             ),
             "the guardian polls twice",
