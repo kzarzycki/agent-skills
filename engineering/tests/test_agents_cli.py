@@ -91,6 +91,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in (
         "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT", "CLAUDE_CODE_REMOTE", "OMNIGENT", "HERDR_ENV", "STUB",
         "STUB_NO_ID", "LOOP_NOTIFY", "AGENT_HOST_MD", "OMNIGENT_PERMISSION_MODE", "OMNIGENT_SESSION_ID",
+        "CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL",
     ):  # fmt: skip
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(w.repo)
@@ -112,6 +113,8 @@ def omnigent(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(driver, "cloud_target", lambda *_a, **_k: {})
     (world.home / ".codex").mkdir()  # a verifier's signature needs an effort
     (world.home / ".codex/config.toml").write_text('model_reasoning_effort = "high"\n')
+    (world.home / ".claude").mkdir()
+    (world.home / ".claude/settings.json").write_text('{"effortLevel": "high"}')
     return world
 
 
