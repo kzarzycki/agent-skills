@@ -15986,7 +15986,8 @@ def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620). `Zl` is no zombie: only its
+    main thread ended, and the others run on."""
     shown = subprocess.run(
         ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
@@ -15998,7 +15999,7 @@ def since(pid: int) -> str | None:
     if not line:
         return None
     parts = line.split(None, 1)
-    if len(parts) < 2 or parts[0].startswith("Z"):
+    if len(parts) < 2 or parts[0].startswith("Z") and "l" not in parts[0]:
         return None
     return parts[1].strip() or None
 

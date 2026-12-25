@@ -747,3 +747,204 @@ def test_a_nested_guardian_that_cannot_list_kills_only_its_own_unreaped_childs_g
             os.killpg(data["pgid"], signal.SIGKILL)
         guardian.kill()
         guardian.wait()
+
+
+linux = pytest.mark.skipif(
+    not Path("/proc/self/task").is_dir(), reason="only Linux has /proc tasks"
+)
+
+# its main thread ends while another runs on, so /proc and `ps` call the process a zombie
+HEADLESS = (
+    "import ctypes,os,sys,threading,time\n"
+    "threading.Thread(target=time.sleep,args=(60,)).start()\n"
+    "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+    "ctypes.CDLL(None).pthread_exit(None)\n"
+)
+
+
+def state_of(pid: int) -> str:
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+
+
+@pytest.fixture
+def headless(tmp_path: Path):
+    """A live process whose main thread has ended, in a group of its own, carrying job-h's id."""
+    ready = tmp_path / "ready"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", HEADLESS, str(ready)],
+        env={**os.environ, job.JOB_ID_ENV: "job-h"},
+        start_new_session=True,
+    )
+    until(lambda: ready.is_file() and state_of(proc.pid) == "Z", "the main thread ends")
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+@linux
+def test_a_process_whose_main_thread_ended_is_listed_with_its_command_and_id(headless) -> None:
+    [found] = [p for p in job.list_processes() if p.pid == headless.pid]
+    assert "pthread_exit" in found.command
+    assert headless.pid in job.pids_with_job_id("job-h")
+
+
+@linux
+def test_it_holds_a_wait_on_its_group(headless) -> None:
+    record = {"pid": headless.pid, "pgid": headless.pid, "job_id": "job-h", "status": "running"}
+    assert not job.wait_for_group_exit(record, deadline=time.monotonic() + 0.2)
+
+
+@linux
+def test_a_stop_ends_one_that_a_finished_job_left(started, tmp_path: Path) -> None:
+    ready, code = tmp_path / "ready", tmp_path / "headless.py"
+    code.write_text(HEADLESS)
+    record = started(
+        f"{sys.executable} {code} {ready} & while [ ! -s {ready} ]; do sleep 0.02; done"
+    )
+    pid = int(wait_for_file(ready))
+    until(lambda: json.loads(record.read_text())["exit_code"] == 0, "the leader ends")
+    until(lambda: state_of(pid) == "Z", "the main thread ends")
+    assert job.main(["status", "--record", str(record)]) == 0
+    assert job.main(["stop", "--record", str(record), "--timeout", "2"]) == 0
+    until(
+        lambda: not Path(f"/proc/{pid}/task").is_dir() or state_of_all(pid) <= {"Z", "X"}, "it ends"
+    )
+
+
+def state_of_all(pid: int) -> set[str]:
+    states = set()
+    for task in Path(f"/proc/{pid}/task").glob("*/stat"):
+        with contextlib.suppress(OSError):
+            states.add(task.read_text().rsplit(")", 1)[1].split()[0])
+    return states
+
+
+@linux
+def test_an_unreaped_zombie_is_not_listed_and_hangs_no_wait() -> None:
+    zombie = subprocess.Popen(["true"], start_new_session=True)
+    try:
+        until(lambda: state_of(zombie.pid) == "Z", "it ends")
+        assert zombie.pid not in {p.pid for p in job.list_processes()}
+        record = {"pid": zombie.pid, "pgid": zombie.pid, "job_id": "job-h", "status": "running"}
+        assert job.wait_for_group_exit(record, deadline=time.monotonic() + 5)
+    finally:
+        zombie.wait()
+
+
+def proc_tree(
+    root: Path, state: str, tasks: dict[str, str | None], environ: bytes | None = b""
+) -> None:
+    """A /proc of one process, 7, in ``state``, with ``tasks`` (name: state, None for one gone meanwhile)."""
+    process = root / "7"
+    (process / "task").mkdir(parents=True)
+    (process / "stat").write_text(f"7 (w) {state} 1 7 0")
+    (process / "cmdline").write_bytes(b"")
+    if environ is not None:
+        (process / "environ").write_bytes(environ)
+    for name, task_state in tasks.items():
+        task = process / "task" / name
+        task.mkdir()
+        (task / "cmdline").write_bytes(b"worker\0-x\0")
+        (task / "environ").write_bytes(b"AGENT_JOB_ID=job-h\0")
+        if task_state is not None:
+            (task / "stat").write_text(f"{name} (w) {task_state} 1 7 0")
+
+
+@pytest.mark.parametrize(
+    "state, tasks, listed",
+    [
+        ("Z", {"7": "Z", "8": "S"}, True),
+        ("Z", {"7": "Z", "8": "R"}, True),
+        ("Z", {"7": "Z"}, False),
+        ("Z", {"7": "Z", "8": "X", "9": "x"}, False),
+        ("Z", {"7": "Z", "8": None}, False),
+        ("Z", {}, False),
+        ("X", {"8": "S"}, False),
+    ],
+    ids=["sleeping", "running", "only-itself", "dead-tasks", "task-gone", "no-tasks", "dead"],
+)
+def test_a_zombie_leader_is_listed_only_while_a_task_of_it_lives(
+    tmp_path: Path, state, tasks, listed
+) -> None:
+    proc_tree(tmp_path, state, tasks)
+    found = job._list_processes_proc(tmp_path)
+    assert [(p.pid, p.command) for p in found] == ([(7, "worker -x")] if listed else [])
+
+
+@pytest.mark.parametrize("environ", [b"", None], ids=["empty", "unreadable"])
+def test_a_zombie_leaders_environment_is_read_from_a_live_task(
+    tmp_path: Path, monkeypatch, environ
+) -> None:
+    proc_tree(tmp_path, "Z", {"7": "Z", "8": "S"}, environ)
+    if environ is None:  # as the kernel answers: ESRCH, not an empty file
+        real = Path.read_bytes
+
+        def read_bytes(path: Path) -> bytes:
+            if path == tmp_path / "7/environ":
+                raise ProcessLookupError(3, "No such process")
+            return real(path)
+
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert job._proc_environ(tmp_path / "7") == b"AGENT_JOB_ID=job-h\0"
+
+
+def test_another_users_environment_is_not_looked_for_in_its_tasks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proc_tree(tmp_path, "S", {"7": "S"})
+    assert job._proc_environ(tmp_path / "7") == b""
+
+
+@pytest.mark.parametrize(
+    "published", ["during the first listing", "right before KILL", "after the first KILL"]
+)
+def test_a_stop_reads_the_note_again_before_each_signal(
+    tmp_path: Path, monkeypatch, published
+) -> None:
+    """From the listing the guardian's note is published in, the group's number holds an unrelated process."""
+    path = tmp_path / "job.json"
+    record = job.make_record(
+        500, ["x"], job_id="job-x", guardian_pid=4000, guardian_pgid=4000, leader_start_id="old"
+    )
+    path.write_text(json.dumps(record))
+    guardian = job.ProcInfo(4000, 1, 4000, "S", "_guard job-x")
+    own, member = job.ProcInfo(8, 4000, 8, "S", "w"), job.ProcInfo(7, 1, 500, "S", "w")
+    unrelated = job.ProcInfo(71111, 1, 500, "S", "other")
+    sent: list[tuple] = []
+    at: list[int] = []  # how many signals had gone out when the note was published
+    listings: list[int] = []
+
+    def kills() -> int:
+        return sum(kind == "pid" and sig == signal.SIGKILL for kind, _, sig in sent)
+
+    def listing() -> list:
+        listings.append(1)
+        due = {
+            "during the first listing": True,
+            "right before KILL": len(listings) == 2,
+            "after the first KILL": kills() > 0,
+        }[published]
+        if due and not at:
+            at.append(len(sent))
+            path.write_text(json.dumps({**record, job.GROUP_EMPTIED: True}))
+        if not at:
+            return [guardian, own, member]
+        return [guardian, unrelated] + ([own] if kills() < 2 else [])
+
+    def send(kind: str):
+        def call(target: int, sig: int) -> None:
+            if sig:
+                sent.append((kind, target, int(sig)))
+
+        return call
+
+    monkeypatch.setattr(job, "list_processes", listing)
+    monkeypatch.setattr(job, "group_alive", lambda _: True)
+    monkeypatch.setattr(job, "pids_with_job_id", lambda *_: {8})
+    monkeypatch.setattr(job.os, "killpg", send("group"))
+    monkeypatch.setattr(job.os, "kill", send("pid"))
+    monkeypatch.setattr(job, "GUARDIAN_WAIT_SECONDS", 0)
+    assert job.main(["stop", "--record", str(path), "--timeout", "0"]) == 0
+    reused = {("group", 500), ("pid", 71111), ("pid", 7)}
+    assert at and not [s for s in sent[at[0] :] if s[:2] in reused]
+    assert kills() == 2

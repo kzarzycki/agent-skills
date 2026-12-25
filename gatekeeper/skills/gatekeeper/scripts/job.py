@@ -255,6 +255,44 @@ def _start_id(pid: int) -> str | None:
     return None
 
 
+def _live_task(process: Path) -> Path | None:
+    """A task of the `/proc` entry `process` that still runs. A process whose main thread alone has ended
+    (`pthread_exit`) reads as a zombie while its other threads run on."""
+    try:
+        tasks = list((process / "task").iterdir())
+    except OSError:
+        return None
+    for task in tasks:
+        try:
+            text = (task / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        state = text[text.rfind(")") + 1 :].split()[:1]
+        if state and state[0] not in ("Z", "X", "x"):
+            return task
+    return None
+
+
+def _proc_environ(process: Path) -> bytes:
+    """The environment of the `/proc` entry `process`, b"" where it can't be read. Where only the main thread has
+    ended, the process's own is empty or gone, so a live task's is read."""
+    try:
+        data = (process / "environ").read_bytes()
+    except ProcessLookupError:
+        data = b""
+    except OSError:  # another user's
+        return b""
+    if data:
+        return data
+    try:
+        text = (process / "stat").read_text(encoding="utf-8", errors="replace")
+        if text[text.rfind(")") + 1 :].split()[:1] == ["Z"] and (task := _live_task(process)):
+            return (task / "environ").read_bytes()
+    except OSError:
+        pass
+    return b""
+
+
 def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
     """List live non-zombie processes from Linux `/proc` without spawning a subprocess."""
     procs: list[ProcInfo] = []
@@ -278,7 +316,10 @@ def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
         if len(fields) < 3:
             continue
         state = fields[0]
-        if state.startswith(("Z", "X")):
+        source = entry
+        if state == "Z" and (task := _live_task(entry)):
+            source = task  # only its main thread ended: its command line is read there
+        elif state.startswith(("Z", "X")):
             continue
         try:
             ppid = int(fields[1])
@@ -287,7 +328,7 @@ def _list_processes_proc(proc_root: Path) -> list[ProcInfo]:
             continue
         cmd = ""
         with contextlib.suppress(OSError):
-            raw = (entry / "cmdline").read_bytes()
+            raw = (source / "cmdline").read_bytes()
             if raw:
                 cmd = " ".join(p.decode("utf-8", errors="replace") for p in raw.split(b"\x00") if p)
         if not cmd:
@@ -399,11 +440,7 @@ def pids_with_job_id(job_id: str, procs: Sequence[ProcInfo] | None = None) -> se
         for entry in entries:
             if not entry.name.isdigit():
                 continue
-            try:
-                data = (entry / "environ").read_bytes()
-            except OSError:
-                continue
-            if _carries(data.split(b"\x00"), job_id):
+            if _carries(_proc_environ(entry).split(b"\x00"), job_id):
                 found.add(int(entry.name))
         return found
 
@@ -693,7 +730,7 @@ def stop_job_processes(
         protected_pids, protected_pgids = caller_protected_ids()
 
     if procs is None or pgid_status is None:
-        procs, pgid_status, _, _ = inspect_job_processes(record, record_path=record_path)
+        procs, pgid_status, _, _ = inspect_job_processes(record)
 
     if not procs:
         return []
@@ -711,9 +748,7 @@ def stop_job_processes(
         )
         term_deadline = time.monotonic() + max(timeout, 0.0)
         while time.monotonic() < term_deadline:
-            remaining, rem_pgid_status, _, _ = inspect_job_processes(
-                record, record_path=record_path
-            )
+            remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
             if not remaining:
                 return []
             time.sleep(POLL_INTERVAL)
