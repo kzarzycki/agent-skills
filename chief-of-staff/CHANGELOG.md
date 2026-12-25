@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- **Factory Dashboard.** Sessions & Hosts keeps running and failed sessions and failing scheduled tasks expanded, and folds idle sessions, offline hosts and the session tree under headers with their counts (#5300).
+
 ## 0.37.184 - 2026-12-25
 
 - **Factory Dashboard.** Needs You Now counts open asks only, urgent first; parked `loop:hold` issues are listed as the Owner backlog outside the count; asks that are over close themselves (#5285).
