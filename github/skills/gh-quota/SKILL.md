@@ -53,6 +53,40 @@ The shim makes each machine keep its own count, and the report names the caller.
   - `gh api rate_limit` costs no quota but can disagree with the counter GitHub enforces: it can show
     most of the bucket left while every call is refused. Read headers (`gh api -i user`) to know what
     is left.
+- [scripts/ci_duration.py](scripts/ci_duration.py), the GitHub Actions CI job duration monitor and
+  slow-job alert script:
+  - Queries completed workflow runs, jobs, and steps via `gh api` across `--repo OWNER/REPO`
+    (repeatable) or `repos:` in `--config <yaml>` over `--window` (default `24h`) and a trailing
+    `--baseline-window` (default `7d`).
+  - Splits each job into **queue wait time** (`started_at - created_at`) and **execution time**
+    (`completed_at - started_at`), separates GitHub-hosted vs self-hosted runner minutes from job
+    labels, computes per-repo / per-workflow / per-job p50, p95, and max, and lists the top slowest
+    steps for over-budget or regressed jobs.
+  - Emits `--format markdown|json|prom` (Prometheus textfile metrics) and exits `1` when any YAML
+    budget rule or `> 2x` trailing-baseline p50 regression is breached (`0` when clean, `2` on
+    config/API errors; `--no-fail-on-alert` keeps exit `0`).
+
+## CI duration config (`--config`)
+
+```yaml
+repos:
+  - example/app
+window_hours: 24
+baseline_window_hours: 168
+regression_factor: 2.0
+regression_min_samples: 2
+regression_min_duration_s: 10.0
+top_steps: 5
+budgets:
+  - repo: "*"
+    job: "*metadata*"
+    max_exec_seconds: 45
+  - repo: "example/app"
+    workflow: "CI"
+    job: "lint*"
+    max_exec_seconds: 60
+    max_queue_seconds: 30
+```
 
 ## Naming a burn
 
