@@ -67,6 +67,10 @@ otherwise the PR body says `verifier: same family`.
 A chief of staff is an optional session you talk to while leads do the work.
 Without one, every session you start is a lead, as before.
 
+`engineering` does not install it: add the `chief-of-staff` package to your
+project's `apm.yml` ([MIGRATING.md](../MIGRATING.md) has the snippet), or in
+Claude Code run `/plugin install chief-of-staff@kzarzycki-agent-skills`.
+
 - One per project, or one across projects from a home repo of its own. It runs
   in the directory its project's instructions name, by default the project's
   main checkout. Its state is the handover file and the memory bank those

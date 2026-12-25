@@ -24,7 +24,7 @@ def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
     assert isinstance(apm_manifest["version"], str)
     assert apm_manifest["targets"] == ["claude", "codex", "antigravity"]
     # for one release line engineering pulls in the packages split out of it, so a project pinned to it keeps working
-    pulled = ["gatekeeper", "loop", "github", "chief-of-staff", "omnigent"]
+    pulled = ["gatekeeper", "loop", "github", "omnigent"]
     # each pulled package's skills, by name, so apm deploys them loose (#3786); the hooks are APM only (#2683)
     assert apm_manifest["dependencies"] == {
         "apm": [
