@@ -4,9 +4,12 @@ services, never leaves a rewritten lock, tells managers what is theirs, and inst
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 
+import pytest
 from test_agent_hygiene_drift import world
 
 LOCK = "lockfile_version: '1'\ngenerated_at: '2026-01-01T00:00:00Z'\n"
@@ -294,8 +297,6 @@ def test_the_unit_scan_reads_linked_units_the_local_share_folder_and_the_real_pa
 
 
 def _hide_tools(monkeypatch, *names):
-    import shutil
-
     real = shutil.which
     monkeypatch.setattr(
         shutil,
@@ -304,134 +305,134 @@ def _hide_tools(monkeypatch, *names):
     )
 
 
-def test_a_repo_with_included_sync_task_queries_mise_and_installs_without_path_apm(
-    tmp_path, monkeypatch
-):
-    """[task_config] includes defines agent:sync (alias agent-sync); apm is not on PATH (#5365)."""
-    clone, _head, run, calls, _git, installs = managed(
-        tmp_path,
-        monkeypatch,
-        {
-            "mise.toml": '[task_config]\nincludes = ["tasks/agent.toml"]\n',
-            "tasks/agent.toml": '[tasks."agent:sync"]\nalias = "agent-sync"\nrun = "apm install"\n',
-        },
+INCLUDES = '[task_config]\nincludes = ["tasks/agent.toml"]\n'
+INCLUDED = '["agent:sync"]\nalias = "agent-sync"\nrun = "apm install"\n'
+
+
+def fake_mise(home, clone, tasks=(), apm="exit 1", listing="0"):
+    """A mise that answers, only when asked in the clone, `tasks ls` with tasks ((source, name, aliases)) and
+    `which apm` with the apm shell line; any other call is an install, recorded."""
+    listed = json.dumps(
+        [{"name": n, "aliases": a, "source": str(source)} for source, n, a in tasks]
     )
-    home = tmp_path.resolve()
-    _hide_tools(monkeypatch, "apm")
+    (home / "tasks.json").write_text(listed)
     tool(
         home,
         "mise",
-        'case "$1 $2 $3" in\n'
-        '  "tasks info agent-sync") [ -f tasks/agent.toml ] && exit 0 || exit 1 ;;\n'
-        '  "tasks info "*) exit 1 ;;\n'
-        '  "which apm"*) exit 1 ;;\n'
+        f'case "$1 $2" in\n'
+        f'  "tasks ls") [ "$PWD" = {clone} ] && cat {home}/tasks.json && exit {listing}; exit 1 ;;\n'
+        f'  "which apm") [ "$PWD" = {clone} ] || exit 1; {apm} ;;\n'
         "esac\n"
         f'echo "$PWD $*" >> {home}/installs\n'
         "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
         "touch installed",
     )
+
+
+@pytest.mark.parametrize(
+    "aliases,task", [(["agent-sync"], "agent-sync"), ([], "agent:sync")], ids=["alias", "colon"]
+)
+def test_an_included_sync_task_installs_without_path_apm(tmp_path, monkeypatch, aliases, task):
+    """[task_config] includes defines the task; apm is not on PATH (#5365)."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path, monkeypatch, {"mise.toml": INCLUDES, "tasks/agent.toml": INCLUDED}
+    )
+    _hide_tools(monkeypatch, "apm")
+    included = (clone / "tasks/agent.toml", "agent:sync", aliases)
+    fake_mise(tmp_path.resolve(), clone, [included], apm="echo /mise/bin/apm; exit 0")
     out = run()
-    assert installs() == [f"{clone} run agent-sync --frozen"], out
+    assert installs() == [f"{clone} run {task} --frozen"], out
     assert (clone / "apm.lock.yaml").read_text() == LOCK
     assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
 
 
-def test_a_repo_with_included_colon_sync_task_falls_back_to_agent_colon_sync(tmp_path, monkeypatch):
-    """When mise only knows agent:sync (no agent-sync alias), installer queries and runs agent:sync (#5365)."""
+@pytest.mark.parametrize(
+    "config", [INCLUDES, '[tools]\napm = "0.30.0"\n'], ids=["includes", "tools"]
+)
+def test_mise_managed_apm_installs_via_mise_exec_without_path_apm(tmp_path, monkeypatch, config):
+    """apm pinned through mise (not on PATH), with or without included tasks, none a sync task (#5365)."""
     clone, _head, run, calls, _git, installs = managed(
         tmp_path,
         monkeypatch,
-        {
-            "mise.toml": '[task_config]\nincludes = ["tasks/agent.toml"]\n',
-            "tasks/agent.toml": '[tasks."agent:sync"]\nrun = "apm install"\n',
-        },
+        {"mise.toml": config, "tasks/agent.toml": '[other]\nrun = "true"\n'},
     )
-    home = tmp_path.resolve()
     _hide_tools(monkeypatch, "apm")
-    tool(
-        home,
-        "mise",
-        'case "$1 $2 $3" in\n'
-        '  "tasks info agent-sync") exit 1 ;;\n'
-        '  "tasks info agent:sync") [ -f tasks/agent.toml ] && exit 0 || exit 1 ;;\n'
-        '  "which apm"*) exit 1 ;;\n'
-        "esac\n"
-        f'echo "$PWD $*" >> {home}/installs\n'
-        "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
-        "touch installed",
-    )
-    out = run()
-    assert installs() == [f"{clone} run agent:sync --frozen"], out
-    assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
-
-
-def test_a_repo_with_mise_managed_apm_installs_via_mise_exec_without_path_apm(
-    tmp_path, monkeypatch
-):
-    """apm pinned in mise.toml [tools] (not on PATH) is resolved via `mise which apm` (#5365)."""
-    clone, _head, run, calls, _git, installs = managed(
-        tmp_path,
-        monkeypatch,
-        {"mise.toml": '[tools]\napm = "0.30.0"\n'},
-    )
-    home = tmp_path.resolve()
-    _hide_tools(monkeypatch, "apm")
-    tool(
-        home,
-        "mise",
-        'case "$1 $2" in\n'
-        '  "tasks info") exit 1 ;;\n'
-        '  "which apm") [ -f mise.toml ] && echo /mise/installs/apm/bin/apm && exit 0 || exit 1 ;;\n'
-        "esac\n"
-        f'echo "$PWD $*" >> {home}/installs\n'
-        "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
-        "touch installed",
-    )
+    other = (clone / "tasks/agent.toml", "other", [])
+    fake_mise(tmp_path.resolve(), clone, [other], apm="echo /mise/bin/apm; exit 0")
     out = run()
     assert installs() == [f"{clone} exec -- apm install --frozen"], out
     assert (clone / "apm.lock.yaml").read_text() == LOCK
     assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
 
 
-def test_a_repo_with_mise_toml_without_sync_task_or_mise_apm_falls_back_to_path_apm(
-    tmp_path, monkeypatch
-):
-    """When mise.toml defines neither sync task nor apm, installer falls back to apm on PATH (#5365)."""
+def test_a_sync_task_from_outside_the_checkout_is_not_run(tmp_path, monkeypatch):
+    """A parent folder's or the global config's task would install somewhere else (#5365)."""
     clone, _head, run, calls, _git, installs = managed(
-        tmp_path,
-        monkeypatch,
-        {"mise.toml": '[tools]\npython = "3.14"\n'},
+        tmp_path, monkeypatch, {"mise.toml": '[tools]\npython = "3.14"\n'}
     )
     home = tmp_path.resolve()
-    tool(
-        home,
-        "mise",
-        'case "$1 $2" in\n  "tasks info") exit 1 ;;\n  "which apm") exit 1 ;;\nesac\nexit 1',
-    )
+    outside = [
+        (clone.parent / "mise.toml", "agent-sync", []),
+        (home / ".config/mise/config.toml", "agent:sync", []),
+    ]
+    fake_mise(home, clone, outside)
     out = run()
     assert installs() == [f"{clone} install --frozen"], out
     assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
 
 
-def test_a_repo_with_mise_toml_and_empty_mise_which_and_no_path_apm_reports_missing(
-    tmp_path, monkeypatch
-):
+def test_a_failing_mise_task_query_installs_nothing_and_says_so(tmp_path, monkeypatch):
+    """An untrusted or unreadable config may hold the sync task, so plain apm must not stand in."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path, monkeypatch, {"mise.toml": INCLUDES, "tasks/agent.toml": INCLUDED}
+    )
+    fake_mise(tmp_path.resolve(), clone, listing="1")
+    out = run()
+    assert installs() == [] and f"pulled {clone}" in out, out
+    assert "`mise tasks ls` fails there" in calls[0][1], calls
+
+
+def test_no_sync_task_no_mise_apm_and_no_path_apm_reports_missing(tmp_path, monkeypatch):
     """Empty `mise which apm` output with no sync task and no PATH apm reports the missing tool."""
     clone, _head, run, calls, _git, installs = managed(
-        tmp_path,
-        monkeypatch,
-        {"mise.toml": '[tools]\npython = "3.14"\n'},
+        tmp_path, monkeypatch, {"mise.toml": '[tools]\npython = "3.14"\n'}
     )
-    home = tmp_path.resolve()
     _hide_tools(monkeypatch, "apm")
-    tool(
-        home,
-        "mise",
-        'case "$1 $2" in\n  "tasks info") exit 1 ;;\n  "which apm") echo "" && exit 0 ;;\nesac\nexit 1',
-    )
+    fake_mise(tmp_path.resolve(), clone, apm='echo ""; exit 0')
     out = run()
     assert installs() == [] and f"pulled {clone}" in out, out
     assert "it has no agent-sync mise task, and apm is not on PATH" in calls[0][1], calls
+
+
+@pytest.mark.skipif(shutil.which("mise") is None, reason="needs a real mise")
+def test_real_mise_finds_only_the_checkouts_own_sync_task(tmp_path, monkeypatch):
+    """The same against a real mise, offline: its include-file format, its listing and its parent lookup."""
+    _clones, _heads, run, _calls, _git = world(tmp_path, monkeypatch, ["acme/managed"])
+    installer = run.hygiene.installer
+    top = tmp_path.resolve() / "real"
+    for name in [n for n in os.environ if n.startswith(("MISE_", "__MISE"))]:
+        monkeypatch.delenv(name)
+    for name in ("DATA", "CACHE", "CONFIG", "STATE"):
+        monkeypatch.setenv(f"MISE_{name}_DIR", str(top / name.lower()))
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(top))
+    monkeypatch.setenv("MISE_CEILING_PATHS", str(top.parent))
+    monkeypatch.setenv("MISE_OFFLINE", "1")
+
+    def checkout(path, **files):
+        for name, text in {"apm.yml": "", "apm.lock.yaml": LOCK, **files}.items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(text)
+        return path
+
+    own = checkout(top / "own", **{"mise.toml": INCLUDES, "tasks/agent.toml": INCLUDED})
+    assert installer(own) == (["mise", "run", "agent-sync", "--frozen"], None)
+    child = checkout(top / "parent/child", **{"mise.toml": '[env]\nX = "1"\n'})
+    (child.parent / "mise.toml").write_text('[tasks.agent-sync]\nrun = "true"\n')
+    args, missing = installer(child)
+    assert missing is not None or args[:2] != ["mise", "run"], args
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", "")
+    args, missing = installer(own)
+    assert args is None and "`mise tasks ls` fails there" in missing, (args, missing)
 
 
 def test_inline_sync_task_without_mise_on_path_reports_missing_mise(tmp_path, monkeypatch):

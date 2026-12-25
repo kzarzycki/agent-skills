@@ -1027,9 +1027,9 @@ def serves(root, procs):
 
 def installer(root):
     """(command, what is missing) for installing a checkout's agent skills from its committed lock: its sync task when
-    mise defines one (frozen: the task also checks nothing it owns changed), else `apm install --frozen` (through mise
-    when mise manages apm, else on PATH). Both None when it has no APM lock; command None with a reason when the tool
-    it needs is unavailable."""
+    mise defines one in the checkout itself (frozen: the task also checks nothing it owns changed), else
+    `apm install --frozen` (through mise when mise manages apm, else on PATH). Both None when it has no APM lock;
+    command None with a reason when the tool it needs is unavailable or mise cannot say which tasks it has."""
     if not (root / 'apm.yml').is_file() or not (root / LOCK).is_file():
         return None, None
     has_mise_toml = (root / 'mise.toml').is_file()
@@ -1039,8 +1039,15 @@ def installer(root):
         if inline_task:
             return ['mise', 'run', inline_task.group(1), '--frozen'], None
         if has_mise_toml:
+            listed = sh(['mise', 'tasks', 'ls', '--json', '--hidden'], cwd=root)
+            if listed is None:  # an untrusted or unparseable config: it may hold the sync task
+                return None, '`mise tasks ls` fails there (an untrusted or unreadable mise config?)'
+            # mise also lists parent folders' and the global config's tasks, which would install somewhere else
+            names = {name for task in json.loads(listed)
+                     if Path(task['source']).resolve().is_relative_to(root.resolve())
+                     for name in (task['name'], *task['aliases'])}
             for name in ('agent-sync', 'agent:sync'):
-                if sh(['mise', 'tasks', 'info', name], cwd=root) is not None:
+                if name in names:
                     return ['mise', 'run', name, '--frozen'], None
             if (sh(['mise', 'which', 'apm'], cwd=root) or '').strip():
                 return ['mise', 'exec', '--', 'apm', 'install', '--frozen'], None
