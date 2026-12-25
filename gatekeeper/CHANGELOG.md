@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.190 - 2026-12-25
+
+- `check build` and `check merge` accept the demo `demo.sh` posts from a cloud session: a `blob/<commit sha>/<file>?raw=true` GIF, PNG or JPG link to the PR's own repo. The Claude Code footer a cloud session's proxy appends is no longer read as a linked demo, nor as `## Evidence` content (#1620).
+- `job.py status` and `stop` exit 2 and keep the record where the processes can't be listed (`ps` can't run), instead of reading the failure as "no process left" (#5010).
+- `job.py`: a job started inside a job, a gatekeeper check included, carries the outer ids in `AGENT_JOB_ANCESTORS`, so stopping the outer job stops it on macOS too; the record holds the command's exit code as soon as it ends (#5010).
+- `job.py`: stopping a job never signals a group it couldn't establish as the job's, nor says nothing is left after a failed listing; on macOS a job's id counts only as a whole environment entry, read by sysctl, so a process that only mentions it in an argument or another variable is no longer taken for the job's (#5010).
+- `job.py` no longer takes a job's group number for the job's after it has observed the group empty (neither a listing nor the kernel shows a member), and lists again where only the listing shows none; a gate step refuses, instead of waiting without end, where what it killed does not end (#5010).
+- On Linux, a process whose main thread ended while others run is no longer taken for a zombie: `job.py` lists, waits for and stops it, and a detached `local-ci` run of that shape reads as living (#5010).
+
 ## 0.37.189 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.

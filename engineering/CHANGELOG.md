@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.190 - 2026-12-25
+
+- The `demo` skill says `check merge` accepts the demo posted from a cloud session (#1620).
+- `orchestrating-agents` has a local backend (`local_backend.py`): without Omnigent, `claude` or `codex` runs as a tracked process with a brief file in and a report file out, only where `harnesses:` allows it, sandboxed and with no approval skipped (#5010).
+- The local backend's `close` refuses, keeping the agent and its claim on the report, where the job record can't be read, and `start` refuses while any agent's record can't be read, and looks for an old report under the same lock as the claim; its printed `claude` mode says the developer's own `sandbox.excludedCommands` run outside the sandbox (#5010).
+- **Breaking:** `engineering` no longer depends on `chief-of-staff`, so installing it brings no chief-of-staff file; a project that uses the skill declares the package itself (MIGRATING.md, #5307).
+
+### Adopt in projects
+
+- `apm.yml` of a project that uses `chief-of-staff`: add it under `dependencies.apm`, beside `engineering`:
+  `- {git: kzarzycki/agent-skills/chief-of-staff, ref: chief-of-staff-vX.Y.Z, skills: [chief-of-staff]}`
+
 ## 0.37.189 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
