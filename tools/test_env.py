@@ -68,6 +68,15 @@ RUNNER += GIT_REPO
 SESSION = (
     "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "OMNIGENT_SESSION_ID",
+    "OMNIGENT_SESSION_URL",
+    "LOOP_SESSION_URL",
+    # the harnesses' own marks, by which `approve` says an agent session recorded it (#5304)
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_CI",
+    "AGENT_SESSION_ID",
+    "CURSOR_AGENT",
+    "ANTIGRAVITY_SESSION_ID",
     "OMNIGENT_SESSION_LINK",  # engineering-loop's loop.session_link() reads it, through a constant (#3879, #4679)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",

@@ -15,4 +15,7 @@ With `backend: omnigent` in the loop config, the gatekeeper's `ask.py` hands its
 - `close` and `check` withdraw the card. They never answer it, since an answer reads as the owner's.
 - `check` judges `github_` done checks and merged or closed PRs on the ask's own repo; a plan's or merge's approval is
   left open on a card with no time, since an older approval would close it.
+- `card <id>` reads the status of a card the running session posted. One another session dismissed or answered is
+  `resolved_by_session`, whatever status the server gives.
+- `session` says whether an Omnigent session runs this process, by its variables, with its link, else its id.
 - `ask_store_adapter.py selected` exits 0 when this setup's asks are cards, 10 when they are not.

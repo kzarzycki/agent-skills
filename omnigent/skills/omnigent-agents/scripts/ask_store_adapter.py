@@ -4,7 +4,7 @@ adapter). `selected` exits 0 where the loop config says `backend: omnigent`, els
 question card (`sys_ask_user_question`) with its `ask` metadata; no GitHub label is set or cleared.
 references/ask-store.md has the mapping.
 
-`open`, `close`, `list` and `check` take `ask.py`'s own arguments. `ask.py`'s code is reused for the parser, the
+`open`, `close`, `list`, `check` and `card` take `ask.py`'s own arguments. `ask.py`'s code is reused for the parser, the
 verbs and the done checks, so both read an ask the same way."""
 
 from __future__ import annotations
@@ -259,6 +259,27 @@ def open_ask(store: OmnigentStore, args: Any) -> Ask:
     }
 
 
+def card_status(og: Any, card: str) -> dict[str, str]:
+    """The status of a card the running session posted: `answered` only when the owner answered it themselves."""
+    sid = own_session()
+    if not sid:
+        raise LookupError(
+            "no running session is named, and a card is read from the one that posted it"
+        )
+    found = og.call("GET", f"/v1/sessions/{sid}/questions/{card}")
+    status = "resolved_by_session" if found.get("resolved_by") else found.get("status")
+    return {"status": str(status or "unknown")}
+
+
+def running() -> dict[str, Any]:
+    """Whether an Omnigent session runs this process, and its link, else its id. The primary session's id marks one but
+    never names it: it is the root of the session tree, which may be another session."""
+    names = ("OMNIGENT_SESSION_URL", "OMNIGENT_SESSION_LINK", "OMNIGENT_SESSION_ID")
+    name = next((os.environ[name] for name in names if os.environ.get(name)), "")
+    marks = ("OMNIGENT_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID")
+    return {"agent": any(os.environ.get(mark) for mark in marks), "name": name}
+
+
 def serve(argv: list[str]) -> int:
     module = ask_py()
     args = module.parser().parse_args(argv)
@@ -271,6 +292,9 @@ def serve(argv: list[str]) -> int:
         )
         return 1
     try:
+        if args.verb == "card":
+            print(json.dumps(card_status(og, args.id)))
+            return 0
         store = OmnigentStore(og, module)
         if args.verb == "check":
             return module.check_asks(store, args)
@@ -293,6 +317,9 @@ def serve(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["selected"]:
         return SELECTED if backend(checkout()) == "omnigent" else NOT_SELECTED
+    if argv[:1] == ["session"]:
+        print(json.dumps(running()))
+        return 0
     if argv[:1] == ["why"]:
         print(json.dumps(judge(json.loads(argv[1]))))
         return 0

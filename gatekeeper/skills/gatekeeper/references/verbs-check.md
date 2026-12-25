@@ -38,7 +38,7 @@ status) for the newest run of each check the base branch requires, as `land` rea
 since GitHub merges nothing without them (a base that requires none waits for no check), and, while the change's level asks a go of its merge
 (below), for a person's go on that head: the newest commit status `owner` on the head commit, by the account running this or a writer and never a bot, is
 green, and the PR holds the record (`Approved by the owner.`, then `Approved: merge`, `By: owner`,
-`Head: <sha>`; `By: owner` is the wire format of an approver's word) naming that head. `approve merge <pr> --head <sha>` posts both on the approver's word, the
+`Head: <sha>`; `By: owner` is the wire format of an approver's word, and any one plain sentence may stand in the first line's place) naming that head. `approve merge <pr> --head <sha>` posts both on the approver's word, the
 record's every word the script writes, refusing a head other than the one named, which is the one the approver was
 shown; `--withdraw` posts a newer failing status and a `Withdrawn: merge` record and removes the `approved:merge`
 label. A status belongs to one commit, so no push carries the go to a head the approver didn't see. Where GitHub refuses the status

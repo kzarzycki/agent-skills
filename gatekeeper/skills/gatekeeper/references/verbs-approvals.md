@@ -24,9 +24,23 @@ is no approval. A person's own `approved:<point>` label, added after the spec's 
 Approved: spec
     By: owner
     Spec: sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08      (plan: Plan:)
+    Given: terminal (octocat)
 ```
 
-The record names no agent session: it is the approver's go, the same whoever's shell runs `approve` (#4679).
+`Given:`, and the sentence under the heading, say how the approval was given (#5304). They inform a reader and decide
+nothing: what counts is `By: owner` and who wrote the comment.
+
+| Recorded | Sentence | `Given:` |
+|---|---|---|
+| with `--question-id <id>` | `Approved by the owner on a card.` | `card <id> (verified)` when the ask store's adapter reads the card `answered`; `card <id> (unverified)` when nothing here can read it. Any other status is refused and nothing is posted |
+| by an agent session, no card named | `Recorded by an agent session, with no card.` | `agent, no card (<session link or id>)` |
+| from a person's terminal | `Approved by <login>.` | `terminal (<login>)` |
+| from a person's own label | `Approved by <login>.` | `label (<login>)`, whoever labelled |
+
+`verified` says the owner answered that card, not what they chose: whoever records it reads the answer. An agent
+session is told by its environment (the harness's variables, and the runner's through `ask.py session`), so one that hides it reads as a terminal. A `merge` or `breakglass`
+record carries `Given:` too, still under `Approved by the owner.`, since an older gatekeeper finds the record only
+under that line. Readers take such a record under any one plain sentence.
 
 A spec or plan is named by its text, the sha256 of the issue's or comment's body as GitHub stores it (line ends read
 as `

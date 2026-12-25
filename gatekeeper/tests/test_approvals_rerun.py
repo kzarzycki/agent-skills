@@ -730,7 +730,7 @@ def test_the_read_only_adoption_is_the_same_decision_without_the_write(
 ) -> None:
     loop = loop_md()
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(approvals, "approve", lambda *args: recorded.append(args))
+    monkeypatch.setattr(approvals, "approve", lambda *args, **_given: recorded.append(args))
     spec = owners_label_after_the_edit()
     monkeypatch.setattr(approvals, "issue_node", lambda _n: spec)
     [read] = approvals.adopting([spec], loop, record=False)
