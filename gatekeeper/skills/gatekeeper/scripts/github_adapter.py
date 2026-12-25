@@ -2051,15 +2051,15 @@ def job_log(job: int) -> str:
 
 def flaky_issue_ids() -> set[str]:
     """The test ids of the open issues titled `Flaky: <test id>`: the loop's own
-    record of a test that passed only on a retry."""
-    out = gh(
-        "issue", "list", "--state", "open", "--search", "Flaky: in:title",
-        "--json", "title", "--limit", "200", "--jq", ".[].title",
-    )  # fmt: skip
+    record of a test that passed only on a retry. Every page of the open issues is read (#5288): a capped list drops
+    repeat flakes past its cap without a word. REST's issue list holds the PRs too, which are no record."""
+    found = rest_pages(
+        "issues?state=open&per_page=100", ".[] | select(.pull_request | not) | {title}"
+    )
     return {
-        title.split(":", 1)[1].strip()
-        for title in out.splitlines()
-        if title.startswith("Flaky:") and title.split(":", 1)[1].strip()
+        test
+        for issue in found
+        if issue["title"].startswith("Flaky:") and (test := issue["title"].split(":", 1)[1].strip())
     }
 
 
