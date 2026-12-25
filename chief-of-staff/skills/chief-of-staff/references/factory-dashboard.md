@@ -18,6 +18,7 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.repos` | `owner/name: short-name` of each repo on the page; required |
 | `dashboard.aliases` | older repo names: a workspace folder name maps to a short name (`old: app`), an `owner/name` to an `owner/name` (`me/old: me/app`) |
 | `dashboard.projects` | Omnigent project ids and the repo name of each |
+| `managers` | a manager's session (its `session`, or one started in its board's folder) shows the first repo of its `scope`, ahead of `dashboard.projects` |
 | `dashboard.redact` | words (regular expressions) shown as `[private]` in every title |
 | `dashboard.prometheus` | Prometheus API URL for the spend tables; unset: no Prometheus calls and no such tables |
 | `dashboard.initiatives` | optional structured initiatives manifest path (default `initiatives.yml`, beside home); missing file is ignored |
@@ -29,7 +30,7 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 The count is the open asks and nothing else: each is live work blocked on the owner, as the gatekeeper's `ask.py` defines it. A `needs-owner` label, a ready high-risk PR or a board bullet is not counted by itself.
 
 - **Store** (`scripts/factory_asks.py`): the setup folder's loop config picks it, one per setup. With `backend: omnigent` the asks are the open question cards of live sessions; else they are each dashboard repo's ask comments (`ask.py list --repo`).
-- **Rows** show the ask's kind (`decision`, `approval`, `owner step`), `urgent` ones first, then the longest waiting, with the time the ask was opened (a card with no time of its own: when it was first seen). An approval, or a wait on a PR to close, whose PR is merged is dropped at once.
+- **Rows** show the ask's kind (`decision`, `approval`, `owner step`), `urgent` ones first, then the longest waiting, with the time the ask was opened (a card the server gives no time: `time unknown`, listed last). An approval, or a wait on a PR to close, whose PR is merged is dropped at once.
 - **Done checks**: the served page checks `approval` asks and asks with a `done_check` every 60 s, doubling to 5 min while nothing closes, and closes the ones that are over (a card is withdrawn, never answered). The issue stays open. `--once` closes nothing.
 - **Permission prompts, not asks**: a tool approval that holds a session is listed apart, outside the count.
 - **Owner backlog**, outside the count: open issues labelled `loop:hold`, and a held PR only when it closes no issue and every session on it is archived.

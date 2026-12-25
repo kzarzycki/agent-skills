@@ -527,7 +527,7 @@ def shape(
         "running": running,
         "asks": len(asks),
         "urgent": any(a["urgency"] == "urgent" for a in asks),
-        "asked_at": min((a["created_at"] for a in asks), default=None),
+        "asked_at": min((a["created_at"] for a in asks if a["created_at"]), default=None),
         "stories": [done, total],
         "ready": sum(1 for ref in row.issues if ref in ready),
         "progress_ratio": done / total if total else None,
@@ -583,7 +583,7 @@ def shape(
 
 
 def default_order(row: dict) -> tuple:
-    """needs_you (urgent, then longest waiting), moving (running, then latest progress), then the rest by state, the
+    """needs_you (urgent, then longest waiting, unknown times last), moving (running, then latest progress), then the rest by state, the
     oldest progress first."""
     last, opened = row["last_progress_at"] or INF, row["created_at"] or INF
     rank = STATES.index(row["state"])

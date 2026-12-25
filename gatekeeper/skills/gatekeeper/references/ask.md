@@ -5,15 +5,17 @@ An ask means one thing: live work is blocked on the owner. A parked item with no
 
 ```
 uv run ask.py open --kind decision|approval|owner_step --ref <ref> [--question <text>] [--urgency urgent]
-                   [--done-check <predicate>] [--id <id>]
+                   [--done-check <predicate>] [--id <id>] [--repo <owner/name>]
 uv run ask.py close <id> [--ref <ref>] [--note <the answer>]
-uv run ask.py list [--ref <ref>] [--repo <owner/name>]
+uv run ask.py close --approval spec|plan|merge --ref <ref>
+uv run ask.py list [--ref <ref>] [--repo <owner/name>] [--adapter]
 uv run ask.py check [--ref <ref>] [--repo <owner/name>]
 ```
 
 `open`, `close` and `list` print JSON. `check` closes every ask that is over, prints `{"closed": [...], "open": [...]}`
 and exits 3 while one is still open. A refusal exits 1.
-`--repo` reads that repo's GitHub store from anywhere, for a reader with no checkout of it, such as a dashboard; a done
+`list --adapter` prints only what an adapter holds, `[]` with a built-in store.
+`--repo` uses that repo's GitHub store from anywhere, for a script with no checkout of it, such as a dashboard; a done
 check that needs the checkout (`path_exists`) then leaves its ask open. It is refused where an adapter holds the asks.
 
 ## Schema
@@ -30,7 +32,8 @@ check that needs the checkout (`path_exists`) then leaves its ask open. It is re
 ## When an ask closes
 
 - Any kind: `close`, when the owner answered or says it is done.
-- `approval`: also `check`, once the PR it sits on is merged or closed.
+- `approval`: also `gatekeeper.py approve spec|plan|merge`, which runs `close --approval` on the item it approved: an ask
+  whose `github_approval` names another point stays open. And `check`, once the PR it sits on is merged or closed.
 - With a `done_check`: also `check`, once the predicate holds.
 
 A `done_check` is one of these, each read-only; nothing else runs, since an ask is read from a comment or a file:
@@ -57,6 +60,12 @@ One per setup, never two in sync:
 
 In the GitHub store only `ask.py` sets and clears `needs-owner`; a comment counts only from the account running it or
 one that can write to the repo. Closing the last ask removes the label and leaves the issue open.
+
+## What an open ask holds
+
+`check build`, `check merge` and `land` refuse an issue or PR an open ask names, by `needs-owner` in the GitHub store
+and through `list --adapter` where an adapter holds the asks. Where that adapter can't be reached (CI, a cloud VM) the
+gate says so on stderr and goes on, so a PR that must not merge anywhere also carries `loop:hold`.
 
 ## A store adapter
 

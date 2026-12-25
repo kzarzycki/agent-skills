@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -111,22 +112,37 @@ def card_asks(cards: list[dict], og, now: float, reconcile: bool) -> tuple[list[
     return [a for a in found.values() if a["id"] not in closed], closed
 
 
-def ask_py(verb: str, repo: str, home: Path):
-    """`ask.py <verb> --repo <repo>`'s JSON; `check` exits 3 while asks stay open."""
-    path = script("gatekeeper", "ask.py")
+def run(path: Path | None, args: list[str], home: Path, env: dict[str, str] | None = None):
+    """The JSON an ask script prints; `check` exits 3 while asks stay open."""
     if path is None:
         raise RuntimeError("asks need the `gatekeeper` skill: install the package that ships it")
     said = subprocess.run(
-        [sys.executable, str(path), verb, "--repo", repo],
+        [sys.executable, str(path), *args],
         cwd=home,
+        env={**os.environ, **(env or {})},
         capture_output=True,
         text=True,
         check=False,
         timeout=120,
     )
     if said.returncode not in (0, 3):
-        raise RuntimeError(said.stderr.strip()[-200:] or f"ask.py {verb} exited {said.returncode}")
+        raise RuntimeError(
+            said.stderr.strip()[-200:] or f"{path.name} {args[0]} exited {said.returncode}"
+        )
     return json.loads(said.stdout)
+
+
+def ask_py(verb: str, repo: str, home: Path):
+    """`ask.py <verb> --repo <repo>`'s JSON."""
+    return run(script("gatekeeper", "ask.py"), [verb, "--repo", repo], home)
+
+
+def carded_refs(home: Path) -> frozenset[str]:
+    """The lower-cased `owner/repo#12` of every item an open card blocks; empty for the GitHub store, whose items
+    carry `needs-owner`."""
+    if store(home) != CARDS:
+        return frozenset()
+    return frozenset(a["blocked_ref"].lower() for a in run(adapter_path(), ["list"], home))
 
 
 def github_asks(repos, home: Path, now: float, reconcile: bool, last: dict, errors: dict) -> list:

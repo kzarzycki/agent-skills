@@ -327,6 +327,13 @@ def test_a_merged_pr_a_manifest_entry_lists_is_its_progress(factory) -> None:
     assert (row["stories"], row["finished"]) == ([1, 2], False)
 
 
+def test_a_story_a_manifest_entry_lists_beside_its_epic_counts_once(factory) -> None:
+    e = epic(1, 1, 2, children=[2], stories=[story(2), story(3, 1)])
+    entry = {"id": "x", "title": "X", "epics": ["o/a#1"], "issues": ["o/a#2"]}
+    w = work(factory, [repo(issues=[e, issue(2, parent=1)])], manifest=[entry])
+    assert only(w)["stories"] == [1, 2]
+
+
 def test_the_windows_are_settings(factory, tmp_path: Path) -> None:
     import cos_values
 
@@ -533,6 +540,14 @@ def test_the_default_order_is_the_states_then_what_is_most_pressing(factory) -> 
     order = [int(r["id"].rsplit("-", 1)[1]) for r in w["main"]]
     assert order == [9, 8, 7, 6, 5, 4, 3, 2, 1, 10]
     assert [r["order"] for r in w["main"]] == list(range(10))
+
+
+def test_an_ask_with_no_time_sorts_after_the_timed_ones(factory) -> None:
+    prs = [pr(50, issues=[7]), pr(51, issues=[8]), pr(52, issues=[9])]
+    asks = [ask(ref="o/a#7", created_at=None), ask(ref="o/a#8"), ask(ref="o/a#9", created_at=None)]
+    asks.append(ask(ref="o/a#9", created_at=NOW - 9))  # one of its two has a time
+    w = work(factory, [repo(issues=[issue(7), issue(8), issue(9)], prs=prs)], asks=asks)
+    assert [r["id"] for r in w["main"]] == ["issue-a-9", "issue-a-8", "issue-a-7"]
 
 
 # ---- the page ----------------------------------------------------------------------------------------------------
