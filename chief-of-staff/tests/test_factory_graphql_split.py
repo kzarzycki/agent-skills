@@ -100,8 +100,8 @@ def test_gh_repo_splits_into_three_independent_queries_and_merges_identically(
     assert v_history == {"o": "owner-a", "n": "repo-a"}
 
     assert result == {
-        "issues": issues_data["repository"]["issues"],
-        "open": open_prs_data["repository"]["open"],
+        "issues": {**issues_data["repository"]["issues"], "capped": False},
+        "open": {**open_prs_data["repository"]["open"], "capped": False},
         "done": history_data["repository"]["done"],
         "merged": history_data["repository"]["merged"],
         "refs": history_data["repository"]["refs"],
@@ -115,7 +115,7 @@ def test_each_subquery_is_disjoint_and_never_monolithic(factory) -> None:
 
     assert "tracked: search(type:ISSUE," in factory.GQL_ISSUES
     assert "held: search(type:ISSUE," in factory.GQL_ISSUES
-    assert f"issues(states:OPEN, first:{factory.ISSUE_CAP}," in factory.GQL_ISSUES
+    assert f"issues(states:OPEN, first:{factory.PAGE_SIZE}, after:$cursor," in factory.GQL_ISSUES
     for forbidden in (
         "open: pullRequests",
         "done: issues",
@@ -124,7 +124,10 @@ def test_each_subquery_is_disjoint_and_never_monolithic(factory) -> None:
     ):
         assert forbidden not in factory.GQL_ISSUES
 
-    assert f"open: pullRequests(states:OPEN, first:{factory.PR_CAP}," in factory.GQL_OPEN_PRS
+    assert (
+        f"open: pullRequests(states:OPEN, first:{factory.PAGE_SIZE}, after:$cursor,"
+        in factory.GQL_OPEN_PRS
+    )
     assert "comments(last:30)" in factory.GQL_OPEN_PRS
     assert "statusCheckRollup" in factory.GQL_OPEN_PRS
     for forbidden in (

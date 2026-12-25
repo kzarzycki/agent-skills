@@ -73,7 +73,7 @@ Each row shows the date of its last real progress: running now, the last story c
 
 **Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
 
-**Cap**: a repo's newest 100 open issues and 60 open PRs are read; a note names each repo that reaches either.
+**Cap**: every open issue and open PR is read, 50 a page, up to 20 pages (1,000) of each; a note names each repo with more.
 
 **Manifest (`initiatives.yml`, optional)**: managed atomically via `scripts/initiatives.py` (`upsert`, `pause`, `resume`, `prune`, `validate`). Each entry names `id`, `title`, optional `owner`, `summary`, `label`, `epics`, `issues`, `prs`, `sessions`, `paused`, and `progress_override`, and takes the work it lists before anything is discovered. `prune` removes entries whose listed work is all closed or merged.
 
@@ -92,7 +92,7 @@ The tab lists each approved issue (stage *Spec approved*) that has no open PR an
 | Source | What | How often |
 |---|---|---|
 | Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, scheduled tasks, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
-| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 15 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
+| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: every open issue and PR, plus every open epic, approved spec and `loop:hold` issue. About 15 points a repo each refresh, more for each extra page of 50, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | Omnigent's `omnigent_usage_*`: cost and tokens by harness, model, host, project and role (24 h, 7 d) and cost per PR (7 d); burn rate per harness (15 min) and the breaker's own gauges; breaker events (24 h); `omnigent_rate_limit_used_percent` | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
 

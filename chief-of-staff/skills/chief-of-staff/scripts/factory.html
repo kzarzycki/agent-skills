@@ -351,7 +351,7 @@ function workZone(main, parked, other, caps) {
   const label = g => esc(g.title)+" ("+g.rows.length+(g.key === "dependencies" ? ' · <span class="'+(g.failing_ci ? "st-bad" : "")+'">'+g.failing_ci+" failing CI</span>" : "")+")";
   return '<section class="zone" id="initiatives"><div class="zone-head"><div class="zone-title">🚀 Active Initiatives'
     + '<span class="sm">epics and standalone work</span></div><div class="filters" role="group" aria-label="Show">'+chips+'</div></div><div class="zone-body">'
-    + (caps.length ? '<div class="note">Showing newest 100 open issues / 60 open PRs per repo (capped in: '+capped+')</div>' : '')
+    + (caps.length ? '<div class="note">Showing only the newest 1,000 open issues or PRs (capped in: '+capped+')</div>' : '')
     + sortBar("main")
     + rows(sorted(main.filter(i => active === "all" || i.state === active), "main"), initRow, active === "all" ? "No work in progress." : "Nothing in this state.")
     + (parked.length ? '<details class="fold" id="parked"'+(isOpen("parked", false)?" open":"")+'><summary>Parked ('+parked.length+')</summary>'+list(parked, "main")+'</details>' : '')
@@ -447,7 +447,7 @@ function repoBlock(r) {
   const loose = (r.issues||[]).filter(i => !i.epic && !(i.parent in byNum));
   const ideas = loose.filter(i => i.stage === "Idea"), specd = loose.filter(i => i.stage !== "Idea");
   if (specd.length) b += sub("iss-"+r.repo, "Issues past idea ("+specd.length+")", rows(specd.sort(byStage), issRow));
-  b += sub("ideas-"+r.repo, "Ideas and open questions ("+ideas.length+(r.issues_capped ? ", newest 100 open issues only" : "")+")", rows(ideas, issRow));
+  b += sub("ideas-"+r.repo, "Ideas and open questions ("+ideas.length+(r.issues_capped ? ", newest 1,000 open issues only" : "")+")", rows(ideas, issRow));
   return sub("repo-"+r.repo, '<b>'+esc(r.repo)+'</b><span class="sm">'+esc(facts)+'</span>', b);
 }
 
