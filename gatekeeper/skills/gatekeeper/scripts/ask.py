@@ -45,7 +45,8 @@ installed = load("_installed")
 
 KINDS = ("decision", "approval", "owner_step")
 URGENCIES = ("normal", "urgent")
-ADAPTER = "ask_store_omnigent.py"
+ADAPTER = "ask_store_adapter.py"
+NOT_SELECTED = 10
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 LABEL = gk.NEEDS_OWNER
 MARKER = re.compile(r"<!-- ask:v1 (\[.*\]) -->")
@@ -277,33 +278,9 @@ class LocalStore:
 # ── store selection ──────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def main_checkout(root: Path) -> Path:
-    common = Path(gk.git("rev-parse", "--git-common-dir").strip())
-    return (root / common).resolve().parent
-
-
-def backend(root: Path) -> str:
-    """`backend` from the loop's config files, the deepest that sets it winning: this checkout's, its main
-    checkout's, the repo's, this machine's, the setup's; `native` when none does."""
-    files = [root / ".agents" / "loop.local.yml"]
-    files.append(main_checkout(root) / ".agents" / "loop.local.yml")
-    files.append(root / ".agents" / "loop.yml")
-    files += [Path.home() / ".agents" / name for name in ("loop.local.yml", "loop.yml")]
-    for file in files:
-        if not file.is_file():
-            continue
-        try:
-            data = yaml.safe_load(file.read_text(encoding="utf-8"))
-        except yaml.YAMLError as exc:
-            raise gk.Refused(f"ask.py: {file} is not YAML: {exc}") from None
-        if isinstance(data, dict) and data.get("backend"):
-            return str(data["backend"])
-    return "native"
-
-
-def omnigent_adapter() -> Path | None:
-    """The Omnigent store's adapter, shipped by whichever installed skill holds `scripts/ask_store_omnigent.py`:
-    looked for by file name, in the places a sibling skill is installed (_installed.py), naming no package."""
+def installed_adapter() -> Path | None:
+    """The adapter another package ships as `scripts/ask_store_adapter.py` in one of its skills: looked for by file
+    name, in the places a sibling skill is installed (_installed.py), naming no package."""
     own = HERE.parent
     plugin = own.parent.parent
     root = plugin.parent
@@ -318,6 +295,25 @@ def omnigent_adapter() -> Path | None:
         if script.is_file() and installed.usable(folder):
             return script
     return None
+
+
+def adapter_store() -> Path | None:
+    """The installed adapter when it says it holds this checkout's asks (`selected` exits 0; NOT_SELECTED says it
+    doesn't); any other exit is refused, since falling back would split the asks between two stores."""
+    adapter = installed_adapter()
+    if adapter is None:
+        return None
+    said = subprocess.run(
+        [sys.executable, str(adapter), "selected"], capture_output=True, text=True, check=False
+    )
+    if said.returncode == 0:
+        return adapter
+    if said.returncode == NOT_SELECTED:
+        return None
+    raise gk.Refused(
+        f"ask.py: {adapter} could not say whether it holds this checkout's asks"
+        f" (exit {said.returncode}): {said.stderr.strip()}"
+    )
 
 
 def local_tracker() -> bool:
@@ -435,13 +431,8 @@ def main(argv: list[str]) -> int:
     args = parser().parse_args(argv)
     try:
         root = gk.toplevel()
-        if backend(root) == "omnigent":
-            if adapter := omnigent_adapter():
-                return subprocess.run([sys.executable, str(adapter), *argv], check=False).returncode
-            print(
-                f"ask.py: `backend: omnigent`, but no installed skill ships {ADAPTER}: using the built-in store",
-                file=sys.stderr,
-            )
+        if adapter := adapter_store():
+            return subprocess.run([sys.executable, str(adapter), *argv], check=False).returncode
         store: Any = LocalStore(root) if local_tracker() else GitHubStore()
         if args.verb == "check":
             return check_asks(store, args)

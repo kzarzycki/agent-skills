@@ -49,16 +49,21 @@ One per setup, never two in sync:
 
 | Setup | Store |
 |---|---|
-| `backend: omnigent` (`.agents/loop.yml`, or the loop's other config files) with an adapter installed | the adapter's |
+| an installed adapter says it holds this checkout's asks (below) | the adapter's |
 | `tracker: local` (`.gatekeeper.yml`) | an `asks:` block, fenced as YAML, in the ticket file; no forge call |
 | anything else | GitHub: one `<!-- ask:v1 [...] -->` comment on the issue or PR, and `needs-owner` while an ask on it is open |
 
 In the GitHub store only `ask.py` sets and clears `needs-owner`; a comment counts only from the account running it or
 one that can write to the repo. Closing the last ask removes the label and leaves the issue open.
 
-## The Omnigent adapter
+## A store adapter
 
-`ask.py` imports nothing from another package. Under `backend: omnigent` it looks for a `scripts/ask_store_omnigent.py`
-in the installed skills and runs it with its own arguments (`python3 ask_store_omnigent.py <verb> ...`), passing
-through its output and exit code, so an adapter keeps the verbs, the JSON and the exit codes above. Where none is
-installed, `ask.py` says so on stderr and uses the built-in store.
+A runner with its own owner inbox can hold the asks instead. Its package ships `scripts/ask_store_adapter.py` in a
+skill; `ask.py` finds it by that name and imports nothing from it. The adapter, run with `python3`:
+
+- `selected`: exit 0 when it holds this checkout's asks, which it decides from its own settings (its runner is the one
+  configured here); exit 10 when it does not. Any other exit refuses the `ask.py` call.
+- `open|close|list|check ...`: `ask.py`'s own arguments, passed through with the adapter's output and exit code, so an
+  adapter keeps the verbs, the JSON and the exit codes above.
+
+With no adapter installed, the built-in stores serve.

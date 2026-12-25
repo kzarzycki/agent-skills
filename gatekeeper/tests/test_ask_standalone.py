@@ -1,4 +1,4 @@
-"""#5284: ask.py and gatekeeper.py with the gatekeeper package alone, and the hook to an Omnigent adapter."""
+"""#5284: ask.py and gatekeeper.py with the gatekeeper package alone, and the hook to a store adapter."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ def alone(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
     (work / ".gatekeeper.yml").write_text("tracker: local\n")
     (work / "ticket.md").write_text("# 01\n")
-    (work / ".agents").mkdir()
     return tmp_path
 
 
@@ -53,37 +52,29 @@ def test_every_verb_and_the_gatekeeper_run_alone(alone: Path) -> None:
     assert policy.returncode == 0, policy.stderr
 
 
-def test_a_missing_adapter_falls_back_and_says_so(alone: Path) -> None:
-    (alone / "work/.agents/loop.yml").write_text("backend: omnigent\n")
-    found = run(alone, "ask.py", "list")
-    assert found.returncode == 0 and json.loads(found.stdout) == []
-    assert "no installed skill ships ask_store_omnigent.py" in found.stderr
-
-
-@pytest.mark.parametrize("backend", ["omnigent", "native"])
-def test_the_adapter_runs_only_under_the_omnigent_backend(alone: Path, backend: str) -> None:
-    (alone / "work/.agents/loop.yml").write_text("backend: omnigent\n")
-    (alone / "work/.agents/loop.local.yml").write_text(f"backend: {backend}\n")
+@pytest.mark.parametrize("claim", [0, 10, 1])
+def test_an_installed_adapter_serves_only_the_checkout_it_claims(alone: Path, claim: int) -> None:
     skill = alone / "pack/other/skills/runner"
     (skill / "scripts").mkdir(parents=True)
     (skill / "SKILL.md").write_text("x\n")
-    (skill / "scripts/ask_store_omnigent.py").write_text(
-        "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(3)\n"
+    (skill / "scripts/ask_store_adapter.py").write_text(
+        "import json, sys\n"
+        f"if sys.argv[1] == 'selected': sys.exit({claim})\n"
+        "print(json.dumps(sys.argv[1:]))\nsys.exit(3)\n"
     )
     found = run(alone, "ask.py", "list", "--ref", "ticket.md")
-    if backend == "omnigent":
+    if claim == 0:
         assert (found.returncode, json.loads(found.stdout)) == (3, ["list", "--ref", "ticket.md"])
-    else:
+    elif claim == 10:
         assert (found.returncode, json.loads(found.stdout)) == (0, [])
+    else:
+        assert found.returncode == 1 and "could not say" in found.stderr
 
 
-def test_gatekeeper_imports_nothing_from_loop_or_omnigent() -> None:
-    elsewhere = {
-        path.stem
-        for package in ("loop", "omnigent")
-        for path in (ROOT / package).glob("skills/*/scripts/*.py")
-    } - {path.stem for path in PACKAGE.glob("skills/*/scripts/*.py")}
-    assert {"loop", "omnigent_agent", "loop_config"} <= elsewhere
+def test_the_gatekeeper_imports_no_other_packages_script() -> None:
+    own = {path.stem for path in PACKAGE.glob("skills/*/scripts/*.py")}
+    elsewhere = {path.stem for path in ROOT.glob("*/skills/*/scripts/*.py")} - own
+    assert {"loop", "loop_config"} <= elsewhere
     for path in PACKAGE.glob("skills/*/scripts/*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             names = []
@@ -91,4 +82,4 @@ def test_gatekeeper_imports_nothing_from_loop_or_omnigent() -> None:
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 names = [node.module or ""]
-            assert not {name.split(".")[0] for name in names} & (elsewhere | {"omnigent"}), path
+            assert not {name.split(".")[0] for name in names} & elsewhere, path
