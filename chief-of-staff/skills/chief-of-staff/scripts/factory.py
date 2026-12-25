@@ -227,23 +227,21 @@ RECENT = 2 * 86400  # "recently completed": the last 48 h
 
 
 # ---- GitHub ------------------------------------------------------------------------------------------------
-# The newest 100 open issues, plus every open epic and approved spec however old (`tracked`): a repo with
-# hundreds of open ideas would otherwise push a quiet epic or a backlog item off the page.
-ISSUE_CAP, PR_CAP = (
-    100,
-    60,
-)  # the newest open ones read per repo; the page says when a repo reaches one
+# Every open issue and open PR, read in pages small enough for GitHub's resource limits. MAX_PAGES bounds a runaway
+# repo, and the page names a repo that hits it. Epics and approved specs (`tracked`) are searched for as well, so
+# they stay on the page even then.
+PAGE_SIZE, MAX_PAGES = 50, 20
 ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}}"
-GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!){
- tracked: search(type:ISSUE, query:$q, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
- held: search(type:ISSUE, query:$h, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
+GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String,$first:Boolean=true){
+ tracked: search(type:ISSUE, query:$q, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
+ held: search(type:ISSUE, query:$h, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
  repository(owner:$o,name:$n){
- issues(states:OPEN, first:@ISSUES@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ @ISSUE@ } }
-}}""".replace("@ISSUE@", ISSUE).replace("@ISSUES@", str(ISSUE_CAP))
-GQL_OPEN_PRS = """query($o:String!,$n:String!){
+ issues(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ @ISSUE@ } }
+}}""".replace("@ISSUE@", ISSUE).replace("@PAGE@", str(PAGE_SIZE))
+GQL_OPEN_PRS = """query($o:String!,$n:String!,$cursor:String){
  repository(owner:$o,name:$n){
- open: pullRequests(states:OPEN, first:@PRS@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
-}}""".replace("@PRS@", str(PR_CAP))
+ open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
+}}""".replace("@PAGE@", str(PAGE_SIZE))
 GQL_HISTORY = """query($o:String!,$n:String!){
  repository(owner:$o,name:$n){
  done: issues(states:CLOSED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url closedAt stateReason labels(first:20){nodes{name}} subIssuesSummary{total} } }
@@ -278,13 +276,40 @@ def _gh_graphql(query, variables):
     return data
 
 
+def _gh_pages(query, variables, key, later=()):
+    """The first response of `query`, its `key` connection holding the nodes of every page, newest update first; `later`
+    are the variables pages after the first add. Pages are read by creation time, which never changes, so an item
+    updated mid-read can't jump behind the cursor. `capped` on the connection says MAX_PAGES ran out with pages left."""
+    first = data = _gh_graphql(query, variables)
+    nodes, pages = {}, 1
+    while True:
+        page = data["repository"][key]
+        # by number: an item opened between two pages pushes another onto the next page
+        nodes.update((n["number"], n) for n in page["nodes"])
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage") or pages >= MAX_PAGES:
+            break
+        data = _gh_graphql(query, [*variables, *later, ("-f", "cursor", info["endCursor"])])
+        pages += 1
+    first["repository"][key] = {
+        "nodes": sorted(nodes.values(), key=lambda n: n.get("updatedAt", ""), reverse=True),
+        "capped": bool(info.get("hasNextPage")),
+    }
+    return first
+
+
 def gh_repo(full):
     o, n = full.split("/")
     q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
     h = f'repo:{full} is:issue is:open label:"loop:hold"'
     repo_vars = [("-F", "o", o), ("-F", "n", n)]
-    issues = _gh_graphql(GQL_ISSUES, [*repo_vars, ("-f", "q", q), ("-f", "h", h)])
-    open_prs = _gh_graphql(GQL_OPEN_PRS, repo_vars)
+    issues = _gh_pages(
+        GQL_ISSUES,
+        [*repo_vars, ("-f", "q", q), ("-f", "h", h)],
+        "issues",
+        later=[("-F", "first", "false")],
+    )
+    open_prs = _gh_pages(GQL_OPEN_PRS, repo_vars, "open")
     history = _gh_graphql(GQL_HISTORY, repo_vars)
     return {
         **issues["repository"],
@@ -450,7 +475,7 @@ def shape_repo(full, r, sessions_by_pr, now):
             i["status"] = epic_status([own, *kids], i["progress"][0])
         elif i[
             "epic"
-        ]:  # every story closed, or its open ones past the newest 100: shipped ones still count
+        ]:  # every story closed, or its open ones past the page bound: shipped ones still count
             i["status"] = epic_status([own], i["progress"][0])
         return i
 
@@ -514,8 +539,8 @@ def shape_repo(full, r, sessions_by_pr, now):
             for p in r["merged"]["nodes"]
         ],
         "tags": tags,
-        "issues_capped": len(r["issues"]["nodes"]) >= ISSUE_CAP,
-        "prs_capped": len(r["open"]["nodes"]) >= PR_CAP,
+        "issues_capped": bool(r["issues"].get("capped")),
+        "prs_capped": bool(r["open"].get("capped")),
     }
 
 
@@ -1496,7 +1521,7 @@ def check():
         "refs": {"nodes": []},
         "issues": {"nodes": [i(1)]},
         "tracked": {"nodes": [i(1), i(2, labels={"nodes": [{"name": "epic"}]}), {}]},
-    }  # an old epic the newest 100 missed
+    }  # an old epic the open list missed
     shaped = shape_repo("owner-a/infra", r, {}, 0)["issues"]
     assert [(x["number"], x["epic"]) for x in shaped] == [(1, False), (2, True)]
     lead, worker = "a" * 32, "b" * 32

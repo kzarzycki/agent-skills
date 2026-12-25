@@ -5,6 +5,16 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.194 - 2026-12-25
+
+- `omnigent-agents`: a cloud start or wait that fails on a vendor's spent daily quota cools that cloud pool down, so
+  later pool starts fail over to another vendor; with every pool cooling down the start fails listing each expiry.
+  `omnigent_agent.py pool-cooldown show|clear [pool]` lists and lifts the cooldowns (#5379).
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.192 - 2026-12-25
 
 - `loop_config.py`'s `GATEKEEPER_SCHEMA` accepts `incubating.stale_days` (integer) to match `gatekeeper.py`'s `SCHEMA` (#1331).

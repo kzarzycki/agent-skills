@@ -291,11 +291,15 @@ classify_harness_failure = CHOICE.classify_harness_failure
 clear_agy_quota = CHOICE.clear_agy_quota
 clear_harness_unavailable = CHOICE.clear_harness_unavailable
 configured_cloud_pools = CHOICE.configured_cloud_pools
+cooldown_report = CHOICE.cooldown_report
 declares = CHOICE.declares
 format_unavailable = CHOICE.format_unavailable
+harness_availability_state = CHOICE.harness_availability_state
 harness_for = CHOICE.harness_for
+pool_cooldown = CHOICE.pool_cooldown
 record_agy_quota = CHOICE.record_agy_quota
 record_harness_unavailable = CHOICE.record_harness_unavailable
+record_pool_cooldown = CHOICE.record_pool_cooldown
 resolve_role = CHOICE.resolve_role
 role_fields = CHOICE.role_fields
 roles_with = CHOICE.roles_with
@@ -767,6 +771,22 @@ def active_cloud_counts(og: Omnigent, pools: Sequence[CloudPool]) -> dict[str, i
         if matched:
             counts[matched] += 1
     return counts
+
+
+def record_session_cooldown(info: dict, items: list[dict]) -> str:
+    """``record_pool_cooldown`` for a failed session: its ``last_task_error`` and what the harness reported since
+    the last user message, never the assistant's own words, which may only quote a refusal."""
+    texts = [str((info.get("last_task_error") or {}).get("message") or "")]
+    for item in reversed(items):
+        if item.get("role") == "user":
+            break
+        if item.get("role") != "assistant":
+            texts.append(text_of(item))
+    return record_pool_cooldown(
+        _known_cloud_pools(str(info.get("workspace") or "") or None),
+        (str(info.get("harness") or ""), str(info.get("agent_name") or "")),
+        texts,
+    )
 
 
 # ``relay --from``'s first line: a notice from a task or an agent, which a reader must not take for
@@ -6997,6 +7017,14 @@ def start(
             survivors.append(sid)
             print(f"abandoned session {sid} survives: {e}", file=sys.stderr)
 
+    def died(sid: str) -> str:
+        """The error a session failed with, for the start's own failure: a vendor's refusal is only there."""
+        try:
+            error = (og.info(sid).get("last_task_error") or {}).get("message")
+        except Fail:
+            return ""
+        return f" ({error})" if error else ""
+
     def failed(reason: str) -> Fail:
         left = f"; abandoned sessions survive: {', '.join(survivors)}" if survivors else ""
         return Fail(reason + left)
@@ -7210,9 +7238,10 @@ def start(
             )
             raise
         except Fail as e:
+            why = died(sid)
             abandon(sid)
-            raise failed(f"start failed: {sid}: {e}") from e
-        reasons.append(f"{sid}: brief not in history after {confirm_seconds:.0f}s")
+            raise failed(f"start failed: {sid}: {e}{why}") from e
+        reasons.append(f"{sid}: brief not in history after {confirm_seconds:.0f}s{died(sid)}")
         abandon(sid)
     raise failed("start failed: " + "; ".join(reasons))
 
@@ -7440,9 +7469,12 @@ def wait(
                 raise Asked(str(question))
             if banner := agy_quota_banner(info, items):
                 raise agy_quota_failure(sid, banner)
+            cooled = ""  # the pool a spent daily quota just cooled down
             if status == "failed":
                 error = (info.get("last_task_error") or {}).get("message") or "(no last_task_error)"
-                if harness_name := harness_of_session(info):
+                if cooled := record_session_cooldown(info, items):
+                    print(cooled, file=sys.stderr)
+                elif harness_name := harness_of_session(info):
                     texts = [error] + [
                         text_of(i)
                         for i in reversed(items)
@@ -7454,7 +7486,8 @@ def wait(
                                 harness_name, failure[0], reset=failure[1], detail=snippet
                             )
                             break
-                kind = recovery(error, items, code)
+                # a fresh or resumed session on a spent allowance fails the same way
+                kind = None if cooled else recovery(error, items, code)
                 if kind == "setup" and kind not in recovered and relaunch:
                     old, sid = sid, relaunch()
                     recovered[kind] = (
@@ -9656,6 +9689,10 @@ def watch(
                 and (before is not None or key[0] == "blocked")
             ):
                 changes.append(line)
+                if key[0] == "failed":  # a failure ``wait`` never saw cools its pool too
+                    with contextlib.suppress(Fail):
+                        if cooled := record_session_cooldown(og.info(sid), og.items(sid)):
+                            print(cooled, file=sys.stderr)
         if changes:
             return changes
         first = False
@@ -10683,6 +10720,13 @@ def parser() -> argparse.ArgumentParser:
         "signature", description="print <harness>/<model>/<effort> of the session this runs in"
     )
     p = sub.add_parser(
+        "pool-cooldown",
+        description="the cloud pools cooling down on a spent daily quota: show them, or clear one (or all) so starts"
+        " pick it again",
+    )
+    p.add_argument("action", choices=["show", "clear"])
+    p.add_argument("pool", nargs="?", help="the pool to clear; every cooling one when left out")
+    p = sub.add_parser(
         "agy-quota",
         description="the recorded Antigravity quota-out, kept per model group (gemini, partner): show it, or clear it"
         " after a plan upgrade so a gemini start is no longer refused",
@@ -10920,6 +10964,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             raise Fail("--direct needs --top-level: it marks a lead the owner drives in person")
         if args.cmd == "ssh":
             return ssh_step(args.host, args.why, args.command, args.server)
+        if args.cmd == "pool-cooldown":
+            if args.action == "clear":
+                for name in [args.pool] if args.pool else list(harness_availability_state()):
+                    if pool_cooldown(name) is not None:
+                        clear_harness_unavailable(name)
+            print(cooldown_report())
+            return 0
         if args.cmd == "agy-quota":
             if args.action == "clear":
                 clear_agy_quota()
@@ -11742,6 +11793,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     caller=getattr(args, "calling_checkout", ""),
                 )
             except Fail as e:
+                launched_pools = _known_cloud_pools(str(workspace))
+                if cooled := record_pool_cooldown(launched_pools, (args.agent,), (str(e),)):
+                    raise Fail(f"{e} ({cooled}; the next pool start picks another vendor)") from e
                 if verifier and (failure := classify_harness_failure(str(e))):
                     harness_name = harness_for(args.agent) or args.agent
                     until = record_harness_unavailable(
