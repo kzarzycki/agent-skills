@@ -5,7 +5,7 @@ index, [verbs.md](../verbs.md).
 
 ## `check build`, `check merge`, `land` and the other verbs
 
-`check build` needs every issue the PR closes to be free of `needs-owner`, with exactly one category, a component and
+`check build` needs every issue the PR closes to be free of `needs-owner` and of open asks ([ask.md](ask.md)), with exactly one category, a component and
 exactly one size (a `wayfinder:` ticket needs only `approved:spec` and no `needs-owner`), and its spec approved: the
 owner's current record and `approved:spec`, unless .gatekeeper.yml's `spec.auto` covers it
 (below). A `## Plan` comment needs the same where the `plan` rule asks; whether one is due is the loop's (`loop.py claim

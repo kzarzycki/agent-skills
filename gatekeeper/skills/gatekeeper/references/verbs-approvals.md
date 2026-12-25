@@ -37,7 +37,7 @@ before any): GraphQL still dates it, so it holds on a host until the next edit; 
 refused with the command that renews it. Every approval is a new comment: a re-approval says the spec or plan
 changed, and `approve` minimizes as outdated each earlier record, which it supersedes, where GraphQL says this
 account may. `check build`, `check merge` and `land` record an `approved:spec` (or `approved:plan`) label a person added after the spec's (plan's)
-last edit as `approve` would, removing `needs-owner`, and say so: no setting names who, and a bot's label counts for nothing. One added before the
+last edit as `approve` would, closing its asks and removing `needs-owner`, and say so: no setting names who, and a bot's label counts for nothing. One added before the
 last edit is named and changes nothing. Over REST the last edit is the spec's `updated_at`, which every
 edit moves (and any other change), so a label is recorded only when nothing changed the spec after it.
 
