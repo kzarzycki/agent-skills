@@ -6368,7 +6368,7 @@ def test_a_verifier_reports_logic_change_line_is_posted_with_its_verdict(tmp_pat
 def test_a_verifier_reports_behaviour_change_line_is_posted_and_a_no_without_its_test_refused(
     tmp_path: Path, said: str, kept: bool
 ) -> None:
-    """#5306: the line is read after `Head:`, so a criterion quoting it is none."""
+    """#5306: the last line after `Head:` wins over a criterion quoting one."""
     report = tmp_path / "report.md"
     report.write_text(
         "Verifier: claude, pass 1\n\n## Criteria\n\nBehaviour change: no (quoted)\n\n"
@@ -6381,6 +6381,15 @@ def test_a_verifier_reports_behaviour_change_line_is_posted_and_a_no_without_its
     else:
         with pytest.raises(approvals.Refused, match=r"write `Behaviour change: no \(<test>\)`"):
             approvals.parse_report(report)
+
+
+def test_a_behaviour_change_line_only_quoted_above_head_is_not_posted(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(
+        "Verifier: claude, pass 1\n\n## Criteria\n\nBehaviour change: no (quoted)\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: low — a refactor\n"
+    )
+    assert not any("quoted" in line for line in approvals.parse_report(report)[3])
 
 
 def test_a_carried_verdicts_risk_line_still_holds_the_merge(
