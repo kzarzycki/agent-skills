@@ -47,6 +47,9 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 ## Files
 
 - `scripts/gatekeeper.py`: the CLI, the policy reader and the gate.
+- `scripts/ask.py`: `uv run <this skill's folder>/scripts/ask.py open|close|list|check`, the one record of live work
+  blocked on the owner, in one store per setup. Read [references/ask.md](references/ask.md) before opening or closing
+  an ask, or writing a store adapter.
 - `scripts/init.py`: `uv run init.py --rung <1|2|3|gatekeeper|solo|team> [--repo DIR] [--gate-cmd CMD] [--dry-run] [--check] [--allow-downgrade]` scaffolds `.gatekeeper.yml` for one rung of the adoption ladder (the merge check and `reviewed_by`; at rung 3 the risk levels and `verifier.cross_family`). It only adds keys the repo has not set, keeps comments, writes nothing on a rerun, and refuses a lower rung than the repo's or a file that is no YAML mapping (exit 1). Run it on a repo's first day or to move it up a rung; `--check` runs `check setup` on the result.
 - `scripts/github_adapter.py`: the GitHub adapter. The gatekeeper reaches the tracker, the
   forge and the evidence store only through ports, each served by the adapter the policy's

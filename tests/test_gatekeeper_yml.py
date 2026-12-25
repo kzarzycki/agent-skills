@@ -590,3 +590,13 @@ def test_issue_forms_match_policy() -> None:
     """This repo's own Issue Forms list the components and categories of its `.gatekeeper.yml`, so a PR that adds a
     component without running `issue_forms.py --sync` fails here (#4891)."""
     assert issue_forms.run(Path(__file__).resolve().parent.parent, sync=False) == 0
+
+
+def test_both_readers_accept_a_local_tracker() -> None:
+    """#5284: `tracker: local`, tickets as files, in place of the tracker section; any other scalar stays refused."""
+    assert gk.settings(gk.Policy("tracker: local\n"))["tracker"] == {}
+    loop_config.validate_gatekeeper({"tracker": "local"}, ".gatekeeper.yml")
+    with pytest.raises(gk.Refused, match="outside a section"):
+        gk.settings(gk.Policy("tracker: api\n"))
+    with pytest.raises(loop_config.ConfigError, match="tracker"):
+        loop_config.validate_gatekeeper({"tracker": "api"}, ".gatekeeper.yml")
