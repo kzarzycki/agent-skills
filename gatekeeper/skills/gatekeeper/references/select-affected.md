@@ -14,10 +14,17 @@ targets:
   - name: Core
     paths: ["Sources/Core/**", "Tests/CoreTests/**"]
     tests: [CoreTests]
+    depends_on: [TestSupport]
     naming_rules:
       - source: "Sources/Core/{name}.swift"
         test: "Tests/CoreTests/{name}Tests.swift"
         suite: "CoreTests/{name}Tests"
+      - source: "Tests/CoreTests/{name}Tests.swift"
+        test: "Tests/CoreTests/{name}Tests.swift"
+        suite: "CoreTests/{name}Tests"
+  - name: TestSupport
+    paths: ["Tests/Support/**"]
+    tests: []
   - name: App
     paths: ["App/**"]
     tests: [AppTests]
@@ -35,6 +42,11 @@ targets:
       - {source: "src/{**dir}/{name}.ts", test: "tests/{**dir}/{name}.test.ts"}
       - {source: "tests/{**dir}/{name}.test.ts", test: "tests/{**dir}/{name}.test.ts"}
 ```
+
+A changed test file selects its own suite through a rule whose `source` is the test itself, as each example
+has. Match only the test naming there (`{name}Tests.swift`), so a helper beside the tests runs its whole target.
+A helper that several targets' tests use belongs in its own target they `depends_on` (`TestSupport` above), or in
+`full_suite_globs`: one left inside a single target's `paths` reaches only that target and its dependents.
 
 | Key | Meaning |
 |---|---|
@@ -66,13 +78,20 @@ Where other tests of the target reach the file, leave the rule out.
 
 ## Inputs and output
 
-`--base <ref>` takes the commits since the merge base plus uncommitted and untracked files. `--files <path>...`,
+`--base <ref>` takes the commits since the merge base plus uncommitted and untracked files; a renamed file counts
+under both names and a deleted one still counts. A caller that pipes its own list does the same with
+`git diff --name-only --no-renames`, since rename detection drops the old path. `--files <path>...`,
 or one path per line on stdin, takes the paths as given, relative to the repo root.
 
-`--format json` (default) prints `{"mode", "reason", "targets", "suites", "unmapped"}`. `lines` prints one suite
+`--format json` (default) prints `{"mode", "reason", "targets", "suites", "unmapped",
+"suite_reasons", "full_files"}`: `suite_reasons` maps each selected suite to the changed files that picked it,
+and `full_files` lists the files that made the run `full` (empty when no file did, as for a git failure). `lines` prints one suite
 per line and `args` one shell-quoted line; `--template "--only-testing:{suite}"` wraps each (in `args`,
 `"--filter {suite}"` is two arguments per suite). Both print nothing for `none` and `__FULL__`
-(`--full-token` changes it) for `full`, and the reason on stderr.
+(`--full-token` changes it) for `full`, and the reason, with one line per selected suite, on stderr.
+
+Many runners read an empty filter as "run everything", so branch on the answer before calling one: empty output
+is `none` (run nothing), `__FULL__` is `full` (run with no filter).
 
 ## Wiring it into `checks.changed`
 

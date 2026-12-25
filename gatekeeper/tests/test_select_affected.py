@@ -349,3 +349,58 @@ def test_the_docs_examples_load(tmp_path, language) -> None:
     doc = Path(__file__).resolve().parents[1] / "skills/gatekeeper/references/select-affected.md"
     write(tmp_path, "c.yml", text=doc.read_text().split("```yaml\n")[language + 1].split("```")[0])
     assert sa.load(tmp_path / "c.yml").targets
+
+
+def test_each_suite_says_which_change_picked_it(repo, capsys) -> None:
+    answer = pick(capsys, "Sources/Core/Money.swift", "App/App.swift")
+    assert answer["suite_reasons"] == {
+        "CoreTests/MoneyTests": ["naming rule of Core for Sources/Core/Money.swift"],
+        "FeatureTests": ["Feature depends on Core, changed: Sources/Core/Money.swift"],
+        "AppTests": [
+            "App changed: App/App.swift",
+            "App depends on Core, changed: Sources/Core/Money.swift",
+        ],
+    }
+    assert answer["full_files"] == []
+
+
+def test_full_names_the_files_that_caused_it(repo, capsys) -> None:
+    answer = pick(capsys, "App/App.swift", "Package.resolved", "Makefile")
+    assert answer["full_files"] == ["Package.resolved", "Makefile"]
+    assert pick(capsys, ".agents/affected-tests.yml")["full_files"] == [
+        ".agents/affected-tests.yml"
+    ]
+    write(repo, "c.yml", text="targets: [{name: a, paths: [a], tests: []}]")
+    _, out = run(capsys, "--config", "c.yml", "--files", "a")
+    assert json.loads(out)["full_files"] == ["a"]
+    write(repo, "g.yml", text="targets: [{name: a, paths: [a], tests: ['none/*']}]")
+    _, out = run(capsys, "--config", "g.yml", "--files", "a")
+    assert json.loads(out)["full_files"] == ["a"]
+
+
+def test_args_reports_reasons_on_stderr(repo, capsys) -> None:
+    assert sa.main(["--format", "args", "--files", "App/App.swift"]) == 0
+    assert "AppTests: App changed: App/App.swift" in capsys.readouterr().err
+
+
+def test_the_documented_swift_config_covers_tests_and_helpers(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    doc = Path(__file__).resolve().parents[1] / "skills/gatekeeper/references/select-affected.md"
+    write(tmp_path, "c.yml", text=doc.read_text().split("```yaml\n")[1].split("```")[0])
+    write(tmp_path, "Tests/CoreTests/MoneyTests.swift", "Tests/CoreTests/Fakes.swift")
+    write(tmp_path, "Tests/Support/Clock.swift")
+    monkeypatch.chdir(tmp_path)
+
+    def suites(path: str) -> list[str]:
+        return json.loads(run(capsys, "--config", "c.yml", "--files", path)[1])["suites"]
+
+    assert suites("Tests/CoreTests/MoneyTests.swift") == ["CoreTests/MoneyTests", "AppTests"]
+    assert suites("Tests/CoreTests/Fakes.swift") == ["CoreTests", "AppTests"]
+    assert suites("Tests/Support/Clock.swift") == ["CoreTests", "AppTests"]
+
+
+def test_base_counts_a_deleted_file(repo, capsys) -> None:
+    git(repo, "rm", "-q", "Tool/main.swift")
+    git(repo, "commit", "-qm", "delete")
+    assert json.loads(run(capsys, "--base", "base")[1])["suites"] == ["ToolTests"]

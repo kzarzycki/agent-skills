@@ -244,6 +244,8 @@ def result(
     targets: list[str] | None = None,
     suites: list[str] | None = None,
     unmapped: list[str] | None = None,
+    suite_reasons: dict[str, list[str]] | None = None,
+    full_files: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "mode": mode,
@@ -251,13 +253,15 @@ def result(
         "targets": targets or [],
         "suites": suites or [],
         "unmapped": unmapped or [],
+        "suite_reasons": suite_reasons or {},
+        "full_files": full_files or [],
     }
 
 
-def narrowed(root: Path, target: Target, files: list[str]) -> list[str] | None:
-    """The suites the naming rules give for a target's changed files; None when any file has no
+def narrowed(root: Path, target: Target, files: list[str]) -> list[tuple[str, str]] | None:
+    """The (suite, changed file) pairs the naming rules give for a target's changed files; None when any file has no
     rule whose test exists, so the target runs whole (a suite that doesn't exist runs no test)."""
-    suites: list[str] = []
+    suites: list[tuple[str, str]] = []
     for path in files:
         found = []
         for naming in target.rules:
@@ -266,19 +270,21 @@ def narrowed(root: Path, target: Target, files: list[str]) -> list[str] | None:
                 found.append(fill(naming.suite, match.groupdict()))
         if not found or not (root / path).is_file():
             return None
-        suites += found
+        suites += [(suite, path) for suite in found]
     return suites
 
 
 def select(config: Config, root: Path, changed: list[str], config_path: str) -> dict[str, Any]:
-    full, unmapped = [], []
+    full, unmapped, causes = [], [], []
     direct: dict[str, list[str]] = {}
     for path in changed:
         owners = [target for target in config.targets if matches(path, target.paths)]
         if path == config_path:
             full.append(f"the selector's config changed: {path}")
+            causes.append(path)
         elif matches(path, config.full):
             full.append(f"full_suite_globs matches {path}")
+            causes.append(path)
         elif matches(path, config.ignore):
             continue
         elif owners:
@@ -289,20 +295,30 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
     if unmapped:
         full.append(f"no target or ignore glob matches {', '.join(unmapped)}")
     if full:
-        return result("full", "; ".join(full), unmapped=unmapped)
+        return result("full", "; ".join(full), unmapped=unmapped, full_files=causes + unmapped)
     if not direct:
         return result("none", "every changed file is ignored" if changed else "no file changed")
 
-    dependents: set[str] = set()
-    queue = list(direct)
-    while queue:
-        name = queue.pop()
-        for target in config.targets:
-            if name in target.depends_on and target.name not in dependents:
-                dependents.add(target.name)
-                queue.append(target.name)
+    # each dependent, with the changed targets it depends on
+    dependents: dict[str, list[str]] = {}
+    for origin in (t.name for t in config.targets if t.name in direct):
+        queue, seen = [origin], set()
+        while queue:
+            name = queue.pop()
+            for target in config.targets:
+                if name in target.depends_on and target.name not in seen:
+                    seen.add(target.name)
+                    queue.append(target.name)
+                    dependents.setdefault(target.name, []).append(origin)
 
-    names, suites = [], []
+    names: list[str] = []
+    reasons: dict[str, list[str]] = {}
+
+    def pick(suite: str, why: str) -> None:
+        if why not in reasons.setdefault(suite, []):
+            reasons[suite].append(why)
+
+    changed_files = list(dict.fromkeys(path for files in direct.values() for path in files))
     listed: list[str] | None = None
     for target in config.targets:
         if target.name not in direct and target.name not in dependents:
@@ -312,22 +328,42 @@ def select(config: Config, root: Path, changed: list[str], config_path: str) -> 
         if target.name not in dependents:
             own = narrowed(root, target, direct[target.name])
         if own is not None:
-            suites += own
+            for suite, path in own:
+                pick(suite, f"naming rule of {target.name} for {path}")
             continue
+        why = (
+            [f"{target.name} changed: {', '.join(direct[target.name])}"]
+            if target.name in direct
+            else []
+        )
+        why += [
+            f"{target.name} depends on {origin}, changed: {', '.join(direct[origin])}"
+            for origin in dependents.get(target.name, [])
+            if origin != target.name
+        ]
         for entry in target.tests:
-            if "*" not in entry:
-                suites.append(entry)
-                continue
-            listed = repo_files(root) if listed is None else listed
-            pattern = compile_glob(entry)
-            found = [path for path in listed if pattern.fullmatch(path)]
-            if not found:
-                return result("full", f"target {target.name}: tests glob {entry} matches no file")
-            suites += found
-    if not suites:
-        return result("full", f"the affected targets declare no tests: {', '.join(names)}")
+            found = [entry]
+            if "*" in entry:
+                listed = repo_files(root) if listed is None else listed
+                pattern = compile_glob(entry)
+                found = [path for path in listed if pattern.fullmatch(path)]
+                if not found:
+                    return result(
+                        "full",
+                        f"target {target.name}: tests glob {entry} matches no file",
+                        full_files=changed_files,
+                    )
+            for suite in found:
+                for reason in why:
+                    pick(suite, reason)
+    if not reasons:
+        return result(
+            "full",
+            f"the affected targets declare no tests: {', '.join(names)}",
+            full_files=changed_files,
+        )
     changed_in = ", ".join(t.name for t in config.targets if t.name in direct)
-    return result("selected", f"changed: {changed_in}", names, list(dict.fromkeys(suites)))
+    return result("selected", f"changed: {changed_in}", names, list(reasons), suite_reasons=reasons)
 
 
 def render(answer: dict[str, Any], form: str, template: str, full_token: str) -> str:
@@ -405,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
         print(output)
     if args.format != "json" or code:
         print(f"select_affected: {answer['mode']}: {answer['reason']}", file=sys.stderr)
+        for suite, why in answer["suite_reasons"].items():
+            print(f"select_affected:   {suite}: {'; '.join(why)}", file=sys.stderr)
     return code
 
 
