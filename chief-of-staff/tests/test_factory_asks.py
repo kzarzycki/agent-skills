@@ -121,6 +121,7 @@ def test_github_asks_are_still_collected_when_omnigent_fails(
 
     monkeypatch.setattr(factory, "collect_omnigent", down)
     monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory.factory_sessions, "failing_tasks", lambda *a: [])
     monkeypatch.setattr(factory, "spend", lambda: None)
     monkeypatch.setattr(factory, "STATE", {"sessions": [], "hosts": [{"name": "last good"}]})
     monkeypatch.setattr(factory, "LAST_BY_PR", [{}])

@@ -69,7 +69,7 @@ Each row shows the date of its last real progress: running now, the last story c
 
 | Source | What | How often |
 |---|---|---|
-| Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
+| Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, scheduled tasks, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
 | GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 12 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | Omnigent's `omnigent_usage_*`: cost and tokens by harness, model, host, project and role (24 h, 7 d) and cost per PR (7 d); burn rate per harness (15 min) and the breaker's own gauges; breaker events (24 h); `omnigent_rate_limit_used_percent` | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
@@ -92,6 +92,10 @@ An issue takes the stage of its most advanced open PR. An epic takes the stage o
 ## Claims and lineage
 
 Each PR and issue in flight (building, verifying or queued) is **claimed** while a live session works on it, **orphaned** when only archived sessions did, and **unclaimed** when no session ever recorded it. An issue also counts the sessions on its open PRs. *Claim gaps* lists the orphaned and unclaimed ones, so work nobody holds shows up. Archived sessions show as struck-through chips that still link to the session.
+
+## Sessions & Hosts
+
+Running sessions, failed ones and **failing scheduled tasks** (active tasks whose last run failed, read by `scripts/factory_sessions.py`) are expanded. **Idle sessions**, **Offline hosts** and the session tree, which repeats every session, are folded, each with its count in the header; what you open or close stays that way in your browser. A session in any other state is listed expanded under *Other sessions*, so none is hidden. A paused task is not listed. The page archives nothing: Omnigent does that.
 
 *Session tree* nests every live session under the one that started it (`parent_session_id`, else the creator label) and names the PRs and issues each records.
 

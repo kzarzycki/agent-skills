@@ -327,7 +327,7 @@ function render() {
   }
   ops += '<div class="ops-pane'+(activeTab==="pulse"?"":" off")+'" id="pulse">'
     + pulse(d, running)
-    + '<div style="margin-top:12px">' + sec("lineage", "Session tree", "who started whom, and what each works on", lineage(d), true) + '</div>'
+    + '<div style="margin-top:12px">' + sec("tree", "Session tree ("+(d.sessions||[]).length+")", "every session, idle ones too: who started whom, and what each works on", lineage(d), false) + '</div>'
     + '</div>';
   ops += '</section>';
 
@@ -443,12 +443,20 @@ function pulse(d, running) {
   running.forEach(s => { const k = (s.harness||"?")+" · "+(s.model||"?"); (groups[k] = groups[k] || []).push(s); });
   let h = '<div class="sub">Running now ('+running.length+')</div>' + rows(Object.entries(groups), ([k, ss]) =>
     R('<span class="chip">'+ss.length+'</span>', '<b>'+esc(k)+'</b>', ss.map(s => a(s.link, esc(s.title))+' ('+esc(s.host)+')').join(" · ")), "Nothing running.");
-  const on = (d.hosts||[]).filter(x => x.status === "online"), off = (d.hosts||[]).filter(x => x.status !== "online");
-  h += '<div class="sub">Hosts</div><div class="meta">' + on.map(x => '<span class="chip st-good">● '+esc(x.name)+(x.running ? " · "+x.running+" running" : "")+'</span>').join("") + '</div>'
-    + (off.length ? '<div class="muted small" style="margin-top:6px">Offline: '+off.map(x => esc(x.name)).join(", ")+'</div>' : "");
-  const failed = (d.sessions||[]).filter(s => s.status === "failed");
-  if (failed.length) h += sub("failed", "Failed sessions ("+failed.length+")", rows(failed.sort((x,y)=>y.updated-x.updated), s =>
-    R(status(s.status), a(s.link, esc(s.title)), '<span class="chip">'+esc(s.repo||"other")+'</span><span>'+ago(s.updated)+'</span>')));
+  const all = d.sessions || [], on = (d.hosts||[]).filter(x => x.status === "online"), off = (d.hosts||[]).filter(x => x.status !== "online");
+  const failed = all.filter(s => s.status === "failed"), idle = all.filter(s => !s.status || s.status === "idle");
+  const other = all.filter(s => ![...running, ...failed, ...idle].includes(s));  // a status this page does not know stays in view
+  const row = s => R(status(s.status || "idle"), a(s.link, esc(s.title)), '<span class="chip">'+esc(s.role)+'</span><span>'+esc(s.host)+'</span>'
+    + (s.cards ? '<span class="chip st-warn">'+s.cards+' card'+(s.cards===1?'':'s')+'</span>' : '') + '<span>'+ago(s.updated)+'</span>');
+  const latest = (x, y) => (y.updated||0) - (x.updated||0);
+  if (failed.length) h += sub("pulse-failed", "Failed sessions ("+failed.length+")", rows(failed.sort(latest), row), true);
+  const tasks = d.failing_tasks || [];
+  if (tasks.length) h += sub("pulse-tasks", "Failing scheduled tasks ("+tasks.length+")", rows(tasks, t =>
+    R(status("failed"), a(t.link, esc(t.name)), "last run "+ago(t.at))), true);
+  if (other.length) h += sub("pulse-other", "Other sessions ("+other.length+")", rows(other.sort(latest), row), true);
+  h += '<div class="sub">Hosts online ('+on.length+')</div><div class="meta">' + on.map(x => '<span class="chip st-good">● '+esc(x.name)+(x.running ? " · "+x.running+" running" : "")+'</span>').join("") + '</div>';
+  if (off.length) h += sub("pulse-offline", "Offline hosts ("+off.length+")", '<div class="meta">'+off.map(x => '<span class="chip">○ '+esc(x.name)+'</span>').join("")+'</div>');
+  if (idle.length) h += sub("pulse-idle", "Idle sessions ("+idle.length+")", groupBy(idle.sort(latest).map(s => ({...s, repo: s.repo || "other"})), "repo", row));
   return h;
 }
 

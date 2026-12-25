@@ -321,6 +321,13 @@ def test_a_merged_pr_a_manifest_entry_lists_is_its_progress(factory) -> None:
     assert (row["stories"], row["finished"]) == ([1, 2], False)
 
 
+def test_a_story_a_manifest_entry_lists_beside_its_epic_counts_once(factory) -> None:
+    e = epic(1, 1, 2, children=[2], stories=[story(2), story(3, 1)])
+    entry = {"id": "x", "title": "X", "epics": ["o/a#1"], "issues": ["o/a#2"]}
+    w = work(factory, [repo(issues=[e, issue(2, parent=1)])], manifest=[entry])
+    assert only(w)["stories"] == [1, 2]
+
+
 def test_the_windows_are_settings(factory, tmp_path: Path) -> None:
     import cos_values
 
