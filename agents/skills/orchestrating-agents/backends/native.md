@@ -37,7 +37,7 @@ There is no cloud mode here: `claude-cloud` runs `claude` on this machine, and `
 `start` prints the agent's id, permission mode and log. A report is complete when the CLI has exited; what a leftover child
 writes later isn't waited for. `message` resumes the conversation (`claude --resume`, `codex exec resume`) under the flags it
 started with, once the CLI has ended, and stops what its last turn left running. `close` stops the CLI and everything it started
-(`scripts/job.py`, whose docstring names a macOS limit); where the job record can't be read it refuses and names the folder
+(the gatekeeper skill's `job.py`, whose docstring names a macOS limit); where the job record can't be read it refuses and names the folder
 to delete by hand once no process is left. Each agent's records and logs are in `~/.agents/local-agents/<id>/`.
 
 A report or question file already at the path, another open agent's claim on it, or an agent whose record can't be read

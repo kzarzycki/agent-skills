@@ -14,9 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_job import JOB_HELPER_SCRIPT, ROOT, load_job_module, run_job, wait_for_file
-
-GATEKEEPER_SCRIPTS = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+from test_job import GATEKEEPER_JOB_SCRIPT, load_job_module, run_job, wait_for_file
 
 job = load_job_module()
 
@@ -226,7 +224,7 @@ def test_a_job_is_found_by_an_ancestors_id(tmp_path: Path, monkeypatch, route) -
 
 def inner_start(tmp_path: Path, command: str, name: str = "inner") -> str:
     """The shell words with which a job starts a job of its own."""
-    args = [sys.executable, str(JOB_HELPER_SCRIPT), "start"]
+    args = [sys.executable, str(GATEKEEPER_JOB_SCRIPT), "start"]
     args += ["--record", str(tmp_path / f"{name}.json"), "--host-md", str(tmp_path / "host.md")]
     return " ".join([*args, "--", command])
 
@@ -284,7 +282,7 @@ def test_a_nested_guardian_stops_its_group_on_term_and_not_before(tmp_path: Path
     script = f"(trap '' TERM; exec sleep 60) & echo $! > {pid_file}; {end}"
     read, write = os.pipe()
     args = ["_guard", "--record", str(record), "--job-id", "job-inner", "--ready-fd", str(write)]
-    helpers = [str(JOB_HELPER_SCRIPT.parent), str(pid_file), str(polls)]
+    helpers = [str(GATEKEEPER_JOB_SCRIPT.parent), str(pid_file), str(polls)]
     guardian = subprocess.Popen(
         [sys.executable, "-c", POLLED, *helpers, *args, "--", "sh", "-c", script],
         env={**os.environ, job.ANCESTORS_ENV: "job-outer"},
@@ -362,7 +360,7 @@ def test_a_gatekeeper_check_carries_the_outer_ids(tmp_path: Path) -> None:
             "python",
             "-c",
             code,
-            str(GATEKEEPER_SCRIPTS),
+            str(GATEKEEPER_JOB_SCRIPT.parent),
         ],
         capture_output=True,
         text=True,
@@ -721,7 +719,7 @@ def test_a_nested_guardian_that_cannot_list_kills_only_its_own_unreaped_childs_g
     read, write = os.pipe()
     args = ["_guard", "--record", str(record), "--job-id", "job-inner", "--ready-fd", str(write)]
     guardian = subprocess.Popen(
-        [sys.executable, "-c", GUARDIAN, str(JOB_HELPER_SCRIPT.parent), *args]
+        [sys.executable, "-c", GUARDIAN, str(GATEKEEPER_JOB_SCRIPT.parent), *args]
         + ["--", "sh", "-c", script],
         env={**os.environ, job.ANCESTORS_ENV: "job-outer"},
         pass_fds=(write,),
@@ -1087,7 +1085,7 @@ def test_an_unprivileged_gate_check_does_not_pass_over_a_detached_child_without_
     """Real processes and a budget: only an unprivileged reader is refused such a leader's environ."""
     python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
     done = subprocess.run(
-        [sys.executable, "-c", UNPRIVILEGED, str(GATEKEEPER_SCRIPTS), python],
+        [sys.executable, "-c", UNPRIVILEGED, str(GATEKEEPER_JOB_SCRIPT.parent), python],
         capture_output=True,
         text=True,
         check=False,

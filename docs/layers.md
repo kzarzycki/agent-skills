@@ -83,7 +83,6 @@ skills:
   implement-spec: {plane: craft}
   improve-codebase-architecture: {plane: craft}
   loop-me: {plane: craft}
-  orchestrating-agents: {plane: craft}
   pr: {plane: craft}
   property-testing: {plane: craft}
   prototype: {plane: craft}
@@ -112,11 +111,12 @@ skills:
   find-conversation: {plane: craft}
   github-project-board-setup: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports
   github-tracker: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports; evidence is the gatekeeper's, which an adapter names outright
-  omnigent-agents: {plane: adapters, implements: [orchestrating-agents]}   # runner port
-  operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
+  orchestrating-agents: {plane: adapters}   # the runner port, its local backend and the choice of harness; runs processes, so no method (#5011)
+  omnigent-agents: {plane: adapters}   # runner port
+  operating-omnigent: {plane: adapters}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
-  cloud-run: {plane: adapters, implements: [orchestrating-agents]}   # runs a command in a Claude cloud session; used by loop and omnigent (#4758)
+  cloud-run: {plane: adapters}   # runs a command in a Claude cloud session; used by loop and omnigent (#4758)
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
@@ -125,9 +125,6 @@ skills:
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
-  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
-  orchestrating-agents -> gatekeeper: {reason: "a verifier's `by_risk` entry matches the gate's own rating of its PR (`check rerun`), asked where that skill is installed and unrated where it isn't; the loop could pass the rating instead once it starts agents only through agents.py", removed_by: "#5012"}
-  orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
 ```
 
@@ -139,7 +136,7 @@ exceptions:
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
 | `engineering` | `craft` | every craft skill above under `engineering/`, `browsing` |
-| `agents` | `craft` | `orchestrating-agents`: one command that starts, messages, waits on, lists and closes agents, with or without Omnigent, its local and native backends, the loop config's reader and the job tracker; depends on nothing, used by `engineering`, `loop`, `omnigent` and `cloud-run` (#5011) |
+| `agents` | `adapters` | `orchestrating-agents`: one command that starts, messages, waits on, lists and closes agents, with or without Omnigent, its local and native backends, and the loop config's reader; depends on `gatekeeper`, whose `job.py` tracks its processes, and is used by `engineering`, `loop`, `omnigent` and `cloud-run` (#5011) |
 | `cloud-run` | `adapters` | `cloud-run`: run a command in a Claude cloud session on a pushed head and get its exit code, set up and check the repo's cloud environment (`claude_cloud.py`, `claude_environments.py`); depends on `agents`, used by `loop` and `omnigent` (#4758) |
 | `guards` | `adapters` | `guards`: the push guards (`push_merge_guard`, `hold_guard`) and their shell parser, git's pre-push hook for any agent or person, settings in `.agents/guards.yml`; ships to every target and depends on nothing (#4756) |
 | `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |

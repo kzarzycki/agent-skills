@@ -8,7 +8,7 @@
 
 agents.py is the command to use: it chooses the harness and model, calls this, and resumes a conversation (`message`). The CLI's stdin is the brief, which
 names the report path; the CLI writes it, or `<report>.question`. The harness is taken as given and checked against `harnesses:` (loop_config.py) right before each launch, a message's too.
-The process is job.py's to start, inspect and stop; each agent's record and log are under
+The process is the gatekeeper skill's job.py's to start, inspect and stop; each agent's record and log are under
 `~/.agents/local-agents/<id>/`. Permissions and their limits: backends/native.md. agy is not offered: it isn't proven
 here.
 """
@@ -28,9 +28,9 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
+from _installed import installed
 from choice import LOOP_CONFIG
 
-HERE = Path(__file__).resolve().parent
 STATE = Path(".agents") / "local-agents"
 QUESTION = ".question"
 CODEX_SESSION = re.compile(
@@ -102,8 +102,8 @@ def refuse_unlisted(harness: str, root: Path) -> None:
 
 
 def job(*args: str, **kw: object) -> subprocess.CompletedProcess:
-    """``job.py`` with ``args``."""
-    cmd = [sys.executable, str(HERE / "job.py"), *args]
+    """The gatekeeper skill's ``job.py`` with ``args``."""
+    cmd = [sys.executable, str(installed("gatekeeper") / "job.py"), *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)  # type: ignore[call-overload]
 
 

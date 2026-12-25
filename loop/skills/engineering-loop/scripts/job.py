@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""engineering-loop/scripts/job.py: forwarder to the `orchestrating-agents` skill's scripts/job.py, with the same
-arguments, stdio and exit code, so the loop's instructions name a script of their own skill."""
+"""engineering-loop/scripts/job.py: forwarder to the `gatekeeper` skill's scripts/job.py.
+
+`job.py` lives in `gatekeeper` (layer 2) so `gatekeeper` can use it when installed without `loop`,
+and `loop` (layer 3, which depends on `gatekeeper`) forwards to it with the same arguments, stdio
+and exit code.
+"""
 
 import runpy
 import sys
@@ -11,7 +15,7 @@ if __name__ != "__main__":
 
 from _installed import installed
 
-target = installed("orchestrating-agents") / "job.py"
+target = installed("gatekeeper") / "job.py"
 # as if the target ran itself, so no forwarder beside this one is importable
 sys.path[0] = str(target.parent)
 # the target loads its own `_installed`, not this folder's

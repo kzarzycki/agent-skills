@@ -31,7 +31,7 @@ excluded_skills:
 - setup-matt-pocock-skills
 owned_overlays:
 - path: overlays/skills/ask-matt/SKILL.md
-  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
+  sha256: cbe5c6657cbbd7c090b6db0e35424a19be24e54b7a355c8e6c094492a8419b7f
   mode: '100644'
 - path: overlays/skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -532,7 +532,7 @@ license_files:
   mode: '100644'
 output_files:
 - path: skills/ask-matt/SKILL.md
-  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
+  sha256: cbe5c6657cbbd7c090b6db0e35424a19be24e54b7a355c8e6c094492a8419b7f
   mode: '100644'
 - path: skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c

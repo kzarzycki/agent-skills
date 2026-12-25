@@ -9,13 +9,13 @@ pidfile="$work/job.pid"
 
 cleanup() {
   if [ -f "$rec" ]; then
-    python3 "$repo/agents/skills/orchestrating-agents/scripts/job.py" stop --record "$rec" >/dev/null 2>&1 || true
+    python3 "$repo/gatekeeper/skills/gatekeeper/scripts/job.py" stop --record "$rec" >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
 }
 trap cleanup EXIT
 
-python3 "$repo/agents/skills/orchestrating-agents/scripts/job.py" start \
+python3 "$repo/gatekeeper/skills/gatekeeper/scripts/job.py" start \
   --record "$rec" \
   --log "$log" \
   --pid-file "$pidfile" \

@@ -309,16 +309,6 @@ def test_every_copy_of_the_resolver_is_listed_and_the_same() -> None:
     assert len({(REPOSITORY / copy).read_bytes() for copy in RESOLVERS}) == 1
 
 
-def test_the_gatekeepers_job_tracker_is_the_agents_packages_byte_for_byte() -> None:
-    """`job.py` is the orchestrating-agents skill's (#5011), but `gatekeeper.py` runs each check through it as a module
-    and may name no other plane's skill, so its package, which installs alone, ships the same file."""
-    copies = (
-        "agents/skills/orchestrating-agents/scripts/job.py",
-        "gatekeeper/skills/gatekeeper/scripts/job.py",
-    )
-    assert len({(REPOSITORY / copy).read_bytes() for copy in copies}) == 1
-
-
 @pytest.mark.parametrize("copy", RESOLVERS)
 def test_the_resolver_finds_a_skill_in_claude_codes_cache(copy: str, tmp_path: Path) -> None:
     """Claude Code installs each plugin at `<marketplace>/<plugin>/<version>/` in its cache and marks a version an

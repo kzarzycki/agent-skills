@@ -60,8 +60,8 @@ family, and refuses it only where the repo's policy requires another.
 What it starts comes from the loop config ([references/loop-config.md](references/loop-config.md), read it before changing
 that): `harnesses:` is what the developer permits, `agents.<role>` what is preferred, so a preferred harness outside the list
 is skipped and a `--harness` outside it refused. The list is checked again before each launch, a message's too.
-`scripts/choice.py` is that choice, `scripts/loop_config.py` the config's reader (`from_env.py` beside it tells it the
-invoking harness), and `scripts/job.py` starts, inspects and stops a detached run.
+`scripts/choice.py` is that choice and `scripts/loop_config.py` the config's reader (`from_env.py` beside it tells it the
+invoking harness).
 
 ## Backend
 

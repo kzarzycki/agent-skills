@@ -57,7 +57,7 @@
     },
     {
       "name": "agents",
-      "description": "Start, message, wait on, list and close agents with one command, with or without Omnigent: it chooses the harness and model from the loop config, and a backend runs the agent. Depends on nothing.",
+      "description": "Start, message, wait on, list and close agents with one command, with or without Omnigent: it chooses the harness and model from the loop config, and a backend runs the agent.",
       "source": "./agents",
       "category": "workflow",
       "tags": ["agents", "orchestration", "subagents", "codex", "harness"]

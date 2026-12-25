@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -203,7 +204,9 @@ def test_the_brief_holds_the_role_line_the_paths_and_the_task(world: World) -> N
     world.config("harnesses: [claude]\n")
     assert world.start() == 0
     brief = world.brief()
-    role = ROOT / "loop/skills/engineering-loop/verifier.md"
+    # beside the module in use, which another test may have loaded from a different checkout (vendoring's stage copy)
+    pack = Path(agents.choice.__file__).resolve().parents[4]
+    role = pack / "loop/skills/engineering-loop/verifier.md"
     assert f"Your role file is {role}; read it first." in brief
     assert f"final report to {world.report}, once" in brief
     assert f"question to {world.report}.question" in brief
@@ -252,9 +255,12 @@ def test_an_own_agy_is_a_native_subagent_and_another_ones_agy_is_not_offered(
 
 @pytest.fixture
 def alone(world: World) -> Path:
-    """The skill as an install without `omnigent`, `loop` or `gatekeeper` lays it out; its agents.py."""
+    """The `agents` package as an install without `omnigent` or `loop` lays it out, with the one it depends on; its
+    agents.py."""
     skill = world.tmp / "install/skills/orchestrating-agents"
-    shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    for folder in (SKILL, ROOT / "gatekeeper/skills/gatekeeper"):
+        ignored = shutil.ignore_patterns("__pycache__")
+        shutil.copytree(folder, skill.parent / folder.name, ignore=ignored)
     return skill / "scripts/agents.py"
 
 
@@ -464,6 +470,10 @@ def test_a_message_stops_what_the_last_turn_left_running(world: World, capsys, m
 def test_an_agent_whose_job_record_cannot_be_read_takes_no_message(world: World, capsys) -> None:
     agent = codex_agent(world, capsys)
     record = agents.local_backend.agent_dir(agent) / "job.json"
+    end = time.monotonic() + 10
+    while json.loads(record.read_text())["status"] != "exited":  # job.py's last write, after `wait`
+        assert time.monotonic() < end, "job.py never closed the record"
+        time.sleep(0.02)
     kept = record.read_text()
     record.write_text("{")
     assert agents.main(["message", agent, "go on then"]) == 1
