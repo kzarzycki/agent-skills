@@ -1,8 +1,8 @@
 ---
 name: gh-quota
-description: Name who spends a GitHub account's API quota - a logging gh shim that records one line per call (time, host, session, cwd, parent command, arguments) without changing gh's output or exit code, a one-command report of calls per caller over the last N minutes, and the account's measured calls/min. Use when the account's rate limit empties early, to name the next burn, or to measure a fix.
+description: Name who spends a GitHub account's API quota (logging gh shim, per-caller report, measured calls/min) and monitor GitHub Actions CI job durations, queue wait vs execution time, runner minutes, budget breaches, and >2x duration regressions. Use when the account's rate limit empties early, to name the next burn, or to track and alert on slow CI jobs.
 metadata:
-  requires: "gh python3"
+  requires: "gh>=2.48 python3 uv"
 ---
 
 # gh-quota
@@ -53,6 +53,49 @@ The shim makes each machine keep its own count, and the report names the caller.
   - `gh api rate_limit` costs no quota but can disagree with the counter GitHub enforces: it can show
     most of the bucket left while every call is refused. Read headers (`gh api -i user`) to know what
     is left.
+- [scripts/ci_duration.py](scripts/ci_duration.py), the GitHub Actions CI job duration monitor and
+  slow-job alert script (run via `uv run` when using `--config`):
+  - Queries completed workflow runs, jobs, and steps via `gh api --paginate --slurp` across
+    `--repo OWNER/REPO` (repeatable) or `repos:` in `--config <yaml>`. Current (`--window`,
+    default `24h`) and trailing baseline (`--baseline-window`, default `7d`) windows are queried
+    separately and bisected automatically if a range hits GitHub's 1000-run search cap, so a busy
+    window never starves the baseline.
+  - Splits each job into **queue wait time** (`started_at - created_at`) and **execution time**
+    (`completed_at - started_at`), separates GitHub-hosted vs self-hosted runner minutes from job
+    labels, computes per-repo / per-workflow / per-job p50, p95, and max, and lists the top slowest
+    steps for over-budget or regressed jobs. Jobs with conclusion `skipped`, `cancelled`, or
+    `neutral` are excluded from duration percentiles, budgets, and baselines so they cannot mask
+    regressions, while their execution time is still counted in runner minutes burned.
+  - Budget rules in `budgets:` match globs on `repo`, `workflow`, and `job`; the first matching
+    rule wins **independently per dimension** (`max_exec_seconds`/`max_seconds`,
+    `max_queue_seconds`, `max_wall_seconds`), so a wildcard queue rule never shadows a specific
+    exec rule. Unknown config keys and non-finite numbers are rejected.
+  - Emits `--format markdown|json|prom` (Prometheus textfile metrics) and exits `0` when clean,
+    `1` when any budget rule or `> 2x` trailing-baseline p50 regression is breached
+    (`--no-fail-on-alert` keeps exit `0`), or `2` on config/API/I/O errors or truncated run
+    fetches (`--allow-truncated` suppresses exit `2` on truncation while keeping the warning).
+
+## CI duration config (`--config`)
+
+```yaml
+repos:
+  - example/app
+window_hours: 24
+baseline_window_hours: 168
+regression_factor: 2.0
+regression_min_samples: 2
+regression_min_duration_s: 10.0
+top_steps: 5
+budgets:
+  - repo: "*"
+    job: "*metadata*"
+    max_exec_seconds: 45
+  - repo: "example/app"
+    workflow: "CI"
+    job: "lint*"
+    max_exec_seconds: 60
+    max_queue_seconds: 30
+```
 
 ## Naming a burn
 
