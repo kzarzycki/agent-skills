@@ -58,9 +58,9 @@ from kzarzycki/project-templates; the skill's § Adopting the loop lists them.
 
 Each developer picks how agents run (the `orchestrating-agents` skill) with
 `backend: <native|omnigent|herdr-link>` in the loop config (`.agents/loop.yml`, or
-their own gitignored `.agents/loop.local.yml`); unset means native subagents. The verifier comes from the other model family when the
-backend can start it (Omnigent can; native starts only its own harness's subagents);
-otherwise the PR body says `verifier: same family`.
+their own gitignored `.agents/loop.local.yml`); unset means this machine, with no server. Either way
+`harnesses: [codex, claude]` in `~/.agents/loop.local.yml` lets a Claude session have Codex verify, and the reverse. A
+verifier of the author's own family is named so in the PR body: `verifier: same family`.
 
 ## Start a chief of staff
 

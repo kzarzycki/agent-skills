@@ -242,7 +242,7 @@ implementations with graceful degradation:
 
 | Seam | Native Claude / T3code (`orchestrating-agents` native) | Plain Herdr (CLI / managed sessions) | Omnigent (host & cloud `omnigent-agents`) |
 |---|---|---|---|
-| `spawn` | Native background subagents (same harness/family) | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
+| `spawn` | Native background subagents, and another vendor's CLI as a tracked process | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
 | `await` | In-session subagent turn-end notification (lost if parent exits) | Session peer list / turn completion while host is running | Server-side subscriptions, host and cloud alike: `subscribe: true` on `sys_session_create`, else `sys_session_subscribe` |
 | `watch` | Foreground wait or manual resume (a closed local CLI cannot wake hours later) | Local foreground wait or user-triggered resume | Server-side `sys_pr_watch` (checks, labels such as `loop:dequeued`, reviews, merge, close) and `sys_reminder_set` timers |
 | `place` | Single local host (matched against `~/.agents/loop.local.yml` `host:`) | Local host(s) managed by Herdr | Capability matching across online hosts (`GET /v1/hosts`; `required_capabilities` on `sys_session_create`) and cloud environments |

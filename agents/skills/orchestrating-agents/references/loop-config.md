@@ -3,8 +3,8 @@
 Read before changing what a start runs or where a value comes from. A `scripts/` path is relative to this skill's folder.
 
 **Model and effort.** Every start takes its model, effort and agent from configuration, never from code:
-`scripts/loop_config.py` is the one resolver, read it before changing what a start runs or where a value comes from.
-It reads up to four YAML files of one format, lowest first: the setup's `~/.agents/loop.yml` (the person's setup repo
+`scripts/loop_config.py` is the one resolver and `scripts/choice.py` the one choice from what it reads, for every role and
+backend. It reads up to four YAML files of one format, lowest first: the setup's `~/.agents/loop.yml` (the person's setup repo
 links it into every host, or Omnigent or dotfiles deliver it), this machine's `~/.agents/loop.local.yml`, the repo's
 committed `.agents/loop.yml` and the checkout's gitignored `.agents/loop.local.yml` (a linked worktree reads its main
 checkout's too, below its own, key by key; `show` names the file each value came from); then the flags (`--model`,
@@ -17,7 +17,7 @@ YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
 
 ```yaml
 harnesses: [codex, claude]         # what a session may be started on (below); never in the committed file
-backend: omnigent                  # orchestrating-agents' backend: native (default), omnigent or herdr-link
+backend: omnigent                  # what runs agents: omnigent, herdr-link or native (no server); unset: the session's own
 agents:
   autocompact: 300k                # every role; a role, or a higher file, narrows it
   effort: <level>
@@ -129,9 +129,10 @@ the top level only. `by_size` matches the largest `size:<S>` label on the issues
 read with `gh`); `by_risk` matches a worker's highest `risk:<level>` label on them, and a verifier's `check rerun` rating
 of its `--pr`, so a PR rated high never gets the low entry. Harnesses are `claude`, `claude-cloud`, `codex`, `agy` and `agy-cloud` (`harnesses:`' `agy` allows both agy ones):
 the agent `auto` (`start auto ...`) starts the one the role's `harness` names, `--harness` beats both it and a
-named agent (a verifier's runs that one candidate), a verifier's `harness` with its `model` and `effort` is its first
+named agent (it runs that one candidate), a role's `harness` with its `model` and `effort` is its first
 candidate and its `fallback` entries the candidates after it, each run on its own entry's `model` and `effort`, never
-another harness's (none where the entry names none: the harness's own config decides). `agents.lead.autocompact` (else the top's) is the lead's
+another harness's (none where the entry names none: the harness's own config decides). With no harness set, a verifier's
+candidates are the `harnesses:` list in its order, and any other role's the harness in use first. `agents.lead.autocompact` (else the top's) is the lead's
 `--autocompact`, and `agents.<role>.tools` a lean child's tools. Repo policy keys (`spec`,
 `land`, `risk`, `checks` and the like) belong in the repo's `.gatekeeper.yml`, and a loop.yml holding one is refused on every read, as is any
 removed or moved key, a wrong value and a file that does not parse: a start fails naming the file, never runs as if

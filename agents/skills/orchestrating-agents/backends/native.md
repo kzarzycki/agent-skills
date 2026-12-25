@@ -1,11 +1,15 @@
-# Orchestrating with native subagents
+# The local backend: native subagents and tracked CLIs
 
-The default backend for plain Claude Code, T3code, and any harness with built-in
-subagents: zero external server or setup required.
+The default backend for plain Claude Code, T3code, and any harness with built-in subagents: zero external server or setup
+required. `scripts/agents.py start` ([SKILL.md](../SKILL.md), Starting an agent) chooses the harness and writes the brief
+here as on every backend. Your own harness is a native subagent, which only you can start; another vendor's runs as a
+tracked process.
+
+## A native subagent of your own harness
 
 - **`spawn` (start / message / list / close):** start your harness's own subagent tool in
-  the background, working in the item's worktree. The first message is the role file's path
-  plus the specifics (spec and item, worktree, branch, base, report path). Name agents by
+  the background, working in the item's worktree, on the model `agents.py start` prints. The first message is the path of
+  the brief it wrote. Name agents by
   spec, item and role (`s120-parser-worker`, `s120-verifier-p1`: one verifier per pass).
   Message via the harness's send-to-agent operation while live (otherwise start a fresh
   subagent pointing at the earlier report), inspect live agents through the harness's
@@ -22,33 +26,22 @@ subagents: zero external server or setup required.
   therefore cannot satisfy a project policy that requires one; whether a session URL is
   required is the consuming project's own policy decision.
 
-## A child of another model family
+## Another vendor's CLI as a tracked process
 
-This backend starts only native subagents of your own harness. A child of another model
-family (which role does is the caller's policy: under the engineering loop, its
-SKILL.md, Independent verification) is the Omnigent backend's
-(the `omnigent-agents` skill); never start it with a bare CLI (`claude -p`, `codex exec`,
-`omp`, `gemini -p`, `agy -p`) from a tool call, since nothing then lists, watches or
-closes it. Without Omnigent, a fresh native subagent of your own harness is the only
-child to start.
+`agents.py` runs `claude` or `codex` through `scripts/local_backend.py`, with the brief on its stdin and a report file out, so
+the CLI is listed, watched and closed: never start one with a bare CLI (`claude -p`, `codex exec`, `omp`, `gemini -p`,
+`agy -p`) from a tool call, since nothing then does. It runs only where `harnesses:` allows it
+([loop-config.md](../references/loop-config.md), Allowed harnesses). agy isn't offered as another vendor's: it isn't proven here.
+There is no cloud mode here: `claude-cloud` runs `claude` on this machine, and `start` says so.
 
-## The local backend: another vendor's CLI as a tracked process
-
-`scripts/local_backend.py` runs `claude` or `codex` with a brief file in and a report file out, so the CLI is listed,
-watched and closed. The loop's instructions don't use it yet, and the section above holds for them until they do (#4630).
-The CLI runs only where `harnesses:` allows it ([loop-config.md](../references/loop-config.md), Allowed harnesses). agy isn't
-offered: it isn't proven here.
-
-| Command | Does |
-|---|---|
-| `start <claude\|codex> <brief> <report> [--model M] [--workspace DIR]` | starts the CLI in the checkout with the brief on stdin and prints its id, permission mode and log; the brief names the report path |
-| `wait <id> [--timeout S]` | 0: the report is written; 1: the CLI ended without it, naming the log; 3: it wrote `<report>.question`; 4: still running. A report is complete when the CLI has exited; what a leftover child writes later isn't waited for |
-| `list` | the agents not closed yet |
-| `close <id>` | stops the CLI and everything it started (`scripts/job.py`, whose docstring names a macOS limit). Where the job record can't be read it refuses and names the folder to delete by hand once no process is left |
+`start` prints the agent's id, permission mode and log. A report is complete when the CLI has exited; what a leftover child
+writes later isn't waited for. `message` resumes the conversation (`claude --resume`, `codex exec resume`) under the flags it
+started with, once the CLI has ended, and stops what its last turn left running. `close` stops the CLI and everything it started
+(`scripts/job.py`, whose docstring names a macOS limit); where the job record can't be read it refuses and names the folder
+to delete by hand once no process is left. Each agent's records and logs are in `~/.agents/local-agents/<id>/`.
 
 A report or question file already at the path, another open agent's claim on it, or an agent whose record can't be read
-(so its claim can't be told) refuses the start. Nothing resumes an
-agent: answer a question in a new brief.
+(so its claim can't be told) refuses the start.
 
 Permissions are set by flags, over the developer's own defaults, and nobody can approve anything:
 
@@ -57,7 +50,9 @@ Permissions are set by flags, over the developer's own defaults, and nobody can 
 | `claude` | `--permission-mode acceptEdits --permission-prompts none`, Bash in the [sandbox](https://code.claude.com/docs/en/sandbox-reference.md) with no unsandboxed retries, except [your own `sandbox.excludedCommands`](https://code.claude.com/docs/en/sandbox-setup), which run outside it where your allow rules or `acceptEdits` permit them; it refuses to start where the sandbox can't (Linux needs `bubblewrap` and `socat`) | reach a host that isn't allowed (so no `gh`, push or package install), write outside the workspace and its temporary folder, edit `.claude` or `.git` settings |
 | `codex` | `--sandbox workspace-write`, `approval_policy=never`, network off, execpolicy `.rules` ignored | reach the network (so no `gh`, push or package install), write outside the workspace and temporary folders, commit (`.git` is read-only) |
 
-The limits in the last column are the sandbox's: a `claude` command you excluded from it has none of them.
+The limits in the last column are the sandbox's: a `claude` command you excluded from it has none of them, nor has any
+`claude` in a Claude cloud session's VM, which has no command sandbox: Claude Code says so in the log and starts anyway, since
+the VM isolates it.
 
 A report folder outside the workspace is added as a writable directory. The developer's allow rules and allowed hosts
 for Claude Code, and each CLI's hooks and MCP servers, still apply, and hooks and MCP servers run outside the sandbox.

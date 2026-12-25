@@ -6,7 +6,10 @@ description: The Omnigent backend of orchestrating-agents - start, message, wait
 # Orchestrating with Omnigent
 
 The Omnigent backend of the `orchestrating-agents` skill, whose rules hold here. A `scripts/`
-path is relative to this skill's folder; run it with `python3` (standard library only).
+path is relative to this skill's folder; run it with `python3` (standard library only). That skill's
+`scripts/agents.py` starts, waits for, messages and closes a session here with the same command as without Omnigent,
+and makes the same choice: `omnigent_agent.py` loads its `choice.py` for what a start runs on, and only says what this
+server's hosts can run. The commands below are for what that one leaves out: other hosts, leads in the cloud, watching.
 
 Start each worker or verifier with its own background command, whose exit wakes you; keep
 working meanwhile:

@@ -1,6 +1,6 @@
 ---
 name: orchestrating-agents
-description: Start, message, wait on, watch, list and close agent sessions through one backend (native subagents, Omnigent or herdr-link), with reports as files and questions as files. Use when starting a child agent such as a worker, verifier or lead, waiting on or collecting the agents you started, or choosing which backend runs them. Operating or repairing a runner backend itself belongs to that backend's operations skill.
+description: Start, message, wait on, list and close agents with one command, agents.py, with or without Omnigent - it picks the harness and model from the loop config, and another vendor's CLI runs as a tracked process - with reports as files and questions as files. Use when starting a child agent such as a worker, verifier or lead, waiting on or collecting the agents you started, or choosing which harness, model or backend runs them. Operating or repairing a runner backend itself belongs to that backend's operations skill.
 ---
 
 # Orchestrating agents
@@ -25,7 +25,7 @@ degradation where a local runtime lacks an always-on server):
 
 | Seam | Native Claude / T3code | Plain Herdr (CLI / managed sessions) | Omnigent (host & cloud) |
 |---|---|---|---|
-| `spawn` | Harness background subagents (same family) | Managed CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
+| `spawn` | Harness background subagents, and another vendor's CLI as a tracked process | Managed CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
 | `await` | In-session subagent notification (ends if parent exits) | Live session peer/completion tracking while host runs | Server-side subscriptions, host and cloud alike: `subscribe: true` on `sys_session_create`, else `sys_session_subscribe` |
 | `watch` | Foreground wait or manual resume (closed local CLI cannot wake offline) | Foreground wait or user-triggered resume | Server-side `sys_pr_watch` (checks, labels such as `loop:dequeued`, reviews, merge, close) and `sys_reminder_set` timers |
 | `place` | Single local host (`~/.agents/loop.local.yml` `host:`) | Local host(s) managed by Herdr | Capability-matched placement across hosts (`GET /v1/hosts`; `required_capabilities` on `sys_session_create`) and cloud envs |
@@ -39,33 +39,62 @@ forge, not in local supervisor files). An always-on server adapter upgrades `awa
 receive background wakeups hours later, so it falls back cleanly to foreground waits or
 resuming on the next user turn.
 
+## Starting an agent
+
+One command, whichever backend runs it. `scripts/agents.py` makes every choice and writes the brief; the backend only runs
+the agent. Run it with `python3` (standard library; a `scripts/` path is relative to this skill's folder):
+
+| Command | Does |
+|---|---|
+| `agents.py start --role <R> [--pr N] [--harness H] [--model M] [--effort E] [--author SIG] [--title T] [--workspace DIR] <brief> <report>` | chooses the harness, model and effort, writes the brief to `<report>.agent-brief.md` and starts the agent, printing its `id`. For your own harness without Omnigent it starts nothing and prints the brief's path and the model: start a native subagent with them |
+| `agents.py wait <id> [--timeout S]` | exits 0 with the report, 1 when it failed, 3 with `<report>.question`, 4 while a local agent still runs (call it again) |
+| `agents.py message <id> <file or text>` | goes on with the agent's conversation, for a new report: an answer, or a follow-up. A local CLI takes one once it has ended; its earlier report stays as `<report>.<n>` |
+| `agents.py list` | the agents started here and not closed |
+| `agents.py close <id>` | stops the agent and everything it started |
+
+`<brief>` holds the task's specifics only (a file or the text), since the brief adds the role file, the report and question
+paths and the rules on both. `--role` is `lead`, `worker`, `verifier` or `helper`, or a role file. `--author` is the
+signature of who wrote what a verifier reads (`<harness>/<model>/<effort>`): the start says when the verifier shares that
+family, and refuses it only where the repo's policy requires another.
+
+What it starts comes from the loop config ([references/loop-config.md](references/loop-config.md), read it before changing
+that): `harnesses:` is what the developer permits, `agents.<role>` what is preferred, so a preferred harness outside the list
+is skipped and a `--harness` outside it refused. The list is checked again before each launch, a message's too.
+`scripts/choice.py` is that choice, `scripts/loop_config.py` the config's reader (`from_env.py` beside it tells it the
+invoking harness), and `scripts/job.py` starts, inspects and stops a detached run.
+
 ## Backend
 
-Agents are started, messaged, listed and closed through one backend, the first that holds:
-a pin in the project's instructions (under the engineering loop, loop.md's line
-`Orchestration backend: <name>`); the same line in the developer's personal instructions;
-the session you run in, read from its environment (`OMNIGENT=1` is omnigent,
-`HERDR_ENV=1` is herdr); else native. Then read that backend's file:
-[backends/native.md](backends/native.md), the `omnigent-agents` skill (in the `omnigent`
-package), or for Herdr with MCP link tools [backends/herdr-link.md](backends/herdr-link.md)
-(plain Herdr users running Claude Code or other CLIs drive sessions with Herdr's CLI
-directly under the same five seams above). Only that line names a backend: an
-instruction about which CLI or model to use is not one, and never turns a child into a
+The backend is the first that holds: a pin in the project's instructions (under the engineering loop, loop.md's line
+`Orchestration backend: <name>`); the same line in the developer's personal instructions; the loop config's `backend:`; the
+session you run in, read from its environment (`OMNIGENT=1` is omnigent, `HERDR_ENV=1` is herdr); else local. `agents.py`
+reads the last three; a pin is yours to read, so where one names another backend than the config, use that backend's own file:
+
+- local: [backends/native.md](backends/native.md). Your own harness is a native subagent, another vendor's a tracked CLI process.
+- omnigent: the `omnigent-agents` skill (in the `omnigent` package), for what `agents.py` leaves out: other hosts, watching
+  PRs, approving prompts, broadcasts.
+- herdr-link: [backends/herdr-link.md](backends/herdr-link.md), with its MCP link tools; `agents.py` refuses there (plain Herdr
+  users running Claude Code or other CLIs drive sessions with Herdr's CLI directly under the same five seams above).
+
+What stays different without Omnigent:
+
+| | Omnigent | Local |
+|---|---|---|
+| Wakes the lead when a child ends | always | only while the lead's session is open |
+| Watches PRs and CI | in the background | the lead waits in its turn |
+| Runs on | hosts and cloud | this machine; cloud commands through `scripts/claude_cloud.py` |
+| Waiting, messaging, closing | `agents.py` | `agents.py` for a CLI process, the harness's own tools for a native subagent |
+| You see the agent | web page | the harness's subagent view, or a log file |
+
+Only that line names a backend: an instruction about which CLI or model to use is not one, and never turns a child into a
 separate process outside the backend, since nothing then lists, watches or closes it. This skill's
 `scripts/omnigent_agent.py`, the Omnigent driver's former path, runs the `omnigent-agents`
 skill's for one release line, after a deprecation line on stderr: call that one.
 
-What a start runs, and on which harness it may, comes from the loop config, which `scripts/loop_config.py` reads
-(`from_env.py` beside it tells it the invoking harness): [references/loop-config.md](references/loop-config.md), before
-changing either. `scripts/job.py` starts, inspects and stops a detached run.
-
-Each file gives the backend's operations: **start** a child with its brief, **message**
-it, **wait** for its report, **watch** children nothing waits on, **list** them and
-**close** them; Omnigent's also **approves** a child's pending approval prompt
-(`approve`), on whatever authority the project's instructions give, and **broadcasts** one
+Omnigent's file adds an operation that **approves** a child's pending approval prompt
+(`approve`), on whatever authority the project's instructions give, and one that **broadcasts** one
 message to many sessions at once (`broadcast`); a short read-only check or setup step on another host runs over SSH through `ssh --why` (never what the rule *Host work* lists), which turns the host's SSH
-check into an owner card. A `scripts/` path is relative to this skill's folder; run it with
-`python3` (standard library only).
+check into an owner card.
 
 ## Rules
 
