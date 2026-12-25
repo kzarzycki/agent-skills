@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.184 - 2026-12-25
 
 - **Omnigent ask store.** `ask_store_adapter.py` makes `ask.py` hold asks as question cards where `backend: omnigent`; `watch` flags a turn that ends `USER NEEDED` with nothing open (#5285).

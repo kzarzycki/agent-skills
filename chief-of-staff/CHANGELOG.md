@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- `migrate_needs_owner.py` moves `needs-owner` items to asks and `loop:hold`, writing nothing until `--apply` names an approved dry run; intake skips an item with an open ask (#5286).
+- **Factory Dashboard.** Active Initiatives lists started epics and standalone work only, with a state from real progress (needs you, moving, all stories done, stalled); parked and all other work is folded below with counts, every list sorts both ways, and a note names repos past the read cap. `dashboard.epic_moving_days` and `dashboard.standalone_moving_days` set the windows; `dashboard.stale_hours` is read by nothing (#5287).
+- **Factory Dashboard.** The Claim Gaps tab is gone: an untouched PR shows as stalled in Active Initiatives, or in Other work (#5296).
+- **Factory Dashboard.** The Backlog tab is now **Ready to build**: approved specs nobody works on, by epic, bugs first, sorted by the wait since approval. Its epic's row counts and links them instead of listing them (#5297).
+- **Factory Dashboard.** Sessions & Hosts keeps running and failed sessions and failing scheduled tasks expanded, and folds idle sessions, offline hosts and the session tree under headers with their counts (#5300).
+- **Factory Dashboard.** A project manager's session and cards show its own repo, from the `managers` entries of `cos.yml`, instead of the chief of staff's. A card's waiting time is the `created_at` the server gives it; a card with none shows `time unknown` and is listed last, instead of taking its session's last activity (#5322).
+
 ## 0.37.184 - 2026-12-25
 
 - **Factory Dashboard.** Needs You Now counts open asks only, urgent first; parked `loop:hold` issues are listed as the Owner backlog outside the count; asks that are over close themselves (#5285).

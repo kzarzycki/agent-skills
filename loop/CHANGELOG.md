@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.185 - 2026-12-25
+
+- **`adopting.md` names the triggers the approvals workflow needs** to run again when a proof is recorded (#2163).
+- The role files ask the owner through `ask.py` and park an issue with `loop:hold`; nobody sets `needs-owner` by hand, and a board move approves nothing (#5286).
+
 ## 0.37.184 - 2026-12-25
 
 - `loop.py ask-guard` flags a turn that ends `USER NEEDED` with no open ask (#5285).
