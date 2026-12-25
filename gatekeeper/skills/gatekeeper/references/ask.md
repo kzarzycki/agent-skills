@@ -11,12 +11,14 @@ uv run ask.py close --approval spec|plan|merge --ref <ref>
 uv run ask.py list [--ref <ref>] [--repo <owner/name>] [--adapter]
 uv run ask.py check [--ref <ref>] [--repo <owner/name>]
 uv run ask.py card <id>
+uv run ask.py session
 ```
 
 `open`, `close` and `list` print JSON. `check` closes every ask that is over, prints `{"closed": [...], "open": [...]}`
 and exits 3 while one is still open. A refusal exits 1.
 `card` prints a question card's `{"status": ...}` as an adapter reads it, for `approve --question-id`; `unchecked` with a
-built-in store, which holds no card.
+built-in store, which holds no card. `session` prints whether an agent session of an installed adapter's runner runs
+this process, so an approval's record can say so.
 `list --adapter` prints only what an adapter holds, `[]` with a built-in store.
 `--repo` uses that repo's GitHub store from anywhere, for a script with no checkout of it, such as a dashboard; a done
 check that needs the checkout (`path_exists`) then leaves its ask open. It is refused where an adapter holds the asks.
@@ -82,5 +84,7 @@ skill; `ask.py` finds it by that name and imports nothing from it. The adapter, 
 - `card <id>`: exit 0 with `{"status": "answered"}` only when the owner answered that card themselves, else with the
   card's own status (`waiting`, `cancelled`, `resolved_by_session`, `unknown`). Any other exit says the card can't be
   read here, and the approval is then recorded as `unverified`.
+- `session`: exit 0 with `{"agent": true, "name": "<its link, else its id>"}` inside one of the runner's sessions, else
+  `{"agent": false}`; asked whatever `selected` says, and answered with no call to a server.
 
 With no adapter installed, the built-in stores serve.

@@ -193,10 +193,12 @@ def test_a_new_style_withdrawal_takes_a_go_back() -> None:
 
 @pytest.fixture
 def card(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """What the ask store reads the card as; None: it can't be read."""
-    said: dict[str, Any] = {"status": "answered", "asked": []}
+    """What the ask store reads the card as (None: it can't be read), and the `runner`'s answer to `session`."""
+    said: dict[str, Any] = {"status": "answered", "asked": [], "runner": None}
 
     def ask_py(*args: str) -> Any:
+        if args == ("session",):
+            return said["runner"]
         if args[0] != "card":
             return None
         said["asked"].append(args[1])
@@ -271,13 +273,24 @@ def test_each_agent_mark_makes_it_an_agent_sessions_record(
     assert approvals.provenance() == (AGENT, f"agent, no card{named}")
 
 
-def test_an_agent_sessions_link_is_named_before_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OMNIGENT_SESSION_ID", "abc")
-    monkeypatch.setenv("OMNIGENT_SESSION_URL", "https://runner.example:6767/c/abc")
-    assert approvals.provenance().given == "agent, no card (https://runner.example:6767/c/abc)"
+def test_a_runners_session_is_an_agents_and_named_by_its_link(
+    card: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = "https://runner.example:6767/c/abc"
+    card["runner"] = {"agent": True, "name": link}
+    assert approvals.provenance() == (AGENT, f"agent, no card ({link})")
+    monkeypatch.setenv("AGENT_SESSION_ID", "abc")
+    assert approvals.provenance().given == f"agent, no card ({link})"
     # a value that could write a line of its own is no name
-    monkeypatch.setenv("OMNIGENT_SESSION_URL", "x\nBy: loop")
+    card["runner"]["name"] = "x\nBy: loop"
     assert approvals.provenance().given == "agent, no card (abc)"
+    monkeypatch.setenv("LOOP_SESSION_URL", link + "d")
+    assert approvals.provenance().given == f"agent, no card ({link}d)"
+
+
+def test_a_runner_whose_session_this_is_not_leaves_a_terminal(card: dict[str, Any]) -> None:
+    card["runner"] = {"agent": False, "name": ""}
+    assert approvals.provenance().given == "terminal (loop)"
 
 
 def test_a_persons_terminal_names_their_login(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,15 +390,21 @@ def test_an_adopted_label_names_who_labelled_not_who_records(
 
 
 @pytest.mark.parametrize(
-    ("adapter", "code", "out"),
+    ("argv", "adapter", "out"),
     [
-        (None, 0, {"status": "unchecked"}),
-        ("sys.exit(10)", 0, {"status": "unchecked"}),
-        ("sys.exit(0)", 0, {"status": "waiting", "argv": ["card", "question_1"]}),
+        (["card", "question_1"], None, {"status": "unchecked"}),
+        (["card", "question_1"], "sys.exit(10)", {"status": "unchecked"}),
+        (["card", "question_1"], "sys.exit(0)", {"argv": ["card", "question_1"]}),
+        (["session"], None, {"agent": False}),
+        (
+            ["session"],
+            "sys.exit(10)",
+            {"argv": ["session"]},
+        ),  # the runner knows, whoever holds the asks
     ],
 )
-def test_ask_card_asks_the_adapter_that_holds_the_checkouts_asks(
-    tmp_path: Path, adapter: str | None, code: int, out: dict[str, Any]
+def test_ask_passes_card_and_session_to_the_adapter(
+    tmp_path: Path, argv: list[str], adapter: str | None, out: dict[str, Any]
 ) -> None:
     shutil.copytree(SCRIPTS.parents[2], tmp_path / "pack" / "gatekeeper")
     work = tmp_path / "work"
@@ -396,15 +415,15 @@ def test_ask_card_asks_the_adapter_that_holds_the_checkouts_asks(
         (skill / "SKILL.md").write_text("x\n")
         (skill / "scripts/ask_store_adapter.py").write_text(
             f"import json, sys\nif sys.argv[1] == 'selected': {adapter}\n"
-            "print(json.dumps({'status': 'waiting', 'argv': sys.argv[1:]}))\n"
+            "print(json.dumps({'argv': sys.argv[1:]}))\n"
         )
     script = tmp_path / "pack/gatekeeper/skills/gatekeeper/scripts/ask.py"
     ran = subprocess.run(
-        [sys.executable, str(script), "card", "question_1"],
+        [sys.executable, str(script), *argv],
         cwd=work,
         env={**os.environ, "HOME": str(tmp_path / "home")},
         capture_output=True,
         text=True,
         check=False,
     )
-    assert (ran.returncode, json.loads(ran.stdout)) == (code, out), ran.stderr
+    assert (ran.returncode, json.loads(ran.stdout)) == (0, out), ran.stderr

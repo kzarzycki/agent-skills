@@ -38,7 +38,7 @@ nothing: what counts is `By: owner` and who wrote the comment.
 | from a person's own label | `Approved by <login>.` | `label (<login>)`, whoever labelled |
 
 `verified` says the owner answered that card, not what they chose: whoever records it reads the answer. An agent
-session is told by its environment (`AGENT_ENVS`), so one that hides it reads as a terminal. A `merge` or `breakglass`
+session is told by its environment (the harness's variables, and the runner's through `ask.py session`), so one that hides it reads as a terminal. A `merge` or `breakglass`
 record carries `Given:` too, still under `Approved by the owner.`, since an older gatekeeper finds the record only
 under that line. Readers take such a record under any one plain sentence.
 

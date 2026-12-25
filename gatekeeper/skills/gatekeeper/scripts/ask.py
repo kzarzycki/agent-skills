@@ -466,12 +466,20 @@ def parser() -> argparse.ArgumentParser:
             )
     card = verbs.add_parser("card", help="the status of a question card an adapter holds")
     card.add_argument("id")
+    verbs.add_parser("session", help="whether an installed adapter's runner runs this process")
     return top
 
 
 def main(argv: list[str]) -> int:
     args = parser().parse_args(argv)
     try:
+        if (
+            args.verb == "session"
+        ):  # whichever store holds the asks: the runner is the one that knows
+            if runner := installed_adapter():
+                return subprocess.run([sys.executable, str(runner), *argv], check=False).returncode
+            print(json.dumps({"agent": False}))
+            return 0
         repo = getattr(args, "repo", None)
         root = None if repo else gk.toplevel()
         adapter = adapter_store()

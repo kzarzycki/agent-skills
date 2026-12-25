@@ -181,6 +181,30 @@ def test_card_reads_the_status_of_a_card_this_session_posted(
     assert asked == [("GET", f"/v1/sessions/{ME}/questions/question_1")]
 
 
+@pytest.mark.parametrize(
+    ("env", "agent", "name"),
+    [
+        ({}, False, ""),
+        ({"OMNIGENT_SESSION_ID": ME}, True, ME),
+        ({"OMNIGENT_RUNNER_PRIMARY_SESSION_ID": ME}, True, ""),
+        ({"OMNIGENT_SESSION_ID": ME, "OMNIGENT_SESSION_LINK": "l"}, True, "l"),
+        (
+            {"OMNIGENT_SESSION_ID": ME, "OMNIGENT_SESSION_URL": "u", "OMNIGENT_SESSION_LINK": "l"},
+            True,
+            "u",
+        ),
+    ],
+)
+def test_session_says_whether_omnigent_runs_this_process(
+    adapter: Any, capsys, monkeypatch, env: dict[str, str], agent: bool, name: str
+) -> None:
+    monkeypatch.delenv("OMNIGENT_SESSION_ID")
+    monkeypatch.setattr(adapter, "client", lambda: pytest.fail("no server is asked"))
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert run(adapter, capsys, "session") == (0, {"agent": agent, "name": name})
+
+
 def test_card_outside_a_session_or_unread_says_so_and_prints_no_status(
     adapter: Any, capsys, monkeypatch
 ) -> None:

@@ -99,10 +99,9 @@ VOICED = {"owner": "Approved by the owner."}
 # any other line that may stand atop a record (record_lines): one plain sentence. It starts with a letter and holds no
 # `:`, `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
 LEADING = re.compile(r"[^\W\d_][^:<`]*")
-# what says an agent session runs `approve` (provenance): the runner's variables, then the harnesses' own
+# the harnesses' own variables that say an agent session runs `approve` (provenance); a runner's are its adapter's to
+# read (`ask.py session`), since the gatekeeper names no runner (#4683)
 AGENT_ENVS = (
-    "OMNIGENT_SESSION_ID",
-    "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CODEX_CI",
@@ -110,16 +109,8 @@ AGENT_ENVS = (
     "CURSOR_AGENT",
     "ANTIGRAVITY_SESSION_ID",
 )
-# where that session's link, else its id, is read. OMNIGENT_RUNNER_PRIMARY_SESSION_ID is no name for it: it is the root
-# of the session tree, which may be another session
-AGENT_NAMES = (
-    "LOOP_SESSION_URL",
-    "OMNIGENT_SESSION_URL",
-    "OMNIGENT_SESSION_LINK",
-    "OMNIGENT_SESSION_ID",
-    "AGENT_SESSION_ID",
-    "ANTIGRAVITY_SESSION_ID",
-)
+# where that session's own id is read, when neither LOOP_SESSION_URL nor the runner names it
+AGENT_NAMES = ("AGENT_SESSION_ID", "ANTIGRAVITY_SESSION_ID")
 AGENT_NAME = re.compile(r"(?:https?://)?[A-Za-z0-9][A-Za-z0-9._~:/-]*")
 QUESTION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MERGE_LABEL = "approved:merge"
@@ -3905,7 +3896,7 @@ def ask_py(*args: str) -> Any:
         why = said.stderr.strip()
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         why = str(exc)
-    what = "question card" if args[:1] == ("card",) else "open asks"
+    what = {"card": "question card", "session": "agent session"}.get(args[0], "open asks")
     print(f"{what} not read (`ask.py {' '.join(args)}`): {why[-300:]}", file=sys.stderr)
     return None
 
@@ -6326,8 +6317,10 @@ def provenance(question_id: str | None = None) -> Provenance:
             )
         checked = "verified" if status == "answered" else "unverified"
         return Provenance("Approved by the owner on a card.", f"card {question_id} ({checked})")
-    if any(os.environ.get(name) for name in AGENT_ENVS):
-        named = (os.environ.get(name, "").strip() for name in AGENT_NAMES)
+    runner = ask_py("session") or {}
+    if runner.get("agent") or any(os.environ.get(name) for name in AGENT_ENVS):
+        named = [os.environ.get("LOOP_SESSION_URL", ""), str(runner.get("name") or "")]
+        named += [os.environ.get(name, "") for name in AGENT_NAMES]
         session = next((name for name in named if AGENT_NAME.fullmatch(name)), "")
         return Provenance(
             "Recorded by an agent session, with no card.",
