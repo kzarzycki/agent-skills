@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_local_backend import gone
 from test_omnigent_agent import FakeOmnigent
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -446,18 +447,17 @@ def test_a_message_stops_what_the_last_turn_left_running(world: World, capsys, m
     monkeypatch.setenv("STUB", "leftover")
     agent = codex_agent(world, capsys)
     child = int((world.tmp / "child").read_text())
-    os.kill(child, 0)
+    assert not gone(child)
     monkeypatch.setenv("STUB", "report")
     host = world.home / ".agents/host.md"
     host.write_text("Protected: codex\n")  # job.py may not stop it, so the message changes nothing
     assert agents.main(["message", agent, "go on then"]) == 1
     assert "its last turn was not stopped" in capsys.readouterr().err
-    os.kill(child, 0)
+    assert not gone(child)
     assert world.report.read_text() == "run 0\n" and len(world.launches()) == 1
     host.unlink()
     assert agents.main(["message", agent, "go on then"]) == 0
-    with pytest.raises(ProcessLookupError):
-        os.kill(child, 0)
+    assert gone(child)
     assert agents.main(["wait", agent]) == 0
 
 
