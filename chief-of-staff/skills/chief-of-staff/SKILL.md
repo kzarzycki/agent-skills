@@ -113,8 +113,9 @@ Say results and questions as [references/lead-turns.md](references/lead-turns.md
   numbered when there are several. Never use a tool that waits for the answer (Claude Code's
   AskUserQuestion, Codex's requestUserInput): it holds your turn open, and every relay,
   notice and idle compaction waits behind it until the owner replies, often for hours.
-- A PR held for the owner carries `needs-owner` (or `risk:high` when it waits for a merge go on a head): a question
-  alone holds nothing, since `land` batches every PR that is ready.
+- A PR held for the owner carries `loop:hold` beside its open ask (or `risk:high` when it waits for a merge go on a
+  head): a question that names no PR holds nothing, and a run with no way to read the cards sees only the label. An
+  issue parked until the owner decides carries `loop:hold` alone; `needs-owner` is the ask store's, never set by hand.
 
 ## Another setup on the same project
 

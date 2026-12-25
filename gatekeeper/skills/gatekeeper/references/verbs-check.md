@@ -5,7 +5,7 @@ index, [verbs.md](../verbs.md).
 
 ## `check build`, `check merge`, `land` and the other verbs
 
-`check build` needs every issue the PR closes to be free of `needs-owner`, with exactly one category, a component and
+`check build` needs every issue the PR closes to be free of `needs-owner` and of open asks ([ask.md](ask.md)), with exactly one category, a component and
 exactly one size (a `wayfinder:` ticket needs only `approved:spec` and no `needs-owner`), and its spec approved: the
 owner's current record and `approved:spec`, unless .gatekeeper.yml's `spec.auto` covers it
 (below). A `## Plan` comment needs the same where the `plan` rule asks; whether one is due is the loop's (`loop.py claim
@@ -21,7 +21,8 @@ A repo without .gatekeeper.yml has no rules: each issue needs only `approved:spe
 approval record. Without its `tracker:` section no label's shape is checked.
 `check merge`'s first stdout line is its result, so a status description can quote it: the first refusal, what it
 waits for, or the pass line (`PR #<n>: every proof holds`, or the go's). What it does on the way (an approval recorded,
-a label or board field set) goes to stderr.
+a label or board field set, a note that the plan enforces no rules) goes to stderr. A red base is a refusal, so it comes
+before what the PR only waits for.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`
 never takes it, alone or in a batch, until the owner's go on its head (`approve merge`) removes the label.
 `check merge` adds the PR's, whose absence fails (exit 1): the `## Evidence` section of its body; the keyword linking

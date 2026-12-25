@@ -123,6 +123,7 @@ const cleanRec = s => String(s || "").replace(/^\(Recommended\)\s*/i, "");
 const ago = t => { if (!t) return "never"; const s = Math.max(0, Date.now()/1000 - (typeof t === "string" ? Date.parse(t)/1000 : t));
   return s < 90 ? Math.round(s)+"s ago" : s < 5400 ? Math.round(s/60)+"m ago" : s < 129600 ? Math.round(s/3600)+"h ago" : Math.round(s/86400)+"d ago"; };
 const day = t => new Date(t*1000).toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
+const opened = t => t ? ago(t) : "time unknown";  // a card from a server that sends no time
 const KIND = {epic:"◆ Epic", issue:"○ Issue", pr:"⇄ PR", draft:"⇄ Draft"};
 const kind = k => '<span class="kind k-'+k+'">'+KIND[k]+'</span>';
 const ik = i => kind(i.epic ? "epic" : "issue");
@@ -264,7 +265,7 @@ function render() {
         + '<span class="tag '+cls+'">'+label+'</span>'
         + (x.repo ? '<span class="chip">'+esc(x.repo)+'</span>' : '')
         + '<b>'+a(x.url, esc(x.title))+'</b>'
-        + '<span class="small muted">'+ago(x.created_at)+'</span></div>'
+        + '<span class="small muted">'+opened(x.created_at)+'</span></div>'
         + (x.question ? '<div class="qask clamp">'+esc(x.question)+'</div>' : '')
         + (x.recommended ? '<div class="meta"><span class="chip rec">★ Rec: '+esc(cleanRec(x.recommended))+'</span></div>' : '')
         + '</div><div class="qact">'+ghLink+actLink+'</div></div>';
@@ -272,7 +273,7 @@ function render() {
   }
   if (held.length) {
     nz += '<div style="margin-top:10px">' + sub("needs-held", "Permission prompts, not asks ("+held.length+")",
-      rows(held, p => R('<span class="chip st-warn">held</span>', a(p.link, esc(p.title))+" "+esc(p.question), ago(p.created_at))), false) + '</div>';
+      rows(held, p => R('<span class="chip st-warn">held</span>', a(p.link, esc(p.title))+" "+esc(p.question), opened(p.created_at))), false) + '</div>';
   }
   if (owned.length) {
     nz += '<div style="margin-top:10px">' + sub("needs-backlog", "Owner backlog ("+owned.length+") — parked, not counted above",

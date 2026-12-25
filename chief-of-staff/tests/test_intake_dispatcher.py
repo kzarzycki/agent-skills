@@ -809,3 +809,30 @@ def test_cli_dry_run_and_bootstrap_fail_closed_without_runtime(
         )
         assert rc == 2
         assert "no runtime server configured" in capsys.readouterr().err
+
+
+def test_an_item_with_an_open_ask_is_skipped_and_an_unreadable_store_dispatches_nothing() -> None:
+    snapshot = {
+        "pull_requests": [_pr(3, labels=["loop:dequeued"])],
+        "issues": [_issue(1, labels=["kind:bug"]), _issue(2, labels=["approved:spec"])],
+    }
+    adapter = disp.StaticRuntimeAdapter()
+
+    def swept(open_asks: Any) -> tuple[dict[str, str], list[Any]]:
+        report = disp.sweep(
+            ["Org/repo"],
+            fetch=lambda _repo: snapshot,
+            adapter=adapter,
+            cos_session="c" * 32,
+            open_asks=open_asks,
+        )
+        return {d["item"]: d["reason"] for d in report["decisions"]}, report["errors"]
+
+    def down() -> frozenset[str]:
+        raise RuntimeError("no server")
+
+    assert swept(down) == ({}, [{"repo": "Org/repo", "error": "open asks not read: no server"}])
+    assert adapter.sent == []
+    reasons, _ = swept(lambda: frozenset({"org/repo#1", "org/repo#3", "org/other#2"}))
+    assert reasons["issue#1"] == reasons["pr#3"] == "open_ask"
+    assert [sent["message"].split("#")[1][:1] for sent in adapter.sent] == ["2"]

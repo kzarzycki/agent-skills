@@ -45,6 +45,7 @@ from factory_work import compute_progress, ts
 # Set from the setup's values by configure(); the pack holds no repo, project or private word of its own.
 SERVER, LINK, PROM, BOARD = "", "/c/", None, Path("board.md")
 INIT_FILE, MANAGER_BOARDS = Path("initiatives.yml"), []
+MANAGER_REPOS = {}  # a manager's session id and its folder -> its repo
 EPIC_DAYS, STANDALONE_DAYS = 14, 5  # how long a closed story or merged PR keeps work "moving"
 REPOS, PROJECTS, ALIASES = {}, {}, {}
 PRIVATE = None  # words a setup keeps off the page (dashboard.redact)
@@ -54,7 +55,6 @@ STAGES = ["Idea", "Spec approved", "Building", "Verifying", "Queued", "Shipped"]
 SPEC_OK = {"approved:spec", "spec:paths", "approved:plan"}
 QUEUE_LABELS = {"queued", "loop:queued", "queue"}
 GH_FAST, GH_SLOW, VIEWED = 300, 3600, 1800
-FIRST_SEEN_CARDS: dict[str, float] = {}
 LAST_ENDED_IDS: list[set[str]] = [set()]
 WAKE = (
     threading.Event()
@@ -66,7 +66,7 @@ SECRET = re.compile(r"\b(gh[pousr]_|github_pat_|sk-|xox[bpa]-|eyJ|AKIA)[A-Za-z0-
 def configure(values):
     """Read the setup's `server`, `board` and `dashboard.*` values (cos.yml) into the module."""
     global SERVER, LINK, PROM, BOARD, INIT_FILE, EPIC_DAYS, STANDALONE_DAYS, MANAGER_BOARDS, HOME
-    global REPOS, PROJECTS, ALIASES, PRIVATE
+    global REPOS, PROJECTS, ALIASES, PRIVATE, MANAGER_REPOS
     SERVER = (values.get("server") or os.environ.get("RUNNER_SERVER_URL") or "").rstrip("/")
     PROM = (values.get("dashboard.prometheus") or "").rstrip("/") or None
     LINK, BOARD = SERVER + "/c/", values.path("board")
@@ -92,6 +92,28 @@ def configure(values):
     )
     words = values.get("dashboard.redact")
     PRIVATE = re.compile(r"\b(" + "|".join(words) + r")\b", re.IGNORECASE) if words else None
+    MANAGER_REPOS = manager_repos(values.get("managers") or [])
+
+
+def manager_repos(managers):
+    """{session id or folder: repo} of the setup's managers. A manager's folder is its board's; one that also holds
+    the root board or another manager's names no single project, so it maps nothing. ponytail: a manager of several
+    repos shows under the first of its scope."""
+    out, shared = {}, {HOME.resolve(), BOARD.resolve().parent}
+    for m in managers:
+        if not m["scope"]:
+            continue
+        name = ALIASES.get(m["scope"][0], m["scope"][0])
+        short = name.rsplit("/", 1)[-1]
+        repo = next((n for f, n in REPOS.items() if name in (f, f.rsplit("/", 1)[-1], n)), None)
+        repo = repo or clean(short, 60)  # not a repo of the page, so its name may be a private word
+        if m.get("session"):
+            out[m["session"]] = repo
+        folder = (HOME / m["board"]).resolve().parent
+        if folder in out:
+            shared.add(folder)
+        out[folder] = repo
+    return {k: v for k, v in out.items() if k not in shared}
 
 
 def address(values):
@@ -464,6 +486,10 @@ def omnigent():
 
 
 def repo_of(s):
+    # A manager first: its session sits in the chief of staff's Omnigent project and home, which name another repo.
+    folder = Path(s["workspace"]).resolve() if s.get("workspace") else None
+    if repo := MANAGER_REPOS.get(s.get("id")) or MANAGER_REPOS.get(folder):
+        return repo
     if s.get("project_id") in PROJECTS:
         return PROJECTS[s["project_id"]]
     base = (s.get("workspace") or "").rstrip("/").rsplit("/", 1)[-1]
@@ -562,7 +588,15 @@ def is_blocking_elicitation(e):
     return not (eid.startswith("question_") or params.get("policy_name") == "ask_user_question")
 
 
-def extract_elicitation(e, row, asks, now):
+def opened_at(at):
+    """When a card or ask was opened (epoch seconds or ISO), else None (unknown): an older server sends no time."""
+    try:
+        return (ts(at.strip()) if isinstance(at, str) else float(at or 0)) or None
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_elicitation(e, row, asks):
     """Structured representation of one pending elicitation (all text redacted via `clean`)."""
     params = e.get("params") if isinstance(e.get("params"), dict) else {}
     ask_obj = (
@@ -576,19 +610,6 @@ def extract_elicitation(e, row, asks, now):
     raw_ask = clean(re.sub(r"^\w+: ", "", asks(e)), 220)
     header = clean(q0.get("header") or "", 60)
     question = clean(q0.get("question") or raw_ask, 220)
-    raw_at = e.get("created_at") if isinstance(e, dict) else None
-    if isinstance(raw_at, (int, float)) and raw_at > 0:
-        created_at = float(raw_at)
-    elif isinstance(raw_at, str) and raw_at.strip():
-        try:
-            created_at = ts(raw_at.strip())
-        except ValueError:
-            created_at = 0.0
-    else:
-        created_at = 0.0
-    if not created_at:
-        key = f"{row['id']}:{eid or question[:40]}"
-        created_at = FIRST_SEEN_CARDS.setdefault(key, float(row.get("updated") or now))
     return {
         "id": eid,
         "session": row["id"],
@@ -600,7 +621,7 @@ def extract_elicitation(e, row, asks, now):
         "question": question,
         "recommended": rec,
         "blocking": is_blocking_elicitation(e),
-        "created_at": created_at,
+        "created_at": opened_at(e.get("created_at")),
         "source": "inbox",
         "record": factory_asks.adapter().card_ask(row["id"], e)
         if factory_asks.adapter_path()
@@ -666,7 +687,7 @@ def collect_omnigent(og, asks, now):
                 d = og.info(s["id"])
                 row["model"] = d.get("llm_model") or d.get("model_override")
                 for e in d.get("pending_elicitations") or []:
-                    cards.append(extract_elicitation(e, row, asks, now))
+                    cards.append(extract_elicitation(e, row, asks))
             except Exception as e:  # noqa: BLE001 — one unreadable session must not stop the page
                 print("info", s["id"][:8], str(e)[:80], file=sys.stderr)
         for item in items:
@@ -889,17 +910,10 @@ def owner_backlog(repos):
     return sorted(out, key=lambda x: x.get("updated") or "", reverse=True)
 
 
-def opened_at(ask, card, now):
-    """When the ask was opened: its own time, else when its card was first seen."""
-    at = ask.get("opened")
-    if isinstance(at, (int, float)):
-        return float(at)
-    return ts(at) if at else (card or {}).get("created_at") or now
-
-
-def shape_asks(asks, repos, ref_to_init, now):
-    """The Needs You Now rows: every open ask, urgent first, then the longest waiting. An approval (or a wait for a
-    PR to close) on a PR already merged is dropped at once, before the done check closes it."""
+def shape_asks(asks, repos, ref_to_init):
+    """The Needs You Now rows: every open ask, urgent first, then the longest waiting, unknown times last. An
+    approval (or a wait for a PR to close) on a PR already merged is dropped at once, before the done check closes
+    it."""
     by_name = {r["full"]: r for r in repos}
     out = []
     for ask in asks:
@@ -933,15 +947,15 @@ def shape_asks(asks, repos, ref_to_init, now):
                 "url": url or link,
                 "session": card.get("session") or ask.get("session"),
                 "session_link": link,
-                "created_at": opened_at(ask, card, now),
+                "created_at": opened_at(ask.get("opened")) or card.get("created_at"),
                 "initiative_id": ref_to_init.get(f"{ALIASES.get(full, full)}#{number}")
                 or ref_to_init.get(card.get("session")),
             }
         )
-    return sorted(out, key=lambda a: (a["urgency"] != "urgent", a["created_at"]))
+    return sorted(out, key=lambda a: (a["urgency"] != "urgent", a["created_at"] or float("inf")))
 
 
-def build_action_queue(cards, repos, asks, board_bullets, ref_to_init, now):
+def build_action_queue(cards, repos, asks, board_bullets, ref_to_init):
     """The Needs You Now payload: the open asks, the Owner backlog outside their count, prompts that hold a session
     but are no ask (tool approvals), and the board's parked reminders."""
     held = [
@@ -950,7 +964,7 @@ def build_action_queue(cards, repos, asks, board_bullets, ref_to_init, now):
         if c.get("blocking") and not c.get("record")
     ]
     return {
-        "asks": shape_asks(asks, repos, ref_to_init, now),
+        "asks": shape_asks(asks, repos, ref_to_init),
         "backlog": owner_backlog(repos),
         "held_prompts": held,
         "parked": {
@@ -1144,9 +1158,9 @@ def collect(og, asks, gh_cache, now, reconcile=False):
     except Exception as e:  # noqa: BLE001 — keep the last asks and say why they are stale
         errors["asks"] = clean(str(e), 200)
     work, ref_to_init = partition_work(
-        manifest_entries, repos, sessions, shape_asks(asking, repos, {}, now), now
+        manifest_entries, repos, sessions, shape_asks(asking, repos, {}), now
     )
-    action_queue = build_action_queue(cards, repos, asking, bullets, ref_to_init, now)
+    action_queue = build_action_queue(cards, repos, asking, bullets, ref_to_init)
     return {
         "asof": now,
         "github_asof": gh_cache.get("at"),

@@ -15,8 +15,8 @@ the policy's `adapters` section names for it (`tracker`, `forge`, `evidence`), `
 github_adapter.py, through `gh`, with its GraphQL reads falling back to REST where GitHub refuses GraphQL, and every
 posted body checked against the deny list first. A name no adapter has is refused, naming it. The gate's own commit
 status counts under `loop:approvals`, the name the project template's workflow posts, and under `gatekeeper` for one
-release line: `check merge` and `land` wait for neither, and `land` posts each one the base requires as `success` on
-a head right before its merge call, since the project's workflow may still show its run from before the go (#4443).
+release line. `check merge` never waits for them, and the verbs that record a proof keep them current
+(verbs-records.md, The gate's own statuses).
 
 At start every verb warns on stderr, once, when this script's checkout is behind its upstream's last fetched tip (no
 fetch) and the script differs there: the count and `git pull`. The policy's `checks.pack_staleness: refuse` makes

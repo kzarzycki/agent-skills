@@ -536,6 +536,14 @@ def test_the_default_order_is_the_states_then_what_is_most_pressing(factory) -> 
     assert [r["order"] for r in w["main"]] == list(range(10))
 
 
+def test_an_ask_with_no_time_sorts_after_the_timed_ones(factory) -> None:
+    prs = [pr(50, issues=[7]), pr(51, issues=[8]), pr(52, issues=[9])]
+    asks = [ask(ref="o/a#7", created_at=None), ask(ref="o/a#8"), ask(ref="o/a#9", created_at=None)]
+    asks.append(ask(ref="o/a#9", created_at=NOW - 9))  # one of its two has a time
+    w = work(factory, [repo(issues=[issue(7), issue(8), issue(9)], prs=prs)], asks=asks)
+    assert [r["id"] for r in w["main"]] == ["issue-a-9", "issue-a-8", "issue-a-7"]
+
+
 # ---- the page ----------------------------------------------------------------------------------------------------
 
 HARNESS = r"""

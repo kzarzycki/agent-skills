@@ -764,7 +764,6 @@ def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
             },
             sessions[0],
             str,
-            now,
         ),
         factory.extract_elicitation(
             {
@@ -785,7 +784,6 @@ def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
             },
             sessions[1],
             str,
-            now,
         ),
         factory.extract_elicitation(
             {
@@ -806,7 +804,6 @@ def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
             },
             sessions[1],
             str,
-            now,
         ),
     ]
     repos = [
@@ -850,7 +847,7 @@ def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
     ]
     bullets = factory.board_items(repos, sessions, {archived_id})
     asking, _ = factory.factory_asks.card_asks(raw_cards, None, now, False)
-    q = factory.build_action_queue(raw_cards, repos, asking, bullets, {}, now)
+    q = factory.build_action_queue(raw_cards, repos, asking, bullets, {})
     # Three cards are three asks, the longest waiting first; neither risk:high PR is one by itself.
     assert [a["id"] for a in q["asks"]] == ["question_b1", "question_b2", "question_merge1"]
     assert {a["kind"] for a in q["asks"]} == {"decision"}
