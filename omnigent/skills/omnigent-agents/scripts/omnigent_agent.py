@@ -93,10 +93,10 @@ tool call it answered; exit 1 when none was pending (naming any pending question
 approve is the project's policy, not this script's. ``wait-until`` runs ``<cmd>`` every ``--every`` seconds (at most 60) until it exits 0 (exit 0) or ``--limit``
 seconds pass (exit 6), so a pending condition is one foreground call. ``wait-for`` is how a role
 waits on a run or a PR: it blocks up to ``--budget`` seconds (default 570, under a 10-minute tool
-call; the run's expected length for one background call whose exit wakes the session, so the wait wakes once; never in a claude-cloud session, which no finished background task wakes), prints nothing meanwhile (a log with ``lock <path>`` and no ``locked`` line is waiting on the gate lock: at the budget it prints ``waiting on the gate lock (held by <pid>)`` in place of ``still running``, and a run's own budget starts at ``locked``; past 2 hours there it ends ``gave up waiting on the gate lock``, exit 6, no verdict on the change; a live ``--pid`` run not on the lock whose ``--log`` has not grown for ``--stall`` seconds (default 300; for a gate run, one whose log shows the gate lock, the project's ``timeouts.run`` instead; 0 off) is hung: its process group gets SIGTERM, then SIGKILL after 5 s, unless the pid is not the run's, and the outcome is ``stalled: no output in <log> for <n>s; killed pid <pid>'s group (rerun with a longer --stall, or --stall 0)`` and the log's last 30 lines, exit 1), and ends at the first of: the log's ``exit <n>`` line (the detached
-recipe's), printing it and the line before it (the gate's summary), or on red the last 30 lines, and
-exiting with that code (with ``--pid``, only a line after the ``run <pid>`` marker naming that run,
-which the detached recipe writes first, counts, since a reused log holds the previous run's line); the pid gone (exit 0, or 1 with ``--log`` and no exit line there); PR N's
+call; the run's expected length for one background call whose exit wakes the session, so the wait wakes once; never in a claude-cloud session, which no finished background task wakes), prints nothing meanwhile (a log with ``lock <path>`` and no ``locked`` line is waiting on the gate lock: at the budget it prints ``waiting on the gate lock (held by <pid>)`` in place of ``still running``, and a run's own budget starts at ``locked``; past 2 hours there it ends ``gave up waiting on the gate lock``, exit 6, no verdict on the change; a live ``--pid`` run not on the lock whose ``--log`` has not grown for ``--stall`` seconds (default 300; for a gate run, one whose log shows the gate lock, the project's ``timeouts.run`` instead; 0 off) is hung: its process group gets SIGTERM, then SIGKILL after 5 s, unless the pid is not the run's, and the outcome is ``stalled: no output in <log> for <n>s; killed pid <pid>'s group (rerun with a longer --stall, or --stall 0)`` and the log's last 30 lines, exit 1), and ends at the first of: the log's ``loop-exit <pid> <n>`` line (the detached
+recipe's), printing ``exit <n>`` and the line before it (the gate's summary), or on red the last 30 lines, and
+exiting with that code (with ``--pid``, only ``loop-exit <pid> <n>`` after ``run <pid>`` while alive;
+once gone, a final bare ``exit <n>`` still counts); the pid gone (exit 0, or 1 with ``--log`` and no exit line there); PR N's
 ``--until`` condition settled (``checks``, the default: all done, exit 0 green, 1 red naming them;
 ``merged``; ``closed``: exit 0 once it holds, 1 when a PR closes unmerged; ``gate``: the PR's current
 head's newest gate signal, a pass (a ``loop-gate/<head's tree>-`` record branch on origin, by its commit's date,
@@ -8451,12 +8451,34 @@ def run_lines(log: Path, run: str | None) -> list[str] | None:
     return lines[starts[-1] + 1 :] if starts else None
 
 
-def exit_of(log: Path, run: str | None = None) -> int | None:
-    """The code on the last ``exit <n>`` line of ``run_lines(log, run)``, or None."""
-    ends = [
-        m for line in run_lines(log, run) or [] if (m := re.fullmatch(r"exit (\d+)", line.strip()))
-    ]
-    return int(ends[-1][1]) if ends else None
+def _exit_match(
+    lines: list[str], run: str | None = None, *, legacy: bool = False
+) -> tuple[int, int] | None:
+    """``(index, code)`` of the run's exit marker in ``lines``, or None.
+
+    With ``run`` (a ``--pid`` wait), only ``loop-exit <run> <n>`` counts while the process lives,
+    so a command printing ``exit 0`` never ends the wait early (#1607); with ``legacy=True`` (once
+    the pid is gone), a final bare ``exit <n>`` line still counts so logs written by the old recipe
+    keep working. Without ``run`` (``--log`` alone), ``loop-exit <pid> <n>`` is preferred and bare
+    ``exit <n>`` still matches.
+    """
+    token = rf"loop-exit {re.escape(run)} (\d+)" if run is not None else r"loop-exit \d+ (\d+)"
+    for i in range(len(lines) - 1, -1, -1):
+        if m := re.fullmatch(token, lines[i].strip()):
+            return i, int(m[1])
+    if run is None:
+        for i in range(len(lines) - 1, -1, -1):
+            if m := re.fullmatch(r"exit (\d+)", lines[i].strip()):
+                return i, int(m[1])
+    elif legacy and lines and (m := re.fullmatch(r"exit (\d+)", lines[-1].strip())):
+        return len(lines) - 1, int(m[1])
+    return None
+
+
+def exit_of(log: Path, run: str | None = None, *, legacy: bool = False) -> int | None:
+    """The code on the run's exit line in ``run_lines(log, run)``, or None."""
+    found = _exit_match(run_lines(log, run) or [], run, legacy=legacy)
+    return found[1] if found else None
 
 
 def lock_wait(log: Path, run: str | None = None) -> str | None:
@@ -8497,11 +8519,12 @@ def log_progress(log: Path, run: str | None) -> list[str]:
     return lines[-PROGRESS_LINES:]
 
 
-def log_outcome(log: Path, code: int, run: str | None = None) -> str:
+def log_outcome(log: Path, code: int, run: str | None = None, *, legacy: bool = False) -> str:
     """``exit <n>``, then on green the last line before it (the gate's summary), on red its last
     ``LOG_TAIL`` lines, all from ``run_lines(log, run)``."""
     lines = run_lines(log, run) or []
-    body = lines[: max(i for i, line in enumerate(lines) if line.strip() == f"exit {code}")]
+    found = _exit_match(lines, run, legacy=legacy)
+    body = lines[: found[0]] if found and found[1] == code else lines
     return "\n".join([f"exit {code}", *(body[-LOG_TAIL:] if code else body[-1:])])
 
 
@@ -8849,13 +8872,13 @@ def wait_for(
     settled = {"gate": gate_outcome, "verdict": verdict_outcome}.get(until)
     seen: dict = {}
 
-    def ended() -> tuple[int, str] | None:
-        """The log's exit line: with ``--pid``, only one after the marker of the run it names, so a
-        pid file missing or empty trusts no line."""
+    def ended(*, legacy: bool = False) -> tuple[int, str] | None:
+        """The log's exit line: with ``--pid``, only ``loop-exit <pid> <n>`` after the run's marker
+        while the pid lives, plus a final bare ``exit <n>`` once the pid is gone (``legacy=True``)."""
         run = run_of(pid) if pid else None
-        if not log or (pid and run is None) or (code := exit_of(log, run)) is None:
+        if not log or (pid and run is None) or (code := exit_of(log, run, legacy=legacy)) is None:
             return None
-        return code, log_outcome(log, code, run)
+        return code, log_outcome(log, code, run, legacy=legacy)
 
     def silent() -> tuple[int, str] | None:
         """The run's log age, read once, against two limits: a lock wait past ``LOCK_CEILING`` (the
@@ -8924,7 +8947,7 @@ def wait_for(
             except BLIPS:  # a GitHub blip: the next poll asks again
                 pass
         elif pid and pid_of(pid) is None:
-            if outcome := ended():  # written on its way out
+            if outcome := ended(legacy=True):  # written on its way out (or old-style bare exit)
                 return outcome
             if log:
                 return 1, f"gone: pid {pid} ended with no exit line in {log}"
@@ -11469,7 +11492,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--log",
         type=Path,
-        help="a run's log, ended by an `exit <n>` line (with --pid, after its `run <pid>` line)",
+        help="a run's log, ended by a `loop-exit <pid> <n>` line (with --pid, after its `run <pid>` line)",
     )
     p.add_argument("--pid", help="a run's pid, or the file holding it")
     p.add_argument("--pr", type=int, help="a PR, waited on until --until holds")
