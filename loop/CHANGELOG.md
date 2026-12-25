@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.192 - 2026-12-25
+
+- `references/incubating.md` documents `incubating.stale_days` (default `30`) in place of the former `STALE_DAYS` constant (#1331).
+
 ## 0.37.191 - 2026-12-25
 
 - `loop.py brief` now points the verifier at the `verify` skill's `SKILL.md` file path in the checkout and instructs reading it as a file rather than invoking it with the Skill tool (which refuses skills with `disable-model-invocation: true`), and `verifier.md` states the same rule (#5259).
