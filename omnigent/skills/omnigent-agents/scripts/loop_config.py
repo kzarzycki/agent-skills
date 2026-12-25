@@ -43,7 +43,7 @@ HARNESSES = ("claude", "claude-cloud", "codex", "agy", "agy-cloud")
 # Omnigent ACP id (`acp:claude-cloud`) is read without its prefix
 HARNESS_IDS = {
     "claude": ("claude", "claude-native", "native-claude", "claude-sdk", "claude_sdk", "claude-cloud"),
-    "codex": ("codex", "codex-native", "native-codex"),
+    "codex": ("codex", "codex-native", "native-codex", "codex-cloud"),
     "agy": (
         "agy", "agy-native", "agy-cloud", "antigravity", "antigravity-native", "native-antigravity",
         "google-antigravity",
@@ -460,6 +460,39 @@ def _int(where: str, value: Any) -> str | None:
     ok = isinstance(value, int) and not isinstance(value, bool)
     return None if ok else f"{where}: {value!r} is not a whole number"
 
+
+def _positive_int(where: str, value: Any) -> str | None:
+    ok = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return None if ok else f"{where}: {value!r} is not a positive whole number"
+
+
+def _non_negative_int(where: str, value: Any) -> str | None:
+    ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return None if ok else f"{where}: {value!r} is not a whole number, 0 or more"
+
+
+def _pool_roles(where: str, value: Any) -> str | None:
+    if isinstance(value, list) and value and all(v in ROLES for v in value):
+        return None
+    return f"{where}: {value!r} is not a non-empty list of {', '.join(ROLES)}"
+
+
+# vendor-generic cloud harness pool name (e.g. `claude-cloud`, `agy-cloud`, `codex-cloud`, or any future cloud harness)
+POOL_NAME = re.compile(r"[a-z][a-z0-9._-]*")
+CLOUD_POOL: dict[str, Any] = {
+    "soft_cap": _positive_int,
+    "priority": _non_negative_int,
+    "weight": _limit(0, True),
+    "enabled": _bool,
+    "agent": _text,
+    "harness_id": _text,
+    "family": _text,
+    "login": _text,
+    "roles": _pool_roles,
+    "model": _text,
+    "effort": _text,
+}
+SCHEMA["cloud"]["pools"] = ("map", POOL_NAME, CLOUD_POOL)
 
 # the loop's workflow (#4755), out of the repo policy: `check stalled`'s idle limit (the supervisor passes it as
 # `--stalled-after-hours`), and whether a claim needs a session URL and the issue field it writes one to (loop.py)
@@ -1353,6 +1386,23 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
     setting and the file to edit; '' when it may."""
     allowed, source = allowed_harnesses(config, env)
     bare = harness.removeprefix("acp:")
+    pool = next(
+        (
+            p
+            for p in cloud_pools(config).values()
+            if harness in (p["name"], p["agent"], p["harness_id"])
+            or bare in (p["name"], p["agent"], p["harness_id"].removeprefix("acp:"))
+        ),
+        None,
+    )
+    if pool is not None:
+        if not pool["enabled"]:
+            return f"cloud pool {pool['name']} is disabled (`enabled: false` in {pool['source']})"
+        if pool["login"]:
+            bare = pool["login"]
+        elif not any(bare in ids for ids in HARNESS_IDS.values()):
+            # Pluggable third-vendor cloud pool explicitly registered in `cloud.pools` with no built-in login key.
+            return ""
     name = next((n for n, ids in HARNESS_IDS.items() if bare in ids), "")
     if name and name in allowed:
         return ""
@@ -1400,6 +1450,16 @@ def prefers_cross_family(config: Config) -> bool:
     return value == "preferred"
 
 
+def verifier_cross_family_mode(config: Config, policy: dict[str, Any] | None = None) -> str:
+    """Effective verifier cross-family constraint: `required` when repo policy `.gatekeeper.yml` sets
+    `verifier.cross_family: required`, else `preferred` when `agents.verifier.cross_family` in loop.yml says
+    `preferred`, else `off`."""
+    verifier = policy.get("verifier") if isinstance(policy, dict) else None
+    if isinstance(verifier, dict) and verifier.get("cross_family") == "required":
+        return "required"
+    return "preferred" if prefers_cross_family(config) else "off"
+
+
 def for_harness(
     resolved: dict[str, tuple[Any, str]], harness: str
 ) -> tuple[str | None, str | None, str]:
@@ -1426,6 +1486,54 @@ def cloud_env(config: Config, slug: str = "") -> tuple[str, str]:
         if cloud.get("env"):
             return str(cloud["env"]), f"{layer.path} (cloud.env)"
     return "", ""
+
+
+DEFAULT_POOL_SOFT_CAP = 20
+DEFAULT_POOL_PRIORITY = 100
+DEFAULT_POOL_WEIGHT = 1.0
+
+
+def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
+    """Configured vendor-generic cloud harness pools (`cloud.pools.<name>`), merged across layers lowest-first per
+    pool and field so a higher layer (e.g. `.agents/loop.local.yml`) can override `soft_cap`, `priority`, `weight`,
+    or `enabled` on one pool without repeating the rest."""
+    merged: dict[str, dict[str, Any]] = {}
+    sources: dict[str, str] = {}
+    for layer in config.layers:
+        cloud = layer.data.get("cloud") if isinstance(layer.data.get("cloud"), dict) else {}
+        pools = cloud.get("pools") if isinstance(cloud.get("pools"), dict) else {}
+        for name, raw in pools.items():
+            if not isinstance(raw, dict):
+                continue
+            entry = merged.setdefault(str(name), {})
+            for k, v in raw.items():
+                if v is not None:
+                    entry[k] = v
+            sources[str(name)] = f"{layer.path} (cloud.pools.{name})"
+    out: dict[str, dict[str, Any]] = {}
+    for name, entry in merged.items():
+        out[name] = {
+            "name": name,
+            "agent": str(entry.get("agent") or name),
+            "harness_id": str(entry.get("harness_id") or f"acp:{name}"),
+            "soft_cap": int(entry.get("soft_cap", DEFAULT_POOL_SOFT_CAP)),
+            "priority": int(entry.get("priority", DEFAULT_POOL_PRIORITY)),
+            "weight": float(entry.get("weight", DEFAULT_POOL_WEIGHT)),
+            "enabled": bool(entry.get("enabled", True)),
+            "family": str(entry.get("family") or ""),
+            "login": str(entry.get("login") or ""),
+            "roles": tuple(entry.get("roles") or ()),
+            "model": entry.get("model"),
+            "effort": entry.get("effort"),
+            "source": sources[name],
+        }
+    return out
+
+
+def cloud_pool_harness_ids(config: Config) -> tuple[str, ...]:
+    """Every Omnigent ACP harness id registered in `cloud.pools` (e.g. `acp:claude-cloud`, `acp:agy-cloud`, or any
+    pluggable third-vendor cloud harness id)."""
+    return tuple(dict.fromkeys(p["harness_id"] for p in cloud_pools(config).values()))
 
 
 # ── the PBT contract ───────────────────────────────────────────────────────────────────────────────────────────────

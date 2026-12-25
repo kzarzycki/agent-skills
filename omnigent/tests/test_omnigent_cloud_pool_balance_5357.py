@@ -1,0 +1,640 @@
+"""Vendor-generic multi-cloud pool load-balancing (#5357)."""
+
+from __future__ import annotations
+
+import inspect
+import shutil
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from test_omnigent_agent import FakeOmnigent, omnigent_agent
+
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
+
+LC = omnigent_agent.LOOP_CONFIG
+CloudPool = omnigent_agent.CloudPool
+GEMINI = "gemini-helium-medium"
+
+
+@pytest.fixture(scope="session")
+def git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("repo-5357")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+def make_og(
+    harnesses: dict[str, str] | None = None,
+    host_harnesses: dict[str, bool] | None = None,
+    live_sessions: list[dict] | None = None,
+) -> FakeOmnigent:
+    og = FakeOmnigent()
+    og.harnesses = harnesses or {
+        "claude-cloud": "acp:claude-cloud",
+        "agy-cloud": "acp:agy-cloud",
+        "acme-cloud": "acp:acme-cloud",
+        "codex-cloud": "acp:codex-cloud",
+    }
+    ready = (
+        host_harnesses if host_harnesses is not None else dict.fromkeys(og.harnesses.values(), True)
+    )
+    og.host_rows = [{"host_id": "h", "status": "online", "configured_harnesses": ready}]
+    if live_sessions is not None:
+        og.others = list(live_sessions)
+    return og
+
+
+def running_sessions(
+    harness: str, count: int, *, status: str = "running", archived: bool = False
+) -> list[dict]:
+    return [
+        {"id": f"s-{harness}-{i}", "harness": harness, "status": status, "archived": archived}
+        for i in range(count)
+    ]
+
+
+# ── Config schema & layer merging ───────────────────────────────────────────────────────────────────────────────────
+
+
+def test_cloud_pools_schema_accepts_multi_vendor_and_pluggable_third_vendor() -> None:
+    data = {
+        "cloud": {
+            "pools": {
+                "claude-cloud": {"soft_cap": 20, "priority": 1, "weight": 1.0, "family": "claude"},
+                "agy-cloud": {
+                    "soft_cap": 15,
+                    "priority": 2,
+                    "weight": 1.5,
+                    "family": "gemini",
+                    "model": GEMINI,
+                },
+                "codex-cloud": {
+                    "soft_cap": 10,
+                    "priority": 3,
+                    "enabled": False,
+                    "family": "codex",
+                    "login": "codex",
+                },
+                "acme-cloud": {
+                    "soft_cap": 25,
+                    "priority": 4,
+                    "weight": 2.0,
+                    "agent": "acme-cloud-agent",
+                    "harness_id": "acp:acme-cloud",
+                    "family": "acme",
+                    "roles": ["lead", "worker", "verifier"],
+                    "model": "acme-pro-1",
+                    "effort": "high",
+                },
+            }
+        }
+    }
+    checked = LC.validate(data, ".agents/loop.yml", "repo")
+    assert set(checked["cloud"]["pools"]) == {
+        "claude-cloud",
+        "agy-cloud",
+        "codex-cloud",
+        "acme-cloud",
+    }
+
+
+@pytest.mark.parametrize(
+    ("bad_pools", "match"),
+    [
+        ({"claude-cloud": {"soft_cap": 0}}, "soft_cap"),
+        ({"claude-cloud": {"soft_cap": True}}, "soft_cap"),
+        ({"claude-cloud": {"priority": -1}}, "priority"),
+        ({"claude-cloud": {"weight": 0}}, "weight"),
+        ({"claude-cloud": {"enabled": "yes"}}, "enabled"),
+        ({"claude-cloud": {"roles": ["unknown-role"]}}, "roles"),
+        ({"BadName": {"soft_cap": 5}}, "BadName"),
+    ],
+)
+def test_cloud_pools_schema_rejects_invalid_values(bad_pools: dict, match: str) -> None:
+    with pytest.raises(LC.ConfigError, match=match):
+        LC.validate({"cloud": {"pools": bad_pools}}, ".agents/loop.yml", "repo")
+
+
+def test_cloud_pools_merge_per_pool_and_field_across_layers(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    (home / ".agents").mkdir(parents=True)
+    (repo / ".agents").mkdir(parents=True)
+    (home / ".agents" / "loop.yml").write_text(
+        "cloud:\n"
+        "  pools:\n"
+        "    claude-cloud: {soft_cap: 25, priority: 1, family: claude}\n"
+        "    agy-cloud: {soft_cap: 20, priority: 2, family: gemini}\n"
+        "    codex-cloud: {soft_cap: 10, priority: 3, enabled: false, family: codex}\n"
+    )
+    (repo / ".agents" / "loop.local.yml").write_text(
+        "cloud:\n"
+        "  pools:\n"
+        "    claude-cloud: {soft_cap: 8}\n"
+        "    acme-cloud: {soft_cap: 12, priority: 5, family: acme}\n"
+    )
+    cfg = LC.load_config(repo, home=home)
+    pools = LC.cloud_pools(cfg)
+    assert pools["claude-cloud"]["soft_cap"] == 8
+    assert pools["claude-cloud"]["priority"] == 1
+    assert pools["claude-cloud"]["family"] == "claude"
+    assert pools["agy-cloud"]["soft_cap"] == 20
+    assert pools["codex-cloud"]["enabled"] is False
+    assert pools["acme-cloud"]["harness_id"] == "acp:acme-cloud"
+    assert "acp:acme-cloud" in LC.cloud_pool_harness_ids(cfg)
+
+
+def test_codex_cloud_stays_off_by_default_and_gated_by_harnesses(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "loop.yml").write_text(
+        "harnesses: [claude, agy]\n"
+        "cloud:\n"
+        "  pools:\n"
+        "    codex-cloud: {soft_cap: 10, enabled: true, family: codex}\n"
+    )
+    cfg = LC.load_config(None, home=home)
+    assert "not allowed" in LC.harness_refusal(cfg, "acp:codex-cloud")
+
+
+def test_verifier_cross_family_mode_precedence(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "loop.yml").write_text(
+        "agents:\n  verifier:\n    cross_family: preferred\n"
+    )
+    cfg = LC.load_config(None, home=home)
+    assert LC.verifier_cross_family_mode(cfg, None) == "preferred"
+    assert (
+        LC.verifier_cross_family_mode(cfg, {"verifier": {"cross_family": "required"}}) == "required"
+    )
+    (home / ".agents" / "loop.yml").write_text("agents:\n  verifier:\n    cross_family: off\n")
+    cfg_off = LC.load_config(None, home=home)
+    assert LC.verifier_cross_family_mode(cfg_off, None) == "off"
+    assert (
+        LC.verifier_cross_family_mode(cfg_off, {"verifier": {"cross_family": "required"}})
+        == "required"
+    )
+
+
+# ── Active session counting ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_active_cloud_counts_queries_running_non_archived_sessions_generically() -> None:
+    pools = [
+        CloudPool("claude-cloud", "claude-cloud", "acp:claude-cloud", soft_cap=20),
+        CloudPool("agy-cloud", "agy-cloud", "acp:agy-cloud", soft_cap=20),
+        CloudPool("acme-cloud", "acme-agent", "acp:acme-cloud", soft_cap=20),
+    ]
+    live = (
+        running_sessions("acp:claude-cloud", 3, status="running")
+        + running_sessions("acp:claude-cloud", 2, status="queued")
+        + running_sessions("acp:claude-cloud", 4, status="idle")
+        + running_sessions("acp:claude-cloud", 1, status="running", archived=True)
+        + [{"id": "s-agy-1", "agent_name": "agy-cloud", "status": "launching", "archived": False}]
+        + [{"id": "s-acme-1", "harness": "acp:acme-cloud", "status": "starting", "archived": False}]
+        + [{"id": "s-acme-2", "agent_name": "acme-agent", "status": "running", "archived": False}]
+    )
+    og = make_og(live_sessions=live)
+    counts = omnigent_agent.active_cloud_counts(og, pools)
+    assert counts == {"claude-cloud": 5, "agy-cloud": 1, "acme-cloud": 2}
+
+
+def test_active_cloud_counts_handles_pagination_and_server_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pools = [CloudPool("acme-cloud", "acme-cloud", "acp:acme-cloud", soft_cap=5)]
+
+    class PagedOg(FakeOmnigent):
+        def call(self, method: str, path: str, body: object = None) -> dict:
+            if "after=p1" in path:
+                return {"data": [{"id": "p2", "harness": "acp:acme-cloud", "status": "running"}]}
+            return {
+                "data": [{"id": "p1", "harness": "acp:acme-cloud", "status": "running"}],
+                "has_more": True,
+                "last_id": "p1",
+            }
+
+    assert omnigent_agent.active_cloud_counts(PagedOg(), pools) == {"acme-cloud": 2}
+
+    class FailingOg(FakeOmnigent):
+        def call(self, method: str, path: str, body: object = None) -> dict:
+            raise omnigent_agent.Fail("server down")
+
+    assert omnigent_agent.active_cloud_counts(FailingOg(), pools) == {"acme-cloud": 0}
+    assert "assuming 0 active" in capsys.readouterr().err
+
+
+# ── Pure pool selection, soft-cap spillover, weighting & cross-family preservation ──────────────────────────────────
+
+
+def test_select_cloud_pool_picks_least_loaded_under_soft_cap_and_breaks_ties_by_priority() -> None:
+    pools = [
+        CloudPool("pool-a", "pool-a", "acp:pool-a", soft_cap=20, priority=1, family="fam-a"),
+        CloudPool("pool-b", "pool-b", "acp:pool-b", soft_cap=20, priority=2, family="fam-b"),
+        CloudPool("pool-c", "pool-c", "acp:pool-c", soft_cap=20, priority=3, family="fam-c"),
+    ]
+    # Equal load (0 each) -> lowest priority wins
+    assert (
+        omnigent_agent.select_cloud_pool(pools, {"pool-a": 0, "pool-b": 0, "pool-c": 0}).pool.name
+        == "pool-a"
+    )
+    # Least-loaded wins
+    assert (
+        omnigent_agent.select_cloud_pool(pools, {"pool-a": 6, "pool-b": 2, "pool-c": 4}).pool.name
+        == "pool-b"
+    )
+    # Weighting: pool-c has 2x weight, so 4/(20*2)=0.10 < 3/(20*1)=0.15
+    weighted = [
+        CloudPool("pool-a", "pool-a", "acp:pool-a", soft_cap=20, priority=1, weight=1.0),
+        CloudPool("pool-c", "pool-c", "acp:pool-c", soft_cap=20, priority=2, weight=2.0),
+    ]
+    assert (
+        omnigent_agent.select_cloud_pool(weighted, {"pool-a": 3, "pool-c": 4}).pool.name == "pool-c"
+    )
+
+
+def test_select_cloud_pool_soft_cap_spillover_and_boundary_mutation_probe() -> None:
+    pools = [
+        CloudPool("pool-a", "pool-a", "acp:pool-a", soft_cap=10, priority=1, weight=10.0),
+        CloudPool("pool-b", "pool-b", "acp:pool-b", soft_cap=10, priority=2, weight=1.0),
+    ]
+    # Mutation probe: exact boundary active == soft_cap (10 == 10) MUST spill over even though
+    # pool-a has much higher weight (load_ratio 10/100=0.10 < pool-b 9/10=0.90) and better priority!
+    sel_at_cap = omnigent_agent.select_cloud_pool(
+        pools, {"pool-a": 10, "pool-b": 9}, preferred="pool-a", spillover_only=True
+    )
+    assert sel_at_cap.pool.name == "pool-b"
+    assert "spillover from pool-a (10/10)" in sel_at_cap.reason
+
+    # Strictly below soft_cap (9 < 10) with spillover_only=True keeps preferred pool-a
+    sel_under_cap = omnigent_agent.select_cloud_pool(
+        pools, {"pool-a": 9, "pool-b": 0}, preferred="pool-a", spillover_only=True
+    )
+    assert sel_under_cap.pool.name == "pool-a"
+
+    # All pools at/above soft_cap degrades gracefully to least-loaded
+    sel_saturated = omnigent_agent.select_cloud_pool(pools, {"pool-a": 12, "pool-b": 15})
+    assert sel_saturated.pool.name == "pool-a"
+
+
+def test_select_cloud_pool_preserves_cross_family_preferred_and_required() -> None:
+    pools = [
+        CloudPool(
+            "claude-cloud",
+            "claude-cloud",
+            "acp:claude-cloud",
+            soft_cap=20,
+            priority=1,
+            family="claude",
+        ),
+        CloudPool(
+            "agy-cloud", "agy-cloud", "acp:agy-cloud", soft_cap=20, priority=2, family="gemini"
+        ),
+        CloudPool(
+            "acme-cloud", "acme-cloud", "acp:acme-cloud", soft_cap=20, priority=3, family="acme"
+        ),
+    ]
+    # Preferred: even when same-family claude-cloud has 0 active, picks least-loaded cross-family pool (acme-cloud)
+    sel = omnigent_agent.select_cloud_pool(
+        pools,
+        {"claude-cloud": 0, "agy-cloud": 8, "acme-cloud": 3},
+        author="claude-cloud",
+        cross_family="preferred",
+    )
+    assert sel.pool.name == "acme-cloud"
+
+    # Preferred falls back to same-family only when no cross-family pool is eligible
+    only_same = [pools[0]]
+    sel_fb = omnigent_agent.select_cloud_pool(
+        only_same, {"claude-cloud": 0}, author="claude-cloud", cross_family="preferred"
+    )
+    assert sel_fb.pool.name == "claude-cloud"
+
+    # Required: refuses when only same-family pool is eligible (never silently spills over to same-family)
+    with pytest.raises(omnigent_agent.Fail, match="same family as author"):
+        omnigent_agent.select_cloud_pool(
+            only_same, {"claude-cloud": 0}, author="claude-cloud", cross_family="required"
+        )
+
+    # Required: explicit override onto same-family pool is refused
+    with pytest.raises(omnigent_agent.Fail, match="cross_family: required"):
+        omnigent_agent.select_cloud_pool(
+            pools, {}, explicit="claude-cloud", author="claude-cloud", cross_family="required"
+        )
+
+
+def test_select_cloud_pool_respects_disabled_and_role_filters() -> None:
+    pools = [
+        CloudPool(
+            "codex-cloud", "codex-cloud", "acp:codex-cloud", soft_cap=20, priority=0, enabled=False
+        ),
+        CloudPool(
+            "worker-only",
+            "worker-only",
+            "acp:worker-only",
+            soft_cap=20,
+            priority=1,
+            roles=("worker",),
+        ),
+        CloudPool("general-cloud", "general-cloud", "acp:general-cloud", soft_cap=20, priority=2),
+    ]
+    sel_verifier = omnigent_agent.select_cloud_pool(pools, {}, role="verifier")
+    assert sel_verifier.pool.name == "general-cloud"
+    assert sel_verifier.skipped["codex-cloud"] == "disabled"
+    assert "role verifier" in sel_verifier.skipped["worker-only"]
+
+    sel_worker = omnigent_agent.select_cloud_pool(pools, {}, role="worker")
+    assert sel_worker.pool.name == "worker-only"
+
+
+def test_select_verifier_harness_balances_cloud_pools_and_enforces_required_cross_family() -> None:
+    pools = [
+        CloudPool(
+            "claude-cloud",
+            "claude-cloud",
+            "acp:claude-cloud",
+            soft_cap=10,
+            priority=1,
+            family="claude",
+        ),
+        CloudPool(
+            "agy-cloud",
+            "agy-cloud",
+            "acp:agy-cloud",
+            soft_cap=10,
+            priority=2,
+            family="gemini",
+            model=GEMINI,
+        ),
+        CloudPool(
+            "acme-cloud",
+            "acme-cloud",
+            "acp:acme-cloud",
+            soft_cap=10,
+            priority=3,
+            family="acme",
+            model="acme-1",
+        ),
+    ]
+    candidates = [
+        {"harness": "claude-cloud", "model": "sonnet", "effort": None, "source": "repo"},
+        {"harness": "agy-cloud", "model": GEMINI, "effort": None, "source": "repo fallback"},
+    ]
+    # Author is claude, agy-cloud is at soft-cap (10/10), acme-cloud is appended as spillover (1/10)
+    chosen, _ = omnigent_agent.select_verifier_harness(
+        candidates,
+        author="claude-cloud",
+        cross_family="required",
+        cloud_pools=pools,
+        pool_counts={"claude-cloud": 0, "agy-cloud": 10, "acme-cloud": 1},
+    )
+    assert chosen["harness"] == "acme-cloud"
+
+    # Under required, if all cross-family pools can't run, raises Fail rather than picking claude-cloud (0/10)
+    with pytest.raises(omnigent_agent.Fail, match="no verifier harness is available"):
+        omnigent_agent.select_verifier_harness(
+            candidates,
+            author="claude-cloud",
+            cross_family="required",
+            cloud_pools=pools[:2],
+            pool_counts={"claude-cloud": 0, "agy-cloud": 0},
+            can_run=lambda h: "down" if h == "agy-cloud" else "",
+        )
+
+
+def test_balancer_functions_contain_zero_hardcoded_vendor_names() -> None:
+    """Architecture invariant: balancer core must remain 100% vendor-generic."""
+    for fn in (
+        omnigent_agent.select_cloud_pool,
+        omnigent_agent.active_cloud_counts,
+        omnigent_agent.cloud_pool_gap,
+    ):
+        src = inspect.getsource(fn).lower()
+        for vendor in ("claude", "agy", "codex", "gemini", "antigravity"):
+            assert vendor not in src, f"{fn.__name__} must not hardcode vendor name {vendor!r}"
+
+
+# ── End-to-end CLI integration tests (lead, worker, verifier, override, spillover, 3rd vendor) ───────────────────────
+
+
+def _run_cli(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    og: FakeOmnigent,
+    loop_yml: str,
+    argv: list[str],
+    *,
+    local_yml: str = "harnesses: [claude, agy]\n",
+    gatekeeper_yml: str = "",
+) -> list[tuple[str, str | None]]:
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(omnigent_agent, "refuse_unpinned", lambda *_a, **_k: None)
+    monkeypatch.setattr(omnigent_agent, "cloud_target", lambda *_a, **_k: {})
+    started: list[tuple[str, str | None]] = []
+
+    def record(_og: object, agent: str, *_a: object, **kw: object) -> str:
+        started.append((agent, kw.get("model")))  # type: ignore[arg-type]
+        raise omnigent_agent.Fail("stop here")
+
+    monkeypatch.setattr(omnigent_agent, "start", record)
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(git_repo / ".git", tmp_path / ".git")
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "loop.yml").write_text(loop_yml)
+    (tmp_path / ".agents" / "loop.local.yml").write_text(local_yml)
+    if gatekeeper_yml:
+        (tmp_path / ".gatekeeper.yml").write_text(gatekeeper_yml)
+        subprocess.run(["git", "add", ".gatekeeper.yml"], check=True)
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "gk"],
+            check=True,
+        )
+    (tmp_path / "b.md").write_text("work\n- Budget: 40 tool calls\n")
+    omnigent_agent.main(argv)
+    return started
+
+
+POOLS_YML = (
+    "agents:\n"
+    "  lead: {harness: claude-cloud}\n"
+    "  worker: {harness: claude-cloud}\n"
+    "  verifier:\n"
+    "    harness: claude-cloud\n"
+    "    model: sonnet\n"
+    "    cross_family: preferred\n"
+    "    fallback:\n"
+    f"      - {{harness: agy-cloud, model: {GEMINI}}}\n"
+    "cloud:\n"
+    "  pools:\n"
+    "    claude-cloud: {soft_cap: 5, priority: 1, family: claude}\n"
+    f"    agy-cloud: {{soft_cap: 5, priority: 2, family: gemini, model: {GEMINI}}}\n"
+    "    acme-cloud: {soft_cap: 5, priority: 3, family: acme, model: acme-pro-1}\n"
+    "    codex-cloud: {soft_cap: 5, priority: 0, enabled: false, family: codex, login: codex}\n"
+)
+
+
+def test_e2e_auto_balances_lead_and_worker_to_least_loaded_pool_including_third_vendor(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    live = running_sessions("acp:claude-cloud", 5) + running_sessions("acp:agy-cloud", 4)
+    og = make_og(live_sessions=live)
+    # acme-cloud has 0 active -> selected for worker
+    started = _run_cli(
+        tmp_path,
+        git_repo,
+        monkeypatch,
+        og,
+        POOLS_YML,
+        ["start", "auto", "t", "b.md", str(tmp_path / "r.md"), "--role", role_file("worker.md")],
+    )
+    assert started == [("acme-cloud", "acme-pro-1")]
+
+
+def test_e2e_positional_agent_keeps_pool_under_cap_and_spills_over_at_cap(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    # Under soft-cap (4 < 5): keeps positional claude-cloud even though agy-cloud has 0
+    og_under = make_og(live_sessions=running_sessions("acp:claude-cloud", 4))
+    w1 = tmp_path / "w1"
+    w1.mkdir()
+    assert _run_cli(
+        w1,
+        git_repo,
+        monkeypatch,
+        og_under,
+        POOLS_YML,
+        ["start", "claude-cloud", "t", "b.md", str(w1 / "r.md"), "--role", role_file("worker.md")],
+    ) == [("claude-cloud", None)]
+
+    # At soft-cap (5 >= 5): spills over to least-loaded eligible pool (agy-cloud, priority 2 < acme-cloud priority 3)
+    og_full = make_og(live_sessions=running_sessions("acp:claude-cloud", 5))
+    w2 = tmp_path / "w2"
+    w2.mkdir()
+    assert _run_cli(
+        w2,
+        git_repo,
+        monkeypatch,
+        og_full,
+        POOLS_YML,
+        ["start", "claude-cloud", "t", "b.md", str(w2 / "r.md"), "--role", role_file("worker.md")],
+    ) == [("agy-cloud", GEMINI)]
+
+
+def test_e2e_explicit_harness_flag_overrides_soft_cap_and_supports_third_vendor(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    # Even with claude-cloud at 9/5, explicit --harness claude-cloud does NOT spill over
+    og = make_og(live_sessions=running_sessions("acp:claude-cloud", 9))
+    w1 = tmp_path / "w1"
+    w1.mkdir()
+    assert _run_cli(
+        w1,
+        git_repo,
+        monkeypatch,
+        og,
+        POOLS_YML,
+        [
+            "start",
+            "auto",
+            "t",
+            "b.md",
+            str(w1 / "r.md"),
+            "--harness",
+            "claude-cloud",
+            "--role",
+            role_file("worker.md"),
+        ],
+    ) == [("claude-cloud", None)]
+
+    # Explicit --harness acme-cloud (pluggable 3rd vendor) is accepted and launches acme-cloud
+    w2 = tmp_path / "w2"
+    w2.mkdir()
+    assert _run_cli(
+        w2,
+        git_repo,
+        monkeypatch,
+        og,
+        POOLS_YML,
+        [
+            "start",
+            "auto",
+            "t",
+            "b.md",
+            str(w2 / "r.md"),
+            "--harness",
+            "acme-cloud",
+            "--role",
+            role_file("worker.md"),
+        ],
+    ) == [("acme-cloud", "acme-pro-1")]
+
+
+def test_e2e_verifier_balances_cross_family_pools_and_spills_to_third_vendor(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    # Author is claude; claude-cloud has 0 active, agy-cloud is at cap (5/5), acme-cloud has 1/5
+    live = running_sessions("acp:agy-cloud", 5) + running_sessions("acp:acme-cloud", 1)
+    og = make_og(live_sessions=live)
+    started = _run_cli(
+        tmp_path,
+        git_repo,
+        monkeypatch,
+        og,
+        POOLS_YML,
+        [
+            "start",
+            "codex",
+            "t",
+            "b.md",
+            str(tmp_path / "r.md"),
+            "--role",
+            role_file("verifier.md"),
+            "--author",
+            "claude",
+        ],
+    )
+    assert started == [("acme-cloud", None)]
+
+
+def test_e2e_verifier_required_cross_family_refuses_same_family_spillover(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role_file: Callable[[str], str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # .gatekeeper.yml sets verifier.cross_family: required; only claude-cloud is online -> must refuse, not pick claude-cloud
+    og = make_og(
+        host_harnesses={
+            "acp:claude-cloud": True,
+            "acp:agy-cloud": False,
+            "acp:acme-cloud": False,
+            "acp:codex-cloud": False,
+        }
+    )
+    started = _run_cli(
+        tmp_path,
+        git_repo,
+        monkeypatch,
+        og,
+        POOLS_YML,
+        [
+            "start",
+            "codex",
+            "t",
+            "b.md",
+            str(tmp_path / "r.md"),
+            "--role",
+            role_file("verifier.md"),
+            "--author",
+            "claude",
+        ],
+        gatekeeper_yml="verifier:\n  cross_family: required\n",
+    )
+    assert started == []
+    assert "same family as author" in capsys.readouterr().err

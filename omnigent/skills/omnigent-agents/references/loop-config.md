@@ -39,6 +39,10 @@ cloud:
   env: <name or env_ id>           # the environment of every repo's cloud sessions
   envs: {<owner/repo>: <name or env_ id>}
   setup_script: <path>             # claude-cloud-env's script, else .agents/scripts/cloud-setup.sh
+  pools:                           # vendor-generic multi-cloud load-balancing pools (#5357); any harness plugs in
+    claude-cloud: {soft_cap: 20, priority: 1, weight: 1.0, family: claude}
+    agy-cloud: {soft_cap: 20, priority: 2, weight: 1.0, family: gemini, model: <id>}
+    codex-cloud: {soft_cap: 20, priority: 3, enabled: false, family: codex, login: codex}
 ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 workflow:
