@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.183 - 2026-12-25
+
+- `notify-owner` (`scripts/notify_owner.py`, send and setup): a title-and-link push to the owner's phone through a mode-0600 Apprise config file, with or without Omnigent (#5294).
+
 ## 0.37.182 - 2026-12-24
 
 - Factory Dashboard UX (#5272): **Needs You Now** splits quick approvals, grouped question cards and a
