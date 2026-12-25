@@ -948,3 +948,141 @@ def test_a_stop_reads_the_note_again_before_each_signal(
     reused = {("group", 500), ("pid", 71111), ("pid", 7)}
     assert at and not [s for s in sent[at[0] :] if s[:2] in reused]
     assert kills() == 2
+
+
+def refusing(monkeypatch: pytest.MonkeyPatch, **answers: type[OSError]) -> None:
+    """``read_bytes`` raising ``answers`` for the environ of the process ("leader") and of its task 8 ("task")."""
+    real = Path.read_bytes
+
+    def read_bytes(path: Path) -> bytes:
+        of = {("7", "environ"): "leader", ("8", "environ"): "task"}.get(
+            (path.parent.name, path.name)
+        )
+        if of in answers:
+            raise answers[of](13, "refused")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+@pytest.mark.parametrize(
+    "answers, found",
+    [
+        ({"leader": PermissionError}, b"AGENT_JOB_ID=job-h\0"),
+        ({"leader": PermissionError, "task": PermissionError}, b""),
+    ],
+    ids=["task-readable", "task-refused"],
+)
+def test_a_zombie_leaders_environment_refused_to_this_user_is_asked_of_a_task(
+    tmp_path: Path, monkeypatch, answers, found
+) -> None:
+    """An unprivileged reader gets EACCES, not ESRCH, for a leader without its main thread."""
+    proc_tree(tmp_path, "Z", {"7": "Z", "8": "S"})
+    refusing(monkeypatch, **answers)
+    assert job._proc_environ(tmp_path / "7") == found
+
+
+def test_a_live_process_of_another_user_is_not_looked_for_in_its_tasks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proc_tree(tmp_path, "S", {"7": "S", "8": "S"})
+    refusing(monkeypatch, leader=PermissionError)
+    assert job._proc_environ(tmp_path / "7") == b""
+
+
+def test_a_task_gone_before_a_live_one_leaves_the_process_listed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proc_tree(tmp_path, "Z", {"7": "Z", "8": None, "9": "S"})
+    task = tmp_path / "7/task"
+    real = Path.iterdir
+    monkeypatch.setattr(
+        Path, "iterdir", lambda p: iter([task / n for n in "789"]) if p == task else real(p)
+    )
+    assert [p.pid for p in job._list_processes_proc(tmp_path)] == [7]
+
+
+def test_a_removed_task_directory_lists_nothing_for_it_and_the_scan_goes_on(tmp_path: Path) -> None:
+    proc_tree(tmp_path, "Z", {})
+    (tmp_path / "7/task").rmdir()
+    (tmp_path / "8").mkdir()
+    (tmp_path / "8/stat").write_text("8 (other) S 1 8 0")
+    assert [p.pid for p in job._list_processes_proc(tmp_path)] == [8]
+
+
+def test_a_stops_own_first_listing_reads_the_note(tmp_path: Path, monkeypatch) -> None:
+    """A caller with a record path and no listing of its own: the note published meanwhile is read before TERM."""
+    path = tmp_path / "job.json"
+    record = job.make_record(500, ["x"], job_id="job-x", guardian_pid=4000, leader_start_id="old")
+    path.write_text(json.dumps(record))
+    guardian = job.ProcInfo(4000, 1, 4000, "S", "_guard job-x")
+    sent: list[tuple] = []
+
+    def listing() -> list:
+        path.write_text(json.dumps({**record, job.GROUP_EMPTIED: True}))
+        return [guardian, job.ProcInfo(71111, 1, 500, "S", "other")]
+
+    monkeypatch.setattr(job, "list_processes", listing)
+    monkeypatch.setattr(job, "group_alive", lambda _: True)
+    monkeypatch.setattr(job, "pids_with_job_id", lambda *_: set())
+    monkeypatch.setattr(job.os, "killpg", lambda *a: sent.append(a))
+    monkeypatch.setattr(job.os, "kill", lambda *a: a[1] and sent.append(a))
+    assert job.stop_job_processes(record, timeout=0, record_path=path) == []
+    assert sent == []
+
+
+# a gate check, run as an unprivileged user, that leaves a child in a session of its own with its main thread ended
+UNPRIVILEGED = """
+import os, subprocess, sys, tempfile, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import gatekeeper as g
+python = sys.argv[2]
+if os.getuid() == 0:
+    try:
+        os.setgroups([]); os.setgid(65534); os.setuid(65534)
+        subprocess.run([python, "-c", ""], check=True, cwd="/")
+    except OSError as exc:
+        print(f"skip: no unprivileged run here: {exc}")
+        sys.exit()
+worker = '''
+import ctypes, threading, time
+threading.Thread(target=time.sleep, args=(20,)).start()
+ctypes.CDLL(None).pthread_exit(None)
+'''
+leader = '''
+import subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+while Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+    time.sleep(0.02)
+Path("pid").write_text(str(child.pid))
+'''
+with tempfile.TemporaryDirectory() as d:
+    os.environ["HOME"] = d
+    env = {"HOME": d, "PATH": "/usr/bin:/bin"}
+    code, _ = g.run_check([python, "-c", leader, worker], cwd=d, env=env, budget=3)
+    child = int((Path(d) / "pid").read_text())
+    alive = g.job_helper._live_task(Path("/proc", str(child))) is not None
+    if alive:
+        os.kill(child, 9)
+    print(f"code {code} alive {alive}")
+"""
+
+
+@linux
+def test_an_unprivileged_gate_check_does_not_pass_over_a_detached_child_without_its_main_thread() -> (
+    None
+):
+    """Real processes and a budget: only an unprivileged reader is refused such a leader's environ."""
+    python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+    done = subprocess.run(
+        [sys.executable, "-c", UNPRIVILEGED, str(GATEKEEPER_JOB_SCRIPT.parent), python],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=50,
+    )
+    if done.stdout.startswith("skip: "):
+        pytest.skip(done.stdout.removeprefix("skip: ").strip())
+    assert done.stdout.strip() == "code 124 alive False", done.stderr

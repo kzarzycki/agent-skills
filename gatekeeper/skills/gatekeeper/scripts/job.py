@@ -275,13 +275,11 @@ def _live_task(process: Path) -> Path | None:
 
 def _proc_environ(process: Path) -> bytes:
     """The environment of the `/proc` entry `process`, b"" where it can't be read. Where only the main thread has
-    ended, the process's own is empty or gone, so a live task's is read."""
+    ended, the process's own is empty, gone or (to an unprivileged reader) refused, so a live task's is read."""
     try:
         data = (process / "environ").read_bytes()
-    except ProcessLookupError:
+    except OSError:  # or another user's, whose tasks refuse the same way
         data = b""
-    except OSError:  # another user's
-        return b""
     if data:
         return data
     try:
@@ -730,7 +728,7 @@ def stop_job_processes(
         protected_pids, protected_pgids = caller_protected_ids()
 
     if procs is None or pgid_status is None:
-        procs, pgid_status, _, _ = inspect_job_processes(record)
+        procs, pgid_status, _, _ = inspect_job_processes(record, record_path=record_path)
 
     if not procs:
         return []
