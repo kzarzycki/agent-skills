@@ -3847,6 +3847,67 @@ def duplicates(pull: dict[str, Any], loop: str | None) -> list[str]:
     ]
 
 
+# the adapter's open asks as last read, and when: a landing round judges many PRs, and each read is a process
+ASKS: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+ASKS_FRESH = 60.0
+
+
+def ask_py(*args: str) -> Any:
+    """`ask.py <args>`'s JSON, or None with a line on stderr saying why. A process of its own, since ask.py loads this
+    module itself and picks the store."""
+    script = Path(__file__).resolve().with_name("ask.py")
+    try:
+        said = subprocess.run(
+            [sys.executable, str(script), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        if said.returncode == 0:
+            return json.loads(said.stdout)
+        why = said.stderr.strip()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        why = str(exc)
+    print(f"open asks not read (`ask.py {' '.join(args)}`): {why[-300:]}", file=sys.stderr)
+    return None
+
+
+def open_asks() -> list[dict[str, Any]]:
+    """The open asks an ask store adapter holds, read at most once a minute. The GitHub store's are the items carrying
+    `needs-owner`, which the gate reads as a label. An adapter out of reach (a CI runner, a cloud VM) holds nothing,
+    since the gate would otherwise never pass there: a hold that must stand everywhere is `loop:hold`."""
+    read, asks = ASKS.get("open", (float("-inf"), []))
+    if time.monotonic() - read > ASKS_FRESH:
+        asks = ask_py("list", "--adapter") or []
+        ASKS["open"] = (time.monotonic(), asks)
+    return asks
+
+
+def asked(numbers: Iterable[int], repo: str | None = None) -> list[str]:
+    """One line per open ask that blocks one of `repo`'s items `numbers` (the checkout's repo by default). The question
+    is left out, since a check's output is often public."""
+    if not (asks := open_asks()):
+        return []
+    repo = repo or str(github.rest("repos/{owner}/{repo}")["full_name"])
+    refs = {f"{repo}#{number}".lower(): number for number in numbers}
+    return [
+        f"#{refs[ref]} waits for the owner (open {ask['kind']} ask {ask['id']})"
+        for ask in asks
+        if (ref := str(ask.get("blocked_ref")).lower()) in refs
+    ]
+
+
+def approval_asks_closed(number: int, point: str) -> bool:
+    """Close the asks the approval just recorded on #`number` answers; whether another ask there is still open. A store
+    out of reach never undoes the approval, which is recorded: the line says to close the ask by hand."""
+    ASKS.clear()
+    found = ask_py("close", "--approval", point, "--ref", str(number))
+    for ask in found["closed"] if found else []:
+        print(f"#{number}: ask {ask['id']} closed, since the {point} approval is recorded")
+    return bool(found and found["open"])
+
+
 def problems(issues: list[dict[str, Any]], kinds: dict[str, set[str]] | None) -> list[str]:
     """One line per reason an issue the PR closes waits for the owner or lacks a label of `kinds` (label_names;
     None, without .gatekeeper.yml's `tracker:`, checks no label's shape); empty when none does. A missing
@@ -6252,7 +6313,8 @@ def go(number: int, head: str, withdraw: bool = False, waive: list[str] | None =
     if refused is not None:
         print(f"PR #{number}: the record alone carries the go on {head}")
     print(f"PR #{number}: the approver's go is on {head}")
-    if NEEDS_OWNER in names(pull):
+    waiting = approval_asks_closed(number, "merge")
+    if NEEDS_OWNER in names(pull) and not waiting:
         # an approver's go names this PR, so the hold it waited on is theirs to lift
         label(number, NEEDS_OWNER, add=False)
         print(f"PR #{number}: `{NEEDS_OWNER}` removed, since the approver's go names it")
@@ -7745,12 +7807,16 @@ def gated(
         if point == "merge" and HOLD in names(pull)
         else []
     )
+    repo = pull["baseRepository"]["nameWithOwner"]
+    if point == "merge":
+        held += asked([pull["number"]], repo)
     revert, found = reverts(pull)
     found = held + found
     if revert:
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
     issues = adopted(closing_issues(pull), loop)
+    found += asked([issue["number"] for issue in issues], repo)
     # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from;
     # nor does a PR into a base that requires none (spec_exempt)
     if issues or not (
@@ -8499,7 +8565,8 @@ def unbuilt(number: int, tracker: str | None, loop: str | None) -> int:
     """check build on one issue before its PR exists: every build proof a PR's issues need (problems, proofs), judged
     on the issue and the files the branch changes so far (unopened)."""
     issues, pull = adopted([issue_node(number)], loop), unopened()
-    found = problems(issues, None if tracker is None else label_names(tracker))
+    found = asked([number])
+    found += problems(issues, None if tracker is None else label_names(tracker))
     found += proofs("build", pull, issues, loop)
     found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
     for line in missing_holds(holds(pull, issues, loop)) + found:
@@ -12999,9 +13066,33 @@ def approve(
     ):  # an adopted label is the approver's own event
         label(number, f"approved:{point}", add=False)
     label(number, f"approved:{point}", add=True)
-    # the issue's `needs-owner` is its spec's or plan's hold, which problems() reads whatever the records say
-    label(number, NEEDS_OWNER, add=False)
+    # the issue's `needs-owner` is its spec's or plan's hold, which problems() reads whatever the records say; it stays
+    # while another ask waits there, whose store finds it by that label
+    if not approval_asks_closed(number, point):
+        label(number, NEEDS_OWNER, add=False)
     return 0
+
+
+def spec_unapproved(number: int) -> str | None:
+    """Why the issue is not ready to build, or None: it carries `approved:spec`, or the policy approves its spec
+    and nothing on it waits for the owner. For the board, whose columns approve nothing."""
+    issue, (_, loop) = issue_node(number), project()
+    labels = names(issue)
+    if READY in labels:
+        return None
+    # no branch is judged here: `check build` reads the change's files
+    no_files = {"labels": {"nodes": []}, "files": {"nodes": [], "totalCount": 0}}
+    covered = loop is not None and (
+        spec_exempt(loop)
+        or policy_covers(no_files, issue, loop)
+        or (SCOPED in labels and scoped(no_files, issue, loop) is None)
+    )
+    if covered and not labels & {NEEDS_OWNER, HOLD}:
+        return None
+    return (
+        f"#{number} has no approved spec (`{READY}`), and a board move approves nothing: an approver records it with"
+        f" `gatekeeper.py approve spec {number}`"
+    )
 
 
 # a report's finding heading: `### <id> (<severity>) <path>:<line>: <title>`, the line a number or a range `<n>-<m>`

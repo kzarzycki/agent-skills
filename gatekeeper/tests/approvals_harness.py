@@ -115,8 +115,16 @@ AUTOUSE = (
     "merging",
     "reran",
     "green_base",
+    "no_asks",
     "recorded_alone",
 )
+
+
+@pytest.fixture
+def no_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No ask store to read or close in, which would be a process of its own; the ask tests say otherwise."""
+    monkeypatch.setattr(approvals, "ASKS", {})
+    monkeypatch.setattr(approvals, "ask_py", lambda *_args: None)
 
 
 @pytest.fixture(scope="session")
@@ -401,6 +409,7 @@ __all__ = [
     "loop_md",
     "merge",
     "merging",
+    "no_asks",
     "node",
     "note",
     "others_open",

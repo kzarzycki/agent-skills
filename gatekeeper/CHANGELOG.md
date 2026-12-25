@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.184 - 2026-12-25
+
+- `ask.py list|check --repo <owner/name>` reads one repo's GitHub store with no checkout of it (#5285).
+
 ## 0.37.183 - 2026-12-25
 
 - **`ask.py`: one record of work blocked on the owner.** `open`, `close`, `list` and `check`, stored as a comment with
