@@ -213,5 +213,6 @@ def test_card_outside_a_session_or_unread_says_so_and_prints_no_status(
 
     monkeypatch.setattr(adapter.server, "call", refused)
     assert run(adapter, capsys, "card", "question_1") == (1, None)
+    monkeypatch.setattr(adapter.server, "call", lambda *_args: {"status": "answered"})
     monkeypatch.delenv("OMNIGENT_SESSION_ID")
     assert run(adapter, capsys, "card", "question_1") == (1, None)
