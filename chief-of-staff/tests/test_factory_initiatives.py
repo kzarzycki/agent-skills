@@ -667,3 +667,10 @@ def test_the_page_escapes_what_a_row_carries(factory) -> None:
     entries = [{"id": "x", "title": bad}]
     e = epic(1, 0, 1, title=bad)
     assert "<img" not in render(work(factory, [repo(issues=[e])], manifest=entries))
+
+
+def test_a_link_moves_no_ask_of_a_session_a_manifest_entry_lists(factory) -> None:
+    entry = {"id": "x", "title": "X", "sessions": ["s"]}
+    asks = [ask(session="s", links=["o/a#1"])]
+    w = work(factory, [repo(issues=[epic(1, 0, 1)])], [sess("s", "lead")], asks, [entry])
+    assert [r["id"] for r in w["main"] if r["state"] == "needs_you"] == ["x"]

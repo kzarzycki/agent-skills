@@ -842,7 +842,7 @@ def partition(
 
     asking = {ask.get("session") for ask in asks}
     for row in list(work.rows):
-        if is_idle_chat(work, row, asking, now, standalone_days * DAY) and id(row) not in waiting:
+        if is_idle_chat(work, row, asking, now, standalone_days * DAY):
             work.rows.remove(row)
             groups["chats"].append(row)
 

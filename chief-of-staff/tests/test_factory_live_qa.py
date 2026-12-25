@@ -505,3 +505,9 @@ def test_a_link_moves_a_chats_card_but_not_a_builders(collect) -> None:
     assert marked(two_initiatives(collect, [chat], {LEAD: asking(LEAD, both)})) == {
         f"sess-{LEAD[:12]}"
     }
+
+
+def test_a_builders_card_on_an_item_in_no_row_stays_with_the_builder(collect) -> None:
+    builder = session(LEAD, "Lead", omni__role="lead", inherit__work_items="acme/app#9")
+    data = two_initiatives(collect, [builder], {LEAD: asking(LEAD, ref="acme/app#77")})
+    assert marked(data) == {"issue-app-9"}
