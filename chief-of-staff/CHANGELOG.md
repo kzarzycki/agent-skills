@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.186 - 2026-12-25
+
+- Factory Dashboard, Active Initiatives (#5331): a PR or session joins an issue only by a claim, a closing reference or a `Part of #N` line, so a coordinator's children, a plain `#N` and an equal number in another repo no longer merge unrelated work into one row. Alerts and one-off runs (`alert: …`, `job: …`) show in Other work, a plugin or system prompt is no row summary, and an ask that names no item marks the initiative of the session that asks. `migrate_needs_owner.py` counts such an ask as its session's items' own instead of opening a second one.
+
 ## 0.37.185 - 2026-12-25
 
 - `migrate_needs_owner.py` moves `needs-owner` items to asks and `loop:hold`, writing nothing until `--apply` names an approved dry run; intake skips an item with an open ask (#5286).

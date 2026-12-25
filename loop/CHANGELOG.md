@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.186 - 2026-12-25
+
+- The lead records an approval given on its question card with `approve --question-id <id>` (#5304).
+- The verifier checks that the head proof ran the PR's end-to-end test and that the test fails without the change, and writes
+  `Behaviour change: no (<test>)` on a refactor, where `land.head_proof.test_paths` is set (#5306).
+
 ## 0.37.185 - 2026-12-25
 
 - **`adopting.md` names the triggers the approvals workflow needs** to run again when a proof is recorded (#2163).
