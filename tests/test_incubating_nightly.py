@@ -92,6 +92,7 @@ def _night(
     said: str = "",
     body: str = "",
     mise: str = "exit 0",
+    policy: str | None = None,
 ) -> tuple[str, str, int]:
     gnu = shutil.which("gdate") or shutil.which("date")
     if subprocess.run([gnu, "-u", "-d", "@0"], capture_output=True, check=False).returncode:
@@ -104,12 +105,16 @@ def _night(
     }.items():
         (tmp_path / name).write_text(text)
         (tmp_path / name).chmod(0o755)
+    policy_file = tmp_path / ".gatekeeper.yml"
+    if policy is None:
+        policy_file.unlink(missing_ok=True)
+    else:
+        policy_file.write_text(policy)
     summary, posts = tmp_path / "summary", tmp_path / "posts"
-    summary.touch(), posts.touch()
+    summary.write_text(""), posts.write_text("")
     env = {
         "PATH": f"{tmp_path}:/usr/bin:/bin",
         "NUMBERS": "7",
-        "STALE_DAYS": "30",
         "REPO": "o/r",
         "RUN": "RUN-URL",
         "GITHUB_STEP_SUMMARY": str(summary),
@@ -119,13 +124,23 @@ def _night(
         "BODY": body,
     }
     done = subprocess.run(
-        ["bash", "-c", _step(flow)], env=env, capture_output=True, text=True, check=False
+        ["bash", "-c", _step(flow)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return summary.read_text(), posts.read_text(), done.returncode
 
 
 def _ago(days: int) -> str:
     return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_no_hardcoded_stale_days_or_ponytail_comment(flow: dict[str, Any]) -> None:
+    assert "STALE_DAYS" not in flow.get("env", {})
+    assert "ponytail:" not in FILE.read_text()
 
 
 def test_an_old_epic_is_listed_with_its_age_and_gets_a_reminder(
@@ -140,6 +155,27 @@ def test_an_old_epic_is_listed_with_its_age_and_gets_a_reminder(
 def test_a_young_epic_or_a_recent_reminder_gets_none(flow: dict[str, Any], tmp_path: Path) -> None:
     assert _night(flow, tmp_path, since=_ago(5))[1] == ""
     assert _night(flow, tmp_path, since=_ago(90), said=_ago(3))[1] == ""
+
+
+def test_policy_stale_days_sets_the_reminder_threshold(
+    flow: dict[str, Any], tmp_path: Path
+) -> None:
+    short = "incubating:\n  stale_days: 7\n"
+    _, posts, code = _night(flow, tmp_path, since=_ago(10), policy=short)
+    assert code == 0 and "Still incubating" in posts and "10 days" in posts
+    assert _night(flow, tmp_path, since=_ago(5), policy=short)[1] == ""
+
+    long = "incubating:\n  stale_days: 60\n"
+    assert _night(flow, tmp_path, since=_ago(45), policy=long)[1] == ""
+    _, posts, code = _night(flow, tmp_path, since=_ago(65), policy=long)
+    assert code == 0 and "Still incubating" in posts and "65 days" in posts
+
+
+def test_policy_without_stale_days_defaults_to_30(flow: dict[str, Any], tmp_path: Path) -> None:
+    no_key = "incubating:\n  append_paths:\n    - docs/layers.md\n"
+    assert _night(flow, tmp_path, since=_ago(20), policy=no_key)[1] == ""
+    _, posts, code = _night(flow, tmp_path, since=_ago(45), policy=no_key)
+    assert code == 0 and "Still incubating" in posts and "45 days" in posts
 
 
 def test_an_epic_with_no_label_event_is_listed_and_left_alone(

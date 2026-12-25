@@ -621,7 +621,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "cross_family": ("preferred", "required"),
         "same_family": ("never", "low", "high", "when_unavailable", "allow"),
     },
-    "incubating": {"append_paths": _strings, "waive": _strings},
+    "incubating": {"append_paths": _strings, "waive": _strings, "stale_days": _int},
     "plan": {"always": _bool, "labels": _strings},
     "signoff": {"always": _bool, "labels": _strings, "paths": _strings},
     "issue_lint": {

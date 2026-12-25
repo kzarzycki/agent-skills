@@ -554,7 +554,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "cross_family": Choice(CROSS_FAMILY),
         "same_family": Choice(SAME_FAMILY_LIMITS),
     },
-    "incubating": {"append_paths": list, "waive": list},
+    "incubating": {"append_paths": list, "waive": list, "stale_days": int},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
     # the issue and spec linter's settings (issue_lint.py, lint-issue; issue_lint_settings has the defaults)
@@ -1286,6 +1286,8 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 )
             if data[name].get("batch_size", 1) < 1:
                 raise Refused(f"{file}'s `land.batch_size` must be a whole number, 1 or more")
+            if name == "incubating" and data[name].get("stale_days", INCUBATING_STALE_DAYS) < 1:
+                raise Refused(f"{file}'s `incubating.stale_days` must be a whole number, 1 or more")
             if "wait" in data[name] and name == "land":
                 if span(str(data[name]["wait"])) is None:
                     raise Refused(
@@ -1689,6 +1691,8 @@ def matches(terms: dict[str, Any], labels: set[str], paths: list[str] | None) ->
 
 # an incubating feature's PR and its tracking epic carry this label (policy.md, `incubating`)
 INCUBATING = "incubating"
+# default days an incubating epic may sit before the nightly workflow flags it (`incubating.stale_days`, #1331)
+INCUBATING_STALE_DAYS = 30
 # the body line naming the epic that tracks the feature an incubating PR belongs to
 INCUBATES = re.compile(r"^[ \t>*-]*Incubates:[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
 GRADUATES = re.compile(r"^[ \t>*-]*Graduates:?[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)

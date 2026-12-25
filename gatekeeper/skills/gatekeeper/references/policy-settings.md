@@ -44,7 +44,7 @@ The other keys of the file, by section (each is described in this file, under it
 - `mutate.` `inconclusive_exit`
 - `risk.` `levels`, `rerun_pusher`
 - `verifier.` `cross_family`, `same_family`; `max_passes` is refused, naming `.agents/loop.yml`'s `workflow.max_passes` (#4832)
-- `incubating.` `append_paths`, `waive`
+- `incubating.` `append_paths`, `waive`, `stale_days`
 - `plan.` `always`, `labels`
 - `signoff.` `always`, `labels`, `paths`
 - `bot_lanes.<login>.` `paths`, `branch`, `waive`, `verifier`
