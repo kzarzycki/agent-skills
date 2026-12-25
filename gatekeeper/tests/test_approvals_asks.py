@@ -28,6 +28,8 @@ class Store:
                 {"id": key, "kind": kind, "blocked_ref": ref, "question": "a private word"}
                 for key, (kind, ref) in self.asks.items()
             ]
+        if args[0] == "session":  # no runner's session
+            return {"agent": False}
         ref = "#" + args[args.index("--ref") + 1]
         mine = {key: kind for key, (kind, at) in self.asks.items() if at.endswith(ref)}
         done = [key for key, kind in mine.items() if kind == "approval"]
