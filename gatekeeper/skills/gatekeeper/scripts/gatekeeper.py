@@ -102,6 +102,10 @@ MERGE_LABEL = "approved:merge"
 OWNER_GO = "owner"
 # the verdict line a verifier pass on a merge-only delta writes, `Logic change: none`, which carries the go (carried_go)
 LOGIC = "Logic change"
+# the verdict line by which a verifier says a change with no end-to-end test in its diff alters no behaviour, naming the
+# existing test that covers it: `Behaviour change: no (<test>)` (unchanged_behaviour, #5306)
+BEHAVIOUR = "Behaviour change"
+NO_BEHAVIOUR = re.compile(r"no[ \t]*\([ \t`]*([^\s`][^`]*?)[ \t`]*\)\.?", re.IGNORECASE)
 # an independent rerun of the head's selection (levels' `rerun`, rerun_gap): the variable `local-ci --record --rerun`
 # sets in front of the command it runs, so its record names it in its command and `Env:` line and is never the worker's
 # record of the same command (its key differs); and the verdict line `Rerun: <record commit>` by which a verifier names
@@ -563,7 +567,14 @@ SCHEMA: dict[str, dict[str, Any]] = {
         # the check land runs for each PR before batching it (pre_land_refusal)
         pre_land=str,
         # the commit status land requires on each head, and the variables `local-ci --head-proof` takes
-        head_proof=Table(status=str, env=list),
+        # `test_paths` and `exempt_paths`: which changes need an end-to-end test in the diff (e2e_tests, #5306)
+        head_proof=Table(
+            status=str,
+            env=list,
+            test_paths=list,
+            exempt_paths=list,
+            optional=("test_paths", "exempt_paths"),
+        ),
         together=("signed_squash_to", "allowed_signers"),
         optional=(
             "signed_squash_to",
@@ -4215,7 +4226,7 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
 
 
 def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
-    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:`/`Harnesses:` lines (`Scope:` and `Harnesses:` read from the visible closing block only,
+    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:`/`Behaviour change:`/`Harnesses:` lines (`Scope:`, `Behaviour change:` and `Harnesses:` read from the visible closing block only,
     since a criteria line may say anything): a body
     starting `Verifier (<family>), pass <n>`, by the PR's author, the account running this or a writer (writer), since
     anyone can review a public repo, and a colleague (or their agent) verifying someone else's PR posts as themself.
@@ -4256,7 +4267,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                             r"\r?\n\r?\n", folding.visible(review["body"]).rstrip()
                         )[-1].splitlines()
                     )
-                    if key.strip() in ("Scope", HARNESSES_LINE)
+                    if key.strip() in ("Scope", BEHAVIOUR, HARNESSES_LINE)
                 },
             },
         )
@@ -10397,19 +10408,111 @@ def early_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
 
 
 def late_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
-    """The merge gaps read once every proof holds: the head's `head_proof` status, a squash that can be signed. Shared
-    by proof_gaps (land) and check merge (#3014)."""
+    """The merge gaps read once every proof holds: the end-to-end test the diff needs (e2e_tests), the head's `head_proof`
+    status, a squash that can be signed. Shared by proof_gaps (land) and check merge (#3014)."""
     where, local = f"PR #{pull['number']}", signed(loop)
-    if (proof := head_proof(loop)) and not proved(pull["headRefOid"], proof["status"]):
+    proof = head_proof(loop)
+    ran_as: list[str] | str = []
+    if proof and proof.get("test_paths"):
+        ran_as = e2e_tests(pull, proof)
+        if isinstance(ran_as, str):  # the diff, before a run the author would have to make again
+            return [f"{where}: {ran_as}"]
+    if proof and not proved(pull["headRefOid"], proof):
         names = f", with the tier set in {', '.join(proof['env'])}" if proof["env"] else ""
         gone = (
             f"{where}: its head {pull['headRefOid']} has no green `{proof['status']}` status for its tree (.gatekeeper.yml"
             f" `head_proof`): run `approvals.py local-ci --record --head-proof` on a clean checkout of it{names}"
         )
+        if proof.get("test_paths") and proof["env"]:
+            gone += ", naming the end-to-end test it runs: a status saying `default` names none"
         return [gone]
+    if proof and ran_as and not proved(pull["headRefOid"], proof, ran_as):
+        unnamed = (
+            f"{where}: the green `{proof['status']}` status on its head {pull['headRefOid']} names none of"
+            f" {', '.join(f'`{name}`' for name in ran_as)}, the end-to-end test this change rests on (.gatekeeper.yml"
+            " `head_proof.test_paths`): run it with `approvals.py local-ci --record --head-proof`"
+        )
+        return [unnamed]
     if local and (why := unsignable(pull, *local)):
         return [why]
     return []
+
+
+# what no end-to-end test covers, where `head_proof.exempt_paths` is unset
+E2E_EXEMPT = ["**/*.md", "docs/**", ".github/**", ".agents/**", ".claude/**", "*.lock"]
+
+
+def under(path: str, globs: list[str]) -> bool:
+    """Whether a glob matches `path`: fnmatch, where `*` crosses `/`, and a leading `**/` also matches at the root."""
+    return any(
+        fnmatch.fnmatchcase(path, form)
+        for glob in globs
+        for form in {glob, glob.removeprefix("**/")}
+    )
+
+
+def e2e_tests(pull: dict[str, Any], proof: dict[str, Any]) -> list[str] | str:
+    """What the head proof's status must name one of, where `head_proof.test_paths` is set (#5306): the stems of the
+    end-to-end test files the PR adds or changes, else the covering test a refactor's verdict names
+    (unchanged_behaviour); none for a PR that only touches tests and `exempt_paths`. A string says why the PR may not
+    merge. A deleted test and a pure rename add no coverage, so neither counts; a moved file counts under its old name
+    too, so moving product code into an exempt folder exempts nothing. A file list GitHub can't give whole refuses."""
+    changes = changed(pull)
+    total = pull["files"].get("totalCount") or 0
+    if changes is None or len(changes) >= REST_FILE_CAP or len(changes) < total:
+        return "GitHub can't give every file it changes, so whether it needs an end-to-end test can't be told"
+    tests = proof["test_paths"]
+    spared = [*tests, *proof.get("exempt_paths", E2E_EXEMPT)]
+    sides = [
+        change[side]
+        for change in changes
+        for side in ("filename", "previous_filename")
+        if change.get(side)
+    ]
+    product = [path for path in sides if not under(path, spared)]
+    if not product:
+        return []
+    stems = [
+        Path(change["filename"]).stem
+        for change in changes
+        if under(change["filename"], tests)
+        and (
+            change.get("status") in ("added", "modified")
+            or (change.get("status") == "renamed" and change.get("changes"))
+        )
+    ]
+    if stems:
+        return list(dict.fromkeys(stems))
+    if covering := unchanged_behaviour(pull):
+        return [covering]
+    return (
+        f"it changes `{product[0]}` but adds or changes no end-to-end test (.gatekeeper.yml `head_proof.test_paths`:"
+        f" {', '.join(f'`{glob}`' for glob in tests)}; a deleted or only renamed test doesn't count): add one, or, for a"
+        f" pure refactor, the verifier's satisfied pass on the head says `{BEHAVIOUR}: no (<the existing test that"
+        " covers it>)`"
+    )
+
+
+def unchanged_behaviour(pull: dict[str, Any]) -> str | None:
+    """The covering test the newest verifier pass on the head itself names in `Behaviour change: no (<test>)`, or None:
+    the pass is not satisfied, says otherwise or names no test, or, of a mixed PR's two verdicts, they don't agree."""
+    found = passes(pull)
+    if isinstance(found, str):
+        return None
+    on_head = [
+        (number, lines) for commit, number, lines in found if commit == pull["headRefOid"].lower()
+    ]
+    last = max((number for number, _ in on_head), default=0)
+    named = {
+        (
+            said[1]
+            if held(lines) and (said := NO_BEHAVIOUR.fullmatch(lines.get(BEHAVIOUR, "")))
+            else None
+        )
+        for number, lines in on_head
+        if number == last
+    }
+    return named.pop() if len(named) == 1 else None
 
 
 def mark_ready(pull: dict[str, Any], required: set[str]) -> tuple[int, bool] | None:
@@ -11776,7 +11879,7 @@ def idle_stall(pull: dict[str, Any], loop: str | None) -> str | None:
     if not satisfied:
         return None
     missing = ["go"] if owner_waits(pull, rated_issues(pull), loop) else []
-    if (proof := head_proof(loop)) and not proved(head, proof["status"]):
+    if (proof := head_proof(loop)) and not proved(head, proof):
         missing.append("record")  # the head's gate record `land` reads (proof_gaps), not a batch's
     if not missing:
         return None
@@ -13254,8 +13357,8 @@ def parse_report(
     prior_mutants: list[str] | None = None,
 ) -> tuple[str, str, list[tuple[str, str, str, str, str, str]], list[str], str]:
     """A verifier report as `verdict` posts it: its review heading, the head it reviewed, its findings, its closing
-    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Scope:` and `Rerun:` lines (the last two read after
-    the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
+    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Behaviour change:`, `Scope:` and `Rerun:` lines (the last
+    three read after the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
     none). Refused, naming the fix, when `verdict` couldn't post it whole."""
     text = read(report)
     lines = [line.strip() for line in text.splitlines()]
@@ -13364,6 +13467,14 @@ def parse_report(
         i for i, line in enumerate(lines) if re.fullmatch(r"Head:[ \t]*[0-9a-fA-F]{40}", line)
     )
     scope = [line for line in lines[last_head:] if re.match(r"Scope:[ \t]*\S", line)]
+    behaviour = [line for line in lines[last_head:] if line.startswith(f"{BEHAVIOUR}:")]
+    said = behaviour[-1].partition(":")[2].strip() if behaviour else ""
+    # a `no` that names no test would otherwise be refused only at the merge, a pass later
+    if re.match(r"no\b", said, re.IGNORECASE) and not NO_BEHAVIOUR.fullmatch(said):
+        raise Refused(
+            f"{report}: `{behaviour[-1]}`: write `{BEHAVIOUR}: no (<test>)`, the existing end-to-end test that covers"
+            " the change, as the head proof's status names it"
+        )
     # the rerun a fresh session the verifier started pushed, which the gate reads from the posted review (passes)
     reruns_named = [line for line in lines[last_head:] if line.startswith(f"{RERUN_LINE}:")]
     if reruns_named and not re.fullmatch(
@@ -13389,6 +13500,7 @@ def parse_report(
         satisfied[-1],
         judgments[-1],
         *logic[-1:],
+        *behaviour[-1:],
         *scope[-1:],
         *reruns_named[-1:],
         *harnesses_named[-1:],
@@ -17658,14 +17770,24 @@ def proof_line(record: dict[str, Any], names: list[str]) -> str:
     return f"Tree {record['tree']} on {record['head'][:12]}: {values or 'default'}"[:DESCRIBED]
 
 
-def proved(head: str, status: str) -> bool:
-    """Whether `head` itself carries a green `status`, the head proof, naming its own tree (stated): a status on an
-    older head never counts, since a status belongs to one commit."""
+def proved(head: str, proof: dict[str, Any], tests: list[str] | None = None) -> bool:
+    """Whether `head` itself carries a green `proof["status"]`, the head proof, naming its own tree (stated): a status on
+    an older head never counts, since a status belongs to one commit. With `test_paths` set, one that ran `default`,
+    naming no test, never counts, save where `env` is empty and none could be named. With `tests`, it must also name one
+    of them as a whole word, unless GitHub's limit may have cut the name off (#5306)."""
     held = tree_of(head)
-    return (
-        held is not None
-        and stated(head, status, lambda _status, named: named[1] == held) is not None
-    )
+    named_only = bool(proof.get("test_paths") and proof["env"])
+
+    def wanted(status: dict[str, Any], named: re.Match[str]) -> bool:
+        if named[1] != held or (named_only and named[3].strip() == "default"):
+            return False
+        return (
+            tests is None
+            or len(status["description"]) >= DESCRIBED
+            or any(re.search(rf"(?<![\w-]){re.escape(test)}(?![\w=-])", named[3]) for test in tests)
+        )
+
+    return held is not None and stated(head, proof["status"], wanted) is not None
 
 
 def shown(head: str, record: dict[str, Any]) -> str | None:

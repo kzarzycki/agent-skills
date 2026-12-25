@@ -117,3 +117,14 @@ def test_workflow_is_the_loops_and_refused_in_the_policy() -> None:
 def test_an_old_policy_key_in_loop_yml_is_still_named_a_policy_key(key: str) -> None:
     with pytest.raises(LC.ConfigError, match=f"loop.{key} is a repo policy key"):
         LC.validate({"loop": {key: VALUES.get(key, True)}}, ".agents/loop.yml", "repo")
+
+
+@pytest.mark.parametrize("key", ["test_paths", "exempt_paths"])
+def test_head_proof_takes_lists_of_end_to_end_test_and_exempt_globs(key: str) -> None:
+    """#5306: both optional, as gatekeeper.py reads them."""
+    proof = {"status": "gate-ui", "env": ["GATE_UI_TESTS"]}
+    check({"land": {"head_proof": proof}})
+    check({"land": {"head_proof": {**proof, key: ["e2e/**"]}}})
+    for bad in ("e2e/**", [1], [""], True):
+        with pytest.raises(LC.ConfigError, match=f"land.head_proof.{key}: must be a list of str"):
+            check({"land": {"head_proof": {**proof, key: bad}}})

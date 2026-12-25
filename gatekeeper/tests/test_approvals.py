@@ -799,7 +799,7 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         ),
         (
             "loop:\n  head_proof: gate-ui\n",
-            ".gatekeeper.yml's `land.head_proof` must be a section holding `status`, `env`",
+            ".gatekeeper.yml's `land.head_proof` must be a section holding `status`, `env`, `test_paths`, `exempt_paths`",
         ),
         (
             "loop:\n  head_proof:\n    status: gate-ui\n",
@@ -809,6 +809,14 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             "loop:\n  head_proof:\n    status: gate-ui\n    env: GATE_UI_TESTS\n",
             ".gatekeeper.yml's `land.head_proof.env` must be a list of strings, not 'GATE_UI_TESTS'",
         ),
+        *(
+            (
+                f"land:\n  head_proof: {{status: gate-ui, env: [E], {key}: {value}}}\n",
+                f".gatekeeper.yml's `land.head_proof.{key}` must be a list of strings, not {said}",
+            )
+            for key in ("test_paths", "exempt_paths")
+            for value, said in (("e2e/**", "'e2e/**'"), ("[1]", "[1]"), ("true", "True"))
+        ),
     ],
 )
 def test_settings_that_do_not_match_the_schema_are_refused_naming_the_key(
@@ -817,6 +825,21 @@ def test_settings_that_do_not_match_the_schema_are_refused_naming_the_key(
     with pytest.raises(approvals.Refused) as raised:
         approvals.settings(loop_md(settings))
     assert str(raised.value) == refused
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"test_paths": ["e2e/**"]},
+        {"exempt_paths": []},
+        {"test_paths": ["e2e/**", "**/*UITests/**"], "exempt_paths": ["docs/**"]},
+    ],
+)
+def test_head_proof_takes_test_paths_and_exempt_paths_each_optional(extra: dict[str, Any]) -> None:
+    """#5306: a policy without them reads as it did, and one with them reads them as written."""
+    proof = {"status": "gate-ui", "env": ["GATE_UI_TESTS"], **extra}
+    assert approvals.head_proof(loop_md(f"land:\n  head_proof: {json.dumps(proof)}\n")) == proof
 
 
 def test_a_policy_that_is_not_yaml_sections_is_refused() -> None:
@@ -6336,6 +6359,37 @@ def test_a_verifier_reports_logic_change_line_is_posted_with_its_verdict(tmp_pat
         f"SATISFIED: yes\nRisk: low — a merge\n{NO_LOGIC}"
     )
     assert approvals.parse_report(report)[3][-1] == NO_LOGIC.strip()
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [("no (test_login)", True), ("yes: the retry count", True), ("no", False), ("no ()", False)],
+)
+def test_a_verifier_reports_behaviour_change_line_is_posted_and_a_no_without_its_test_refused(
+    tmp_path: Path, said: str, kept: bool
+) -> None:
+    """#5306: the last line after `Head:` wins over a criterion quoting one."""
+    report = tmp_path / "report.md"
+    report.write_text(
+        "Verifier: claude, pass 1\n\n## Criteria\n\nBehaviour change: no (quoted)\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\n"
+        f"SATISFIED: yes\nRisk: low — a refactor\nBehaviour change: {said}\n"
+    )
+    if kept:
+        closing = approvals.parse_report(report)[3]
+        assert [x for x in closing if x.startswith("Beh")] == [f"Behaviour change: {said}"]
+    else:
+        with pytest.raises(approvals.Refused, match=r"write `Behaviour change: no \(<test>\)`"):
+            approvals.parse_report(report)
+
+
+def test_a_behaviour_change_line_only_quoted_above_head_is_not_posted(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(
+        "Verifier: claude, pass 1\n\n## Criteria\n\nBehaviour change: no (quoted)\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: low — a refactor\n"
+    )
+    assert not any("quoted" in line for line in approvals.parse_report(report)[3])
 
 
 def test_a_carried_verdicts_risk_line_still_holds_the_merge(
