@@ -197,7 +197,8 @@ at most 30 per message:
   0, 1 or 2, or exits 1 with no finding makes the run exit 1. A checkout a finding names is first
   brought up to date, then the doctor runs again: a finding that clears is logged, not told.
   With a clean tree it is installed from its committed lock (its `agent-sync` or `agent:sync`
-  mise task with `--frozen` when its `mise.toml` has one, else `apm install --frozen`), after a
+  mise task with `--frozen` when its `mise.toml` defines one — inline or via `mise tasks info` —
+  else `apm install --frozen`, through `mise exec` when `mise which apm` resolves it), after a
   fast-forward to origin's default branch (`git merge --ff-only`, not `git pull`, which follows the
   branch's own upstream) when it is on that branch with no local commits. A checkout that runs
   services (a process has it open or names it, or a systemd or launchd unit names its path, also
@@ -207,7 +208,7 @@ at most 30 per message:
   `generated_at` would dirty the tree and block the next pull, and puts back any committed agent
   file it changed (`.claude`, `.agents`, `.codex`, `AGENTS.md`, `CLAUDE.md`, `.apm`), since
   committed copies change only in a bump PR: that change is itself a finding, as is a failed
-  install and a checkout with neither the task's `mise` nor `apm` on `PATH`.
+  install and a checkout with neither an `agent-sync` mise task nor `apm` (via `mise` or on `PATH`).
 - **Forwarders without their target:** a forwarder script in the home skill install
   (`~/.agents/skills`, `~/.claude/skills`; one that says it "only forwards to another skill's
   script") whose target skill is not installed beside it exits naming that skill. The run then

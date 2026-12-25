@@ -291,3 +291,161 @@ def test_the_unit_scan_reads_linked_units_the_local_share_folder_and_the_real_pa
         f"[Service]\nWorkingDirectory={clone}\n"
     )  # the unit names its real path
     assert "points at it" in (serves(home / "links/dev" / clone.name, idle) or "")
+
+
+def _hide_tools(monkeypatch, *names):
+    import shutil
+
+    real = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: None if name in names else real(name, *a, **k),
+    )
+
+
+def test_a_repo_with_included_sync_task_queries_mise_and_installs_without_path_apm(
+    tmp_path, monkeypatch
+):
+    """[task_config] includes defines agent:sync (alias agent-sync); apm is not on PATH (#5365)."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {
+            "mise.toml": '[task_config]\nincludes = ["tasks/agent.toml"]\n',
+            "tasks/agent.toml": '[tasks."agent:sync"]\nalias = "agent-sync"\nrun = "apm install"\n',
+        },
+    )
+    home = tmp_path.resolve()
+    _hide_tools(monkeypatch, "apm")
+    tool(
+        home,
+        "mise",
+        'case "$1 $2 $3" in\n'
+        '  "tasks info agent-sync") [ -f tasks/agent.toml ] && exit 0 || exit 1 ;;\n'
+        '  "tasks info "*) exit 1 ;;\n'
+        '  "which apm"*) exit 1 ;;\n'
+        "esac\n"
+        f'echo "$PWD $*" >> {home}/installs\n'
+        "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
+        "touch installed",
+    )
+    out = run()
+    assert installs() == [f"{clone} run agent-sync --frozen"], out
+    assert (clone / "apm.lock.yaml").read_text() == LOCK
+    assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
+
+
+def test_a_repo_with_included_colon_sync_task_falls_back_to_agent_colon_sync(tmp_path, monkeypatch):
+    """When mise only knows agent:sync (no agent-sync alias), installer queries and runs agent:sync (#5365)."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {
+            "mise.toml": '[task_config]\nincludes = ["tasks/agent.toml"]\n',
+            "tasks/agent.toml": '[tasks."agent:sync"]\nrun = "apm install"\n',
+        },
+    )
+    home = tmp_path.resolve()
+    _hide_tools(monkeypatch, "apm")
+    tool(
+        home,
+        "mise",
+        'case "$1 $2 $3" in\n'
+        '  "tasks info agent-sync") exit 1 ;;\n'
+        '  "tasks info agent:sync") [ -f tasks/agent.toml ] && exit 0 || exit 1 ;;\n'
+        '  "which apm"*) exit 1 ;;\n'
+        "esac\n"
+        f'echo "$PWD $*" >> {home}/installs\n'
+        "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
+        "touch installed",
+    )
+    out = run()
+    assert installs() == [f"{clone} run agent:sync --frozen"], out
+    assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
+
+
+def test_a_repo_with_mise_managed_apm_installs_via_mise_exec_without_path_apm(
+    tmp_path, monkeypatch
+):
+    """apm pinned in mise.toml [tools] (not on PATH) is resolved via `mise which apm` (#5365)."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {"mise.toml": '[tools]\napm = "0.30.0"\n'},
+    )
+    home = tmp_path.resolve()
+    _hide_tools(monkeypatch, "apm")
+    tool(
+        home,
+        "mise",
+        'case "$1 $2" in\n'
+        '  "tasks info") exit 1 ;;\n'
+        '  "which apm") [ -f mise.toml ] && echo /mise/installs/apm/bin/apm && exit 0 || exit 1 ;;\n'
+        "esac\n"
+        f'echo "$PWD $*" >> {home}/installs\n'
+        "printf \"generated_at: 'now'\\n\" >> apm.lock.yaml\n"
+        "touch installed",
+    )
+    out = run()
+    assert installs() == [f"{clone} exec -- apm install --frozen"], out
+    assert (clone / "apm.lock.yaml").read_text() == LOCK
+    assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
+
+
+def test_a_repo_with_mise_toml_without_sync_task_or_mise_apm_falls_back_to_path_apm(
+    tmp_path, monkeypatch
+):
+    """When mise.toml defines neither sync task nor apm, installer falls back to apm on PATH (#5365)."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {"mise.toml": '[tools]\npython = "3.14"\n'},
+    )
+    home = tmp_path.resolve()
+    tool(
+        home,
+        "mise",
+        'case "$1 $2" in\n  "tasks info") exit 1 ;;\n  "which apm") exit 1 ;;\nesac\nexit 1',
+    )
+    out = run()
+    assert installs() == [f"{clone} install --frozen"], out
+    assert "CLEARED: stale skill copy" in out and calls == [], (out, calls)
+
+
+def test_a_repo_with_mise_toml_and_empty_mise_which_and_no_path_apm_reports_missing(
+    tmp_path, monkeypatch
+):
+    """Empty `mise which apm` output with no sync task and no PATH apm reports the missing tool."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {"mise.toml": '[tools]\npython = "3.14"\n'},
+    )
+    home = tmp_path.resolve()
+    _hide_tools(monkeypatch, "apm")
+    tool(
+        home,
+        "mise",
+        'case "$1 $2" in\n  "tasks info") exit 1 ;;\n  "which apm") echo "" && exit 0 ;;\nesac\nexit 1',
+    )
+    out = run()
+    assert installs() == [] and f"pulled {clone}" in out, out
+    assert "it has no agent-sync mise task, and apm is not on PATH" in calls[0][1], calls
+
+
+def test_inline_sync_task_without_mise_on_path_reports_missing_mise(tmp_path, monkeypatch):
+    """Inline [tasks.agent-sync] without mise on PATH still reports that mise is missing."""
+    clone, _head, run, calls, _git, installs = managed(
+        tmp_path,
+        monkeypatch,
+        {"mise.toml": "[tasks.agent-sync]\nrun = 'apm install'\n"},
+    )
+    _hide_tools(monkeypatch, "mise")
+    out = run()
+    assert installs() == [] and f"pulled {clone}" in out, out
+    assert "its `agent-sync` task needs mise, which is not on PATH" in calls[0][1], calls
+    assert run.hygiene.installer(clone) == (
+        None,
+        "its `agent-sync` task needs mise, which is not on PATH",
+    )
