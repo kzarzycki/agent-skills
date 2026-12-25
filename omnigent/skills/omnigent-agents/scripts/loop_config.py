@@ -1395,19 +1395,26 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
         ),
         None,
     )
-    if pool is not None:
-        if not pool["enabled"]:
-            return f"cloud pool {pool['name']} is disabled (`enabled: false` in {pool['source']})"
-        if pool["login"]:
-            bare = pool["login"]
-        elif not any(bare in ids for ids in HARNESS_IDS.values()):
-            # Pluggable third-vendor cloud pool explicitly registered in `cloud.pools` with no built-in login key.
-            return ""
+    if pool is not None and not pool["enabled"]:
+        return f"cloud pool {pool['name']} is disabled (`enabled: false` in {pool['source']})"
+    # Built-in harness ids always map to their own login key; a pool's `login:` can never relabel them.
     name = next((n for n, ids in HARNESS_IDS.items() if bare in ids), "")
+    if not name and pool is not None and pool["local"]:
+        # A third-vendor cloud pool outside HARNESS_IDS may only be authorized by a developer-controlled
+        # layer (never by the committed repo `.agents/loop.yml` alone).
+        if not pool["login"]:
+            return ""
+        if pool["login_local"]:
+            name = next((n for n, ids in HARNESS_IDS.items() if pool["login"] in ids), "")
     if name and name in allowed:
         return ""
     said = f"harness {harness or '(none named)'} is not allowed"
     if not name:
+        if pool is not None and not pool["local"]:
+            return (
+                f"{said}: third-vendor cloud pool {pool['name']} is declared only in {pool['source']};"
+                f" enable it in a local loop config to allow it"
+            )
         return f"{said}: `harnesses:` can only allow {', '.join(HARNESS_IDS)}"
     value, _ = config.value("harnesses")
     if value:
@@ -1452,12 +1459,19 @@ def prefers_cross_family(config: Config) -> bool:
 
 def verifier_cross_family_mode(config: Config, policy: dict[str, Any] | None = None) -> str:
     """Effective verifier cross-family constraint: `required` when repo policy `.gatekeeper.yml` sets
-    `verifier.cross_family: required`, else `preferred` when `agents.verifier.cross_family` in loop.yml says
-    `preferred`, else `off`."""
+    `verifier.cross_family: required`, else `preferred` when `.gatekeeper.yml` sets `verifier.cross_family: preferred`
+    or `agents.verifier.cross_family` in loop.yml says `preferred`, else `off`."""
     verifier = policy.get("verifier") if isinstance(policy, dict) else None
-    if isinstance(verifier, dict) and verifier.get("cross_family") == "required":
+    policy_cf = (
+        str(verifier.get("cross_family") or "").strip().lower()
+        if isinstance(verifier, dict)
+        else ""
+    )
+    if policy_cf == "required":
         return "required"
-    return "preferred" if prefers_cross_family(config) else "off"
+    if policy_cf == "preferred" or prefers_cross_family(config):
+        return "preferred"
+    return "off"
 
 
 def for_harness(
@@ -1499,17 +1513,25 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
     or `enabled` on one pool without repeating the rest."""
     merged: dict[str, dict[str, Any]] = {}
     sources: dict[str, str] = {}
+    local_declared: dict[str, bool] = {}
+    login_local: dict[str, bool] = {}
     for layer in config.layers:
         cloud = layer.data.get("cloud") if isinstance(layer.data.get("cloud"), dict) else {}
         pools = cloud.get("pools") if isinstance(cloud.get("pools"), dict) else {}
+        is_local = layer.name != "repo"
         for name, raw in pools.items():
             if not isinstance(raw, dict):
                 continue
-            entry = merged.setdefault(str(name), {})
+            key = str(name)
+            entry = merged.setdefault(key, {})
             for k, v in raw.items():
                 if v is not None:
                     entry[k] = v
-            sources[str(name)] = f"{layer.path} (cloud.pools.{name})"
+                    if k == "login":
+                        login_local[key] = is_local
+            if is_local:
+                local_declared[key] = True
+            sources[key] = f"{layer.path} (cloud.pools.{name})"
     out: dict[str, dict[str, Any]] = {}
     for name, entry in merged.items():
         out[name] = {
@@ -1526,6 +1548,8 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
             "model": entry.get("model"),
             "effort": entry.get("effort"),
             "source": sources[name],
+            "local": local_declared.get(name, False),
+            "login_local": login_local.get(name, False),
         }
     return out
 

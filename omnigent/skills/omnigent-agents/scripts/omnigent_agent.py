@@ -1219,9 +1219,27 @@ def configured_cloud_pools(config: Any) -> list[CloudPool]:
     ]
 
 
+def _known_cloud_pools(workspace: str | None = None) -> tuple[CloudPool, ...]:
+    """Configured cloud pools from cached loop configs and, if available locally, `workspace` or cwd."""
+    seen: dict[str, CloudPool] = {}
+    for cfg in list(_CONFIGS.values()):
+        for p in configured_cloud_pools(cfg):
+            seen.setdefault(p.name, p)
+    for ws in (workspace, os.getcwd()):
+        if not ws:
+            continue
+        with contextlib.suppress(Exception):
+            if Path(ws).is_dir():
+                for p in configured_cloud_pools(agent_config(ws)):
+                    seen.setdefault(p.name, p)
+    return tuple(seen.values())
+
+
 def is_cloud_harness(harness: str, pools: Sequence[CloudPool] = ()) -> bool:
-    """Whether `harness` is a built-in cloud harness or any pluggable pool's `harness_id`."""
+    """Whether `harness` is a built-in cloud harness, an `acp:*-cloud` harness, or any pluggable pool's `harness_id`."""
     if harness in CLOUD_HARNESSES:
+        return True
+    if harness.startswith("acp:") and harness.endswith("-cloud"):
         return True
     return any(harness == p.harness_id for p in pools)
 
@@ -1381,6 +1399,20 @@ def select_cloud_pool(
                 skipped[pool.name] = f"same family as author ({author_fam})"
                 continue
         eligible.append((idx, pool))
+
+    if spillover_only and preferred:
+        pref_pool_cfg = next(
+            (p for p in pools if preferred in (p.name, p.agent, p.harness_id)),
+            None,
+        )
+        if pref_pool_cfg is not None and pref_pool_cfg.name in skipped:
+            why = skipped[pref_pool_cfg.name]
+            if why == "disabled":
+                where = f" in {pref_pool_cfg.source}" if pref_pool_cfg.source else ""
+                raise Fail(
+                    f"cloud pool {pref_pool_cfg.name!r} is disabled (`enabled: false`{where})"
+                )
+            raise Fail(f"cloud pool {pref_pool_cfg.name!r} cannot run: {why}")
 
     if not eligible:
         details = ", ".join(f"{name} ({why})" for name, why in skipped.items()) or "none configured"
@@ -2237,18 +2269,24 @@ def own_notify_only(server: str = "") -> bool:
         return False
 
 
-def cloud_session(og: Omnigent, info: dict) -> bool:
-    """Whether the session ``info`` describes runs on a cloud harness (``CLOUD_HARNESSES``). Its
-    record's own ``harness`` is the transport (``acp``): the cloud harness is its agent's, looked
-    up by the record's ``agent_name`` (else ``agent_id``); an agent that can't be looked up is no
-    cloud one."""
+def cloud_session(og: Omnigent, info: dict, pools: Sequence[CloudPool] = ()) -> bool:
+    """Whether the session ``info`` describes runs on a cloud harness (``CLOUD_HARNESSES`` or a
+    configured cloud pool). Its record's own ``harness`` is the transport (``acp``): the cloud
+    harness is its agent's, looked up by the record's ``agent_name`` (else ``agent_id``); an agent
+    that can't be looked up is no cloud one."""
     agent = info.get("agent_name") or info.get("agent_id")
     if not agent:
         return False
     try:
-        return og.harness(str(agent)) in CLOUD_HARNESSES
+        harness = og.harness(str(agent))
     except Fail:
         return False
+    if is_cloud_harness(harness, pools):
+        return True
+    if not pools:
+        ws = str(info.get("workspace") or "") or None
+        return is_cloud_harness(harness, _known_cloud_pools(ws))
+    return False
 
 
 def repo_name() -> str:
@@ -2848,7 +2886,9 @@ class Omnigent:
         elif (
             cloud_mode in CLOUD_MODES
             and agent not in AGENTS
-            and self.harness(agent) in CLOUD_HARNESSES
+            and is_cloud_harness(
+                self.harness(agent), _known_cloud_pools(str(body.get("workspace") or "") or None)
+            )
         ):
             # The server's own field: it answers the VM's tool requests itself under bypass, since
             # the VM starts in its default stance whatever it is launched with (#987).
@@ -3389,7 +3429,7 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
     if not needs:
         return
     asked = ", ".join(needs)
-    if og.harness(args.agent) in CLOUD_HARNESSES:
+    if is_cloud_harness(og.harness(args.agent), _known_cloud_pools(str(workspace))):
         route = os.environ.get("LOOP_CLOUD_KIND", "").strip() or CLOUD_ROUTE
         offers = CLOUD_OFFERS if route == CLOUD_ROUTE else ()
         if missing := [n for n in needs if n not in offers]:
@@ -3953,15 +3993,20 @@ def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
             role=role,
             preferred=harness or None,
             refusal=lambda p: harness_refusal(configs, p.harness_id),
-            can_run=lambda p: _pool_can_run(og, p, host_only=host_only, model=args.model),
+            can_run=lambda p: _pool_can_run(
+                og, p, host_only=host_only, model=args.model if p.name == harness else p.model
+            ),
             model=args.model,
         )
         agent = alias(selection.pool.agent)
         if selection.pool.name != harness:
-            if not args.model and selection.pool.model:
-                args.model = selection.pool.model
-            if not args.effort and selection.pool.effort:
-                args.effort = selection.pool.effort
+            args.model = selection.pool.model
+            args.effort = selection.pool.effort
+            args.verifier_pick = (
+                selection.pool.model,
+                selection.pool.effort,
+                selection.pool.source or "cloud.pools",
+            )
         print(
             f"cloud pool: {selection.reason}\n"
             f"agent: {agent} (pool {selection.pool.name}, from {selection.pool.source or source})",
@@ -4002,15 +4047,20 @@ def balanced_positional_agent(og: Omnigent, args: argparse.Namespace) -> str:
         preferred=matched.name,
         spillover_only=True,
         refusal=lambda p: harness_refusal(configs, p.harness_id),
-        can_run=lambda p: _pool_can_run(og, p, host_only=host_only, model=args.model),
+        can_run=lambda p: _pool_can_run(
+            og, p, host_only=host_only, model=args.model if p.name == matched.name else p.model
+        ),
         model=args.model,
     )
     chosen_agent = alias(selection.pool.agent)
     if selection.pool.name != matched.name:
-        if not args.model and selection.pool.model:
-            args.model = selection.pool.model
-        if not args.effort and selection.pool.effort:
-            args.effort = selection.pool.effort
+        args.model = selection.pool.model
+        args.effort = selection.pool.effort
+        args.verifier_pick = (
+            selection.pool.model,
+            selection.pool.effort,
+            selection.pool.source or "cloud.pools",
+        )
         print(f"cloud pool: {selection.reason}", file=sys.stderr)
     return chosen_agent
 
@@ -12381,24 +12431,44 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         # writes its report file as any child does (on another host, there, read back by wait).
         verifier = args.cmd in ("run", "start") and reviews(args.role)
         active_pools: list[CloudPool] = []
-        if args.cmd in ("run", "start"):
-            ws_cfg = str(args.workspace or os.getcwd())
+        active_pools_loaded = False
+
+        def load_active_pools() -> list[CloudPool]:
+            nonlocal active_pools, active_pools_loaded
+            if active_pools_loaded:
+                return active_pools
+            active_pools_loaded = True
             h_cfg = og.host(args.host) if args.host else None
-            cfg_here = agent_config(ws_cfg, og, h_cfg)
-            active_pools = configured_cloud_pools(cfg_here)
-            if args.harness:
-                valid_harnesses = (*LOOP_CONFIG.HARNESSES, *(p.name for p in active_pools))
-                if args.harness not in valid_harnesses:
-                    err = Fail(
-                        f"--harness {args.harness!r}: invalid choice (choose from {', '.join(dict.fromkeys(valid_harnesses))})"
-                    )
-                    err.code = 2
-                    raise err
+            if (
+                h_cfg
+                and h_cfg != og.host_id
+                and not (args.workspace and args.workspace.is_absolute())
+            ):
+                return active_pools
+            ws_cfg = str(args.workspace or os.getcwd())
+            active_pools = configured_cloud_pools(agent_config(ws_cfg, og, h_cfg))
+            return active_pools
+
+        if (
+            args.cmd in ("run", "start")
+            and args.harness
+            and args.harness not in LOOP_CONFIG.HARNESSES
+        ):
+            valid_harnesses = (*LOOP_CONFIG.HARNESSES, *(p.name for p in load_active_pools()))
+            if args.harness not in valid_harnesses:
+                err = Fail(
+                    f"--harness {args.harness!r}: invalid choice (choose from {', '.join(dict.fromkeys(valid_harnesses))})"
+                )
+                err.code = 2
+                raise err
         if args.cmd in ("run", "start") and not verifier:
             if args.harness or args.agent == "auto":
                 args.agent = configured_agent(og, args)
-            else:
+            elif args.agent not in AGENTS and (
+                not args.host or (args.workspace and args.workspace.is_absolute())
+            ):
                 args.agent = balanced_positional_agent(og, args)
+                load_active_pools()
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
                 f"--pr {args.pr} on a start that reads as a verifier's (--same-family, or a title or report named"
@@ -12423,6 +12493,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             brief_text = text_or_file(args.brief)[0]
             loop_cfg = agent_config(workspace_here, og, host_here)
             pools = configured_cloud_pools(loop_cfg)
+            active_pools = pools
+            active_pools_loaded = True
             pool_map = {p.name: p for p in pools}
             got = resolve(
                 loop_cfg,
@@ -12442,7 +12514,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             configs = harness_configs(workspace_here, og, host_here)
             allowed, _ = LOOP_CONFIG.allowed_harnesses(configs[0])
             refusal = functools.partial(harness_refusal, configs)
-            if not allowed and not pools:  # no list and no known invoker: nothing may be chosen
+            if not allowed and not any(
+                not refusal(p.harness_id) for p in pools
+            ):  # no list and no known invoker: nothing may be chosen
                 raise Fail(refusal(requested or got["harness"][0] or "claude"))
             # `cloud.worker: none` keeps this checkout's code off the cloud, verifiers' included
             cloud_worker, cloud_worker_source = loop_cfg.value("cloud", "worker")
