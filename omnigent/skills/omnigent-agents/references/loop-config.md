@@ -65,6 +65,13 @@ harness's model family and ignores `family:`; a third vendor's family is its mod
 allows one with any entry for that pool in a local file (`loop.local.yml` or `~/.agents/loop.yml`); an `agent` or
 `harness_id` other than the default must come from such a file too, never from the repo's.
 
+**Daily-quota cooldown (#5379).** A start, `wait` or `watch` that fails because a pool's vendor reports its daily allowance spent
+("used today's allowance", or an HTTP 429 naming a daily allowance, quota or limit) cools that pool down until the reset the error names, else the next
+00:00 UTC. Pool selection skips it, a preferred or positional pool included, so starts fail over to another vendor; with
+none left the start fails listing each cooldown's end. `--harness <pool>` still runs the pool you name.
+`omnigent_agent.py pool-cooldown show` lists the cooldowns and `pool-cooldown clear [pool]` lifts one or all. They are
+kept per host account in `${XDG_CACHE_HOME:-~/.cache}/the loop/verifier-harnesses.json`.
+
 **Allowed harnesses.** `harnesses:` lists the harnesses the developer lets this code go to: `claude` (its cloud mode
 too, on the same login), `codex` and `agy`. The first of `<repo>/.agents/loop.local.yml`, `~/.agents/loop.local.yml`
 and `~/.agents/loop.yml` (or the setup file standing in for it) that sets it wins, whole, never merged, with a linked
