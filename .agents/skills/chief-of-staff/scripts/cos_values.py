@@ -7,7 +7,7 @@
 
 A setup (one chief of staff and its home folder) keeps its own settings in one YAML file,
 ``cos.yml``, in that home folder, never in a project repo: a project repo holds no
-coordinator instructions (SKILL.md, "A tree of coordinators"). A setup with no file gets the pack
+coordinator instructions (references/coordinators.md, "A tree of coordinators"). A setup with no file gets the pack
 defaults below. The file holds only what differs from them; the owner edits it by hand.
 
 Scripts import this module::
@@ -94,7 +94,7 @@ class Key:
     base: str = ""  # a path key resolves against "home" or "board" (the board's folder)
 
 
-# What the owner never delegates (SKILL.md, "What stays on the card").
+# What the owner never delegates (references/coordinators.md, "What stays on the card").
 OWNER_ONLY = (
     "money",
     "credentials-and-2fa",
@@ -207,6 +207,35 @@ def _keys() -> dict[str, Key]:
             (),
         ),
         Key("dashboard.port", "int", 8765, "Port the dashboard serves on", ()),
+        Key(
+            "dashboard.initiatives",
+            "str",
+            "initiatives.yml",
+            "Optional structured initiatives manifest path (beside home); missing file is ignored",
+            (),
+            base="home",
+        ),
+        Key(
+            "dashboard.stale_hours",
+            "int",
+            24,
+            "Read by nothing since work's state comes from real progress (#5287); accepted so a file that sets it still loads",
+            (),
+        ),
+        Key(
+            "dashboard.epic_moving_days",
+            "int",
+            14,
+            "Days a closed story or merged PR keeps an epic's state `moving`",
+            (),
+        ),
+        Key(
+            "dashboard.standalone_moving_days",
+            "int",
+            5,
+            "Days a merged PR keeps standalone work's state `moving`, and an unused chat of the owner's in the main list",
+            (),
+        ),
         Key("pin.tag_prefix", "str", None, "Release-tag prefix; None: no pin updater", (S,)),
         Key(
             "direct_idle_minutes",

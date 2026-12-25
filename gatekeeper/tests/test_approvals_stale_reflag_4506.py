@@ -158,9 +158,12 @@ def test_check_merge_takes_the_stale_re_flag_off(
         notes=list(INCIDENT_NOTES),
     )
     assert approvals.main(["check", "merge", "7"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    out, err = capsys.readouterr()
+    assert out == "PR #7: every proof holds\n"
+    assert (
         "PR #7: removed the `risk:high` the gate added, since the verifier now judges the risk low"
-    ]
+        in err
+    )
     assert added == [(7, "risk:high", False)]
 
 

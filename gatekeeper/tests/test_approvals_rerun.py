@@ -122,14 +122,14 @@ def test_a_rerun_record_an_app_pushed_lets_a_high_risk_head_merge(
         "app": True,
     }
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     # another app's push is not the CI's, unless the policy names that app
     forge["pushes"][RERUN_REF] = {"after": RERUN_COMMIT, "login": "mergify[bot]", "app": True}
     code, out = check_merge(capsys)
     assert code == 1
     assert "none github-actions[bot] pushed" in out[0]
     policy(GATES + "loop:\n  rerun_pusher: mergify[bot]\n")
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     policy(GATES)
     forge["pushes"][RERUN_REF] = {
         "after": RERUN_COMMIT,
@@ -150,7 +150,7 @@ def test_a_rerun_record_the_verifier_names_lets_a_high_risk_head_merge(
     forge["records"] = [(RERUN_REF, RERUN_COMMIT)]
     forge["pushes"][RERUN_REF] = {"after": RERUN_COMMIT, "login": "worker", "app": False}
     state["pull"] = judged_pr(naming(RERUN_COMMIT), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     # a name that is no rerun record's commit names nothing
     state["pull"] = judged_pr(naming("d" * 40), labels=("risk:high",))
     assert check_merge(capsys)[0] == 1
@@ -158,7 +158,7 @@ def test_a_rerun_record_the_verifier_names_lets_a_high_risk_head_merge(
     state["pull"] = judged_pr(
         naming(f"{RERUN_COMMIT} (the fresh session's)"), labels=("risk:high",)
     )
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_a_head_of_the_same_tree_keeps_the_rerun_its_carried_verdict_named(
@@ -192,7 +192,7 @@ def test_a_low_risk_head_merges_on_the_workers_record(
     state, _ = gating
     policy(risk_rows(high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_each_level_takes_its_own_rerun_option(
@@ -201,7 +201,7 @@ def test_each_level_takes_its_own_rerun_option(
     state, _ = gating
     policy(GATES.replace("rerun: true", "rerun: false"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     policy(risk_rows(low="rerun: true", high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out = check_merge(capsys)
@@ -559,7 +559,7 @@ def test_the_posted_review_keeps_the_reports_rerun_line(
     state["pull"] = judged_pr(
         {**judging("low — fine"), "body": posted["body"]}, labels=("risk:high",)
     )
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_report_json_names_the_rerun_and_a_malformed_line_is_refused(

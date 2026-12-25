@@ -88,6 +88,7 @@ def test_an_agy_verifier_started_with_no_model_is_refused_with_a_hint_that_works
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """agy keeps its effort in its model id: right after create a session has none, so the hint names --model."""
+    monkeypatch.chdir(tmp_path)  # not this repo's own .agents/loop.yml
     og = FakeOmnigent()
     og.harnesses["agy"] = "antigravity-native"
     with pytest.raises(
@@ -152,8 +153,12 @@ def test_a_verifier_on_another_host_never_reads_this_machines_config(
 
 @pytest.mark.parametrize("host_id", [None, "far"])
 def test_a_claude_cloud_verifier_with_no_effort_is_refused_before_any_session(
-    tmp_path: Path, role_file: Callable[[str], str], host_id: str | None
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    host_id: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # not this repo's own .agents/loop.yml
     og = FakeOmnigent()
     og.harnesses["claude-cloud"] = "acp:claude-cloud"
 

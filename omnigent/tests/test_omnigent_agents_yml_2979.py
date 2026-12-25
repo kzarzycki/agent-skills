@@ -172,6 +172,7 @@ def test_a_worker_start_reads_the_risk_label_of_the_issue(
 def test_a_verifier_start_runs_by_risk_low_on_a_low_rated_pr_and_its_own_model_on_a_high_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # not this repo's own .agents/loop.yml
     setup_agents("verifier:\n  model: claude-sonnet-5-5\n  by_risk: {low: {model: opus}}\n")
     monkeypatch.setattr(omnigent_agent, "installed", lambda skill, **_k: tmp_path)
     rated = {"level": "low"}
