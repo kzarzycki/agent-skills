@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.186 - 2026-12-25
 
 - `ask_store_adapter.py card <id>` reads a question card's status and `session` says whether an Omnigent session runs the process, which the gatekeeper's `approve` asks for (#5304).

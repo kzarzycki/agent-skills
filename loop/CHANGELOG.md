@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.186 - 2026-12-25
 
 - The lead records an approval given on its question card with `approve --question-id <id>` (#5304).
