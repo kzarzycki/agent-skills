@@ -33,7 +33,7 @@ def test_a_quota_banner_fails_the_turn_with_the_reset_time(tmp_path: Path) -> No
     with pytest.raises(omnigent_agent.Fail) as e:
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5)
     assert "129h55m" in str(e.value) and "quota is out" in str(e.value)
-    until = omnigent_agent.agy_quota_until(before)
+    until = omnigent_agent.CHOICE.agy_quota_until(before)
     assert until is not None and abs(until - (before + 129 * 3600 + 55 * 60)) < 120
 
 
@@ -69,7 +69,7 @@ def test_a_banner_only_in_the_pane_fails_a_silent_agy_session(
     with pytest.raises(omnigent_agent.Fail) as e:
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5)
     assert "129h5m17s" in str(e.value)
-    until = omnigent_agent.agy_quota_until(before)
+    until = omnigent_agent.CHOICE.agy_quota_until(before)
     assert until is not None and abs(until - (before + 129 * 3600 + 5 * 60 + 17)) < 120
 
 
@@ -180,7 +180,7 @@ def test_a_banner_already_in_the_pane_when_the_wait_attaches_is_no_hold(
     og, sid = silent_agy(tmp_path)
     with pytest.raises(omnigent_agent.Fail, match="gave no report"):
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=1)
-    assert omnigent_agent.agy_quota_until(time.time()) is None
+    assert omnigent_agent.CHOICE.agy_quota_until(time.time()) is None
 
 
 def test_an_expired_banner_does_not_hide_a_fresh_one_in_the_same_capture() -> None:

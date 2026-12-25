@@ -54,7 +54,7 @@ def test_agy_cloud_verifier_harness_is_first_class() -> None:
     assert "agy-cloud" in omnigent_agent.LOOP_CONFIG.HARNESSES
     for word in ("agy-cloud", "acp:agy-cloud", "agy-cloud/gemini-helium-medium"):
         assert omnigent_agent.harness_for(word) == "agy-cloud"
-    assert omnigent_agent.harness_family("agy-cloud") == "gemini"
+    assert omnigent_agent.CHOICE.harness_family("agy-cloud") == "gemini"
     record = {"harness": "acp:agy-cloud", "agent_name": "agy-cloud"}
     assert omnigent_agent.harness_of_session(record) == "agy-cloud"
 

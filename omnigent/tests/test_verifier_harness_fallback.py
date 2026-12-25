@@ -298,9 +298,9 @@ def test_agys_quota_buckets_are_read_by_its_candidates_model(og, role_file, monk
     omnigent_agent.record_agy_quota(T0 + 7200, group="partner")
     assert omnigent_agent.CHOICE.harness_unavailable("agy", AGY_M, T0) is None
     assert omnigent_agent.CHOICE.harness_unavailable("agy", CLAUDE_M, T0) is not None
-    assert omnigent_agent.agy_model_group(AGY_M) == "gemini"
-    assert omnigent_agent.agy_model_group(None) == "gemini"
-    assert omnigent_agent.agy_model_group(CLAUDE_M) == "partner"
+    assert omnigent_agent.CHOICE.agy_model_group(AGY_M) == "gemini"
+    assert omnigent_agent.CHOICE.agy_model_group(None) == "gemini"
+    assert omnigent_agent.CHOICE.agy_model_group(CLAUDE_M) == "partner"
     assert start(og, role_file, "v1") == 0
     assert made(og) == [("antigravity-native-ui", AGY_M, None)]
 

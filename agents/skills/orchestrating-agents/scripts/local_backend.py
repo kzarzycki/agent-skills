@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import importlib.util
 import json
 import os
 import re
@@ -28,6 +27,8 @@ import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+
+from choice import LOOP_CONFIG
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(".agents") / "local-agents"
@@ -91,23 +92,12 @@ def launch_command(
     return cmd, mode
 
 
-def loop_config():
-    """``loop_config.py`` beside this file, the one reader of ``harnesses:``, loaded by path."""
-    path = HERE / "loop_config.py"
-    spec = importlib.util.spec_from_file_location("local_backend_loop_config", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def refuse_unlisted(harness: str, root: Path) -> None:
-    reader = loop_config()
     try:
-        config = reader.load_config(root)
-    except reader.ConfigError as e:
+        config = LOOP_CONFIG.load_config(root)
+    except LOOP_CONFIG.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
-    if why := reader.harness_refusal(config, harness):
+    if why := LOOP_CONFIG.harness_refusal(config, harness):
         raise Refused(why)
 
 

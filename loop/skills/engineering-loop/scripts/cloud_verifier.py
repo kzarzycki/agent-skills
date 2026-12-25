@@ -2101,44 +2101,28 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout, sys.stderr = out, err
 
 
-def loop_config():
-    """the orchestrating-agents skill's `loop_config.py`, the one resolver of the loop's operational config, loaded by path
-    from the skill beside this one (`installed`), as `environments_client` is."""
-    path = installed("orchestrating-agents") / "loop_config.py"
+def agents_module(name: str):
+    """`<name>.py` of the orchestrating-agents skill, loaded by path from the skill beside this one (`installed`), as
+    `environments_client` is."""
+    path = installed("orchestrating-agents") / f"{name}.py"
     if not path.is_file():
         raise Refused(f"{path} is missing: install the orchestrating-agents skill beside this one")
-    spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+def loop_config():
+    """The one resolver of the loop's operational config."""
+    return agents_module("loop_config")
+
+
 def pr_risk(pr: int | None) -> str | None:
-    """The PR's risk as the gatekeeper's `check rerun` rates it (what a `by_risk` entry matches), None unrated."""
-    if not pr:
-        return None
-    done = subprocess.run(
-        [
-            "uv",
-            "run",
-            "-q",
-            "--script",
-            str(installed("gatekeeper") / "gatekeeper.py"),
-            "check",
-            "rerun",
-            str(pr),
-        ],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=120,
-        check=False,
-    )
-    found = re.search(
-        rf"^PR #{pr}: rerun: .*\(rated (low|medium|high|critical)\)", done.stdout, re.MULTILINE
-    )
-    return found[1] if found else None
+    """The PR's risk as a `by_risk` entry matches it, None unrated."""
+    rated = agents_module("choice").job_attributes("verifier", "", os.getcwd(), True, pr)
+    return rated["risk"]
 
 
 def refuse_unlisted(harness: str, config_module=None, config=None) -> None:

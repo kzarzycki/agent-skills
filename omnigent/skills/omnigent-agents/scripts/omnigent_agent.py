@@ -282,13 +282,10 @@ LOOP = CHOICE.LOOP
 CloudPool = CHOICE.CloudPool
 AGY_ERROR_ID = CHOICE.AGY_ERROR_ID
 AGY_QUOTA = CHOICE.AGY_QUOTA
-agy_model_group = CHOICE.agy_model_group
 agy_quota_group = CHOICE.agy_quota_group
 agy_quota_reset = CHOICE.agy_quota_reset
 agy_quota_show = CHOICE.agy_quota_show
 agy_quota_state = CHOICE.agy_quota_state
-agy_quota_until = CHOICE.agy_quota_until
-author_family = CHOICE.author_family
 checkout_root = CHOICE.checkout_root
 classify_harness_failure = CHOICE.classify_harness_failure
 clear_agy_quota = CHOICE.clear_agy_quota
@@ -296,14 +293,11 @@ clear_harness_unavailable = CHOICE.clear_harness_unavailable
 configured_cloud_pools = CHOICE.configured_cloud_pools
 declares = CHOICE.declares
 format_unavailable = CHOICE.format_unavailable
-harness_family = CHOICE.harness_family
 harness_for = CHOICE.harness_for
-pool_family = CHOICE.pool_family
 record_agy_quota = CHOICE.record_agy_quota
 record_harness_unavailable = CHOICE.record_harness_unavailable
 resolve_role = CHOICE.resolve_role
 role_fields = CHOICE.role_fields
-role_files = CHOICE.role_files
 roles_with = CHOICE.roles_with
 text_or_file = CHOICE.text_or_file
 
@@ -705,18 +699,9 @@ def is_cloud_harness(harness: str, pools: Sequence[CloudPool] = ()) -> bool:
     return any(harness == p.harness_id for p in pools)
 
 
-def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
-    """Vendor-generic check for why no online host can run `pool`: empty string when runnable, else reason."""
-    wanted = pool.harness_id
-    try:
-        registered = og.harness(pool.agent)
-        if registered and registered != wanted:
-            return f"no {pool.agent} agent on {wanted} is registered"
-        if not registered:
-            return f"no {pool.agent} agent on {wanted} is registered"
-        rows = og.call("GET", "/v1/hosts").get("hosts") or []
-    except Fail as e:
-        return f"no {pool.name} cloud route: {e}"
+def offers_gap(rows: list[dict], wanted: str) -> str:
+    """Why no online host of ``rows`` can run the cloud harness ``wanted``, else ''; a row that lists no harnesses
+    leaves it to the start."""
     for row in (r for r in rows if r.get("status") == "online"):
         found = row.get("configured_harnesses")
         if configures_cloud(row, wanted) is None:
@@ -725,6 +710,18 @@ def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
         if state is not False and state not in UNREADY_HARNESS:
             return ""
     return f"no online host offers {wanted}" if rows else ""
+
+
+def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
+    """Vendor-generic check for why no online host can run `pool`: empty string when runnable, else reason."""
+    wanted = pool.harness_id
+    try:
+        if og.harness(pool.agent) != wanted:
+            return f"no {pool.agent} agent on {wanted} is registered"
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+    except Fail as e:
+        return f"no {pool.name} cloud route: {e}"
+    return offers_gap(rows, wanted)
 
 
 def active_cloud_counts(og: Omnigent, pools: Sequence[CloudPool]) -> dict[str, int]:
@@ -9975,14 +9972,7 @@ def cloud_verifier_gap(og: Omnigent, harness: str) -> str:
         rows = og.call("GET", "/v1/hosts").get("hosts") or []
     except Fail as e:
         return f"no {harness} cloud route: {e}" if harness == "agy-cloud" else ""
-    for row in (r for r in rows if r.get("status") == "online"):
-        found = row.get("configured_harnesses")
-        if configures_cloud(row, wanted) is None:
-            return ""
-        state = found.get(wanted, False) if isinstance(found, dict) else wanted in found  # type: ignore[union-attr, operator]
-        if state is not False and state not in UNREADY_HARNESS:
-            return ""
-    return f"no online host offers {wanted}" if rows else ""
+    return offers_gap(rows, wanted)
 
 
 def apply_verifier_harness(
@@ -9997,8 +9987,7 @@ def apply_verifier_harness(
     model at or above the floor, refuse_low_tier) and `claude` or `claude-cloud` a fresh Claude session of any
     model, the author's own included: a fresh session given only the code and the spec is what makes a verifier
     independent. Refused where the harness can't run, naming the fix, since a
-    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. agy's quota is read
-    for the model that runs: --model, else the candidate's `model`."""
+    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. Its quota is choice.py's to read."""
     if harness == "agy":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
             if cloud_agy_route(os.environ) != "same machine":
@@ -10012,26 +10001,13 @@ def apply_verifier_harness(
                 )
             # the login is here: the pass runs in this VM, not through an Omnigent session
             raise Fail(cloud_agy_pass(args))
-        runs = args.model or model
-        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
-            raise Fail(
-                "--harness agy: Antigravity's quota is out until"
-                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); start the"
-                " verifier on Codex (--harness codex) until then"
-            )
         if not args.host and explicit:
             raise Fail("--harness agy runs agy on a host that has it logged in: pass --host")
         args.agent = AGY_AGENT
         args.permission_mode = args.permission_mode or BYPASS
         return
     if harness == "agy-cloud":
-        runs = args.model or model
-        refuse_low_tier(runs)
-        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
-            raise Fail(
-                "--harness agy-cloud: Antigravity's quota is out until"
-                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner)"
-            )
+        refuse_low_tier(args.model or model)
     if harness == "codex":
         if harness_for(args.agent) != "codex":
             args.agent = "codex"

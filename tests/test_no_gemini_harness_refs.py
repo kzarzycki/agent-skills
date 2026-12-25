@@ -114,8 +114,8 @@ def test_gemini_stays_the_model_family_and_agys_quota_bucket() -> None:
     assert agent.CHOICE.AGY_GROUPS == ("gemini", "partner")
     assert agent.agy_quota_group("Individual quota reached for gemini-helium-medium.") == "gemini"
     assert agent.agy_quota_group("Individual quota reached for claude-sonnet-4-6.") == "partner"
-    assert agent.agy_model_group("gemini-helium-medium") == "gemini"
-    assert agent.harness_family("agy", "gemini-helium-medium") == "gemini"
-    assert agent.harness_family("agy", "claude-sonnet-5-5") == "claude"
+    assert agent.CHOICE.agy_model_group("gemini-helium-medium") == "gemini"
+    assert agent.CHOICE.harness_family("agy", "gemini-helium-medium") == "gemini"
+    assert agent.CHOICE.harness_family("agy", "claude-sonnet-5-5") == "claude"
     assert agent.harness_for("gemini") == ""  # a model family names no harness
     assert agent.harness_for("antigravity-native-ui") == "agy"

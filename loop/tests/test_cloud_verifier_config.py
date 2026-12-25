@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from pathlib import Path
 
 import pytest
 from test_cloud_verifier import checkout, cv  # noqa: F401 - `checkout` is a fixture
 
+RATING = cv.pr_risk  # before the fixture below stubs it
 REPORT = "# Report\n\nHead: x\nVERDICT: 0 blocker\nSATISFIED: yes\nRisk: low\n"
 
 
@@ -148,3 +150,18 @@ def test_the_config_is_read_through_loop_config_with_no_silent_fallback() -> Non
     source = inspect.getsource(cv.configured)
     assert "except (Exception, SystemExit)" not in source and "omnigent_agent" not in source
     assert "agents.yml" not in inspect.getsource(cv)
+
+
+def test_a_prs_risk_is_the_one_rating_every_start_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rating is orchestrating-agents' choice.py's to ask for, with no second reader of it here (#5011)."""
+    choice = cv.agents_module("choice")
+    asked = []
+
+    def rated(role: str, _brief: str, workspace: str, local: bool, pr: int | None) -> dict:
+        asked.append((role, workspace, local, pr))
+        return {"risk": "high"}
+
+    monkeypatch.setattr(choice, "job_attributes", rated)
+    monkeypatch.setattr(cv, "agents_module", {"choice": choice}.__getitem__)
+    assert RATING(7) == "high"
+    assert asked == [("verifier", os.getcwd(), True, 7)]

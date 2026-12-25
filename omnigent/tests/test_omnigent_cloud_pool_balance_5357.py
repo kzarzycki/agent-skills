@@ -1110,7 +1110,7 @@ def test_f11_family_never_relabels_what_a_pool_runs(
     name: str, agent: str, harness_id: str, family: str, model: str | None, expected: str
 ) -> None:
     pool = CloudPool(name, agent, harness_id, 5, family=family, model=model)
-    assert omnigent_agent.pool_family(pool) == expected
+    assert omnigent_agent.CHOICE.pool_family(pool) == expected
 
 
 def test_f11_required_cross_family_ignores_a_repo_family_on_a_builtin_pool(
