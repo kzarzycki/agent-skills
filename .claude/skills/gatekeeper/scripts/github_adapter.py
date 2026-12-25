@@ -898,7 +898,8 @@ def rest_pull(pr: int) -> dict[str, Any]:
                         f"pulls/{pr}/reviews/{review['id']}/comments?per_page=100"
                     )
                 ]
-                if review.get("id") and (review.get("body") or "").startswith("Verifier (")
+                if review.get("id")
+                and (review.get("body") or "").startswith(("Verifier (", "Angle: "))
                 else []
             },
         }
@@ -1202,7 +1203,8 @@ def read_required(base: str) -> Required:
     except subprocess.CalledProcessError as error:
         if "(HTTP 403)" not in (error.stderr or "") or PLAN_LIMIT not in error.stderr:
             raise
-        print(f"GitHub enforces no rules on {base} here (its plan has none)")
+        # stderr: `check merge`'s first stdout line is its result, which a status description quotes
+        print(f"GitHub enforces no rules on {base} here (its plan has none)", file=sys.stderr)
         rulesets = ""
     protection = gh(
         "api",
@@ -2050,15 +2052,15 @@ def job_log(job: int) -> str:
 
 def flaky_issue_ids() -> set[str]:
     """The test ids of the open issues titled `Flaky: <test id>`: the loop's own
-    record of a test that passed only on a retry."""
-    out = gh(
-        "issue", "list", "--state", "open", "--search", "Flaky: in:title",
-        "--json", "title", "--limit", "200", "--jq", ".[].title",
-    )  # fmt: skip
+    record of a test that passed only on a retry. Every page of the open issues is read (#5288): a capped list drops
+    repeat flakes past its cap without a word. REST's issue list holds the PRs too, which are no record."""
+    found = rest_pages(
+        "issues?state=open&per_page=100", ".[] | select(.pull_request | not) | {title}"
+    )
     return {
-        title.split(":", 1)[1].strip()
-        for title in out.splitlines()
-        if title.startswith("Flaky:") and title.split(":", 1)[1].strip()
+        test
+        for issue in found
+        if issue["title"].startswith("Flaky:") and (test := issue["title"].split(":", 1)[1].strip())
     }
 
 

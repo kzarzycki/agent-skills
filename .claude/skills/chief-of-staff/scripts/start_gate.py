@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
 # ///
-"""The start gate: whether a lead for a repo may start on a host (SKILL.md, "Start gate").
+"""The start gate: whether a lead for a repo may start on a host (references/setup-tools.md, "Start gate").
 
     start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>]
                         [--agent <agent>] [--hosts-json <file>]

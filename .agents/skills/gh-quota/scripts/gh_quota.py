@@ -18,7 +18,6 @@ import collections
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -83,6 +82,19 @@ def manager_folders(path: str) -> list[Path]:
     return found
 
 
+def omnigent_driver() -> Path | None:
+    """omnigent-agents' script in the tree this file sits in (an APM or user-level skills folder, a pack checkout, a plugin cache), for
+    the shim to record a created PR with; None where this file was fetched alone, and the shim then looks under $HOME."""
+    skill = Path(__file__).resolve().parents[1]
+    tail = Path("omnigent-agents") / "scripts" / "omnigent_agent.py"
+    # a plugin cache entry is <marketplace>/<plugin>/<version>/skills/<skill>
+    cached = sorted(
+        skill.parents[3].glob(f"omnigent/*/skills/{tail}"), key=lambda p: p.stat().st_mtime
+    )
+    beside = (skill.parent / tail, skill.parents[2] / "omnigent" / "skills" / tail, *cached[::-1])
+    return next((found for found in beside if found.is_file()), None)
+
+
 def install(folder: Path, path: str) -> int:
     """Copy the shim to folder/gh (a copy, so a pack upgrade that moves its folder never breaks gh). Refuses to
     replace a real gh, and says when folder is not ahead of the real gh on PATH, since the shim then never runs."""
@@ -95,7 +107,9 @@ def install(folder: Path, path: str) -> int:
         return 1
     folder.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(".gh.gh-quota")
-    shutil.copyfile(SHIM, temporary)
+    driver = omnigent_driver()
+    line = f"installed_driver={shlex.quote(str(driver))} #" if driver else "installed_driver= #"
+    temporary.write_text(SHIM.read_text().replace("installed_driver= #", line, 1))
     temporary.chmod(temporary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     temporary.replace(target)
     folders = [Path(entry or ".").resolve() for entry in path.split(os.pathsep)]

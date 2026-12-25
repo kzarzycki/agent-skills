@@ -5,13 +5,8 @@ config `.agents/loop.yml`; this machine's own notes go in the gitignored `.agent
 
 ## Cloud workers
 
-Workers run in an environment that holds one secret, a ChatGPT access token for the verifier, which lasts up to 10
-days and carries no refresh token, so a session can run Codex but cannot renew or replace the login. Before starting a
-worker, run `loop/skills/engineering-loop/scripts/cloud_verifier.py seed`: it renews the stored seed login when under
-5 days are left, or uses the host's own Codex login (read only) when its access token has at least a day left
-(`--host-min-days`), puts the copy into the environment and allows the hosts Codex needs there: `chatgpt.com`,
-`*.chatgpt.com`, `auth.openai.com` and `api.openai.com`. When it says no login is usable, the owner logs in to Codex
-on the host, or runs its `login` once. A cloud session clones the pushed branch, so push before starting a worker.
+The verifier order is `.agents/loop.yml`'s `agents.verifier`; Codex is not in it, so no Codex login is seeded before
+a worker starts. A cloud session clones the pushed branch, so push before starting a worker.
 
 ## Live-agent suites
 
