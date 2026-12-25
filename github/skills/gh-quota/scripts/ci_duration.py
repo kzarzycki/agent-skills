@@ -8,11 +8,13 @@
   ci_duration.py --repo owner/repo [--window 24h] [--format markdown|json|prom]
   ci_duration.py --config budgets.yml [--window 24h] [--baseline-window 7d]
 
-Queries GitHub Actions workflow runs, jobs, and steps via `gh api`, splits each job
-into queue wait time (`started_at - created_at`) and execution time (`completed_at -
-started_at`), computes per-repo / per-workflow / per-job p50, p95, max, and runner
-minutes (GitHub-hosted vs self-hosted), and alerts on YAML budget breaches or >2x
-duration regressions against the trailing baseline. See SKILL.md for config format.
+Queries GitHub Actions workflow runs, jobs, and steps via `gh api` (fetching current
+and baseline windows separately, splitting ranges when hitting GitHub's 1000-run cap),
+splits each job into queue wait (`started_at - created_at`) and execution time
+(`completed_at - started_at`), excludes skipped/cancelled/neutral jobs from duration
+percentiles and baselines while still counting their runner minutes, and alerts on YAML
+budget breaches or >2x trailing-baseline regressions. Exit codes: 0 clean, 1 alert(s)
+fired, 2 config/API error or truncated data. See SKILL.md for config format.
 """
 
 from __future__ import annotations
@@ -38,6 +40,39 @@ DEFAULT_REGRESSION_MIN_SAMPLES = 2
 DEFAULT_REGRESSION_MIN_DURATION_S = 10.0
 DEFAULT_TOP_STEPS = 5
 DEFAULT_MAX_RUNS_PER_REPO = 200
+GITHUB_RUNS_SEARCH_CAP = 1000
+MIN_RANGE_SPLIT_SECONDS = 60.0
+
+# Completed jobs with these conclusions never ran to completion (or never ran at all), so
+# including their 0s / truncated durations in p50/p95 or baselines would mask real slowdowns.
+# Their actual execution time (e.g. a cancelled job) is still counted in runner minutes.
+NON_DURATION_CONCLUSIONS = frozenset({"skipped", "cancelled", "neutral"})
+
+ALLOWED_CONFIG_KEYS = frozenset(
+    {
+        "repos",
+        "window_hours",
+        "window",
+        "baseline_window_hours",
+        "baseline_window",
+        "regression_factor",
+        "regression_min_samples",
+        "regression_min_duration_s",
+        "top_steps",
+        "budgets",
+    }
+)
+ALLOWED_BUDGET_KEYS = frozenset(
+    {
+        "repo",
+        "workflow",
+        "job",
+        "max_exec_seconds",
+        "max_seconds",
+        "max_queue_seconds",
+        "max_wall_seconds",
+    }
+)
 
 ApiRunner = Callable[[str], Any]
 
@@ -156,6 +191,11 @@ def classify_runner(labels: Iterable[str] | None) -> str:
     return "github_hosted"
 
 
+def is_duration_sample(job: JobRecord) -> bool:
+    """Return True if `job` should be counted in duration percentiles, budgets, and baselines."""
+    return job.conclusion.strip().lower() not in NON_DURATION_CONCLUSIONS
+
+
 def percentile(values: Sequence[float], pct: float) -> float:
     """Linear-interpolated percentile over a sequence of floats (0.0 for empty)."""
     if not values:
@@ -174,10 +214,19 @@ def percentile(values: Sequence[float], pct: float) -> float:
 
 def _positive_float(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise MonitorError(f"config field {name!r} must be a number")
+        raise MonitorError(f"config field {name!r} must be a finite number")
     num = float(value)
     if not math.isfinite(num) or num <= 0:
-        raise MonitorError(f"config field {name!r} must be > 0")
+        raise MonitorError(f"config field {name!r} must be a finite number > 0")
+    return num
+
+
+def _non_negative_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MonitorError(f"config field {name!r} must be a finite number")
+    num = float(value)
+    if not math.isfinite(num) or num < 0:
+        raise MonitorError(f"config field {name!r} must be a finite number >= 0")
     return num
 
 
@@ -188,7 +237,7 @@ def _optional_positive_float(value: Any, name: str) -> float | None:
 
 
 def load_config(path: Path) -> MonitorConfig:
-    """Load and validate a YAML monitor/budget configuration file."""
+    """Load and strictly validate a YAML monitor/budget configuration file."""
     try:
         import yaml
     except ImportError as exc:
@@ -211,6 +260,10 @@ def load_config(path: Path) -> MonitorConfig:
     if not isinstance(data, dict):
         raise MonitorError(f"config {path} must be a YAML mapping")
 
+    unknown_top = sorted(str(k) for k in data if k not in ALLOWED_CONFIG_KEYS)
+    if unknown_top:
+        raise MonitorError(f"unknown config key(s) in {path}: {', '.join(unknown_top)}")
+
     repos_raw = data.get("repos", [])
     if repos_raw is None:
         repos_raw = []
@@ -230,10 +283,9 @@ def load_config(path: Path) -> MonitorConfig:
 
     baseline_window_hours = DEFAULT_BASELINE_WINDOW_HOURS
     if "baseline_window_hours" in data and data["baseline_window_hours"] is not None:
-        raw_base = data["baseline_window_hours"]
-        if isinstance(raw_base, bool) or not isinstance(raw_base, (int, float)) or raw_base < 0:
-            raise MonitorError("config field 'baseline_window_hours' must be >= 0")
-        baseline_window_hours = float(raw_base)
+        baseline_window_hours = _non_negative_float(
+            data["baseline_window_hours"], "baseline_window_hours"
+        )
     elif "baseline_window" in data and data["baseline_window"] is not None:
         try:
             baseline_window_hours = parse_window_hours(data["baseline_window"])
@@ -253,10 +305,9 @@ def load_config(path: Path) -> MonitorConfig:
 
     regression_min_duration_s = DEFAULT_REGRESSION_MIN_DURATION_S
     if "regression_min_duration_s" in data and data["regression_min_duration_s"] is not None:
-        val = data["regression_min_duration_s"]
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
-            raise MonitorError("config field 'regression_min_duration_s' must be >= 0")
-        regression_min_duration_s = float(val)
+        regression_min_duration_s = _non_negative_float(
+            data["regression_min_duration_s"], "regression_min_duration_s"
+        )
 
     top_steps = DEFAULT_TOP_STEPS
     if "top_steps" in data and data["top_steps"] is not None:
@@ -275,6 +326,9 @@ def load_config(path: Path) -> MonitorConfig:
     for idx, entry in enumerate(budgets_raw):
         if not isinstance(entry, dict):
             raise MonitorError(f"budgets[{idx}] must be a mapping")
+        unknown_rule = sorted(str(k) for k in entry if k not in ALLOWED_BUDGET_KEYS)
+        if unknown_rule:
+            raise MonitorError(f"unknown key(s) in budgets[{idx}]: {', '.join(unknown_rule)}")
         repo_pat = str(entry.get("repo", "*"))
         wf_pat = str(entry.get("workflow", "*"))
         job_pat = str(entry.get("job", "*"))
@@ -318,12 +372,15 @@ def load_config(path: Path) -> MonitorConfig:
 
 def default_gh_api(endpoint: str) -> Any:
     """Call `gh api --paginate --slurp <endpoint>` and parse its JSON response."""
-    proc = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", endpoint],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["gh", "api", "--paginate", "--slurp", endpoint],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise MonitorError(f"failed to invoke gh: {exc}") from exc
     if proc.returncode != 0:
         err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
         raise MonitorError(f"gh api {endpoint} failed: {err}")
@@ -350,6 +407,17 @@ def _flatten_pages(payload: Any, key: str) -> list[dict[str, Any]]:
             elif isinstance(page, dict):
                 items.append(page)
     return items
+
+
+def _payload_total_count(payload: Any) -> int | None:
+    """Return `total_count` from a GitHub Actions list response (single dict or slurped pages)."""
+    if isinstance(payload, dict) and isinstance(payload.get("total_count"), int):
+        return int(payload["total_count"])
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        tc = payload[0].get("total_count")
+        if isinstance(tc, int):
+            return int(tc)
+    return None
 
 
 def build_job_record(repo: str, workflow: str, raw: dict[str, Any]) -> JobRecord | None:
@@ -408,30 +476,95 @@ def build_job_record(repo: str, workflow: str, raw: dict[str, Any]) -> JobRecord
     )
 
 
+def _fetch_runs_range(
+    repo: str,
+    start: datetime,
+    end: datetime,
+    api_runner: ApiRunner,
+    warnings: list[str],
+    window_label: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch workflow runs in `[start, end]`, bisecting the range if GitHub's 1000-run cap is hit."""
+    start_iso = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    endpoint = f"repos/{repo}/actions/runs?created={start_iso}..{end_iso}&per_page=100"
+    payload = api_runner(endpoint)
+    runs = _flatten_pages(payload, "workflow_runs")
+    total_count = _payload_total_count(payload)
+
+    hit_cap = (
+        total_count is not None and total_count > len(runs) and len(runs) >= GITHUB_RUNS_SEARCH_CAP
+    )
+    if hit_cap:
+        span_s = (end - start).total_seconds()
+        if span_s > MIN_RANGE_SPLIT_SECONDS:
+            mid = start + timedelta(seconds=span_s / 2.0)
+            left, left_trunc = _fetch_runs_range(
+                repo, start, mid, api_runner, warnings, window_label
+            )
+            right, right_trunc = _fetch_runs_range(
+                repo, mid, end, api_runner, warnings, window_label
+            )
+            seen: set[int] = set()
+            merged: list[dict[str, Any]] = []
+            for run in right + left:
+                rid = int(run.get("id") or 0)
+                if rid and rid in seen:
+                    continue
+                if rid:
+                    seen.add(rid)
+                merged.append(run)
+            return merged, (left_trunc or right_trunc)
+        warnings.append(
+            f"{repo} ({window_label}): GitHub Actions search cap ({GITHUB_RUNS_SEARCH_CAP} runs) "
+            f"hit in [{start_iso}..{end_iso}] ({len(runs)}/{total_count} runs fetched)"
+        )
+        return runs, True
+    return runs, False
+
+
 def fetch_repo_jobs(
     repo: str,
     since: datetime,
     until: datetime,
     api_runner: ApiRunner = default_gh_api,
     max_runs: int = DEFAULT_MAX_RUNS_PER_REPO,
-) -> list[JobRecord]:
-    """Query completed workflow runs and their jobs for `repo` in `[since, until]`."""
-    since_iso = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    runs_endpoint = f"repos/{repo}/actions/runs?created=%3E%3D{since_iso}&per_page=100"
-    runs_payload = api_runner(runs_endpoint)
-    runs = _flatten_pages(runs_payload, "workflow_runs")
+    *,
+    end_inclusive: bool = True,
+    window_label: str = "window",
+) -> tuple[list[JobRecord], bool, list[str]]:
+    """Query completed workflow runs and their jobs for `repo` in `[since, until]` (or `[since, until)`)."""
+    warnings: list[str] = []
+    runs, truncated = _fetch_runs_range(repo, since, until, api_runner, warnings, window_label)
 
     completed_runs: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
     for run in runs:
         if run.get("status") != "completed":
             continue
-        run_created = parse_iso_utc(run.get("created_at"))
-        if run_created is not None and (run_created < since or run_created > until):
+        rid = int(run.get("id") or 0)
+        if rid and rid in seen_ids:
             continue
+        run_created = parse_iso_utc(run.get("created_at"))
+        if run_created is not None:
+            if run_created < since:
+                continue
+            if end_inclusive and run_created > until:
+                continue
+            if not end_inclusive and run_created >= until:
+                continue
+        if rid:
+            seen_ids.add(rid)
         completed_runs.append(run)
 
-    if max_runs > 0:
+    total_completed = len(completed_runs)
+    if max_runs > 0 and total_completed > max_runs:
         completed_runs = completed_runs[:max_runs]
+        truncated = True
+        warnings.append(
+            f"{repo} ({window_label}): truncated to {max_runs} of {total_completed} completed runs "
+            "(--max-runs-per-repo)"
+        )
 
     records: list[JobRecord] = []
     for run in completed_runs:
@@ -448,7 +581,7 @@ def fetch_repo_jobs(
             rec = build_job_record(repo, workflow, raw_job_with_run)
             if rec is not None:
                 records.append(rec)
-    return records
+    return records, truncated, warnings
 
 
 def top_slowest_steps(job: JobRecord, limit: int = DEFAULT_TOP_STEPS) -> list[dict[str, Any]]:
@@ -466,26 +599,48 @@ def top_slowest_steps(job: JobRecord, limit: int = DEFAULT_TOP_STEPS) -> list[di
 
 
 def match_budget(job: JobRecord, rules: Sequence[BudgetRule]) -> BudgetRule | None:
-    """Return the first BudgetRule whose repo/workflow/job globs match `job`."""
+    """Resolve the effective budget for `job`: first matching rule wins independently per dimension."""
+    max_exec: float | None = None
+    max_queue: float | None = None
+    max_wall: float | None = None
+    matched_any = False
     for rule in rules:
         if (
             fnmatch.fnmatchcase(job.repo, rule.repo)
             and fnmatch.fnmatchcase(job.workflow, rule.workflow)
             and fnmatch.fnmatchcase(job.name, rule.job)
         ):
-            return rule
-    return None
+            matched_any = True
+            if max_exec is None and rule.max_exec_seconds is not None:
+                max_exec = rule.max_exec_seconds
+            if max_queue is None and rule.max_queue_seconds is not None:
+                max_queue = rule.max_queue_seconds
+            if max_wall is None and rule.max_wall_seconds is not None:
+                max_wall = rule.max_wall_seconds
+    if not matched_any:
+        return None
+    return BudgetRule(
+        repo=job.repo,
+        workflow=job.workflow,
+        job=job.name,
+        max_exec_seconds=max_exec,
+        max_queue_seconds=max_queue,
+        max_wall_seconds=max_wall,
+    )
 
 
 def summarize_jobs(jobs: Sequence[JobRecord]) -> dict[str, Any]:
-    """Compute p50/p95/max for exec, queue wait, wall time, and runner minutes burned."""
-    exec_vals = [j.exec_s for j in jobs]
-    queue_vals = [j.queue_wait_s for j in jobs]
-    wall_vals = [j.wall_s for j in jobs]
+    """Compute p50/p95/max over real duration samples and runner minutes over all completed jobs."""
+    duration_jobs = [j for j in jobs if is_duration_sample(j)]
+    excluded_count = len(jobs) - len(duration_jobs)
+    exec_vals = [j.exec_s for j in duration_jobs]
+    queue_vals = [j.queue_wait_s for j in duration_jobs]
+    wall_vals = [j.wall_s for j in duration_jobs]
     gh_minutes = sum(j.exec_s for j in jobs if j.runner_type == "github_hosted") / 60.0
     sh_minutes = sum(j.exec_s for j in jobs if j.runner_type == "self_hosted") / 60.0
     return {
-        "count": len(jobs),
+        "count": len(duration_jobs),
+        "excluded_count": excluded_count,
         "exec_p50_s": round(percentile(exec_vals, 50), 2),
         "exec_p95_s": round(percentile(exec_vals, 95), 2),
         "exec_max_s": round(max(exec_vals) if exec_vals else 0.0, 2),
@@ -506,6 +661,9 @@ def analyze_jobs(
     config: MonitorConfig,
     now: datetime,
     repos: Sequence[str],
+    *,
+    truncated: bool = False,
+    warnings: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Partition jobs into current vs baseline windows, aggregate stats, and detect alerts."""
     window_start = now - timedelta(hours=config.window_hours)
@@ -530,13 +688,15 @@ def analyze_jobs(
         by_wf_map[(job.repo, job.workflow)].append(job)
         by_job_map[(job.repo, job.workflow, job.name)].append(job)
     for job in baseline_jobs:
-        base_job_map[(job.repo, job.workflow, job.name)].append(job)
+        if is_duration_sample(job):
+            base_job_map[(job.repo, job.workflow, job.name)].append(job)
 
     alerts: list[Alert] = []
     over_budget_by_key: collections.Counter[tuple[str, str, str]] = collections.Counter()
 
+    current_duration_jobs = [j for j in current_jobs if is_duration_sample(j)]
     for job in sorted(
-        current_jobs, key=lambda j: (j.repo, j.workflow, j.name, -j.exec_s, j.job_id)
+        current_duration_jobs, key=lambda j: (j.repo, j.workflow, j.name, -j.exec_s, j.job_id)
     ):
         rule = match_budget(job, config.budgets)
         if rule is None:
@@ -578,13 +738,14 @@ def analyze_jobs(
     for key in sorted(by_job_map):
         repo, workflow, job_name = key
         group = by_job_map[key]
+        duration_group = [j for j in group if is_duration_sample(j)]
         stats = summarize_jobs(group)
         base_group = base_job_map.get(key, [])
         baseline_p50 = (
             round(percentile([j.exec_s for j in base_group], 50), 2) if base_group else None
         )
         regression_ratio: float | None = None
-        if baseline_p50 is not None and baseline_p50 > 0:
+        if duration_group and baseline_p50 is not None and baseline_p50 > 0:
             regression_ratio = round(stats["exec_p50_s"] / baseline_p50, 2)
 
         rule = match_budget(group[0], config.budgets)
@@ -599,13 +760,14 @@ def analyze_jobs(
         )
 
         if (
-            baseline_p50 is not None
+            duration_group
+            and baseline_p50 is not None
             and baseline_p50 > 0
             and len(base_group) >= config.regression_min_samples
             and stats["exec_p50_s"] >= config.regression_min_duration_s
             and stats["exec_p50_s"] > config.regression_factor * baseline_p50
         ):
-            slowest_instance = max(group, key=lambda j: (j.exec_s, j.job_id))
+            slowest_instance = max(duration_group, key=lambda j: (j.exec_s, j.job_id))
             ratio = stats["exec_p50_s"] / baseline_p50
             alerts.append(
                 Alert(
@@ -623,7 +785,7 @@ def analyze_jobs(
                         "baseline_p50_s": baseline_p50,
                         "ratio": round(ratio, 2),
                         "threshold_factor": config.regression_factor,
-                        "current_samples": len(group),
+                        "current_samples": len(duration_group),
                         "baseline_samples": len(base_group),
                     },
                     slowest_steps=tuple(top_slowest_steps(slowest_instance, config.top_steps)),
@@ -655,6 +817,7 @@ def analyze_jobs(
     ]
 
     overall = summarize_jobs(current_jobs)
+    baseline_duration_count = sum(len(v) for v in base_job_map.values())
     budget_breaches = sum(1 for a in alerts if a.kind == "budget_breach")
     regressions = sum(1 for a in alerts if a.kind == "regression")
 
@@ -663,9 +826,12 @@ def analyze_jobs(
         "window_hours": config.window_hours,
         "baseline_window_hours": config.baseline_window_hours,
         "repos": list(repo_names),
+        "warnings": list(warnings),
         "summary": {
             "total_jobs": overall["count"],
-            "baseline_jobs": len(baseline_jobs),
+            "excluded_jobs": overall["excluded_count"],
+            "baseline_jobs": baseline_duration_count,
+            "truncated": bool(truncated),
             "alert_count": len(alerts),
             "budget_breaches": budget_breaches,
             "regressions": regressions,
@@ -706,7 +872,8 @@ def format_markdown(report: dict[str, Any]) -> str:
         f"- **Generated:** {report['generated_at']}",
         f"- **Window:** {report['window_hours']:g}h (baseline: {report['baseline_window_hours']:g}h)",
         (
-            f"- **Repos:** {len(report['repos'])} | **Jobs:** {s['total_jobs']} | "
+            f"- **Repos:** {len(report['repos'])} | **Jobs:** {s['total_jobs']} "
+            f"(excluded skipped/cancelled: {s['excluded_jobs']}) | "
             f"**Alerts:** {s['alert_count']} "
             f"({s['budget_breaches']} budget, {s['regressions']} regression)"
         ),
@@ -716,9 +883,15 @@ def format_markdown(report: dict[str, Any]) -> str:
             f"self-hosted: {s['self_hosted_minutes']:.2f}m)"
         ),
         "",
-        "## Alerts",
-        "",
     ]
+
+    if report.get("warnings"):
+        lines.extend(["## Warnings", ""])
+        for warning in report["warnings"]:
+            lines.append(f"- {warning}")
+        lines.append("")
+
+    lines.extend(["## Alerts", ""])
 
     alerts = report["alerts"]
     if not alerts:
@@ -920,23 +1093,67 @@ def run_monitor(
     api_runner: ApiRunner = default_gh_api,
     max_runs_per_repo: int = DEFAULT_MAX_RUNS_PER_REPO,
 ) -> dict[str, Any]:
-    """Fetch jobs for `repos` across current + baseline windows and produce the report dict."""
+    """Fetch current and baseline windows separately for `repos` and produce the report dict."""
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    total_hours = config.window_hours + config.baseline_window_hours
-    since = ref_now - timedelta(hours=total_hours)
+    try:
+        window_start = ref_now - timedelta(hours=config.window_hours)
+        baseline_start = window_start - timedelta(hours=config.baseline_window_hours)
+    except OverflowError as exc:
+        raise MonitorError(f"window duration out of range: {exc}") from exc
 
     all_jobs: list[JobRecord] = []
+    truncated = False
+    warnings: list[str] = []
+    seen_job_ids: set[tuple[str, int]] = set()
+
     for repo in repos:
-        all_jobs.extend(
-            fetch_repo_jobs(
+        cur_jobs, cur_trunc, cur_warn = fetch_repo_jobs(
+            repo=repo,
+            since=window_start,
+            until=ref_now,
+            api_runner=api_runner,
+            max_runs=max_runs_per_repo,
+            end_inclusive=True,
+            window_label="current",
+        )
+        truncated = truncated or cur_trunc
+        warnings.extend(cur_warn)
+        for j in cur_jobs:
+            key = (j.repo, j.job_id)
+            if j.job_id and key in seen_job_ids:
+                continue
+            if j.job_id:
+                seen_job_ids.add(key)
+            all_jobs.append(j)
+
+        if config.baseline_window_hours > 0:
+            base_jobs, base_trunc, base_warn = fetch_repo_jobs(
                 repo=repo,
-                since=since,
-                until=ref_now,
+                since=baseline_start,
+                until=window_start,
                 api_runner=api_runner,
                 max_runs=max_runs_per_repo,
+                end_inclusive=False,
+                window_label="baseline",
             )
-        )
-    return analyze_jobs(all_jobs=all_jobs, config=config, now=ref_now, repos=repos)
+            truncated = truncated or base_trunc
+            warnings.extend(base_warn)
+            for j in base_jobs:
+                key = (j.repo, j.job_id)
+                if j.job_id and key in seen_job_ids:
+                    continue
+                if j.job_id:
+                    seen_job_ids.add(key)
+                all_jobs.append(j)
+
+    return analyze_jobs(
+        all_jobs=all_jobs,
+        config=config,
+        now=ref_now,
+        repos=repos,
+        truncated=truncated,
+        warnings=warnings,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -968,6 +1185,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Trailing baseline window prior to --window for regression detection (default: 7d).",
     )
     parser.add_argument(
+        "--now",
+        default=None,
+        help="Override reference UTC timestamp (ISO-8601, e.g. 2026-06-15T12:00:00Z).",
+    )
+    parser.add_argument(
         "--format",
         choices=("markdown", "json", "prom"),
         default="markdown",
@@ -983,7 +1205,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-runs-per-repo",
         type=int,
         default=DEFAULT_MAX_RUNS_PER_REPO,
-        help=f"Max completed workflow runs fetched per repo (0 = unlimited; default: {DEFAULT_MAX_RUNS_PER_REPO}).",
+        help=(
+            "Max completed workflow runs fetched per repo per window "
+            f"(0 = unlimited; default: {DEFAULT_MAX_RUNS_PER_REPO})."
+        ),
     )
     parser.add_argument(
         "--output",
@@ -995,6 +1220,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-fail-on-alert",
         action="store_true",
         help="Exit 0 even when budget breaches or regressions are detected.",
+    )
+    parser.add_argument(
+        "--allow-truncated",
+        action="store_true",
+        help="Do not exit 2 when run fetching is truncated by --max-runs-per-repo or API caps.",
     )
     return parser
 
@@ -1023,6 +1253,15 @@ def main(
             if args.top_steps < 1:
                 raise MonitorError("--top-steps must be >= 1")
             top_steps = args.top_steps
+        if args.max_runs_per_repo < 0:
+            raise MonitorError("--max-runs-per-repo must be >= 0")
+
+        ref_now = now
+        if args.now is not None:
+            parsed_now = parse_iso_utc(args.now)
+            if parsed_now is None:
+                raise MonitorError(f"invalid --now timestamp: {args.now!r}")
+            ref_now = parsed_now
 
         effective_config = dataclasses.replace(
             config,
@@ -1040,29 +1279,34 @@ def main(
         report = run_monitor(
             config=effective_config,
             repos=repos,
-            now=now,
+            now=ref_now,
             api_runner=api_runner,
             max_runs_per_repo=args.max_runs_per_repo,
         )
-    except (MonitorError, ValueError) as exc:
+
+        formatters = {
+            "markdown": format_markdown,
+            "json": format_json,
+            "prom": format_prom,
+        }
+        rendered = formatters[args.format](report)
+
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+        else:
+            sys.stdout.write(rendered)
+    except (MonitorError, ValueError, OverflowError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    formatters = {
-        "markdown": format_markdown,
-        "json": format_json,
-        "prom": format_prom,
-    }
-    rendered = formatters[args.format](report)
-
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
+    for warning in report.get("warnings", []):
+        print(f"warning: {warning}", file=sys.stderr)
 
     if report["alerts"] and not args.no_fail_on_alert:
         return 1
+    if report["summary"]["truncated"] and not args.allow_truncated:
+        return 2
     return 0
 
 

@@ -90,6 +90,30 @@ def _make_raw_run(
     }
 
 
+def _make_range_api(jobs: list[dict[str, Any]]) -> Any:
+    """Mock `gh api` honoring `created=START..END` filtering and newest-first ordering."""
+    ordered = sorted(jobs, key=lambda j: j["created_at"], reverse=True)
+
+    def api(endpoint: str) -> Any:
+        if "/actions/runs?" in endpoint:
+            q = endpoint.split("created=", 1)[1].split("&", 1)[0]
+            start_s, end_s = q.split("..", 1)
+            start_dt = cd.parse_iso_utc(start_s)
+            end_dt = cd.parse_iso_utc(end_s)
+            assert start_dt is not None and end_dt is not None
+            matched = []
+            for j in ordered:
+                dt = cd.parse_iso_utc(j["created_at"])
+                assert dt is not None
+                if start_dt <= dt <= end_dt:
+                    matched.append(_make_raw_run(run_id=j["run_id"], name="CI", created_at=dt))
+            return [{"total_count": len(matched), "workflow_runs": matched}]
+        rid = int(endpoint.split("/runs/", 1)[1].split("/", 1)[0])
+        return [{"jobs": [j for j in jobs if j["run_id"] == rid]}]
+
+    return api
+
+
 def test_parse_window_hours_supports_units_and_rejects_invalid() -> None:
     assert cd.parse_window_hours("24") == pytest.approx(24.0)
     assert cd.parse_window_hours("24h") == pytest.approx(24.0)
@@ -121,7 +145,7 @@ def test_parse_iso_utc_and_classify_runner() -> None:
     assert cd.classify_runner(["self-hosted-arm64"]) == "self_hosted"
 
 
-def test_queue_wait_vs_exec_split_and_clock_skew() -> None:
+def test_queue_wait_vs_exec_split_clock_skew_and_missing_timestamps() -> None:
     created = NOW - timedelta(hours=1)
     raw = _make_raw_job(
         created_at=created,
@@ -145,9 +169,17 @@ def test_queue_wait_vs_exec_split_and_clock_skew() -> None:
     assert rec_skew.queue_wait_s == 0.0
     assert rec_skew.exec_s == pytest.approx(30.0)
 
-    # Incomplete jobs are skipped
-    in_progress = _make_raw_job(created_at=created, status="in_progress")
-    assert cd.build_job_record("example/app", "CI", in_progress) is None
+    # Incomplete jobs or missing started_at/completed_at are skipped (kills m11)
+    assert (
+        cd.build_job_record(
+            "example/app", "CI", _make_raw_job(created_at=created, status="in_progress")
+        )
+        is None
+    )
+    no_start = {**_make_raw_job(created_at=created), "started_at": None}
+    assert cd.build_job_record("example/app", "CI", no_start) is None
+    no_end = {**_make_raw_job(created_at=created), "completed_at": None}
+    assert cd.build_job_record("example/app", "CI", no_end) is None
 
 
 def test_percentile_interpolation() -> None:
@@ -158,7 +190,7 @@ def test_percentile_interpolation() -> None:
     assert cd.percentile(values, 95) == pytest.approx(48.0)
 
 
-def test_load_config_valid_and_invalid(tmp_path: Path) -> None:
+def test_load_config_valid_and_strict_validation(tmp_path: Path) -> None:
     cfg_file = tmp_path / "budgets.yml"
     cfg_file.write_text(
         """repos:
@@ -194,6 +226,31 @@ budgets:
     assert cfg.budgets[0].max_exec_seconds == 45.0
     assert cfg.budgets[1].max_queue_seconds == 20.0
 
+    # Invalid: unknown top-level key typo (F4)
+    typo_top = tmp_path / "typo_top.yml"
+    typo_top.write_text(
+        "repos: [example/app]\nbudget:\n  - max_exec_seconds: 1\n", encoding="utf-8"
+    )
+    with pytest.raises(cd.MonitorError, match="unknown config key"):
+        cd.load_config(typo_top)
+
+    # Invalid: unknown rule key typo (F4)
+    typo_rule = tmp_path / "typo_rule.yml"
+    typo_rule.write_text("budgets:\n  - jobs: lint\n    max_exec_seconds: 1\n", encoding="utf-8")
+    with pytest.raises(cd.MonitorError, match="unknown key"):
+        cd.load_config(typo_rule)
+
+    # Invalid: non-finite floats (.inf, .nan) rejected (F3/F4)
+    inf_cfg = tmp_path / "inf.yml"
+    inf_cfg.write_text("baseline_window_hours: .inf\n", encoding="utf-8")
+    with pytest.raises(cd.MonitorError, match="finite"):
+        cd.load_config(inf_cfg)
+
+    nan_cfg = tmp_path / "nan.yml"
+    nan_cfg.write_text("regression_min_duration_s: .nan\n", encoding="utf-8")
+    with pytest.raises(cd.MonitorError, match="finite"):
+        cd.load_config(nan_cfg)
+
     # Invalid: rule missing all thresholds
     bad_rule = tmp_path / "bad_rule.yml"
     bad_rule.write_text("budgets:\n  - repo: '*'\n    job: 'test'\n", encoding="utf-8")
@@ -211,7 +268,7 @@ budgets:
         cd.load_config(tmp_path / "does-not-exist.yml")
 
 
-def test_budget_breach_slowest_steps_and_runner_minutes() -> None:
+def test_budget_breaches_exec_queue_wall_and_per_dimension_precedence() -> None:
     created = NOW - timedelta(hours=2)
     jobs = [
         cd.build_job_record(
@@ -223,7 +280,7 @@ def test_budget_breach_slowest_steps_and_runner_minutes() -> None:
                 name="pr-metadata",
                 created_at=created,
                 queue_s=5.0,
-                exec_s=75.0,  # exceeds 45s budget
+                exec_s=75.0,  # exceeds 45s exec budget
                 labels=["ubuntu-latest"],
                 steps=[
                     ("Checkout", 3.0),
@@ -247,6 +304,32 @@ def test_budget_breach_slowest_steps_and_runner_minutes() -> None:
                 steps=[("Run ruff", 60.0)],
             ),
         ),
+        cd.build_job_record(
+            "example/app",
+            "PR Checks",
+            _make_raw_job(
+                job_id=3,
+                run_id=11,
+                name="queue-slow",
+                created_at=created,
+                queue_s=31.0,  # exceeds 30s queue budget (kills m07)
+                exec_s=10.0,
+                labels=["ubuntu-latest"],
+            ),
+        ),
+        cd.build_job_record(
+            "example/app",
+            "PR Checks",
+            _make_raw_job(
+                job_id=4,
+                run_id=12,
+                name="wall-slow",
+                created_at=created,
+                queue_s=20.0,
+                exec_s=35.0,  # wall=55s > 50s wall budget (kills m08)
+                labels=["ubuntu-latest"],
+            ),
+        ),
     ]
     clean_jobs = [j for j in jobs if j is not None]
     cfg = cd.MonitorConfig(
@@ -254,37 +337,43 @@ def test_budget_breach_slowest_steps_and_runner_minutes() -> None:
         baseline_window_hours=168.0,
         top_steps=2,
         budgets=(
+            # Wildcard queue rule listed FIRST must NOT shadow specific exec/wall rules (F5)
+            cd.BudgetRule(repo="*", workflow="*", job="*", max_queue_seconds=30.0),
             cd.BudgetRule(repo="*", workflow="*", job="*metadata*", max_exec_seconds=45.0),
             cd.BudgetRule(
                 repo="example/app", workflow="PR Checks", job="fast-*", max_exec_seconds=60.0
             ),
+            cd.BudgetRule(repo="*", workflow="*", job="wall-slow", max_wall_seconds=50.0),
         ),
     )
 
     report = cd.analyze_jobs(clean_jobs, cfg, NOW, ["example/app"])
-    assert report["summary"]["total_jobs"] == 2
-    assert report["summary"]["budget_breaches"] == 1
+    assert report["summary"]["total_jobs"] == 4
+    assert report["summary"]["budget_breaches"] == 3
     assert report["summary"]["regressions"] == 0
-    assert report["summary"]["github_hosted_minutes"] == pytest.approx(1.25)  # 75s
-    assert report["summary"]["self_hosted_minutes"] == pytest.approx(1.0)  # 60s
-    assert report["summary"]["total_runner_minutes"] == pytest.approx(2.25)
+    assert report["summary"]["github_hosted_minutes"] == pytest.approx(
+        (75 + 10 + 35) / 60.0, abs=0.01
+    )
+    assert report["summary"]["self_hosted_minutes"] == pytest.approx(1.0)
 
-    [alert] = report["alerts"]
-    assert alert["kind"] == "budget_breach"
-    assert alert["job"] == "pr-metadata"
-    assert alert["details"]["queue_wait_s"] == 5.0
-    assert alert["details"]["exec_s"] == 75.0
-    assert [s["name"] for s in alert["slowest_steps"]] == ["Upload huge cache", "Check labels"]
+    by_name = {a["job"]: a for a in report["alerts"]}
+    assert set(by_name) == {"pr-metadata", "queue-slow", "wall-slow"}
+    assert [s["name"] for s in by_name["pr-metadata"]["slowest_steps"]] == [
+        "Upload huge cache",
+        "Check labels",
+    ]
+    assert "queue 31.0s > budget 30.0s" in by_name["queue-slow"]["message"]
+    assert "wall 55.0s > budget 50.0s" in by_name["wall-slow"]["message"]
 
 
-def test_regression_detection_strictly_over_2x_vs_baseline() -> None:
-    # Baseline jobs (3 days ago): exec = 30s, 30s -> baseline p50 = 30s
+def test_regression_detection_boundaries_min_samples_and_baseline_lower_bound() -> None:
     base_t1 = NOW - timedelta(days=3)
     base_t2 = NOW - timedelta(days=2)
+    too_old = NOW - timedelta(days=12)  # outside 24h + 7d baseline (kills m09)
     cur_t = NOW - timedelta(hours=3)
 
     all_jobs = [
-        # Regressed job: baseline p50 = 30s, current p50 = 75s (2.5x > 2.0x) -> ALERT
+        # Regressed job: baseline p50 = 30s (2 samples), current p50 = 75s (2.5x > 2.0x) -> ALERT
         cd.build_job_record(
             "example/app",
             "CI",
@@ -306,7 +395,7 @@ def test_regression_detection_strictly_over_2x_vs_baseline() -> None:
                 steps=[("Compile", 65.0), ("Checkout", 10.0)],
             ),
         ),
-        # Boundary job: baseline p50 = 30s, current p50 = 60s (exact 2.0x) -> NO ALERT
+        # Boundary job: baseline p50 = 30s, current p50 = 60s (exact 2.0x) -> NO ALERT (kills m02)
         cd.build_job_record(
             "example/app",
             "CI",
@@ -318,11 +407,9 @@ def test_regression_detection_strictly_over_2x_vs_baseline() -> None:
             _make_raw_job(job_id=5, name="test", created_at=base_t2, exec_s=30.0),
         ),
         cd.build_job_record(
-            "example/app",
-            "CI",
-            _make_raw_job(job_id=6, name="test", created_at=cur_t, exec_s=60.0),
+            "example/app", "CI", _make_raw_job(job_id=6, name="test", created_at=cur_t, exec_s=60.0)
         ),
-        # Tiny jitter job: baseline p50 = 2s, current p50 = 6s (3x, but < 10s min_duration) -> NO ALERT
+        # Tiny jitter job: baseline p50 = 2s, current p50 = 6s (< 10s min_duration) -> NO ALERT (kills m04)
         cd.build_job_record(
             "example/app",
             "CI",
@@ -334,9 +421,36 @@ def test_regression_detection_strictly_over_2x_vs_baseline() -> None:
             _make_raw_job(job_id=8, name="tiny", created_at=base_t2, exec_s=2.0),
         ),
         cd.build_job_record(
+            "example/app", "CI", _make_raw_job(job_id=9, name="tiny", created_at=cur_t, exec_s=6.0)
+        ),
+        # Single baseline sample (< min_samples=2) -> NO ALERT (kills m03)
+        cd.build_job_record(
             "example/app",
             "CI",
-            _make_raw_job(job_id=9, name="tiny", created_at=cur_t, exec_s=6.0),
+            _make_raw_job(job_id=10, name="one-base", created_at=base_t1, exec_s=20.0),
+        ),
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(job_id=11, name="one-base", created_at=cur_t, exec_s=80.0),
+        ),
+        # Stale baseline older than baseline_start -> ignored, NO ALERT (kills m09)
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(job_id=12, name="stale-base", created_at=too_old, exec_s=20.0),
+        ),
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=13, name="stale-base", created_at=too_old + timedelta(minutes=5), exec_s=20.0
+            ),
+        ),
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(job_id=14, name="stale-base", created_at=cur_t, exec_s=90.0),
         ),
     ]
     clean_jobs = [j for j in all_jobs if j is not None]
@@ -355,6 +469,255 @@ def test_regression_detection_strictly_over_2x_vs_baseline() -> None:
     assert alert["job"] == "build"
     assert alert["details"]["ratio"] == 2.5
     assert alert["slowest_steps"][0]["name"] == "Compile"
+
+
+def test_f2_skipped_and_cancelled_jobs_excluded_from_duration_stats_not_minutes() -> None:
+    base = [
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=i, name="build", created_at=NOW - timedelta(days=3, minutes=i), exec_s=100.0
+            ),
+        )
+        for i in (1, 2, 3)
+    ]
+    real = [
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=10, name="build", created_at=NOW - timedelta(hours=1), exec_s=500.0
+            ),
+        )
+    ]
+    skipped = [
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=20 + i,
+                name="build",
+                created_at=NOW - timedelta(hours=2, minutes=i),
+                exec_s=0.0,
+                conclusion="skipped",
+            ),
+        )
+        for i in range(3)
+    ]
+    cancelled = [
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=30 + i,
+                name="build",
+                created_at=NOW - timedelta(hours=2, minutes=i),
+                exec_s=20.0,
+                conclusion="cancelled",
+            ),
+        )
+        for i in range(3)
+    ]
+    cfg = cd.MonitorConfig(window_hours=24.0, baseline_window_hours=168.0)
+
+    # Skipped + cancelled jobs do not dilute p50 (stays 500.0s -> regression fires!),
+    # while cancelled execution time (3 * 20s = 60s = 1.0m) is still counted in runner minutes.
+    jobs = [j for j in (base + real + skipped + cancelled) if j is not None]
+    report = cd.analyze_jobs(jobs, cfg, NOW, ["example/app"])
+    assert report["summary"]["total_jobs"] == 1
+    assert report["summary"]["excluded_jobs"] == 6
+    assert report["summary"]["regressions"] == 1
+    assert report["by_job"][0]["exec_p50_s"] == 500.0
+    assert report["summary"]["github_hosted_minutes"] == pytest.approx(
+        (500.0 + 60.0) / 60.0, abs=0.01
+    )
+
+    # Skipped-only baseline yields baseline_p50_s=None (not 0.0)
+    skip_base = [
+        cd.build_job_record(
+            "example/app",
+            "CI",
+            _make_raw_job(
+                job_id=i,
+                name="build",
+                created_at=NOW - timedelta(days=3, minutes=i),
+                exec_s=0.0,
+                conclusion="skipped",
+            ),
+        )
+        for i in (1, 2, 3)
+    ]
+    report_sb = cd.analyze_jobs(
+        [j for j in (skip_base + real) if j is not None], cfg, NOW, ["example/app"]
+    )
+    assert report_sb["summary"]["baseline_jobs"] == 0
+    assert report_sb["by_job"][0]["baseline_p50_s"] is None
+
+
+def test_f1_separate_baseline_fetch_truncation_warning_and_range_split(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 200 current runs at 500s + 3 baseline runs at 100s -> baseline is NEVER starved!
+    base = [
+        _make_raw_job(
+            job_id=i,
+            run_id=i,
+            name="build",
+            created_at=NOW - timedelta(days=3, minutes=i),
+            exec_s=100.0,
+        )
+        for i in (1, 2, 3)
+    ]
+    current_200 = [
+        _make_raw_job(
+            job_id=100 + i,
+            run_id=100 + i,
+            name="build",
+            created_at=NOW - timedelta(minutes=i + 1),
+            exec_s=500.0,
+        )
+        for i in range(200)
+    ]
+    api = _make_range_api(base + current_200)
+    rc = cd.main(["--repo", "example/app", "--format", "json"], api_runner=api, now=NOW)
+    out = capsys.readouterr()
+    data = json.loads(out.out)
+    assert rc == 1
+    assert data["summary"]["total_jobs"] == 200
+    assert data["summary"]["baseline_jobs"] == 3
+    assert data["summary"]["regressions"] == 1
+    assert data["summary"]["truncated"] is False
+
+    # Truncation when runs exceed --max-runs-per-repo (kills m06): warns on stderr & exits 2
+    small_cur = [
+        _make_raw_job(
+            job_id=10 + i,
+            run_id=10 + i,
+            name="ok",
+            created_at=NOW - timedelta(minutes=i + 1),
+            exec_s=20.0,
+        )
+        for i in range(5)
+    ]
+    rc_trunc = cd.main(
+        [
+            "--repo",
+            "example/app",
+            "--format",
+            "json",
+            "--baseline-window",
+            "0",
+            "--max-runs-per-repo",
+            "2",
+        ],
+        api_runner=_make_range_api(small_cur),
+        now=NOW,
+    )
+    out_trunc = capsys.readouterr()
+    data_trunc = json.loads(out_trunc.out)
+    assert rc_trunc == 2
+    assert data_trunc["summary"]["total_jobs"] == 2
+    assert data_trunc["summary"]["truncated"] is True
+    assert "truncated to 2 of 5" in out_trunc.err
+
+    # Range bisection when total_count > len(runs) and len(runs) >= cap
+    monkeypatch.setattr(cd, "GITHUB_RUNS_SEARCH_CAP", 2)
+    r1 = _make_raw_run(run_id=1, created_at=NOW - timedelta(hours=20))
+    r2 = _make_raw_run(run_id=2, created_at=NOW - timedelta(hours=18))
+    r3 = _make_raw_run(run_id=3, created_at=NOW - timedelta(hours=2))
+    calls: list[str] = []
+
+    def capped_api(endpoint: str) -> Any:
+        calls.append(endpoint)
+        if "/actions/runs?" in endpoint:
+            q = endpoint.split("created=", 1)[1].split("&", 1)[0]
+            s_dt, e_dt = cd.parse_iso_utc(q.split("..")[0]), cd.parse_iso_utc(q.split("..")[1])
+            assert s_dt and e_dt
+            in_range = [
+                r for r in (r3, r2, r1) if s_dt <= cd.parse_iso_utc(r["created_at"]) <= e_dt
+            ]
+            return [{"total_count": len(in_range), "workflow_runs": in_range[:2]}]
+        rid = int(endpoint.split("/runs/", 1)[1].split("/", 1)[0])
+        return [
+            {
+                "jobs": [
+                    _make_raw_job(
+                        job_id=rid, run_id=rid, created_at=NOW - timedelta(hours=1), exec_s=15.0
+                    )
+                ]
+            }
+        ]
+
+    recs, trunc, warns = cd.fetch_repo_jobs(
+        "example/app", NOW - timedelta(hours=24), NOW, api_runner=capped_api, max_runs=0
+    )
+    assert trunc is False
+    assert warns == []
+    assert sorted(r.run_id for r in recs) == [1, 2, 3]
+    assert sum(1 for c in calls if "/actions/runs?" in c) == 3  # root + left + right
+
+
+def test_multipage_slurp_and_default_gh_api_flags_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Multi-page slurped response reads page 2 as well as page 1 (kills m10)
+    t1 = NOW - timedelta(hours=2)
+    t2 = NOW - timedelta(hours=1)
+
+    def paged_api(endpoint: str) -> Any:
+        if "/actions/runs?" in endpoint:
+            return [
+                {"total_count": 2, "workflow_runs": [_make_raw_run(run_id=1, created_at=t1)]},
+                {"total_count": 2, "workflow_runs": [_make_raw_run(run_id=2, created_at=t2)]},
+            ]
+        rid = int(endpoint.split("/runs/", 1)[1].split("/", 1)[0])
+        return [
+            {
+                "jobs": [
+                    _make_raw_job(
+                        job_id=rid * 10, run_id=rid, name="p1", created_at=t1, exec_s=10.0
+                    )
+                ]
+            },
+            {
+                "jobs": [
+                    _make_raw_job(
+                        job_id=rid * 10 + 1, run_id=rid, name="p2", created_at=t1, exec_s=12.0
+                    )
+                ]
+            },
+        ]
+
+    recs, trunc, _ = cd.fetch_repo_jobs(
+        "example/app", NOW - timedelta(hours=24), NOW, api_runner=paged_api
+    )
+    assert trunc is False
+    assert len(recs) == 4
+
+    # default_gh_api passes --paginate --slurp (kills m05) and raises MonitorError on failure (kills m12)
+    seen_cmd: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_cmd.append(cmd)
+        if "fail" in cmd[-1]:
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 500")
+        return subprocess.CompletedProcess(cmd, 0, '[{"ok": true}]', "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cd.default_gh_api("repos/example/app/actions/runs") == [{"ok": True}]
+    assert seen_cmd[0] == ["gh", "api", "--paginate", "--slurp", "repos/example/app/actions/runs"]
+
+    with pytest.raises(cd.MonitorError, match="HTTP 500"):
+        cd.default_gh_api("repos/example/app/fail")
+
+    # Missing gh binary raises MonitorError (F3 -> exit 2, never 1)
+    def missing_gh(*_args: Any, **_kwargs: Any) -> Any:
+        raise FileNotFoundError(2, "No such file or directory", "gh")
+
+    monkeypatch.setattr(subprocess, "run", missing_gh)
+    with pytest.raises(cd.MonitorError, match="failed to invoke gh"):
+        cd.default_gh_api("repos/example/app/actions/runs")
 
 
 def test_formats_markdown_json_prom_and_cli_exit_codes(
@@ -394,7 +757,16 @@ def test_formats_markdown_json_prom_and_cli_exit_codes(
 
     # Markdown + alert -> exit 1
     rc_md = cd.main(
-        ["--config", str(cfg_path), "--window", "24h", "--format", "markdown"],
+        [
+            "--config",
+            str(cfg_path),
+            "--window",
+            "24h",
+            "--baseline-window",
+            "0",
+            "--format",
+            "markdown",
+        ],
         api_runner=fake_api,
         now=NOW,
     )
@@ -406,7 +778,15 @@ def test_formats_markdown_json_prom_and_cli_exit_codes(
 
     # JSON + --no-fail-on-alert -> exit 0
     rc_json = cd.main(
-        ["--config", str(cfg_path), "--format", "json", "--no-fail-on-alert"],
+        [
+            "--config",
+            str(cfg_path),
+            "--baseline-window",
+            "0",
+            "--format",
+            "json",
+            "--no-fail-on-alert",
+        ],
         api_runner=fake_api,
         now=NOW,
     )
@@ -418,7 +798,16 @@ def test_formats_markdown_json_prom_and_cli_exit_codes(
     # Prometheus format with escaped quotes in workflow name + --output file
     prom_file = tmp_path / "ci.prom"
     rc_prom = cd.main(
-        ["--config", str(cfg_path), "--format", "prom", "--output", str(prom_file)],
+        [
+            "--config",
+            str(cfg_path),
+            "--baseline-window",
+            "0",
+            "--format",
+            "prom",
+            "--output",
+            str(prom_file),
+        ],
         api_runner=fake_api,
         now=NOW,
     )
@@ -431,16 +820,37 @@ def test_formats_markdown_json_prom_and_cli_exit_codes(
         in prom_text
     )
 
-    # Missing repo -> exit 2
-    rc_err = cd.main([], api_runner=fake_api, now=NOW)
-    assert rc_err == 2
+    # Error exits are ALWAYS 2, never 1 (F3)
+    assert cd.main([], api_runner=fake_api, now=NOW) == 2
     assert "no repositories specified" in capsys.readouterr().err
 
+    assert (
+        cd.main(["--repo", "example/app", "--window", "100000000d"], api_runner=fake_api, now=NOW)
+        == 2
+    )
+    assert "out of range" in capsys.readouterr().err
 
+    assert (
+        cd.main(
+            ["--repo", "example/app", "--baseline-window", "0", "--output", str(tmp_path)],
+            api_runner=fake_api,
+            now=NOW,
+        )
+        == 2
+    )
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.slow  # spawns child Python and fake gh processes to test CLI entrypoint end-to-end
 def test_subprocess_with_fake_gh_on_path(tmp_path: Path) -> None:
-    cur_t = datetime.now(UTC) - timedelta(hours=1)
+    cur_t = NOW - timedelta(hours=1)
     runs_json = json.dumps(
-        [{"workflow_runs": [_make_raw_run(run_id=77, name="CI", created_at=cur_t)]}]
+        [
+            {
+                "total_count": 1,
+                "workflow_runs": [_make_raw_run(run_id=77, name="CI", created_at=cur_t)],
+            }
+        ]
     )
     jobs_json = json.dumps(
         [
@@ -487,6 +897,10 @@ else:
             "example/app",
             "--window",
             "24h",
+            "--baseline-window",
+            "0",
+            "--now",
+            _iso(NOW),
             "--format",
             "json",
         ],
