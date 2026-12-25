@@ -126,6 +126,7 @@ exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
   orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
+  orchestrating-agents -> gatekeeper: {reason: "a verifier's `by_risk` entry matches the gate's own rating of its PR (`check rerun`), asked where that skill is installed and unrated where it isn't; the loop could pass the rating instead once it starts agents only through agents.py", removed_by: "#5012"}
   orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
 ```

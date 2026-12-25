@@ -238,12 +238,16 @@ def test_select_cloud_pool_picks_least_loaded_under_soft_cap_and_breaks_ties_by_
     ]
     # Equal load (0 each) -> lowest priority wins
     assert (
-        omnigent_agent.select_cloud_pool(pools, {"pool-a": 0, "pool-b": 0, "pool-c": 0}).pool.name
+        omnigent_agent.CHOICE.select_cloud_pool(
+            pools, {"pool-a": 0, "pool-b": 0, "pool-c": 0}
+        ).pool.name
         == "pool-a"
     )
     # Least-loaded wins
     assert (
-        omnigent_agent.select_cloud_pool(pools, {"pool-a": 6, "pool-b": 2, "pool-c": 4}).pool.name
+        omnigent_agent.CHOICE.select_cloud_pool(
+            pools, {"pool-a": 6, "pool-b": 2, "pool-c": 4}
+        ).pool.name
         == "pool-b"
     )
     # Weighting: pool-c has 2x weight, so 4/(20*2)=0.10 < 3/(20*1)=0.15
@@ -252,7 +256,8 @@ def test_select_cloud_pool_picks_least_loaded_under_soft_cap_and_breaks_ties_by_
         CloudPool("pool-c", "pool-c", "acp:pool-c", soft_cap=20, priority=2, weight=2.0),
     ]
     assert (
-        omnigent_agent.select_cloud_pool(weighted, {"pool-a": 3, "pool-c": 4}).pool.name == "pool-c"
+        omnigent_agent.CHOICE.select_cloud_pool(weighted, {"pool-a": 3, "pool-c": 4}).pool.name
+        == "pool-c"
     )
 
 
@@ -263,20 +268,20 @@ def test_select_cloud_pool_soft_cap_spillover_and_boundary_mutation_probe() -> N
     ]
     # Mutation probe: exact boundary active == soft_cap (10 == 10) MUST spill over even though
     # pool-a has much higher weight (load_ratio 10/100=0.10 < pool-b 9/10=0.90) and better priority!
-    sel_at_cap = omnigent_agent.select_cloud_pool(
+    sel_at_cap = omnigent_agent.CHOICE.select_cloud_pool(
         pools, {"pool-a": 10, "pool-b": 9}, preferred="pool-a", spillover_only=True
     )
     assert sel_at_cap.pool.name == "pool-b"
     assert "spillover from pool-a (10/10)" in sel_at_cap.reason
 
     # Strictly below soft_cap (9 < 10) with spillover_only=True keeps preferred pool-a
-    sel_under_cap = omnigent_agent.select_cloud_pool(
+    sel_under_cap = omnigent_agent.CHOICE.select_cloud_pool(
         pools, {"pool-a": 9, "pool-b": 0}, preferred="pool-a", spillover_only=True
     )
     assert sel_under_cap.pool.name == "pool-a"
 
     # All pools at/above soft_cap degrades gracefully to least-loaded
-    sel_saturated = omnigent_agent.select_cloud_pool(pools, {"pool-a": 12, "pool-b": 15})
+    sel_saturated = omnigent_agent.CHOICE.select_cloud_pool(pools, {"pool-a": 12, "pool-b": 15})
     assert sel_saturated.pool.name == "pool-a"
 
 
@@ -298,7 +303,7 @@ def test_select_cloud_pool_preserves_cross_family_preferred_and_required() -> No
         ),
     ]
     # Preferred: even when same-family claude-cloud has 0 active, picks least-loaded cross-family pool (acme-cloud)
-    sel = omnigent_agent.select_cloud_pool(
+    sel = omnigent_agent.CHOICE.select_cloud_pool(
         pools,
         {"claude-cloud": 0, "agy-cloud": 8, "acme-cloud": 3},
         author="claude-cloud",
@@ -308,20 +313,20 @@ def test_select_cloud_pool_preserves_cross_family_preferred_and_required() -> No
 
     # Preferred falls back to same-family only when no cross-family pool is eligible
     only_same = [pools[0]]
-    sel_fb = omnigent_agent.select_cloud_pool(
+    sel_fb = omnigent_agent.CHOICE.select_cloud_pool(
         only_same, {"claude-cloud": 0}, author="claude-cloud", cross_family="preferred"
     )
     assert sel_fb.pool.name == "claude-cloud"
 
     # Required: refuses when only same-family pool is eligible (never silently spills over to same-family)
     with pytest.raises(omnigent_agent.Fail, match="same family as author"):
-        omnigent_agent.select_cloud_pool(
+        omnigent_agent.CHOICE.select_cloud_pool(
             only_same, {"claude-cloud": 0}, author="claude-cloud", cross_family="required"
         )
 
     # Required: explicit override onto same-family pool is refused
     with pytest.raises(omnigent_agent.Fail, match="cross_family: required"):
-        omnigent_agent.select_cloud_pool(
+        omnigent_agent.CHOICE.select_cloud_pool(
             pools, {}, explicit="claude-cloud", author="claude-cloud", cross_family="required"
         )
 
@@ -341,12 +346,12 @@ def test_select_cloud_pool_respects_disabled_and_role_filters() -> None:
         ),
         CloudPool("general-cloud", "general-cloud", "acp:general-cloud", soft_cap=20, priority=2),
     ]
-    sel_verifier = omnigent_agent.select_cloud_pool(pools, {}, role="verifier")
+    sel_verifier = omnigent_agent.CHOICE.select_cloud_pool(pools, {}, role="verifier")
     assert sel_verifier.pool.name == "general-cloud"
     assert sel_verifier.skipped["codex-cloud"] == "disabled"
     assert "role verifier" in sel_verifier.skipped["worker-only"]
 
-    sel_worker = omnigent_agent.select_cloud_pool(pools, {}, role="worker")
+    sel_worker = omnigent_agent.CHOICE.select_cloud_pool(pools, {}, role="worker")
     assert sel_worker.pool.name == "worker-only"
 
 
@@ -384,7 +389,7 @@ def test_select_verifier_harness_balances_cloud_pools_and_enforces_required_cros
         {"harness": "agy-cloud", "model": GEMINI, "effort": None, "source": "repo fallback"},
     ]
     # Author is claude, agy-cloud is at soft-cap (10/10), acme-cloud is appended as spillover (1/10)
-    chosen, _ = omnigent_agent.select_verifier_harness(
+    chosen, _ = omnigent_agent.CHOICE.select_harness(
         candidates,
         author="claude-cloud",
         cross_family="required",
@@ -395,7 +400,7 @@ def test_select_verifier_harness_balances_cloud_pools_and_enforces_required_cros
 
     # Under required, if all cross-family pools can't run, raises Fail rather than picking claude-cloud (0/10)
     with pytest.raises(omnigent_agent.Fail, match="no verifier harness is available"):
-        omnigent_agent.select_verifier_harness(
+        omnigent_agent.CHOICE.select_harness(
             candidates,
             author="claude-cloud",
             cross_family="required",
@@ -408,7 +413,7 @@ def test_select_verifier_harness_balances_cloud_pools_and_enforces_required_cros
 def test_balancer_functions_contain_zero_hardcoded_vendor_names() -> None:
     """Architecture invariant: balancer core must remain 100% vendor-generic."""
     for fn in (
-        omnigent_agent.select_cloud_pool,
+        omnigent_agent.CHOICE.select_cloud_pool,
         omnigent_agent.active_cloud_counts,
         omnigent_agent.cloud_pool_gap,
     ):
@@ -920,7 +925,7 @@ def test_m11_pool_can_run_skips_unavailable_pool(
     tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
     monkeypatch.setattr(
-        omnigent_agent,
+        omnigent_agent.CHOICE,
         "harness_unavailable",
         lambda h, m=None, now=None: {"reason": "rate limit"} if h == "claude-cloud" else None,
     )
@@ -1146,9 +1151,27 @@ def test_f13_spillover_uses_the_pools_model_and_names_what_it_dropped(
 
 
 def test_f13_a_moved_start_takes_the_pools_model_and_effort() -> None:
-    args = omnigent_agent.argparse.Namespace(model="opus", effort="high")
-    pool = CloudPool("acme", "acme", "acp:acme", 5, model="acme-pro-1", effort="low")
-    said = omnigent_agent._take_pool_settings(args, pool)
-    assert (args.model, args.effort) == ("acme-pro-1", "low")
-    assert said == "; dropped --model opus, --effort high"
-    assert omnigent_agent._take_pool_settings(args, pool) == ""
+    choice = omnigent_agent.CHOICE
+    pools = [
+        CloudPool("opus-pool", "opus-pool", "acp:opus-pool", 1),
+        CloudPool("acme", "acme", "acp:acme", 5, model="acme-pro-1", effort="low"),
+    ]
+    config = omnigent_agent.LOOP_CONFIG.Config([])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(choice, "configured_cloud_pools", lambda _config: pools)
+        for flags, said in (
+            ({"model": "opus", "effort": "high"}, "; dropped --model opus, --effort high"),
+            ({"model": "acme-pro-1", "effort": "low"}, ""),
+        ):
+            got = choice.choose(
+                config,
+                "worker",
+                dict,
+                flags,
+                lambda _name: "",
+                refusal=lambda _harness: "",
+                counts=lambda _pools: {"opus-pool": 1},
+                keep="opus-pool",
+            )
+            assert (got.name, got.model, got.effort) == ("acme", "acme-pro-1", "low")
+            assert got.note == "spillover from opus-pool (1/1) -> acme (0/5)" + said

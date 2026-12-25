@@ -16,7 +16,7 @@ PARTNER = "Individual quota reached for claude-sonnet-4-6. Resets in 100h2m"
 @pytest.fixture(autouse=True)
 def quota_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "cache" / "agy-quota.json"
-    monkeypatch.setattr(omnigent_agent, "agy_quota_path", lambda: path)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "agy_quota_path", lambda: path)
     return path
 
 
@@ -28,13 +28,13 @@ def test_a_banner_for_the_partner_models_does_not_refuse_a_gemini_start() -> Non
     assert omnigent_agent.agy_quota_until(now) is None  # the Gemini group
     assert omnigent_agent.agy_quota_until(now, "partner") is not None
     assert (
-        omnigent_agent.harness_unavailable("agy", None, now) is None
+        omnigent_agent.CHOICE.harness_unavailable("agy", None, now) is None
     )  # agy's default model is a Gemini one
     banner = omnigent_agent.agy_banner(GEMINI, now)
     assert banner is not None and banner[3] == "gemini"
     omnigent_agent.record_agy_quota(banner[0], banner[2], banner[3])
     assert omnigent_agent.agy_quota_until(now) is not None
-    assert omnigent_agent.harness_unavailable("agy", None, now) is not None
+    assert omnigent_agent.CHOICE.harness_unavailable("agy", None, now) is not None
 
 
 def test_a_record_from_before_the_groups_is_the_gemini_one(quota_file: Path) -> None:

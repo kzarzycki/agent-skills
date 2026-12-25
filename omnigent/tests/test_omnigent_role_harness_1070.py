@@ -44,12 +44,27 @@ def test_codex_verifies_claude_written_code(og) -> None:
 
 
 @pytest.mark.parametrize("family", ["claude", "codex"])
-def test_the_authors_own_harness_is_refused(og, capsys, family: str) -> None:
-    assert start("verifier", family, "--author", family) == 1
-    assert f"--harness {family} would verify {family}-written code" in capsys.readouterr().err
-    assert og.made == []
-    assert start("verifier", family, "--author", family, "--same-family") == 0
+def test_the_authors_own_harness_verifies_and_the_start_says_so(og, capsys, family: str) -> None:
+    """A fresh session is what makes a verifier independent (#2299): no flag is asked for one of the same family."""
+    assert start("verifier", family, "--author", f"{family}/some-model/high") == 0
+    assert "same family as the author" in capsys.readouterr().err
     assert og.made == [family]
+
+
+def test_the_authors_own_harness_is_refused_where_another_family_is_required(
+    og, capsys, monkeypatch
+) -> None:
+    policy = {"verifier": {"cross_family": "required"}}
+    monkeypatch.setattr(
+        omnigent_agent.CHOICE.LOOP_CONFIG, "load_gatekeeper", lambda _workspace: (policy, "")
+    )
+    assert start("verifier", "claude", "--author", "claude") == 1
+    assert "`cross_family: required`" in capsys.readouterr().err
+    assert og.made == []
+    assert start("verifier", "claude", "--author", "someone") == 1  # a family nobody can compare
+    assert "names no model family" in capsys.readouterr().err
+    assert start("verifier", "codex", "--author", "claude") == 0
+    assert og.made == ["codex"]
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

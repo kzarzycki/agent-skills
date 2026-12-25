@@ -70,8 +70,8 @@ URL_NEW = "https://chatgpt.com/deep-research"
 
 NAV_TIMEOUT = 45
 ACTION_TIMEOUT = 30
-POLL_INTERVAL_S = 60           # research completion poll interval
-PROGRESS_EVERY = 5             # emit RESEARCH_PROGRESS every N polls
+POLL_INTERVAL_S = 60  # research completion poll interval
+PROGRESS_EVERY = 5  # emit RESEARCH_PROGRESS every N polls
 PLAN_POLL_INTERVAL_S = 5
 
 # Exit codes (kept as module-level so callers can reference them)
@@ -175,9 +175,7 @@ class Pw:
         network error (Chrome briefly offline, port not yet listening, etc).
         """
         try:
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}/json/list", timeout=2
-            ) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=2) as r:
                 return json.loads(r.read())
         except Exception:
             return []
@@ -634,7 +632,8 @@ def cmd_login(pw: Pw, args) -> int:
     # just reuse it and the user would never see a visible window.
     subprocess.run(
         ["pkill", "-f", f"remote-debugging-port={pw.port}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     time.sleep(1.5)
     print("Launching Chrome for chatgpt.com login...", flush=True)
@@ -661,7 +660,8 @@ def cmd_login(pw: Pw, args) -> int:
         targets = pw.list_targets()
         # Log URL changes so the user can see what we're seeing.
         chatgpt_pages = [
-            (t.get("url") or "") for t in targets
+            (t.get("url") or "")
+            for t in targets
             if t.get("type") == "page" and "chatgpt.com" in (t.get("url") or "")
         ]
         sig = tuple(sorted(chatgpt_pages))
@@ -892,11 +892,15 @@ def main() -> int:
     p.add_argument("--session", default=DEFAULT_SESSION)
     p.add_argument("--profile", default=str(DEFAULT_PROFILE))
     p.add_argument("--browser", default=DEFAULT_BROWSER)
-    p.add_argument("--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port")
+    p.add_argument(
+        "--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port"
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("login", help="one-time headed login")
-    sp.add_argument("--timeout", type=int, default=600, help="max seconds to wait for SSO completion")
+    sp.add_argument(
+        "--timeout", type=int, default=600, help="max seconds to wait for SSO completion"
+    )
 
     sp = sub.add_parser("status", help="check login state")
     sp.add_argument("--close", action="store_true", help="close session after check")

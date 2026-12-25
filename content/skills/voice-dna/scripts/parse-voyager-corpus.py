@@ -94,7 +94,9 @@ def main():
     latest = dates[-1] if dates else "?"
 
     print(
-        summary(posts, originals, reposts, {"raw": raw_count, "earliest": earliest, "latest": latest}),
+        summary(
+            posts, originals, reposts, {"raw": raw_count, "earliest": earliest, "latest": latest}
+        ),
         file=sys.stderr,
     )
 

@@ -15,7 +15,7 @@ BANNER = "Individual quota reached for gemini-helium-medium. Resets in 129h55m"
 @pytest.fixture(autouse=True)
 def quota_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "cache" / "agy-quota.json"
-    monkeypatch.setattr(omnigent_agent, "agy_quota_path", lambda: path)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "agy_quota_path", lambda: path)
     monkeypatch.setattr(omnigent_agent.time, "sleep", lambda s: None)
     return path
 
@@ -105,7 +105,9 @@ def test_a_gemini_start_is_refused_until_the_recorded_reset_passes(
     err = capsys.readouterr().err
     assert "quota is out until" in err and "--harness codex" in err
     assert og.sessions == {}
-    omnigent_agent.agy_quota_path().write_text('{"until": %s}' % (now - 1))  # the reset has passed
+    omnigent_agent.CHOICE.agy_quota_path().write_text(
+        '{"until": %s}' % (now - 1)
+    )  # the reset has passed
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"]
 

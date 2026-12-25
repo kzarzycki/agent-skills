@@ -367,7 +367,7 @@ def test_validation_an_empty_fallback_entry_is_refused_never_a_crash_later(
     got = {"harness": ("codex", "setup"), "model": (None, "harness"), "effort": (None, "harness")}
     got["fallback"] = ([None, {"harness": "agy", "model": "m-agy"}], "setup")
     assert LC.for_harness(got, "agy") == ("m-agy", None, "setup fallback")
-    assert [c["harness"] for c in omnigent_agent.verifier_candidates(got)] == ["codex", "agy"]
+    assert [c["harness"] for c in omnigent_agent.CHOICE.role_candidates(got)] == ["codex", "agy"]
 
 
 @pytest.mark.parametrize(
@@ -508,7 +508,7 @@ def test_roles_and_harness_each_fallback_pairs_its_harness_with_its_own_model(re
     assert LC.for_harness(got, "agy") == ("m-agy", None, "setup fallback")
     assert LC.for_harness(got, "claude") == ("m-claude", "low", "setup fallback")
     assert LC.for_harness(got, "claude-cloud") == (None, None, "harness")
-    candidates = omnigent_agent.verifier_candidates(
+    candidates = omnigent_agent.CHOICE.role_candidates(
         omnigent_agent.resolve(LC.load_config(repo), "verifier", dict)
     )
     assert [(c["harness"], c["model"], c["effort"]) for c in candidates] == [
@@ -538,7 +538,7 @@ def test_roles_and_harness_auto_starts_the_agent_the_roles_harness_names(
     files(
         Path.home(),
         tmp_path,
-        setup=f"agents:\n  harness: codex\n  worker: {{harness: {harness}}}\n",
+        setup=f"agents:\n  harness: codex\n  worker: {{harness: {harness}}}\nharnesses: [codex, claude, agy]\n",
     )
     og = FakeOmnigent()
     og.harnesses.update(
@@ -704,7 +704,11 @@ def test_precedence_the_setup_flag_replaces_the_setup_file_on_start_and_run(
 def test_roles_and_harness_the_harness_flag_beats_the_config_and_the_positional_agent(
     tmp_path: Path, launch: Callable[..., dict], capsys: pytest.CaptureFixture[str], cmd: str
 ) -> None:
-    files(Path.home(), tmp_path, setup="agents:\n  harness: codex\n")
+    files(
+        Path.home(),
+        tmp_path,
+        setup="agents:\n  harness: codex\nharnesses: [codex, claude, agy]\n",
+    )
     assert launch(cmd, "auto")["agent"] == "codex"
     assert launch(cmd, "auto", "--harness", "claude")["agent"] == "claude"
     assert "agent: claude (harness claude, from flag)" in capsys.readouterr().err

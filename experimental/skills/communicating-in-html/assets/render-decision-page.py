@@ -13,6 +13,7 @@ annotations travel with the rework decision as targeted instructions. The
 decision bar is always visible -- only the notes list folds. --gate is the id
 echoed in every answer payload, so the agent knows which decision this is.
 """
+
 import argparse
 import html
 import json
@@ -70,7 +71,11 @@ def md_to_html(text):
             body_start = 1
             if len(rows) > 1 and all(re.fullmatch(r":?-{2,}:?", c) for c in rows[1]):
                 body_start = 2
-            out.append("<table><thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in rows[0]) + "</tr></thead><tbody>")
+            out.append(
+                "<table><thead><tr>"
+                + "".join(f"<th>{inline(c)}</th>" for c in rows[0])
+                + "</tr></thead><tbody>"
+            )
             for r in rows[body_start:]:
                 out.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>")
             out.append("</tbody></table>")
@@ -121,7 +126,10 @@ def _sentiment(cell):
     low = cell.strip().lower()
     if low.startswith(("yes", "strong", "good", "full ")):
         return "pos", "✓"
-    if low.startswith(("at risk", "weaker", "coarse", "too coarse", "depends")) or "must audit" in low:
+    if (
+        low.startswith(("at risk", "weaker", "coarse", "too coarse", "depends"))
+        or "must audit" in low
+    ):
         return "neg", "⚠"
     if low.startswith(("identical", "same", "equivalent")):
         return "eq", "="
@@ -152,7 +160,7 @@ def w_score_matrix(body):
             )
         trs.append(
             f'<tr><th scope="row" title="{html.escape(need, quote=True)}">{inline(need)}</th>'
-            f'{"".join(tds)}</tr>'
+            f"{''.join(tds)}</tr>"
         )
     maxfit = max(fit) if fit else 0
     ths = "".join(f'<th scope="col">{inline(o)}</th>' for o in opts)
@@ -164,11 +172,11 @@ def w_score_matrix(body):
     return (
         '<div class="smwrap"><table class="score-matrix">'
         f'<thead><tr><th scope="col">{inline(header[0])}</th>{ths}</tr></thead>'
-        f'<tbody>{"".join(trs)}</tbody>'
+        f"<tbody>{''.join(trs)}</tbody>"
         f'<tfoot><tr><th scope="row">fit</th>{foot}</tr></tfoot></table>'
         '<p class="smnote">Cells tinted on clear sentiment only (✓ yes · ⚠ caution · = parity); '
-        'hover any cell for its full text. The fit row counts clear-yes cells as a reading aid — '
-        'not a weighted score (weighted scoring needs per-need numbers the markdown does not carry).</p></div>'
+        "hover any cell for its full text. The fit row counts clear-yes cells as a reading aid — "
+        "not a weighted score (weighted scoring needs per-need numbers the markdown does not carry).</p></div>"
     )
 
 
@@ -527,10 +535,19 @@ def main():
     p.add_argument("--artifact", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--gate", default="review", help="decision id, echoed in the answer payload")
-    p.add_argument("--verdicts", default="{}", help='JSON: {"intent":{"verdict":"pass","findings":[]}}')
-    p.add_argument("--banner", default="", help="optional notice, e.g. 'Reworked from your gate answer (round 2)'")
-    p.add_argument("--contract", default=None,
-                   help="contract JSON; its `display` map upgrades named sections to widgets")
+    p.add_argument(
+        "--verdicts", default="{}", help='JSON: {"intent":{"verdict":"pass","findings":[]}}'
+    )
+    p.add_argument(
+        "--banner",
+        default="",
+        help="optional notice, e.g. 'Reworked from your gate answer (round 2)'",
+    )
+    p.add_argument(
+        "--contract",
+        default=None,
+        help="contract JSON; its `display` map upgrades named sections to widgets",
+    )
     a = p.parse_args()
 
     md = Path(a.artifact).read_text(encoding="utf-8")
@@ -547,9 +564,11 @@ def main():
         verdict = v.get("verdict", "?") if isinstance(v, dict) else str(v)
         cls = "pass" if verdict == "pass" else "other"
         chips.append(f'<span class="chip {cls}">{html.escape(name)}: {html.escape(verdict)}</span>')
-        for f in (v.get("findings", []) if isinstance(v, dict) else []):
+        for f in v.get("findings", []) if isinstance(v, dict) else []:
             findings.append(f"<li><strong>{html.escape(name)}</strong>: {inline(f)}</li>")
-    findings_html = f"<div class='card'><h2>Findings</h2><ul>{''.join(findings)}</ul></div>" if findings else ""
+    findings_html = (
+        f"<div class='card'><h2>Findings</h2><ul>{''.join(findings)}</ul></div>" if findings else ""
+    )
     banner_html = f'<div class="banner">↻ {inline(a.banner)}</div>' if a.banner else ""
 
     title = f"{a.gate.replace('_', ' ').title()} gate — {Path(a.artifact).name}"
@@ -561,7 +580,7 @@ def main():
 <p>Review the artifact, annotate sections with ✎, then decide in the bar below. Approve / Request
 rework reach the agent directly when it is listening; otherwise they fall back to a copy-paste token.</p>
 {banner_html}
-<div class="chips">{''.join(chips)}</div></header>
+<div class="chips">{"".join(chips)}</div></header>
 {findings_html}
 {artifact_html(md, display)}
 <p class="note">Markdown artifact is the source of truth: {html.escape(a.artifact)}</p>
