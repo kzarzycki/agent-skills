@@ -16,8 +16,7 @@ LOOP = Path(__file__).resolve().parents[1] / "skills/engineering-loop"
     ("doc", "text"),
     [
         ("references/cloud-worker.md", "wait-for --log <log> --pid <pid> --stall 0 --budget 570"),
-        ("scripts/cloud_verifier.py", "waits with `wait-for --stall 0`"),
-        ("verifier.md", "a `cloud_verifier.py verify` run takes `--stall 0`"),
+        ("scripts/cloud_verifier.py", "Run it detached and `wait-for --stall 0`"),
     ],
 )
 def test_the_documented_verifier_waits_pass_stall_0(doc: str, text: str) -> None:

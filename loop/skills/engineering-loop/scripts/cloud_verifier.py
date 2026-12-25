@@ -82,8 +82,7 @@ apart. A change is what `git status` shows: an edit to a file git ignores can't 
 Exit 0 report posted, 1 the pass failed (the CLI failed, wrote no report, or the comment could not be posted), 2 a
 precondition is missing and nothing was touched, 3 a question posted, 4 the checkout needs a look, whatever else the
 pass did (a posted comment's URL is still printed).
-The carrier session runs it detached and waits with `wait-for --stall 0` (`claude -p` prints nothing until it ends),
-since a foreground command in the VM stops at 10 minutes.
+Run it detached and `wait-for --stall 0`: a VM's foreground command stops at 10 minutes.
 
 Standard library only, plus `gh`, `git` and `npm` (or `claude`, for `--harness claude`) in the VM and `codex` and
 the Claude Code login on the host, read through orchestrating-agents' `scripts/claude_environments.py`, the one
