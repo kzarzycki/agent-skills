@@ -52,7 +52,7 @@ def test_person_waits_for_a_writers_approval_on_the_head_passes_on_it_and_a_push
     reviewed["reviews"]["nodes"] = []
     assert gate(capsys, "check", "merge", "7") == (approvals.WAITING, [waiting()])
     reviewed["reviews"]["nodes"] = [approval()]
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
     # a push after the approval: the approval is on the old commit, so the merge waits again
     reviewed["headRefOid"] = NEWER
     assert gate(capsys, "check", "merge", "7") == (approvals.WAITING, [waiting(NEWER)])
@@ -99,9 +99,9 @@ def test_either_passes_on_a_verifier_pass_alone_and_on_a_persons_approval_alone(
     reviewed: dict[str, Any], written: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     put_policy(Path(), policy(written))
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
     reviewed["reviews"]["nodes"] = [approval()]
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
 
 
 def test_either_with_neither_is_refused(
@@ -131,7 +131,7 @@ def test_none_passes_with_neither_review(
 ) -> None:
     put_policy(Path(), policy("reviewed_by: none"))
     reviewed["reviews"]["nodes"] = []
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
 
 
 @pytest.mark.parametrize("rule", ["person", "either"])
@@ -141,7 +141,7 @@ def test_a_persons_approval_on_the_head_is_the_levels_merge_go(
     put_policy(Path(), policy(f"merge: go, reviewed_by: {rule}"))
     reviewed["reviews"]["nodes"] = [approval()]
     assert approvals.go_waits(reviewed, [], policy(f"merge: go, reviewed_by: {rule}")) == []
-    assert gate(capsys, "check", "merge", "7") == (0, [])
+    assert gate(capsys, "check", "merge", "7") == (0, ["PR #7: every proof holds"])
 
 
 def test_without_the_approval_the_go_still_waits(
