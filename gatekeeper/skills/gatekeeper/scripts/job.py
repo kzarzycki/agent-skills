@@ -29,7 +29,8 @@ Subcommands:
       process group and tracked descendants (TERM, then KILL after --timeout), and waits until
       none remain and the guardian has released its lock. Refuses any pid/pgid not in the
       record, its own caller's process group, and any target matching a `Protected: <target>`
-      line in ~/.agents/host.md.
+      line in ~/.agents/host.md. It reads the record again after each listing, for what the
+      guardian has noted since.
 
   status --record <file>
       Prints a JSON summary of the recorded job's live state; exits 0 while running or
@@ -82,8 +83,9 @@ EXIT_STOPPED_OR_ERROR = 1
 EXIT_REFUSED = 2
 
 PR_SET_CHILD_SUBREAPER = 36
+GROUP_RELISTS = 3
 TERMINAL_STATUSES = ("exited", "stopped")
-GROUP_EMPTIED = "group_emptied"  # in a record: its process group was seen with no member
+GROUP_EMPTIED = "group_emptied"  # in a record: the kernel was seen to hold no process of its group
 
 
 @dataclass(frozen=True)
@@ -366,11 +368,19 @@ def _environment(block: bytes) -> list[bytes]:
     if len(block) < head:
         return []
     argc = struct.unpack_from("i", block)[0]
-    if argc < 0:
+    path_end = block.find(b"\0", head)
+    if argc < 0 or path_end < 0:
         return []
-    after_path = block[head:].partition(b"\0")[2].lstrip(b"\0")
+    # the path and its NULs, at least one, fill a multiple of 8: an empty first argument's NUL comes after them
+    args = head + ((path_end - head) // 8 + 1) * 8
+    if block[path_end:args].strip(
+        b"\0"
+    ):  # not that layout: whatever NULs follow the path are padding
+        rest = block[path_end:].lstrip(b"\0")
+    else:
+        rest = block[args:]
     # the last piece is what follows the final NUL: nothing, or a piece cut short
-    pieces = after_path.split(b"\0")[:-1]
+    pieces = rest.split(b"\0")[:-1]
     entries = pieces[argc:]
     return entries[: entries.index(b"")] if b"" in entries else entries
 
@@ -476,8 +486,17 @@ def pgid_ownership_status(
     return "stale"
 
 
+def take_note(record: dict[str, Any], record_path: Path) -> None:
+    """Take from the same job's record in the file, as its guardian saves it, that its group emptied."""
+    saved = read_record(record_path)
+    if saved and saved.get("job_id") == record.get("job_id") and saved.get(GROUP_EMPTIED):
+        record[GROUP_EMPTIED] = True
+
+
 def inspect_job_processes(
-    record: dict[str, Any], exclude_pids: set[int] | None = None
+    record: dict[str, Any],
+    exclude_pids: set[int] | None = None,
+    record_path: Path | None = None,
 ) -> tuple[list[ProcInfo], str, bool, dict[int, ProcInfo]]:
     """Return (matched_procs, pgid_status, guardian_owned, all_procs_by_pid)."""
     excluded = set(exclude_pids or ())
@@ -486,22 +505,32 @@ def inspect_job_processes(
     if isinstance(guardian_pid, int):
         excluded.add(guardian_pid)
 
-    procs = list_processes()
+    rec_pgid = record.get("pgid")
+    grouped = isinstance(rec_pgid, int) and rec_pgid > 0
+    relists = 0
+    while True:
+        procs = list_processes()
+        if record_path is not None:
+            take_note(record, record_path)
+        unseen = grouped and not any(p.pgid == rec_pgid for p in procs)
+        if not unseen or record.get(GROUP_EMPTIED):
+            break
+        # a record names a group only once its leader started, so one the kernel holds none of has ended
+        if not group_alive(rec_pgid):
+            record[GROUP_EMPTIED] = True
+            break
+        # a member that forks and exits during the scan is missed with its child. Still held after these, the
+        # group reads as empty: zombies nobody reaps, or members that keep handing off faster than the scans.
+        if relists == GROUP_RELISTS:
+            break
+        relists += 1
     by_pid = {p.pid: p for p in procs}
     children_of: dict[int, list[int]] = {}
     for p in procs:
         children_of.setdefault(p.ppid, []).append(p.pid)
 
-    rec_pgid = record.get("pgid")
     job_id = record.get("job_id")
     env_pids = pids_with_job_id(job_id, procs) if isinstance(job_id, str) and job_id else set()
-    # only the job's guardian notes it: it saw the leader start, so an empty group is one that has ended
-    if (
-        guardian_pid == os.getpid()
-        and isinstance(rec_pgid, int)
-        and not any(p.pgid == rec_pgid for p in procs)
-    ):
-        record[GROUP_EMPTIED] = True
     pgid_status = pgid_ownership_status(record, procs, env_pids, excluded)
     guardian_owned = is_guardian_owned(record, by_pid)
 
@@ -651,6 +680,7 @@ def stop_job_processes(
     pgid_status: str | None = None,
     protected_pids: set[int] | None = None,
     protected_pgids: set[int] | None = None,
+    record_path: Path | None = None,
 ) -> list[ProcInfo]:
     """Signal `record`'s owned process group and tracked descendants and wait until they exit.
 
@@ -664,7 +694,7 @@ def stop_job_processes(
         protected_pids, protected_pgids = caller_protected_ids()
 
     if procs is None or pgid_status is None:
-        procs, pgid_status, _, _ = inspect_job_processes(record)
+        procs, pgid_status, _, _ = inspect_job_processes(record, record_path=record_path)
 
     if not procs:
         return []
@@ -682,11 +712,13 @@ def stop_job_processes(
         )
         term_deadline = time.monotonic() + max(timeout, 0.0)
         while time.monotonic() < term_deadline:
-            remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
+            remaining, rem_pgid_status, _, _ = inspect_job_processes(
+                record, record_path=record_path
+            )
             if not remaining:
                 return []
             time.sleep(POLL_INTERVAL)
-        remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
+        remaining, rem_pgid_status, _, _ = inspect_job_processes(record, record_path=record_path)
         if not remaining:
             return []
 
@@ -700,7 +732,7 @@ def stop_job_processes(
     )
     kill_deadline = time.monotonic() + KILL_WAIT_SECONDS
     while time.monotonic() < kill_deadline:
-        remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
+        remaining, rem_pgid_status, _, _ = inspect_job_processes(record, record_path=record_path)
         if not remaining:
             return []
         _signal_processes(
@@ -1185,7 +1217,9 @@ def cmd_stop(args: argparse.Namespace) -> int:
         print("refused: recorded target belongs to caller's process group", file=sys.stderr)
         return EXIT_REFUSED
 
-    procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+    procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(
+        record, record_path=record_path
+    )
 
     if pgid_status == "stale":
         print(
@@ -1260,6 +1294,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
             pgid_status=pgid_status,
             protected_pids=protected_pids,
             protected_pgids=protected_pgids,
+            record_path=record_path,
         )
         if remaining:
             still = ", ".join(str(p.pid) for p in remaining)

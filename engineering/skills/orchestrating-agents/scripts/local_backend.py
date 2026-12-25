@@ -171,9 +171,6 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
     briefed, out = Path(brief).resolve(), Path(report).resolve()
     if not briefed.is_file():
         raise Refused(f"no brief at {briefed}")
-    for old in (out, Path(f"{out}{QUESTION}")):
-        if old.exists():
-            raise Refused(f"{old} is already there, so it would read as this agent's: move it")
     outside = "" if out.parent.is_relative_to(root) else str(out.parent)
     command, mode = launch_command(harness, model, outside)
     agent = f"{harness}-{out.stem}-{uuid.uuid4().hex[:6]}"
@@ -193,6 +190,10 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
             raise Refused(
                 f"{out} is {holder}'s, which isn't closed: close it or name another report"
             )
+        # under the lock: an agent may publish and be closed at any time before it
+        for old in (out, Path(f"{out}{QUESTION}")):
+            if old.exists():
+                raise Refused(f"{old} is already there, so it would read as this agent's: move it")
         folder.mkdir(parents=True)
         (folder / "agent.json").write_text(json.dumps(meta) + "\n")
         args = ("start", "--record", str(record), "--log", str(log), "--", *wrapped)

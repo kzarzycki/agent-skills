@@ -200,7 +200,7 @@ def test_an_ended_agent_is_listed_until_closed(world, capsys) -> None:
 def refused(world: World, capsys: pytest.CaptureFixture[str], harness: str = "codex") -> str:
     assert world.start(harness) == 1
     assert not (world.log / "argv").exists()
-    assert not (world.home / backend.STATE).exists()
+    assert not list((world.home / backend.STATE).glob("*/"))
     return capsys.readouterr().err
 
 
@@ -597,3 +597,28 @@ def test_a_record_a_close_takes_while_a_start_reads_it_refuses_nothing(
     with monkeypatch.context() as patched:
         patched.setattr(backend, "agent_record", closed_meanwhile)
         assert world.start() == 0
+
+
+@pytest.mark.parametrize(
+    "behaviour, left", [("report", "report.md"), ("question", "report.md.question")]
+)
+def test_a_report_published_and_closed_before_the_claim_lock_refuses_the_start(
+    world, capsys, monkeypatch, behaviour, left
+) -> None:
+    monkeypatch.setenv("STUB", behaviour)
+    assert world.start() == 0
+    first = agent_id(capsys)
+    real = backend.claims
+
+    @contextlib.contextmanager
+    def after_the_first_is_done():
+        monkeypatch.setattr(backend, "claims", real)
+        closed_record(world, first)
+        assert backend.main(["close", first]) == 0
+        with real():
+            yield
+
+    monkeypatch.setattr(backend, "claims", after_the_first_is_done)
+    assert world.start() == 1
+    assert f"{left} is already there" in capsys.readouterr().err
+    assert not list((world.home / backend.STATE).glob("*/agent.json"))

@@ -38,9 +38,8 @@ def broken_ps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str | Non
 
 
 def block(argv: list[bytes], env: list[bytes], path: bytes = b"/bin/x") -> bytes:
-    """A KERN_PROCARGS2 block as macOS lays it out, the path NUL-padded to eight bytes."""
-    head = struct.pack("i", len(argv)) + path
-    head += b"\0" * (8 - len(head) % 8)
+    """A KERN_PROCARGS2 block as macOS lays it out: the path and its NULs, at least one, fill a multiple of 8."""
+    head = struct.pack("i", len(argv)) + path + b"\0" * (8 - len(path) % 8)
     return head + b"".join(e + b"\0" for e in [*argv, *env, b"", b"apple=1"])
 
 
@@ -441,6 +440,20 @@ def test_a_block_cut_short_names_no_job(cut) -> None:
     assert not job._carries(job._environment(cut), "job-x")
 
 
+@pytest.mark.parametrize("length", [1, 6, 7, 8, 9, 15, 16])
+@pytest.mark.parametrize(
+    "argv", [[b""], [b"", b"x"], [b"w"]], ids=["empty", "empty-then-x", "named"]
+)
+def test_an_empty_first_argument_is_not_taken_for_padding(length, argv) -> None:
+    assert job._environment(block(argv, [ID, b"A=1"], b"/" * length)) == [ID, b"A=1"]
+
+
+def test_a_layout_that_is_not_the_known_one_is_read_as_before() -> None:
+    """One NUL after the path, then the arguments: not padded to 8."""
+    odd = struct.pack("i", 1) + b"/bin/x\0" + b"w\0" + ID + b"\0"
+    assert job._environment(odd) == [ID]
+
+
 def test_the_entries_end_at_the_empty_one() -> None:
     assert job._environment(block([b"w"], [b"A=1"])) == [b"A=1"]
 
@@ -479,17 +492,20 @@ def group_of(*pids: int, leader_pid: int = 500) -> list:
     return [job.ProcInfo(pid, 1, leader_pid, "S", "w") for pid in pids]
 
 
-def watched(monkeypatch, *listings: list) -> dict:
-    """The record of a job this process guards, and `listings` answered in turn to it."""
-    answers = iter(listings)
-    monkeypatch.setattr(job, "list_processes", lambda: next(answers))
+def watched(monkeypatch, *listings: list, held: tuple[bool, ...] = (False,)) -> dict:
+    """A job's record, with `listings` answered in turn (the last one again) and the kernel saying `held` likewise."""
+    answers, asked = list(listings), list(held)
+    monkeypatch.setattr(
+        job, "list_processes", lambda: answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+    monkeypatch.setattr(job, "group_alive", lambda _: asked.pop(0) if len(asked) > 1 else asked[0])
     monkeypatch.setattr(job, "pids_with_job_id", lambda *_: set())
     return job.make_record(
         500, ["x"], job_id="job-x", guardian_pid=os.getpid(), leader_start_id="old"
     )
 
 
-def test_a_group_seen_empty_is_never_the_jobs_again(monkeypatch) -> None:
+def test_a_group_seen_empty_is_not_taken_for_the_jobs_after(monkeypatch) -> None:
     record = watched(monkeypatch, [], group_of(7))
     assert job.inspect_job_processes(record)[1] == "absent"
     found, status, *_ = job.inspect_job_processes(
@@ -500,17 +516,116 @@ def test_a_group_seen_empty_is_never_the_jobs_again(monkeypatch) -> None:
 
 def test_a_leaderless_group_never_seen_empty_is_still_the_jobs(monkeypatch) -> None:
     """Its members hide their environment; the live guardian is what ties them to the job."""
-    record = watched(monkeypatch, group_of(7), group_of(7))
+    record = watched(monkeypatch, group_of(7))
     for _ in range(2):
         found, status, *_ = job.inspect_job_processes(record)
         assert ([p.pid for p in found], status) == ([7], "owned")
 
 
-def test_only_the_jobs_guardian_notes_an_empty_group(monkeypatch) -> None:
+def test_any_reader_notes_a_group_the_kernel_holds_none_of(monkeypatch) -> None:
     record = watched(monkeypatch, [])
     record["guardian_pid"] = os.getpid() + 1
     job.inspect_job_processes(record)
+    assert record[job.GROUP_EMPTIED]
+
+
+def test_a_scan_that_misses_the_members_is_listed_again(monkeypatch) -> None:
+    """One forks its replacement and exits while /proc is read: neither shows, and the kernel holds the group."""
+    record = watched(monkeypatch, [], group_of(8), held=(True,))
+    found, status, *_ = job.inspect_job_processes(record)
+    assert ([p.pid for p in found], status) == ([8], "owned")
     assert job.GROUP_EMPTIED not in record
+
+
+def test_a_wait_does_not_end_on_one_scan_that_misses_the_members(monkeypatch) -> None:
+    record = watched(monkeypatch, [], group_of(8), held=(True,))
+    assert not job.wait_for_group_exit(record, deadline=time.monotonic())
+
+
+def test_a_group_of_zombies_ends_a_wait_and_is_not_noted(monkeypatch) -> None:
+    """The kernel holds it, no listing shows a live member: listed a few times, never without end."""
+    record = watched(monkeypatch, [], held=(True,))
+    scans: list[int] = []
+    monkeypatch.setattr(job, "list_processes", lambda: scans.append(1) or [])
+    assert job.wait_for_group_exit(record, deadline=time.monotonic() + 5)
+    assert len(scans) == 1 + job.GROUP_RELISTS
+    assert job.GROUP_EMPTIED not in record
+
+
+def test_an_emptied_group_is_not_listed_again(monkeypatch) -> None:
+    record = watched(monkeypatch, [], held=(True,)) | {job.GROUP_EMPTIED: True}
+    scans: list[int] = []
+    monkeypatch.setattr(job, "list_processes", lambda: scans.append(1) or [])
+    job.inspect_job_processes(record)
+    assert len(scans) == 1
+
+
+@pytest.mark.parametrize("seen_by", ["the guardian, between TERM and KILL", "this stop, at first"])
+def test_a_stop_under_way_leaves_a_group_that_emptied_alone(
+    tmp_path: Path, monkeypatch, seen_by
+) -> None:
+    """The job's detached process 8 ignores TERM; its group 500 empties and an unrelated leaderless one takes it."""
+    path = tmp_path / "job.json"
+    record = job.make_record(
+        500, ["x"], job_id="job-x", guardian_pid=4000, guardian_pgid=4000, leader_start_id="old"
+    )
+    path.write_text(json.dumps(record))
+    guardian = job.ProcInfo(4000, 1, 4000, "S", "_guard job-x")
+    own, member = job.ProcInfo(8, 4000, 8, "S", "w"), job.ProcInfo(7, 1, 500, "S", "w")
+    unrelated = job.ProcInfo(71111, 1, 500, "S", "other")
+    first_seen = seen_by.startswith("this")
+    sent: list[tuple] = []
+    dead: set[int] = set()
+
+    def listing() -> list:
+        if not sent:
+            return [guardian, own] if first_seen else [guardian, own, member]
+        return [p for p in (guardian, own, unrelated) if p.pid not in dead]
+
+    def send(kind: str):
+        def call(target: int, sig: int) -> None:
+            if not sig:
+                return
+            sent.append((kind, target, sig))
+            if sig == signal.SIGKILL and kind == "pid":
+                dead.add(target)
+            if not first_seen and sig == signal.SIGTERM:  # the guardian, meanwhile
+                path.write_text(json.dumps({**record, job.GROUP_EMPTIED: True}))
+
+        return call
+
+    monkeypatch.setattr(job, "list_processes", listing)
+    monkeypatch.setattr(job, "group_alive", lambda _: bool(sent) or not first_seen)
+    monkeypatch.setattr(job, "pids_with_job_id", lambda *_: {8})
+    monkeypatch.setattr(job.os, "killpg", send("group"))
+    monkeypatch.setattr(job.os, "kill", send("pid"))
+    monkeypatch.setattr(job, "GUARDIAN_WAIT_SECONDS", 0)
+    assert job.main(["stop", "--record", str(path), "--timeout", "0.05"]) == 0
+    killed = {(kind, target) for kind, target, sig in sent if sig == signal.SIGKILL}
+    assert killed == {("pid", 8)}
+    assert ("pid", 71111, signal.SIGTERM) not in sent
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        None,
+        "{",
+        "[]",
+        '{"job_id": "job-y", "group_emptied": true}',
+        '{"job_id": "job-x"}',
+    ],
+    ids=["missing", "unreadable", "not-an-object", "another-jobs", "not-noted"],
+)
+def test_only_the_same_jobs_note_is_taken_from_the_file(tmp_path: Path, saved) -> None:
+    if saved is not None:
+        (tmp_path / "job.json").write_text(saved)
+    record = {"job_id": "job-x"}
+    job.take_note(record, tmp_path / "job.json")
+    assert record == {"job_id": "job-x"}
+    record[job.GROUP_EMPTIED] = True  # and one held is kept
+    job.take_note(record, tmp_path / "job.json")
+    assert record[job.GROUP_EMPTIED]
 
 
 def test_the_guardian_saves_that_its_group_emptied_while_a_descendant_keeps_it(
@@ -518,8 +633,10 @@ def test_the_guardian_saves_that_its_group_emptied_while_a_descendant_keeps_it(
 ) -> None:
     pid_file = tmp_path / "away"
     away = "import os,time; os.setsid(); open(os.environ['F'],'w').write(str(os.getpid())); time.sleep(60)"
+    top = {k: v for k, v in os.environ.items() if k not in (job.JOB_ID_ENV, job.ANCESTORS_ENV)}
     record = started(
-        f'F={pid_file} {sys.executable} -c "{away}" >/dev/null 2>&1 & while [ ! -s {pid_file} ]; do sleep 0.02; done'
+        f'F={pid_file} {sys.executable} -c "{away}" >/dev/null 2>&1 & while [ ! -s {pid_file} ]; do sleep 0.02; done',
+        env=top,  # a top-level guardian, inside a gate too
     )
     pid = int(wait_for_file(pid_file))
     try:
