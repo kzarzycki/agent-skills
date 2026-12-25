@@ -33,7 +33,7 @@ public repo: every one on the newest
 pass's commit says `SATISFIED: yes` with 0 blocker and 0 major, and that commit is the head itself, or the head carries that commit's verdict (`verdict on <old> carried`): it holds the same tree whatever its commits, or every commit since only takes the base in with no hand edit (clean merges of main, or a clean rebase), since any other
 commit after a verdict needs one of its own; no unresolved
 review thread; no review whose latest state is `CHANGES_REQUESTED`; and a newest `## Demo` comment, where a trusted
-author posted one, that embeds its videos and screenshots as user-attachments (`demo.sh`), which `check build` checks too. Then it waits (exit 3, one line per wait; the approvals workflow maps it to a `pending`
+author posted one, that embeds its videos and screenshots as user-attachments or, as posted from a cloud session, `blob/<commit sha>/<file>?raw=true` GIF, PNG or JPG links to the PR's repo (`demo.sh`), which `check build` checks too. Then it waits (exit 3, one line per wait; the approvals workflow maps it to a `pending`
 status) for the newest run of each check the base branch requires, as `land` reads them, to be green on the head,
 since GitHub merges nothing without them (a base that requires none waits for no check), and, while the change's level asks a go of its merge
 (below), for a person's go on that head: the newest commit status `owner` on the head commit, by the account running this or a writer and never a bot, is
