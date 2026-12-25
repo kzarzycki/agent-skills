@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.189 - 2026-12-25
+
+- gh-quota's shim records a PR created with `gh pr create` (or a `gh api` POST to a repository's pulls) inside an Omnigent session on that session's `omni.pr` label, leaving gh's stdout and exit code alone; outside a session it does nothing (#5343).
+
 ## 0.37.188 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
