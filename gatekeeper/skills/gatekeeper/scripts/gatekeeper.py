@@ -5896,24 +5896,14 @@ def pipeline_down(run: int) -> bool:
     )
 
 
-def superseded(run: dict[str, Any], runs: Iterable[dict[str, Any]]) -> bool:
-    """Whether a newer run of the same workflow as `run` is still going or ended not red."""
-    return any(
-        other["workflow_id"] == run["workflow_id"]
-        and other["run_number"] > run["run_number"]
-        and (other["status"] != "completed" or (other["conclusion"] or "").upper() not in RED)
-        for other in runs
-    )
-
-
 def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). Every
     failing required check (or any failing check when `base` requires none) is advice, with the run's link — including
     when its jobs show the pipeline down (cancelled, timed out, startup failure or no steps) — because hard merge
-    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Actions
-    runs of any event but `push` are ignored (#4861); a cancelled push run is ignored only when superseded(), and a
-    cancelled check outside Actions always (#5050). The tip's runs are listed once, and only when an Actions check is
-    red. A forge read that fails is one advice line saying so, never silence."""
+    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Only a
+    MAIN_FAULT conclusion is failing: a cancelled or skipped check failed nothing (#5153). Actions runs of any event
+    but `push` are ignored (#4861). The tip's runs are listed once, and only when an Actions check is red. A forge
+    read that fails is one advice line saying so, never silence."""
     advice: list[str] = []
     try:
         checks = commit_checks(base)
@@ -5925,15 +5915,12 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     runs: dict[int, dict[str, Any]] | None = None
     unlisted: Exception | None = None
     for name, check in sorted(checks.items()):
-        if check["conclusion"] not in RED or name in OWN or (wanted and name not in wanted):
+        if check["conclusion"] not in MAIN_FAULT or name in OWN or (wanted and name not in wanted):
             continue
         where = f"{base} is red: its latest push run failed `{name}`: {run_link(check['url'])}"
         number = re.search(r"/actions/runs/(\d+)", check["url"])
-        cancelled = check["conclusion"] == "CANCELLED"
         if number is None:
-            # outside Actions a cancelled check says nothing of the base's health (#4861)
-            if not cancelled:
-                advice.append(f"{where}; fix it or stop before landing more onto it")
+            advice.append(f"{where}; fix it or stop before landing more onto it")
             continue
         if runs is None and unlisted is None:
             try:
@@ -5946,7 +5933,7 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
             advice.append(f"{where}; its workflow run could not be read ({why})")
             continue
         # only a push run speaks for the base: an `issues` or `schedule` run on its tip is no push (#4861)
-        if run["event"] != "push" or (cancelled and superseded(run, runs.values())):
+        if run["event"] != "push":
             continue
         try:
             down = pipeline_down(int(number[1]))

@@ -129,49 +129,19 @@ def test_a_red_run_of_a_non_push_event_says_nothing(
     assert approvals.red_base("main") == ([], [])
 
 
-@pytest.mark.parametrize(
-    ("status", "conclusion"),
-    [("in_progress", None), ("queued", None), ("completed", "success"), ("completed", "skipped")],
-)
-def test_a_cancelled_push_run_a_newer_run_replaced_says_nothing(
-    monkeypatch: pytest.MonkeyPatch, status: str, conclusion: str | None
+@pytest.mark.parametrize("url", [URL, "https://ci.test/1"], ids=["actions", "outside-actions"])
+@pytest.mark.parametrize("conclusion", ["CANCELLED", "SKIPPED"])
+def test_a_cancelled_or_skipped_push_run_is_not_red(
+    monkeypatch: pytest.MonkeyPatch, conclusion: str, url: str
 ) -> None:
-    """#5050: concurrency cancelled it, and the newer run of its workflow speaks for the base."""
-    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("CANCELLED"))
-    listing(
-        monkeypatch,
-        flow(9, conclusion="cancelled"),
-        flow(10, status=status, conclusion=conclusion),
-    )
+    """#5153: it failed nothing, whether or not a newer run replaced it."""
+    monkeypatch.setattr(approvals, "commit_checks", lambda ref: {"test": check(conclusion, url)})
+    asked = listing(monkeypatch, flow(9, conclusion=conclusion.lower()))
     assert approvals.red_base("main") == ([], [])
+    assert asked == []
 
 
-@pytest.mark.parametrize(
-    "others",
-    [
-        [],
-        [flow(8, conclusion="success")],
-        [flow(10, workflow=2, conclusion="success")],
-        [flow(10, conclusion="cancelled")],
-    ],
-    ids=["alone", "older-green", "another-workflow", "newer-red"],
-)
-def test_a_cancelled_push_run_nothing_replaced_is_named(
-    monkeypatch: pytest.MonkeyPatch, others: list[dict[str, object]]
-) -> None:
-    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("CANCELLED"))
-    listing(monkeypatch, flow(9, conclusion="cancelled"), *others)
-    monkeypatch.setattr(
-        approvals, "run_jobs", lambda run: [{"conclusion": "cancelled", "steps": []}]
-    )
-    advice, refusals = approvals.red_base("main")
-    assert refusals == [] and len(advice) == 1
-    assert "`test`" in advice[0] and "no test ran" in advice[0]
-
-
-@pytest.mark.parametrize(
-    "conclusion", ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]
-)
+@pytest.mark.parametrize("conclusion", ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"])
 def test_a_newer_green_run_does_not_hide_a_failed_one(
     monkeypatch: pytest.MonkeyPatch, conclusion: str
 ) -> None:
@@ -181,16 +151,15 @@ def test_a_newer_green_run_does_not_hide_a_failed_one(
     assert len(advice) == 1 and "`test`" in advice[0]
 
 
-@pytest.mark.parametrize(("conclusion", "lines"), [("FAILURE", 1), ("CANCELLED", 0)])
 def test_a_check_outside_actions_needs_no_run_listing(
-    monkeypatch: pytest.MonkeyPatch, conclusion: str, lines: int
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        approvals, "commit_checks", lambda ref: {"test": check(conclusion, "https://ci.test/1")}
+        approvals, "commit_checks", lambda ref: {"test": check("FAILURE", "https://ci.test/1")}
     )
     asked = listing(monkeypatch)
     advice, _ = approvals.red_base("main")
-    assert len(advice) == lines and asked == []
+    assert len(advice) == 1 and asked == []
 
 
 def test_the_runs_are_listed_once_and_only_for_a_red_check(
@@ -211,14 +180,13 @@ def test_the_runs_are_listed_once_and_only_for_a_red_check(
     assert asked == ["a" * 40]
 
 
-@pytest.mark.parametrize("conclusion", ["FAILURE", "CANCELLED"])
 def test_an_unread_run_listing_is_said_not_swallowed(
-    monkeypatch: pytest.MonkeyPatch, conclusion: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def down(sha: str) -> list[dict[str, object]]:
         raise subprocess.CalledProcessError(1, "gh")
 
-    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks(conclusion))
+    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("FAILURE"))
     monkeypatch.setattr(approvals, "commit_runs", down)
     advice, _ = approvals.red_base("main")
     assert len(advice) == 1 and "could not be read" in advice[0]
