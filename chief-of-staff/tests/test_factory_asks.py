@@ -56,7 +56,7 @@ def pr(number: int, hold: bool = True, closes: tuple = (), claim: str = "claimed
 
 
 def queue(factory, asks: list, repos: list) -> dict:
-    return factory.build_action_queue([], repos, asks, [], {}, NOW)
+    return factory.build_action_queue([], repos, asks, [], {})
 
 
 def test_needs_you_counts_open_asks_not_needs_owner_labels(factory) -> None:
