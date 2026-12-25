@@ -1571,7 +1571,8 @@ def check_setting(policy: str | None, key: str) -> Any:
 def tracker_sections(section: Any, file: str = str(POLICY)) -> dict[str, dict[str, str]]:
     """`tracker:`'s subsections, checked against TRACKED: each subsection's names with their text. `components` and
     `categories` name a label bare (`billing`) or in full (`area:billing`)."""
-    if section in (None, "local"):  # `tracker: local`: tickets are files (ask.py), with no label or board facts
+    # `tracker: local`: tickets are files (ask.py), with no label or board facts
+    if section in (None, "local"):
         return {}
     if not isinstance(section, dict):
         raise Refused(f"{file}'s `tracker` must be a section or `local`")
