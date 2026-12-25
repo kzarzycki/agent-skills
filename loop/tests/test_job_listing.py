@@ -1134,3 +1134,11 @@ def test_a_command_line_is_asked_of_each_running_task_in_turn(
     two_tasks_in_order(tmp_path, monkeypatch, gone)
     [found] = job._list_processes_proc(tmp_path)
     assert found.command == command
+
+
+def test_a_task_that_reads_empty_as_it_ends_leaves_the_environment_to_the_next(
+    tmp_path: Path, monkeypatch
+) -> None:
+    two_tasks_in_order(tmp_path, monkeypatch, set())
+    (tmp_path / "7/task/8/environ").write_bytes(b"")
+    assert job._proc_environ(tmp_path / "7") == b"AGENT_JOB_ID=job-h\0"
