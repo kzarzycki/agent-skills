@@ -1747,7 +1747,8 @@ def brief(
         if protocol is not None
         else "- Protocol: the `verify` skill — read your installed `verify/SKILL.md` as a file"
         " (for example under `~/.agents/skills/verify/SKILL.md`, `~/.claude/skills/verify/SKILL.md`,"
-        " or your pack clone's `loop/skills/verify/SKILL.md`), not through the Skill tool"
+        " or your pack clone's `loop/skills/verify/SKILL.md`; with no copy, as in a fresh cloud VM, first run"
+        ' `git clone -q --depth 1 https://github.com/kzarzycki/agent-skills "$HOME/pack"`), not through the Skill tool'
         " (it sets `disable-model-invocation: true`); the parameters below are its run parameters"
     )
     lines = [
