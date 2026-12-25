@@ -262,14 +262,18 @@ def test_a_pr_of_exempt_files_and_tests_alone_needs_no_end_to_end_test_of_its_ow
     assert e2e_land(lands, hub, changes, "GATE_UI_TESTS=smoke") == ""
 
 
-def test_a_default_head_proof_is_refused_on_an_exempt_pr_too_unless_no_env_could_name_a_test(
+def test_a_default_head_proof_is_refused_on_an_exempt_pr_too(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
-    readme = [change("README.md")]
-    refusal = e2e_land(lands, hub, readme, "default")
+    refusal = e2e_land(lands, hub, [change("README.md")], "default")
     assert NO_STATUS in refusal and refusal.endswith("a status saying `default` names none")
+
+
+def test_a_default_head_proof_lands_an_exempt_pr_where_no_env_could_name_a_test(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
+) -> None:
     no_env = 'head_proof:\n  status: gate-ui\n  env: []\n  test_paths: ["tests/e2e/**"]\n'
-    assert e2e_land(lands, hub, readme, "default", policy=no_env) == ""
+    assert e2e_land(lands, hub, [change("README.md")], "default", policy=no_env) == ""
 
 
 @pytest.mark.parametrize(
