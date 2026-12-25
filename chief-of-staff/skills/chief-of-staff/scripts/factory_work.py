@@ -578,7 +578,7 @@ def default_order(row: dict) -> tuple:
     if row["state"] == "needs_you":
         return rank, not row["urgent"], row["asked_at"] or INF, row["id"]
     if row["state"] == "moving":
-        return rank, not row["running"], -last, row["id"]
+        return rank, -last, row["id"]  # a running session's last progress is now
     return rank, last, opened, row["id"]
 
 

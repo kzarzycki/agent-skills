@@ -230,7 +230,9 @@ def test_a_pr_with_no_issue_goes_where_the_session_on_it_is(factory) -> None:
 def test_sessions_that_start_each_other_are_still_shown_once(factory) -> None:
     loop = [sess("a", "direct", parent="b"), sess("b", "direct", parent="a")]
     helpers = [sess("c", "worker", parent="d"), sess("d", "worker", parent="c")]
-    shown = rows(work(factory, sessions=[*loop, *helpers]))
+    w = work(factory, sessions=[*loop, *helpers])
+    shown = rows(w)
+    assert len(w["main"]) == 1  # one row for the two
     assert Counter(s["id"] for r in shown for s in r["sessions"]) == Counter("abcd")
 
 
@@ -309,6 +311,14 @@ def test_standalone_work_moves_for_5_days_after_a_pr_merges(
     if known_by == "repo":
         r["landed"] = [{**merged, "issues": [8]}]
     assert only(work(factory, [r]))["state"] == state
+
+
+def test_a_merged_pr_a_manifest_entry_lists_is_its_progress(factory) -> None:
+    merged = {"number": 40, "at": ago(13), "issues": []}
+    entry = {"id": "x", "title": "X", "issues": ["o/a#8"], "prs": ["o/a#40"]}
+    row = only(work(factory, [repo(issues=[issue(8)], landed=[merged])], manifest=[entry]))
+    assert row["state"] == "moving"
+    assert (row["stories"], row["finished"]) == ([1, 2], False)
 
 
 def test_the_windows_are_settings(factory, tmp_path: Path) -> None:
