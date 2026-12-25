@@ -100,6 +100,14 @@ def test_send_runs_standalone_and_hands_apprise_the_config_file(
     )
 
 
+def test_the_environment_names_the_config_unless_a_flag_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NOTIFY_OWNER_CONFIG", "/from/env.yml")
+    assert notify_owner.config_path() == Path("/from/env.yml")
+    assert notify_owner.config_path("/from/flag.yml") == Path("/from/flag.yml")
+
+
 def test_the_default_config_is_under_home_and_url_is_a_link_alias(tmp_path: Path) -> None:
     default = tmp_path / ".config" / "notify-owner" / "apprise.yml"
     notify_owner.write_config(default, URL)
