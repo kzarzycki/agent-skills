@@ -33,6 +33,11 @@ The shim makes each machine keep its own count, and the report names the caller.
   - Log: `$GH_QUOTA_LOG`, else `${XDG_STATE_HOME:-~/.local/state}/gh-quota/calls.log`.
   - Real gh: `$GH_QUOTA_REAL`, else the first gh on `PATH` that is not a copy of the shim. A
     failure to write the log never stops the call.
+  - A real gh that is a script may be a launcher that looks `gh` up on `PATH` again. It runs with
+    every shim folder off its `PATH` (so with whatever else is in that folder); if it calls back into
+    the shim anyway, the call is counted once and goes to the next gh, and a chain more than 8 deep
+    exits 127. A `gh` that a script wrapper's gh runs itself (an alias or extension) is therefore not
+    logged; under a binary gh it is. `rate` samples with a binary gh where `PATH` has one.
 - [scripts/gh_quota.py](scripts/gh_quota.py), the installer and reports:
   - `install [--dir DIR]` copies the shim to `DIR/gh` (default `~/.local/bin`), refuses to
     overwrite a real gh, and exits 1 naming the fix when `DIR` is not ahead of the real gh on
