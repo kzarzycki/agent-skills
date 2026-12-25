@@ -59,6 +59,12 @@ verifier:
     security: {enabled: true, skill: <skill>, triggers: {paths: ["**/auth/**"]}}
 ```
 
+**Cloud pools.** A pool's `harness_id` is an `acp:<name>` id, `acp:<pool name>` by default. A built-in pool takes its
+harness's model family and ignores `family:`; a third vendor's family is its model's where the model names one, else its
+`family:`, else unknown, which `cross_family: required` excludes. `harnesses:` cannot name a third vendor, so a developer
+allows one with any entry for that pool in a local file (`loop.local.yml` or `~/.agents/loop.yml`); an `agent` or
+`harness_id` other than the default must come from such a file too, never from the repo's.
+
 **Allowed harnesses.** `harnesses:` lists the harnesses the developer lets this code go to: `claude` (its cloud mode
 too, on the same login), `codex` and `agy`. The first of `<repo>/.agents/loop.local.yml`, `~/.agents/loop.local.yml`
 and `~/.agents/loop.yml` (or the setup file standing in for it) that sets it wins, whole, never merged, with a linked

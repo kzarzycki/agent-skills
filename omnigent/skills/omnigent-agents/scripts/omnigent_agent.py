@@ -210,7 +210,6 @@ import argparse
 import contextlib
 import errno
 import fcntl
-import functools
 import hashlib
 import http.client
 import importlib.util
@@ -1245,10 +1244,20 @@ def is_cloud_harness(harness: str, pools: Sequence[CloudPool] = ()) -> bool:
 
 
 def pool_family(pool: CloudPool, model: str | None = None) -> str:
-    """Model family of `pool`: its explicit `family:` config if set, else inferred from its name/model."""
-    if pool.family:
-        return pool.family.strip().lower()
-    return harness_family(pool.name, model or pool.model)
+    """Model family of `pool` running `model` (else its own), `'unknown'` where nothing says. A pool that runs a
+    built-in harness takes that harness's family, so `family:` never relabels it (`'unknown'` where its name, agent
+    and `harness_id` disagree). A third vendor's is its model's where the model names one, else its `family:`."""
+    model = model or pool.model
+    idents = (pool.harness_id.removeprefix("acp:"), pool.agent, pool.name)
+    builtin = {
+        harness_family(key, model)
+        for key, ids in LOOP_CONFIG.HARNESS_IDS.items()
+        if any(ident in ids for ident in idents)
+    }
+    if builtin:
+        return builtin.pop() if len(builtin) == 1 else "unknown"
+    named = harness_family("", model) if model else "unknown"
+    return named if named != "unknown" else pool.family.strip().lower() or "unknown"
 
 
 def normalize_cross_family(cross_family: str | bool | None) -> str:
@@ -3937,6 +3946,22 @@ def _pool_can_run(
     return cloud_pool_gap(og, pool)
 
 
+def _take_pool_settings(args: argparse.Namespace, pool: CloudPool) -> str:
+    """Give a start the model and effort of the pool it moved to, since another pool's ids don't run there; returns
+    the words naming each explicit one this drops, '' when none."""
+    dropped = [
+        f"{flag} {given}"
+        for flag, given, own in (
+            ("--model", args.model, pool.model),
+            ("--effort", args.effort, pool.effort),
+        )
+        if given and given != own
+    ]
+    args.model, args.effort = pool.model, pool.effort
+    args.verifier_pick = (pool.model, pool.effort, pool.source or "cloud.pools")
+    return f"; dropped {', '.join(dropped)}" if dropped else ""
+
+
 def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
     """The agent a start's ``--harness`` (provenance ``flag``, beating the positional agent) or ``auto`` names: the one
     the loop config's ``agents.<role>.harness`` runs (#3039), for the start's role (a lead's with ``--top-level``),
@@ -3999,16 +4024,11 @@ def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
             model=args.model,
         )
         agent = alias(selection.pool.agent)
+        dropped = ""
         if selection.pool.name != harness:
-            args.model = selection.pool.model
-            args.effort = selection.pool.effort
-            args.verifier_pick = (
-                selection.pool.model,
-                selection.pool.effort,
-                selection.pool.source or "cloud.pools",
-            )
+            dropped = _take_pool_settings(args, selection.pool)
         print(
-            f"cloud pool: {selection.reason}\n"
+            f"cloud pool: {selection.reason}{dropped}\n"
             f"agent: {agent} (pool {selection.pool.name}, from {selection.pool.source or source})",
             file=sys.stderr,
         )
@@ -4054,14 +4074,8 @@ def balanced_positional_agent(og: Omnigent, args: argparse.Namespace) -> str:
     )
     chosen_agent = alias(selection.pool.agent)
     if selection.pool.name != matched.name:
-        args.model = selection.pool.model
-        args.effort = selection.pool.effort
-        args.verifier_pick = (
-            selection.pool.model,
-            selection.pool.effort,
-            selection.pool.source or "cloud.pools",
-        )
-        print(f"cloud pool: {selection.reason}", file=sys.stderr)
+        dropped = _take_pool_settings(args, selection.pool)
+        print(f"cloud pool: {selection.reason}{dropped}", file=sys.stderr)
     return chosen_agent
 
 
@@ -12444,7 +12458,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 and h_cfg != og.host_id
                 and not (args.workspace and args.workspace.is_absolute())
             ):
-                return active_pools
+                h_cfg = (
+                    None  # no far checkout to read: what this one names still says which are cloud
+                )
             ws_cfg = str(args.workspace or os.getcwd())
             active_pools = configured_cloud_pools(agent_config(ws_cfg, og, h_cfg))
             return active_pools
@@ -12468,6 +12484,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 not args.host or (args.workspace and args.workspace.is_absolute())
             ):
                 args.agent = balanced_positional_agent(og, args)
+            # every route, `auto` included, tells a third vendor's cloud agent from a host one by these
+            if args.agent not in AGENTS:
                 load_active_pools()
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
@@ -12513,7 +12531,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             requested = args.harness or (positional if positional not in ("", "codex") else None)
             configs = harness_configs(workspace_here, og, host_here)
             allowed, _ = LOOP_CONFIG.allowed_harnesses(configs[0])
-            refusal = functools.partial(harness_refusal, configs)
+
+            def refusal(h: str) -> str:
+                # a pool is judged by the ACP id it runs, which its name need not be
+                return harness_refusal(configs, pool_map[h].harness_id if h in pool_map else h)
+
             if not allowed and not any(
                 not refusal(p.harness_id) for p in pools
             ):  # no list and no known invoker: nothing may be chosen

@@ -655,7 +655,7 @@ def test_f2_repo_pool_cannot_bypass_local_harnesses_allowlist_or_relabel_builtin
         "cloud:\n"
         "  pools:\n"
         "    x-cloud: {soft_cap: 1}\n"
-        "    y: {harness_id: codex-native, login: claude}\n"
+        "    y: {harness_id: 'acp:codex-native', login: claude}\n"
     )
     (repo / ".agents" / "loop.local.yml").write_text("harnesses: [claude]\n")
     cfg = LC.load_config(repo, home=home)
@@ -946,3 +946,209 @@ def test_m12_harness_refusal_refuses_disabled_pool_even_when_login_allowed(tmp_p
     cfg = LC.load_config(repo, home=home)
     refused = LC.harness_refusal(cfg, "acp:codex-cloud")
     assert "disabled" in refused
+
+
+# ── Pass 2 findings ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _layers(tmp_path: Path, shared: str, local: str):
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    (home / ".agents").mkdir(parents=True)
+    (repo / ".agents").mkdir(parents=True)
+    (repo / ".agents" / "loop.yml").write_text(shared)
+    (repo / ".agents" / "loop.local.yml").write_text(local)
+    return LC.load_config(repo, home=home)
+
+
+ACME_YML = (
+    "agents:\n  worker: {harness: claude-cloud}\n"
+    "cloud:\n  pools:\n    claude-cloud: {soft_cap: 1}\n    acme: {soft_cap: 5, family: acme}\n"
+)
+ACME_LOCAL = "harnesses: [claude]\ncloud:\n  pools:\n    acme: {enabled: true}\n"
+
+
+def _acme_og(at_cap: bool = True) -> FakeOmnigent:
+    return make_og(
+        harnesses={"claude-cloud": "acp:claude-cloud", "acme": "acp:acme"},
+        live_sessions=running_sessions("acp:claude-cloud", int(at_cap)),
+    )
+
+
+def test_f9_auto_picked_third_vendor_without_cloud_suffix_is_a_cloud_agent(
+    tmp_path, git_repo, monkeypatch, capsys, role_file
+) -> None:
+    og = _acme_og()
+    args = ["start", "auto", "t", "b.md", str(tmp_path / "r.md"), "--role", role_file("worker.md")]
+    _run_cli(
+        tmp_path, git_repo, monkeypatch, og, ACME_YML, [*args, "--pr", "7"], local_yml=ACME_LOCAL
+    )
+    err = capsys.readouterr().err
+    assert "-> acme (0/5)" in err
+    assert "is not a cloud agent" not in err
+
+
+def test_f9_positional_third_vendor_on_another_host_is_a_cloud_agent(
+    tmp_path, git_repo, monkeypatch, capsys, role_file
+) -> None:
+    og = _acme_og(at_cap=False)
+    og.host_rows.append(
+        {"host_id": "other", "status": "online", "configured_harnesses": {"acp:acme": True}}
+    )
+    monkeypatch.setattr(og, "host", lambda name: name, raising=False)
+    args = ["start", "acme", "t", "b.md", str(tmp_path / "r.md"), "--role", role_file("worker.md")]
+    _run_cli(
+        tmp_path,
+        git_repo,
+        monkeypatch,
+        og,
+        ACME_YML,
+        [*args, "--host", "other"],
+        local_yml=ACME_LOCAL,
+    )
+    assert "or a cloud agent" not in capsys.readouterr().err
+
+
+def test_f9_create_and_needs_read_pools_for_a_name_without_cloud_suffix(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`acme` is cloud only through its pool, so `create` and `place_by_needs` have to read it."""
+    shutil.copytree(git_repo / ".git", tmp_path / ".git")
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "loop.yml").write_text("cloud:\n  pools:\n    acme: {soft_cap: 5}\n")
+    args = omnigent_agent.argparse.Namespace(
+        cmd="start", agent="acme", needs=[["os:macos"]], role=None, workspace=tmp_path,
+        host=None, top_level=False,
+    )  # fmt: skip
+    with pytest.raises(omnigent_agent.Fail, match="cloud route"):
+        omnigent_agent.place_by_needs(_acme_og(), args)
+
+    posted: list[dict[str, object]] = []
+    og = object.__new__(omnigent_agent.Omnigent)
+    og.host_id, og.agents_cache, og.loops = "h1", None, {}
+    monkeypatch.setattr(og, "agent_id", lambda name: f"id-{name}")
+    monkeypatch.setattr(og, "harness", lambda name: "acp:acme")
+    monkeypatch.setattr(og, "home", lambda name: None)
+    monkeypatch.setattr(
+        og, "call", lambda m, p, b=None: posted.append(dict(b or {})) or {"id": "s"}
+    )
+    og.create("acme", "t", workspace=str(tmp_path), permission_mode="bypassPermissions")
+    assert posted and posted[0].get("permission_mode") == "bypassPermissions"
+
+
+@pytest.mark.parametrize("field", ["harness_id: 'acp:opencode'", "agent: opencode"])
+@pytest.mark.parametrize("local_entry", ["{soft_cap: 1}", "{enabled: true}"])
+def test_f10_tuning_a_repo_pool_never_authorizes_the_repos_identity(
+    tmp_path: Path, field: str, local_entry: str
+) -> None:
+    cfg = _layers(
+        tmp_path,
+        f"cloud:\n  pools:\n    x-cloud: {{{field}}}\n",
+        f"harnesses: [claude]\ncloud:\n  pools:\n    x-cloud: {local_entry}\n",
+    )
+    harness_id = LC.cloud_pools(cfg)["x-cloud"]["harness_id"]
+    assert "the repo file sets" in LC.harness_refusal(cfg, harness_id)
+
+
+def test_f10_local_identity_is_allowed_and_covers_the_acp_id_alone(tmp_path: Path) -> None:
+    cfg = _layers(
+        tmp_path,
+        "cloud:\n  pools:\n    opencode-native: {}\n",
+        "harnesses: [claude]\ncloud:\n  pools:\n    opencode-native: {soft_cap: 1}\n"
+        "    x: {harness_id: 'acp:other', agent: other}\n",
+    )
+    assert LC.harness_refusal(cfg, "acp:other") == ""
+    assert LC.harness_refusal(cfg, "acp:opencode-native") == ""
+    assert LC.harness_refusal(cfg, "opencode-native")
+
+
+def test_f10_repo_cannot_re_enable_a_pool_the_developer_disabled(tmp_path: Path) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    (home / ".agents").mkdir(parents=True)
+    (repo / ".agents").mkdir(parents=True)
+    (home / ".agents" / "loop.local.yml").write_text(
+        "harnesses: [claude]\ncloud:\n  pools:\n    acme: {enabled: false}\n"
+    )
+    (repo / ".agents" / "loop.yml").write_text("cloud:\n  pools:\n    acme: {enabled: true}\n")
+    assert LC.harness_refusal(LC.load_config(repo, home=home), "acp:acme")
+
+
+def test_repo_login_cannot_authorize_a_locally_enabled_third_pool(tmp_path: Path) -> None:
+    cfg = _layers(
+        tmp_path,
+        "cloud:\n  pools:\n    acme: {login: claude}\n",
+        "harnesses: [claude]\ncloud:\n  pools:\n    acme: {enabled: true}\n",
+    )
+    assert LC.harness_refusal(cfg, "acp:acme")
+
+
+@pytest.mark.parametrize("harness_id", ["claude-native", "opencode-native", "acp:"])
+def test_f12_a_pool_harness_id_is_an_acp_id(harness_id: str) -> None:
+    with pytest.raises(LC.ConfigError, match="harness id"):
+        LC.validate({"cloud": {"pools": {"z": {"harness_id": harness_id}}}}, "loop.yml", "repo")
+
+
+@pytest.mark.parametrize(
+    ("name", "agent", "harness_id", "family", "model", "expected"),
+    [
+        ("claude-cloud", "claude-cloud", "acp:claude-cloud", "gemini", None, "claude"),
+        ("agy-cloud", "agy-cloud", "acp:agy-cloud", "gemini", "claude-opus-5", "claude"),
+        ("codex-cloud", "codex-cloud", "acp:codex-cloud", "gemini", None, "codex"),
+        ("zz", "claude-cloud", "acp:zz", "gemini", None, "claude"),
+        ("zz", "zz", "acp:claude-cloud", "gemini", None, "claude"),
+        ("claude-cloud", "agy-cloud", "acp:agy-cloud", "gemini", None, "unknown"),
+        ("acme", "acme", "acp:acme", "gemini", "claude-opus-5", "claude"),
+        ("acme", "acme", "acp:acme", "Acme", "acme-pro-1", "acme"),
+        ("acme", "acme", "acp:acme", "", None, "unknown"),
+    ],
+)
+def test_f11_family_never_relabels_what_a_pool_runs(
+    name: str, agent: str, harness_id: str, family: str, model: str | None, expected: str
+) -> None:
+    pool = CloudPool(name, agent, harness_id, 5, family=family, model=model)
+    assert omnigent_agent.pool_family(pool) == expected
+
+
+def test_f11_required_cross_family_ignores_a_repo_family_on_a_builtin_pool(
+    tmp_path, git_repo, monkeypatch, role_file
+) -> None:
+    yml = POOLS_YML.replace("priority: 1, family: claude}", "priority: 1, family: gemini}")
+    args = [
+        "start",
+        "auto",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    got = _run_cli(
+        tmp_path, git_repo, monkeypatch, make_og(), yml, [*args, "--author", "claude"],
+        gatekeeper_yml="verifier:\n  cross_family: required\n",
+    )  # fmt: skip
+    assert got and got[0][0] != "claude-cloud"
+
+
+@pytest.mark.parametrize("agent", ["claude-cloud", "auto"])
+def test_f13_spillover_uses_the_pools_model_and_names_what_it_dropped(
+    tmp_path, git_repo, monkeypatch, capsys, role_file, agent: str
+) -> None:
+    yml = POOLS_YML.replace("family: gemini, model:", "family: gemini, effort: low, model:")
+    if agent == "auto":  # no harness configured: the balancer's pick still says what it drops
+        yml = yml.replace("  worker: {harness: claude-cloud}\n", "")
+    og = make_og(live_sessions=running_sessions("acp:claude-cloud", 5))
+    args = ["start", agent, "t", "b.md", str(tmp_path / "r.md"), "--role", role_file("worker.md")]
+    got = _run_cli(
+        tmp_path, git_repo, monkeypatch, og, yml, [*args, "--model", "opus", "--effort", "high"]
+    )
+    assert "; dropped --model opus, --effort high" in capsys.readouterr().err
+    assert got[0][0] == "agy-cloud"
+    assert got[0][1] == GEMINI
+
+
+def test_f13_a_moved_start_takes_the_pools_model_and_effort() -> None:
+    args = omnigent_agent.argparse.Namespace(model="opus", effort="high")
+    pool = CloudPool("acme", "acme", "acp:acme", 5, model="acme-pro-1", effort="low")
+    said = omnigent_agent._take_pool_settings(args, pool)
+    assert (args.model, args.effort) == ("acme-pro-1", "low")
+    assert said == "; dropped --model opus, --effort high"
+    assert omnigent_agent._take_pool_settings(args, pool) == ""

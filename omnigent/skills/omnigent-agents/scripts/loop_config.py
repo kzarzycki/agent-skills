@@ -477,6 +477,14 @@ def _pool_roles(where: str, value: Any) -> str | None:
     return f"{where}: {value!r} is not a non-empty list of {', '.join(ROLES)}"
 
 
+def _acp_id(where: str, value: Any) -> str | None:
+    """A pool's `harness_id` is an Omnigent ACP id, so no pool can name a host harness (`claude-native`) and turn its
+    sessions into cloud ones."""
+    if isinstance(value, str) and value.startswith("acp:") and value != "acp:":
+        return None
+    return f"{where}: {value!r} is not an `acp:<name>` harness id"
+
+
 # vendor-generic cloud harness pool name (e.g. `claude-cloud`, `agy-cloud`, `codex-cloud`, or any future cloud harness)
 POOL_NAME = re.compile(r"[a-z][a-z0-9._-]*")
 CLOUD_POOL: dict[str, Any] = {
@@ -485,7 +493,7 @@ CLOUD_POOL: dict[str, Any] = {
     "weight": _limit(0, True),
     "enabled": _bool,
     "agent": _text,
-    "harness_id": _text,
+    "harness_id": _acp_id,
     "family": _text,
     "login": _text,
     "roles": _pool_roles,
@@ -1399,7 +1407,8 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
         return f"cloud pool {pool['name']} is disabled (`enabled: false` in {pool['source']})"
     # Built-in harness ids always map to their own login key; a pool's `login:` can never relabel them.
     name = next((n for n, ids in HARNESS_IDS.items() if bare in ids), "")
-    if not name and pool is not None and pool["local"]:
+    # A third vendor's opt-in covers its ACP id alone, never a host harness of the same word.
+    if not name and pool is not None and pool["local"] and harness == pool["harness_id"]:
         # A third-vendor cloud pool outside HARNESS_IDS may only be authorized by a developer-controlled
         # layer (never by the committed repo `.agents/loop.yml` alone).
         if not pool["login"]:
@@ -1410,6 +1419,11 @@ def harness_refusal(config: Config, harness: str, env: Any = None) -> str:
         return ""
     said = f"harness {harness or '(none named)'} is not allowed"
     if not name:
+        if pool is not None and pool["unowned"]:
+            return (
+                f"{said}: the repo file sets {', '.join(pool['unowned'])} of third-vendor cloud pool {pool['name']};"
+                f" set it in a local loop config to allow it"
+            )
         if pool is not None and not pool["local"]:
             return (
                 f"{said}: third-vendor cloud pool {pool['name']} is declared only in {pool['source']};"
@@ -1515,6 +1529,10 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
     sources: dict[str, str] = {}
     local_declared: dict[str, bool] = {}
     login_local: dict[str, bool] = {}
+    repo_set: dict[
+        str, dict[str, bool]
+    ] = {}  # whether the repo file gave a field's effective value
+    local_enabled: dict[str, Any] = {}  # what the developer's own layers last said
     for layer in config.layers:
         cloud = layer.data.get("cloud") if isinstance(layer.data.get("cloud"), dict) else {}
         pools = cloud.get("pools") if isinstance(cloud.get("pools"), dict) else {}
@@ -1527,6 +1545,9 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
             for k, v in raw.items():
                 if v is not None:
                     entry[k] = v
+                    repo_set.setdefault(key, {})[k] = not is_local
+                    if is_local and k == "enabled":
+                        local_enabled[key] = v
                     if k == "login":
                         login_local[key] = is_local
             if is_local:
@@ -1534,6 +1555,14 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
             sources[key] = f"{layer.path} (cloud.pools.{name})"
     out: dict[str, dict[str, Any]] = {}
     for name, entry in merged.items():
+        # what a developer's opt-in does not cover: an identity the repo file chose, or a pool they switched off
+        unowned = [
+            f"`{field}`"
+            for field, default in (("agent", name), ("harness_id", f"acp:{name}"))
+            if repo_set.get(name, {}).get(field) and entry[field] != default
+        ]
+        if local_enabled.get(name) is False and repo_set.get(name, {}).get("enabled"):
+            unowned.append("`enabled`")
         out[name] = {
             "name": name,
             "agent": str(entry.get("agent") or name),
@@ -1548,7 +1577,8 @@ def cloud_pools(config: Config) -> dict[str, dict[str, Any]]:
             "model": entry.get("model"),
             "effort": entry.get("effort"),
             "source": sources[name],
-            "local": local_declared.get(name, False),
+            "local": local_declared.get(name, False) and not unowned,
+            "unowned": tuple(unowned),
             "login_local": login_local.get(name, False),
         }
     return out
