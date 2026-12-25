@@ -830,8 +830,15 @@ def safe_append_log(log_path: Path | None, line: str) -> None:
         return
     with contextlib.suppress(OSError, BrokenPipeError):
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_nl = False
+        with contextlib.suppress(OSError), open(log_path, "rb") as reader:
+            reader.seek(0, os.SEEK_END)
+            if reader.tell() > 0:
+                reader.seek(-1, os.SEEK_END)
+                needs_nl = reader.read(1) != b"\n"
+        payload = (f"\n{line}" if needs_nl else line).encode("utf-8")
         with open(log_path, "ab", buffering=0) as handle:
-            handle.write(line.encode("utf-8"))
+            handle.write(payload)
 
 
 def caller_protected_ids() -> tuple[set[int], set[int]]:
@@ -950,7 +957,7 @@ def run_guardian(args: argparse.Namespace) -> int:
                             "exit_code": 143,
                         },
                     )
-                    safe_append_log(log_path, "exit 143\n")
+                    safe_append_log(log_path, f"loop-exit {guardian_pid} 143\n")
                     return 0
 
             with contextlib.suppress(OSError):
@@ -1065,7 +1072,7 @@ def run_guardian(args: argparse.Namespace) -> int:
         record["status"] = "exited"
         record["ended_at"] = utc_now()
         write_record(record_path, record)
-        safe_append_log(log_path, f"exit {exit_code}\n")
+        safe_append_log(log_path, f"loop-exit {guardian_pid} {exit_code}\n")
 
         # No --on-exit: tell the session in $LOOP_NOTIFY (as the agent runner's notify does), so a
         # detached job's end wakes a session that would otherwise never learn of it (#3718).
