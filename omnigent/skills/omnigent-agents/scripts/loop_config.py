@@ -1033,7 +1033,10 @@ def load_gatekeeper(
         not working_tree
         and _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
     ):
-        shown = _git(root, "show", f"{ref}:{GATEKEEPER_FILE.as_posix()}")
+        try:
+            shown = _git(root, "show", f"{ref}:{GATEKEEPER_FILE.as_posix()}")
+        except UnicodeDecodeError as e:
+            raise ConfigError(f"{ref}:{GATEKEEPER_FILE}: not readable: {e}") from None
         if shown.returncode:
             return {}, ""
         where = f"{ref}:{GATEKEEPER_FILE}"
@@ -1168,10 +1171,10 @@ def watched_files(home: Path | None = None) -> list[Path]:
 
 def _read_file(path: Path) -> str | None:
     try:
-        return path.read_text()
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"{path}: not readable: {e}") from None
 
 
@@ -1225,7 +1228,12 @@ def load_config(
     def repo_text(rel: Path) -> str | None:
         if root is None:
             return None
-        return read(rel) if read else _read_file(root / rel)
+        if not read:
+            return _read_file(root / rel)
+        try:
+            return read(rel)
+        except UnicodeDecodeError as e:
+            raise ConfigError(f"{root / rel}: not readable: {e}") from None
 
     found: dict[str, tuple[str, str | None]] = {}
     found["checkout"] = (str(root / LOCAL_FILE) if root else "", repo_text(LOCAL_FILE))

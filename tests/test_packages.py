@@ -46,6 +46,7 @@ PACKAGES = (
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
     "chief-of-staff/skills/chief-of-staff/scripts/_installed.py",
+    "cloud-run/skills/cloud-run/scripts/_installed.py",
     "engineering/skills/chief-of-staff/scripts/_installed.py",
     "engineering/skills/engineering-loop/scripts/_installed.py",
     "engineering/skills/omnigent-telemetry/scripts/_installed.py",

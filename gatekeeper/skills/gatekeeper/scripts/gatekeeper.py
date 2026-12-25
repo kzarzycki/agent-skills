@@ -15914,7 +15914,8 @@ def run_check(
     GATEKEEPER_RUN_PREFIX (run_prefix), with `popen` as Popen's other arguments: its exit code and what communicate()
     read from its stdout (None unless piped). Tracks the process group and any `setsid`-detached descendants through
     `job.py`, so it returns only once every process of the job has exited, and on timeout (`budget`), stop or
-    exception stops the whole group and tracked descendants before returning or raising. The prefix's own exit is the
+    exception stops the whole group and tracked descendants before returning or raising. Where the processes can't
+    be listed, completion means the check's group is empty, and a descendant that left the group isn't seen. The prefix's own exit is the
     check's, and one that can't be started at all (an OSError launching it) is refused, the check not run. The check's
     environment carries no GATEKEEPER_RUN_PREFIX, so a check nested in it runs behind none of its own."""
     if rule := host_forbids(words):
@@ -15925,13 +15926,40 @@ def run_check(
     base = os.environ if env is None else env
     prefix = run_prefix(base)
     job_id = job_helper.make_job_id()
-    run_env = {**base, job_helper.JOB_ID_ENV: job_id}
+    run_env = {**job_helper.nested_env(base), job_helper.JOB_ID_ENV: job_id}
     run_env.pop(RUN_PREFIX, None)
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget
     with stops_raise():
         step = None
         record: dict[str, Any] | None = None
+
+        def reaped() -> bool:
+            """Reap the check after a kill; False where it runs on, as a signal it was refused leaves it, since a
+            wait without a limit would then never return."""
+            try:
+                step.wait(job_helper.KILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return False
+            return True
+
+        def may_run(why: str) -> Refused:
+            return Refused(f"`{shlex.join(words)}`: processes it started may still run, {why}")
+
+        def stop_step() -> None:
+            """Kill all of the check, or say that what it left may still run."""
+            try:
+                left = job_helper.stop_job_processes(record, kill_only=True)
+            except job_helper.ListingError as exc:
+                why = f"since they can't be listed: {exc}"
+                if step.returncode is None:  # unreaped, so the group number is still the check's
+                    job_helper.kill_child_group(step.pid)
+                    if not reaped():
+                        why += f"; the check itself (pid {step.pid}) did not end"
+                raise may_run(why) from None
+            if left:
+                raise may_run(f"after SIGKILL: pid {', '.join(str(p.pid) for p in left)}")
+
         try:
             try:
                 step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
@@ -15956,20 +15984,25 @@ def run_check(
                 remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 output, _ = step.communicate(timeout=remaining)
             except subprocess.TimeoutExpired:
-                job_helper.stop_job_processes(record, kill_only=True)
-                step.wait()
+                stop_step()
+                if not reaped():
+                    raise may_run(f"the check itself (pid {step.pid}) did not end") from None
                 return TIMED_OUT, SPENT
             if not job_helper.wait_for_group_exit(record, deadline=deadline, reap=False):
-                job_helper.stop_job_processes(record, kill_only=True)
+                stop_step()
                 return TIMED_OUT, SPENT
-        except BaseException:
+        except BaseException as failed:
             if record is not None:
-                job_helper.stop_job_processes(record, kill_only=True)
+                try:
+                    stop_step()
+                except Refused as left:  # the error on its way out stays the one raised
+                    if str(left) != str(failed):
+                        print(left, file=sys.stderr)
             elif step is not None:
                 with contextlib.suppress(OSError):
                     os.killpg(step.pid, signal.SIGKILL)
-            if step is not None:
-                step.wait()
+            if step is not None and not reaped():
+                print(may_run(f"the check itself (pid {step.pid}) did not end"), file=sys.stderr)
             raise
     return step.returncode, output
 
@@ -16463,7 +16496,8 @@ def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620). `Zl` is no zombie: only its
+    main thread ended, and the others run on."""
     shown = subprocess.run(
         ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
@@ -16475,7 +16509,7 @@ def since(pid: int) -> str | None:
     if not line:
         return None
     parts = line.split(None, 1)
-    if len(parts) < 2 or parts[0].startswith("Z"):
+    if len(parts) < 2 or parts[0].startswith("Z") and "l" not in parts[0]:
         return None
     return parts[1].strip() or None
 

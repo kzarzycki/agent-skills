@@ -33,6 +33,9 @@ command and pushes one empty commit whose message is ``exit <code>`` and the out
 polls (for ``--timeout`` seconds, ``RUN_WAIT`` by default), prints the lines and deletes the branch. It refuses tracked changes, a detached HEAD and a HEAD its branch's
 remote does not hold, never pushing for the user. ``check`` reports whether ``run`` can run, and changes nothing.
 
+Every session started here (``start``, ``run``, ``setup``'s proof) sends the checkout to Claude, so each is refused where
+``harnesses:`` leaves ``claude`` out, ``setup`` before it changes anything, and ``check`` reports it (``refuse_unlisted``).
+
 ``start``, ``run`` and ``check`` find the environment with ``resolve``; ``start`` and ``run`` pin the checkout to it. With
 none they refuse, since an unpinned ``claude --cloud`` would start in another project's.
 
@@ -59,16 +62,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 
-def _load_environments():
-    path = Path(__file__).resolve().with_name("claude_environments.py")
-    spec = importlib.util.spec_from_file_location(f"{__name__}_claude_environments", path)
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-ENVS = _load_environments()
+ENVS = _load("claude_environments", Path(__file__).resolve().with_name("claude_environments.py"))
+INSTALLED = _load("installed", Path(__file__).resolve().with_name("_installed.py"))
 Refused = ENVS.Refused
 SETTINGS = Path(".claude") / "settings.local.json"
 PROFILE = "claude-cloud"  # the fnox profile holding a project's registry tokens
@@ -254,6 +257,93 @@ def checkout(path: str = ".") -> Path:
     return Path(done.stdout.strip())
 
 
+# an escape in a double-quoted scalar, a line continuation included, can spell a key the text doesn't show
+ESCAPE = re.compile(r"\\(?:[xuU]|$)")
+SETUP_WORD = re.compile(r"(?<![\w.-])setup(?![\w.-])")
+# the one form of the `setup:` key followed here: at the start of its line, the path plain or quoted on the same line
+PLAIN_SETUP = re.compile(
+    r"""(["']?)setup\1[ \t]*:[ \t]+(?:"([^"\\]+)"|'([^']+)'|([^\s"'#\[\]{}&*!|>%@`][^#]*?))[ \t]*(?:(?<=[ \t])#.*)?"""
+)
+
+
+def uncommented(path: Path) -> list[str] | None:
+    """``path``'s lines but whole-line comments, none where it isn't there; None where it can't be read as UTF-8."""
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
+        return None
+    return [line for line in text.splitlines() if not line.lstrip(" \t").startswith("#")]
+
+
+def may_list(lines: list[str] | None) -> bool:
+    """Whether a file holding ``lines`` could set ``harnesses:``."""
+    return lines is None or any("harnesses" in line or ESCAPE.search(line) for line in lines)
+
+
+def setup_names(lines: list[str]) -> list[str] | None:
+    """The paths ``lines`` name as ``setup:``; None where ``setup`` stands in any other way."""
+    names = []
+    for i, line in enumerate(lines):
+        if not SETUP_WORD.search(line):
+            continue
+        plain = PLAIN_SETUP.fullmatch(line)
+        after = next((later for later in lines[i + 1 :] if later.strip()), "")
+        if not plain or after.startswith((" ", "\t")):  # or its value goes on
+            return None
+        names.append(next(name for name in plain.groups()[1:] if name))
+    return names
+
+
+def list_file(root: Path) -> Path | None:
+    """The first file ``loop_config.py`` would read for ``root`` that could set ``harnesses:``: a cautious look at the
+    text, not a parse, so it errs towards naming a file."""
+    home = Path.home()
+    for base in filter(None, (root, main_checkout(root), home)):
+        for name in ("loop.local.yml", "loop.yml"):
+            path = base / ".agents" / name
+            lines = uncommented(path)
+            if may_list(lines):
+                return path
+            # the reader takes `setup:` from a checkout's local file only
+            if base == home or name != "loop.local.yml":
+                continue
+            names = setup_names(lines or [])
+            if names is None:
+                return path
+            for each in names:
+                named = base / Path(each).expanduser()
+                if not named.is_file() or may_list(uncommented(named)):
+                    return named
+    return None
+
+
+def refuse_unlisted(root: Path) -> None:
+    """Refuse where ``root``'s ``harnesses:`` leaves ``claude`` out, as the omnigent-agents skill's ``loop_config.py``,
+    its one reader, decides. That skill may not be installed, since cloud-run depends on nothing: then a file that may
+    set the list refuses, since nothing can read it."""
+    scripts = INSTALLED.found("omnigent-agents")
+    if scripts is None:
+        if path := list_file(root):
+            raise NotAllowed(
+                f"{path} may set `harnesses:`, which can't be checked: install the omnigent-agents skill (the omnigent"
+                " package), which reads it"
+            )
+        return
+    reader = _load("loop_config", scripts / "loop_config.py")
+    try:
+        config = reader.load_config(root)
+    except reader.ConfigError as e:
+        raise NotAllowed(f"loop config: {e}") from None
+    if why := reader.harness_refusal(config, "claude"):
+        raise NotAllowed(why)
+
+
+class NotAllowed(Refused):
+    """``harnesses:`` leaves ``claude`` out, or the config that says so can't be read."""
+
+
 def repo_name(root: Path) -> str:
     url = _run("git", "-C", str(root), "remote", "get-url", "origin", check=False).stdout.strip()
     name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
@@ -387,6 +477,7 @@ def start_session(
     """Push ``branch`` (unless ``push`` is off: ``run`` never pushes), run ``claude --cloud <task>`` under a pseudo-terminal, print its session id and URL as
     soon as they appear, and return claude's exit code, or ``RUN_FAILED`` when it runs past ``START_LIMIT`` or shows its
     trust dialog, which nobody can answer here."""
+    refuse_unlisted(root)
     try:
         ensure_pin(root, run, say)
     except NoEnvironment as e:
@@ -580,6 +671,8 @@ def run_command(
     say = say or Out()
     try:
         root = checkout(path)
+        # before the checks below, so the refusal and its host fallback come first
+        refuse_unlisted(root)
         ensure_pin(root, run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch == "HEAD":
@@ -602,7 +695,9 @@ def run_command(
         )
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         say(f"claude-cloud run: the cloud route failed: {e}", err=True)
-        say(f"claude-cloud run: run it on this host instead: {command}", err=True)
+        # cloud_run_guard sends a heavy run here, so without its prefix it would refuse the fallback again
+        host = "LOOP_HOST_RUN=harness-not-allowed " if isinstance(e, NotAllowed) else ""
+        say(f"claude-cloud run: run it on this host instead: {host}{command}", err=True)
         return RUN_FAILED
     first, _, rest = message.partition("\n")
     found = RUN_EXIT.match(first.strip())
@@ -621,6 +716,7 @@ def check(path: str = ".", say: Out | None = None) -> int:
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root)
         env, found = resolve(root, _run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
@@ -647,6 +743,7 @@ def setup(
     say = say or Out()
     try:
         root = checkout(path)
+        refuse_unlisted(root)  # before the environment, its secrets or the pin change
         text = ENVS.committed(root, ENVS.DEFINITION)
         if text is None:
             raise Refused(
