@@ -3461,9 +3461,9 @@ def test_a_free_plan_private_repo_requires_no_checks_and_says_github_enforces_no
     """GitHub's free plan has no rulesets on a private repo: its 403 reads as no required checks."""
     landing["rulesets"] = rules_error(403, FREE_PLAN)
     assert approvals.required_checks("main") == set()
-    assert capsys.readouterr().out.splitlines() == [
-        "GitHub enforces no rules on main here (its plan has none)"
-    ]
+    printed = capsys.readouterr()
+    assert printed.err.splitlines() == ["GitHub enforces no rules on main here (its plan has none)"]
+    assert printed.out == ""  # its first line is `check merge`'s result (#4962)
 
 
 @pytest.mark.parametrize(

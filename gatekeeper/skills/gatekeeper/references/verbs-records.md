@@ -163,3 +163,25 @@ verdict only, never the owner's go.
 `match-hosts` and `local-ci --place` are no longer the gatekeeper's (#4680): where a run goes is scheduling, not
 gating. A call of either exits 1 naming where it went, the agent runner's `match-hosts` and `place-gate`
 (the agent runner's SKILL.md).
+
+## The gate's own statuses
+
+The project's approvals workflow posts `check merge`'s exit and first line as `loop:approvals` and `gatekeeper`, but it
+runs on its own events, so a proof recorded after a push would leave them saying the proof is missing (#2163). So
+`record approval merge` (`--withdraw` too), `record verdict`, `record checks` and `affected-tests --record` end by judging the PR
+again and posting the answer, for each of the two the base requires or the head already carries. They post none on a
+draft or a closed PR, and leave a status the workflow wrote meanwhile. The judge is the base's code and policy, as for
+`check merge`: a checkout whose copy differs writes nothing. A recording verb judges only while one of them is not green.
+
+`land` does the same for each one the base requires right before it merges or queues a PR (#4443). Where GitHub refuses
+the write (a cloud session's proxy), it reads them every 10 seconds for up to 2 minutes, since the workflow answers the
+proof in that time (#2238), then exits 1 naming the status that is not green. Mergify waits for them itself, so a
+hand-over to it waits for nothing.
+
+A verb whose write is refused leaves the refresh to the workflow, which must then start on the proof itself: on
+`pull_request_review` for a verdict, and on `issue_comment` (`created`) for a comment on a PR holding a line
+`Approved: merge`, or starting `Withdrawn: merge` or `Local check passed`. `record checks --record` posts no comment
+otherwise, so it posts that last one, `Head: <sha>` in its fold, only in this case, once per head. Run that job from the default branch, never the PR's
+code, and only for a comment whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`: the comment only starts
+the check, which reads the proofs again. No verb reruns a finished run of the workflow, since the rerun of a push's run
+removes `approved:merge` again.

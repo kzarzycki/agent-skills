@@ -115,6 +115,7 @@ AUTOUSE = (
     "merging",
     "reran",
     "green_base",
+    "recorded_alone",
 )
 
 
@@ -251,6 +252,13 @@ def green_base(monkeypatch: pytest.MonkeyPatch) -> None:
     """The base's latest push run is green, instead of read from the forge (red_base, #2565); test_approvals_red_base.py
     puts the real read back."""
     monkeypatch.setattr(approvals, "red_base", lambda _base, _loop=None: ([], []))
+
+
+@pytest.fixture
+def recorded_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recorded pass looks up no PR of the branch to refresh its statuses; test_approvals_refresh_own.py puts the real
+    call back."""
+    monkeypatch.setattr(approvals, "refresh_recorded", lambda _head: None)
 
 
 @pytest.fixture
@@ -405,6 +413,7 @@ __all__ = [
     "put_policy",
     "put_tracker",
     "record",
+    "recorded_alone",
     "refs",
     "repo_template",
     "required",

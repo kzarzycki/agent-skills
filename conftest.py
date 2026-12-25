@@ -48,6 +48,7 @@ from approvals_harness import (  # noqa: F401
     merging,
     others_open,
     pushed,
+    recorded_alone,
     refs,
     repo_template,
     required,
