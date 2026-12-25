@@ -16,13 +16,20 @@ The shim makes each machine keep its own count, and the report names the caller.
 - [scripts/gh](scripts/gh), the logging shim. Installed ahead of the real gh on `PATH`, it
   appends one tab-separated line per call to its log and then `exec`s the real gh with the
   same arguments and streams, so gh's stdout, stderr and exit code never change. It makes no
-  API call, so a call's `X-RateLimit-*` headers are not logged: read the bucket with `rate`
+  GitHub call, so a call's `X-RateLimit-*` headers are not logged: read the bucket with `rate`
   below. Its own cost is a few forks (`date`, `hostname`, `ps`, `sed`), about 30-50 ms a call.
   - Line: UTC time, host, session (the `OMNIGENT_SESSION_ID` and
     `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` ids, no other env value), cwd, parent command (and,
     when the parent is a shell, the command that ran it), gh arguments cut to 400 characters,
     with GitHub tokens, `Authorization:` headers, `secret`/`variable set` values and fields
     named for a token, secret, password, key or auth masked.
+  - A PR created inside an Omnigent session (`gh pr create`, or `gh api` with a POST to
+    `repos/<owner>/<repo>/pulls`) is added to that session's `omni.pr` label through the
+    `omnigent-agents` skill's `omnigent_agent.py own-pr`, so a helper that opens its PR after it
+    started is still tied to it. gh's stdout and exit code stay as they are; a PR that could not
+    be recorded gets one line on stderr naming the command to run. Nothing is recorded outside a
+    session, on a terminal, or for a `curl`. The driver is `$GH_QUOTA_OMNIGENT`, else the copy
+    `install` found in its own tree, else one under `~/.agents/skills`, `~/.claude/skills` or `~/pack`.
   - Log: `$GH_QUOTA_LOG`, else `${XDG_STATE_HOME:-~/.local/state}/gh-quota/calls.log`.
   - Real gh: `$GH_QUOTA_REAL`, else the first gh on `PATH` that is not a copy of the shim. A
     failure to write the log never stops the call.

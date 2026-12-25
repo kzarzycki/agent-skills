@@ -91,27 +91,27 @@ the `build-omnigent` skill's job when it is installed.
   session you can access.
 - `sys_call_async` and `sys_read_inbox`: background work whose completions land in the inbox.
 
-All of it is asynchronous; no blocking variant exists. The loop: `sys_session_create` with the task
-in `message`, wait for the runtime's `[System: sub-agent … finished …]` notice in your next turn,
-then `sys_read_inbox` for the result; follow-ups go through `sys_session_send` the same way. Fan out
-with several calls in one response. Poll `get_info` or `get_history` only to debug a session that
-won't start. For a throwaway helper on your own model, your harness's native subagent is synchronous
-and simpler; use an Omnigent session for a different harness or a durable, independently visible
-session.
+All of it is asynchronous; no blocking variant exists. The loop: `sys_session_create` with the task in
+`message`, wait for the runtime's `[System: sub-agent … finished …]` notice in your next turn, then
+`sys_read_inbox` for the result; follow-ups go through `sys_session_send` the same way. Fan out with
+several calls in one response. Poll `get_info` or `get_history` only to debug a session that won't
+start. For a throwaway helper on your own model, your harness's native subagent is synchronous and
+simpler; use an Omnigent session for a different harness or a durable, independently visible session.
 
-Spawn briefs pass the same permission classifier as your own tool calls: a brief that asks for an
-outward or unauthorized action (pushing to a default branch, reusing another project's credential)
-is denied at spawn time. Gate such actions on the user inside the brief ("commit to a local branch,
-do not push").
+Spawn briefs pass the same permission classifier as your own tool calls: a brief that asks for an outward
+or unauthorized action (pushing to a default branch, reusing another project's credential) is denied at
+spawn time. Gate such actions on the user inside the brief ("commit to a local branch, do not push").
 
 ## Interactive `sudo`, login and 2FA
 
-Don't hand the owner a command to copy-paste because it needs `sudo`, a login or 2FA. Run
-`sys_terminal_launch(terminal="bash", session="<name>", cwd=...)`, drive it with
-`sys_terminal_send`/`sys_terminal_read` and answer non-secret prompts yourself. At `[sudo] password`
-or a login/2FA prompt, link your session and ask the owner to open **Terminals → `<name>`** in the
-web UI and type only the secret or code (`sudo` stays cached ~15 min there). You never type
-passwords or 2FA codes; production perimeters never relax.
+Don't hand the owner a command to copy-paste because it needs `sudo`, a login or 2FA. Run a bounded
+privileged command with `osudo` (`omnigent-sudo-gate`) first, where it is installed and allowlists the
+command: the owner taps Approve once, with no password. Only where it isn't available, or the step needs
+interactive prompts, a TUI or 2FA, run `sys_terminal_launch(terminal="bash", session="<name>", cwd=...)`,
+drive it with `sys_terminal_send`/`sys_terminal_read` and answer non-secret prompts yourself. At `[sudo]
+password` or a login/2FA prompt, link your session and ask the owner to open **Terminals → `<name>`** in
+the web UI and type only the secret or code (`sudo` stays cached ~15 min there). You never type passwords
+or 2FA codes; production perimeters never relax.
 
 ## Stopping a child
 
