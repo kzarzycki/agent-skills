@@ -13,11 +13,12 @@ The setup's cos.yml names the Omnigent `server`, the `board` and the `dashboard.
 their short names, older names and Omnigent project ids that map to them, words kept off the page, Prometheus
 (optional) and the address it binds. A setup whose titles name private repos keeps the default 127.0.0.1.
 
-Sources, each read-only: the Omnigent API (live sessions, the newest 1,000 with archived ones, hosts, question
+Sources: the Omnigent API (live sessions, the newest 1,000 with archived ones, hosts, question
 cards, the circuit breaker's status, usage totals) every 60 s; GitHub GraphQL
 (issues, PRs, checks, tags of dashboard.repos; about 12 points a repo) every 5 min while someone has the page open, hourly
 otherwise; Prometheus (Omnigent's spend by attribute and per PR, burn rate, breaker events and rate limits, when
-dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass.
+dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass; the open asks (factory_asks.py)
+every 60 s. Its one write is closing an ask that is over, in the served page alone, never with `--once`.
 """
 
 import datetime as dt
@@ -36,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cos_values
+import factory_asks
 import initiatives as init_mod
 
 # Set from the setup's values by configure(); the pack holds no repo, project or private word of its own.
@@ -43,6 +45,8 @@ SERVER, LINK, PROM, BOARD = "", "/c/", None, Path("board.md")
 INIT_FILE, STALE_HOURS, MANAGER_BOARDS = Path("initiatives.yml"), 24, []
 REPOS, PROJECTS, ALIASES = {}, {}, {}
 PRIVATE = None  # words a setup keeps off the page (dashboard.redact)
+HOME = Path()  # the setup's folder, whose loop config picks the ask store
+LAST_GITHUB_ASKS: dict[str, list] = {}
 STAGES = ["Idea", "Spec approved", "Building", "Verifying", "Queued", "Shipped"]
 INIT_STAGES = ["Brainstorm", "Spec", "Build", "Verify", "Merge", "Done"]
 GH_TO_INIT_STAGE = {
@@ -75,11 +79,12 @@ SECRET = re.compile(r"\b(gh[pousr]_|github_pat_|sk-|xox[bpa]-|eyJ|AKIA)[A-Za-z0-
 
 def configure(values):
     """Read the setup's `server`, `board` and `dashboard.*` values (cos.yml) into the module."""
-    global SERVER, LINK, PROM, BOARD, INIT_FILE, STALE_HOURS, MANAGER_BOARDS
+    global SERVER, LINK, PROM, BOARD, INIT_FILE, STALE_HOURS, MANAGER_BOARDS, HOME
     global REPOS, PROJECTS, ALIASES, PRIVATE
     SERVER = (values.get("server") or os.environ.get("RUNNER_SERVER_URL") or "").rstrip("/")
     PROM = (values.get("dashboard.prometheus") or "").rstrip("/") or None
     LINK, BOARD = SERVER + "/c/", values.path("board")
+    HOME = Path(values.home)
     INIT_FILE = values.path("dashboard.initiatives")
     STALE_HOURS = values.get("dashboard.stale_hours") or 24
     mboards, seen_b = [], {BOARD.resolve()}
@@ -202,8 +207,9 @@ RECENT = 2 * 86400  # "recently completed": the last 48 h
 # The newest 100 open issues, plus every open epic and approved spec however old (`tracked`): a repo with
 # hundreds of open ideas would otherwise push a quiet epic or a backlog item off the page.
 ISSUE = "number title url updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number} subIssuesSummary{total completed} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number}}"
-GQL = """query($o:String!,$n:String!,$q:String!){
+GQL = """query($o:String!,$n:String!,$q:String!,$h:String!){
  tracked: search(type:ISSUE, query:$q, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
+ held: search(type:ISSUE, query:$h, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
  repository(owner:$o,name:$n){
  issues(states:OPEN, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ @ISSUE@ } }
  open: pullRequests(states:OPEN, first:60, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url isDraft createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
@@ -229,6 +235,8 @@ def gh_repo(full):
             f"n={n}",
             "-f",
             f"q={q}",
+            "-f",
+            f'h=repo:{full} is:issue is:open label:"loop:hold"',
         ],
         capture_output=True,
         text=True,
@@ -238,7 +246,7 @@ def gh_repo(full):
     if out.returncode:
         raise RuntimeError(out.stderr.strip()[:200])
     data = json.loads(out.stdout)["data"]
-    return {**data["repository"], "tracked": data["tracked"]}
+    return {**data["repository"], "tracked": data["tracked"], "held": data["held"]}
 
 
 SESSION_ID = re.compile(r"/c/([0-9a-f]{32})\b")
@@ -296,7 +304,8 @@ def shape_repo(full, r, sessions_by_pr, now):
             }
         )
     issues = {}
-    for i in r["issues"]["nodes"] + [t for t in (r.get("tracked") or {}).get("nodes", []) if t]:
+    searched = [t for key in ("tracked", "held") for t in (r.get(key) or {}).get("nodes", []) if t]
+    for i in r["issues"]["nodes"] + searched:
         if i["number"] in issues:
             continue
         labels = [l["name"] for l in i["labels"]["nodes"]]
@@ -566,6 +575,9 @@ def extract_elicitation(e, row, asks, now):
         "blocking": is_blocking_elicitation(e),
         "created_at": created_at,
         "source": "inbox",
+        "record": factory_asks.adapter().card_ask(row["id"], e)
+        if factory_asks.adapter_path()
+        else None,
     }
 
 
@@ -1314,150 +1326,100 @@ def build_initiatives(manifest_entries, repos, sessions, cards, now):
     return initiatives, ref_to_init
 
 
-def build_action_queue(cards, repos, sessions, board_bullets, ref_to_init, now):
-    """Unclogged Needs You payload: quick approvals, grouped question cards, and parked board reminders."""
-    sess_by_id = {s["id"]: s for s in sessions}
-    approvals = []
-    grouped_raw: dict[str, list[dict]] = {}
-    covered_refs: set[tuple[str, int]] = set()
-    cards_per_sess: dict[str, int] = {}
-    for c in cards:
-        cards_per_sess[c["session"]] = cards_per_sess.get(c["session"], 0) + 1
-
-    for c in cards:
-        sess = sess_by_id.get(c["session"])
-        text = f"{c.get('header', '')} {c.get('question', '')} {c.get('ask', '')}"
-        refs = _extract_refs_from_text(text)
-        init_id = ref_to_init.get(c["session"]) or next(
-            (ref_to_init.get(f"{f}#{n}") for f, n in refs if f"{f}#{n}" in ref_to_init), None
-        )
-        is_approval = bool(c.get("blocking"))
-        kind = "approval"
-        if not is_approval:
-            if APPROVAL_MERGE_RE.search(text):
-                is_approval, kind = True, "merge"
-            elif APPROVAL_SPEC_RE.search(text):
-                is_approval, kind = True, "spec"
-            elif (
-                sess
-                and is_coordinator(sess)
-                and cards_per_sess.get(c["session"], 0) <= 2
-                and APPROVAL_COORD_RE.search(text)
-            ):
-                is_approval, kind = True, "approval"
-        if is_approval:
-            covered_refs.update(refs)
-            gh_url = ""
-            if refs:
-                f, n = refs[0]
-                gh_url = f"https://github.com/{f}/{'pull' if kind == 'merge' else 'issues'}/{n}"
-            approvals.append(
-                {
-                    "kind": kind,
-                    "source": "card",
-                    "id": c.get("id") or "",
-                    "repo": c.get("repo") or (REPOS.get(refs[0][0]) if refs else None),
-                    "title": c.get("header") or c.get("title") or "Approval needed",
-                    "question": c.get("question") or c.get("ask") or "",
-                    "recommended": c.get("recommended") or "",
-                    "url": gh_url or c["link"],
-                    "session_link": c["link"],
-                    "session_title": c.get("title") or "",
-                    "created_at": c.get("created_at") or now,
-                    "initiative_id": init_id,
-                }
-            )
-        else:
-            grouped_raw.setdefault(c["session"], []).append({**c, "initiative_id": init_id})
-
-    # Add GitHub merge/owner gates not already covered by an open card.
+def owner_backlog(repos):
+    """Parked for the owner, outside the Needs You Now count: open issues on `loop:hold`, and a held PR only when it
+    closes no issue and its sessions are all archived (where an archived session's ask lands). A held PR otherwise is
+    a stop order, never backlog."""
+    out = []
     for r in repos:
         rname = r.get("repo") or r["full"]
-        for p in r.get("prs") or []:
-            ref = (r["full"], p["number"])
-            if ref in covered_refs:
-                continue
-            if p.get("needs_owner") or (
-                p.get("risk_high") and p.get("ci") == "pass" and not p.get("draft")
-            ):
-                covered_refs.add(ref)
-                approvals.append(
-                    {
-                        "kind": "merge",
-                        "source": "github",
-                        "id": f"pr-{rname}-{p['number']}",
-                        "repo": rname,
-                        "title": f"PR #{p['number']} {p.get('title', '')}",
-                        "question": "High-risk PR ready for merge approval"
-                        if p.get("risk_high")
-                        else "PR labelled needs-owner",
-                        "recommended": "Review & approve merge" if p.get("ci") == "pass" else "",
-                        "url": p.get("url", ""),
-                        "session_link": (p.get("sessions") or [{}])[0].get("link", ""),
-                        "session_title": "",
-                        "created_at": ts(p.get("updated")) or now,
-                        "initiative_id": ref_to_init.get(f"{r['full']}#{p['number']}"),
-                    }
-                )
-        for i in r.get("issues") or []:
-            ref = (r["full"], i["number"])
-            if not i.get("needs_owner") or ref in covered_refs:
-                continue
-            approvals.append(
-                {
-                    "kind": "spec" if i.get("stage") == "Idea" else "issue",
-                    "source": "github",
-                    "id": f"issue-{rname}-{i['number']}",
-                    "repo": rname,
-                    "title": f"#{i['number']} {i.get('title', '')}",
-                    "question": "Issue labelled needs-owner",
-                    "recommended": "",
-                    "url": i.get("url", ""),
-                    "session_link": (i.get("sessions") or [{}])[0].get("link", ""),
-                    "session_title": "",
-                    "created_at": ts(i.get("updated")) or now,
-                    "initiative_id": ref_to_init.get(f"{r['full']}#{i['number']}"),
-                }
-            )
-
-    approvals.sort(
-        key=lambda a: (0 if a.get("source") == "card" else 1, a.get("created_at") or now)
-    )
-
-    card_groups = []
-    for sid, clist in grouped_raw.items():
-        sess = sess_by_id.get(sid) or {}
-        oldest = min((c.get("created_at") or now for c in clist), default=now)
-        card_groups.append(
+        held = [("issue", i) for i in r.get("issues") or [] if "loop:hold" in i.get("labels", [])]
+        held += [
+            ("pr", p)
+            for p in r.get("prs") or []
+            if p.get("hold") and not p.get("issues") and p.get("claim") == "orphaned"
+        ]
+        out += [
             {
-                "session": sid,
-                "link": clist[0]["link"],
-                "title": clist[0]["title"],
-                "repo": clist[0].get("repo"),
-                "host": sess.get("host") or "",
-                "initiative_id": clist[0].get("initiative_id"),
-                "count": len(clist),
-                "oldest_at": oldest,
-                "cards": [
-                    {
-                        "id": c.get("id") or "",
-                        "header": c.get("header") or "",
-                        "question": c.get("question") or c.get("ask") or "",
-                        "recommended": c.get("recommended") or "",
-                        "created_at": c.get("created_at") or oldest,
-                    }
-                    for c in sorted(clist, key=lambda x: x.get("created_at") or oldest)
-                ],
+                "kind": kind,
+                "repo": rname,
+                "number": x["number"],
+                "title": x["title"],
+                "url": x.get("url", ""),
+                "updated": x.get("updated"),
+            }
+            for kind, x in held
+        ]
+    return sorted(out, key=lambda x: x.get("updated") or "", reverse=True)
+
+
+def opened_at(ask, card, now):
+    """When the ask was opened: its own time, else when its card was first seen."""
+    at = ask.get("opened")
+    if isinstance(at, (int, float)):
+        return float(at)
+    return ts(at) if at else (card or {}).get("created_at") or now
+
+
+def shape_asks(asks, repos, ref_to_init, now):
+    """The Needs You Now rows: every open ask, urgent first, then the longest waiting. An approval (or a wait for a
+    PR to close) on a PR already merged is dropped at once, before the done check closes it."""
+    by_name = {r["full"]: r for r in repos}
+    out = []
+    for ask in asks:
+        card = ask.get("card") or {}
+        full, _, number = str(ask.get("blocked_ref") or "").partition("#")
+        r = by_name.get(ALIASES.get(full, full)) or {}
+        number = int(number) if number.isdigit() else None
+        moot = ask["kind"] == "approval" or ask.get("done_check") == "github_pr_closed"
+        if moot and number in {p["number"] for p in r.get("merged") or []}:
+            continue
+        item = next(
+            (x for k in ("prs", "issues") for x in r.get(k) or [] if x["number"] == number), None
+        )
+        url = (item or {}).get("url") or (
+            f"https://github.com/{full}/issues/{number}" if number else ""
+        )
+        link = card.get("link") or ((item or {}).get("sessions") or [{}])[0].get("link", "")
+        title = (
+            f"#{number} {item['title']}" if item else card.get("title") or ask.get("blocked_ref")
+        )
+        out.append(
+            {
+                "id": ask["id"],
+                "kind": ask["kind"],
+                "urgency": ask.get("urgency") or "normal",
+                "ref": ask.get("blocked_ref") or "",
+                "repo": r.get("repo") or card.get("repo"),
+                "title": clean(title, 140),
+                "question": clean(ask.get("question") or card.get("question") or "", 220),
+                "recommended": card.get("recommended") or "",
+                "url": url or link,
+                "session_link": link,
+                "created_at": opened_at(ask, card, now),
+                "initiative_id": ref_to_init.get(card.get("session"))
+                or ref_to_init.get(f"{full}#{number}"),
             }
         )
-    card_groups.sort(key=lambda g: g.get("oldest_at") or now)
+    return sorted(out, key=lambda a: (a["urgency"] != "urgent", a["created_at"]))
 
-    parked_active = [b for b in board_bullets if not b.get("stale")]
-    parked_stale = [b for b in board_bullets if b.get("stale")]
+
+def build_action_queue(cards, repos, asks, board_bullets, ref_to_init, now):
+    """The Needs You Now payload: the open asks, the Owner backlog outside their count, prompts that hold a session
+    but are no ask (tool approvals), and the board's parked reminders."""
+    held = [
+        {k: c.get(k) for k in ("id", "title", "question", "link", "repo", "created_at")}
+        for c in cards
+        if c.get("blocking") and not c.get("record")
+    ]
     return {
-        "approvals": approvals,
-        "card_groups": card_groups,
-        "parked": {"active": parked_active, "stale": parked_stale},
+        "asks": shape_asks(asks, repos, ref_to_init, now),
+        "backlog": owner_backlog(repos),
+        "held_prompts": held,
+        "parked": {
+            "active": [b for b in board_bullets if not b.get("stale")],
+            "stale": [b for b in board_bullets if b.get("stale")],
+        },
     }
 
 
@@ -1591,7 +1553,7 @@ LAST_VIEW = [0.0]
 LAST_BY_PR = [{}]
 
 
-def collect(og, asks, gh_cache, now):
+def collect(og, asks, gh_cache, now, reconcile=False):
     errors = {}
     try:
         sessions, cards, by_pr, hosts = collect_omnigent(og, asks, now)
@@ -1624,7 +1586,19 @@ def collect(og, asks, gh_cache, now):
         print("initiatives", errors["initiatives"], file=sys.stderr)
     initiatives_list, ref_to_init = build_initiatives(manifest_entries, repos, sessions, cards, now)
     bullets = board_items(repos, sessions, LAST_ENDED_IDS[0])
-    action_queue = build_action_queue(cards, repos, sessions, bullets, ref_to_init, now)
+    asking, store = STATE.get("asking", []), STATE.get("ask_store")
+    try:
+        store = factory_asks.store(HOME)
+        if store == factory_asks.CARDS:
+            asking, closed = factory_asks.card_asks(cards, og, now, reconcile)
+            cards = [c for c in cards if c["id"] not in closed]
+        else:
+            found = {}
+            asking = factory_asks.github_asks(REPOS, HOME, now, reconcile, LAST_GITHUB_ASKS, found)
+            errors.update({k: clean(v, 200) for k, v in found.items()})
+    except Exception as e:  # noqa: BLE001 — keep the last asks and say why they are stale
+        errors["asks"] = clean(str(e), 200)
+    action_queue = build_action_queue(cards, repos, asking, bullets, ref_to_init, now)
     return {
         "asof": now,
         "github_asof": gh_cache.get("at"),
@@ -1632,6 +1606,8 @@ def collect(og, asks, gh_cache, now):
         "stages": STAGES,
         "needs": cards + board_needs(),
         "action_queue": action_queue,
+        "asking": asking,
+        "ask_store": store,
         "initiatives": initiatives_list,
         "stale_hours": STALE_HOURS,
         "sessions": sessions,
@@ -1651,7 +1627,7 @@ def loop(interval=60):
             client = (
                 client or omnigent()
             )  # retried each pass: a missing login must show, not kill the thread
-            snap = collect(*client, gh_cache, time.time())
+            snap = collect(*client, gh_cache, time.time(), reconcile=True)
             with LOCK:
                 STATE.clear()
                 STATE.update(snap)
@@ -1708,8 +1684,8 @@ class Page(BaseHTTPRequestHandler):
 
 def check():
     assert (
-        "search(type:ISSUE," in GQL and GQL.count("closedByPullRequestsReferences") == 2
-    )  # both issue lists ask the issue fields
+        "search(type:ISSUE," in GQL and GQL.count("closedByPullRequestsReferences") == 3
+    )  # every issue list asks the issue fields
     configure(
         cos_values.Values(
             {

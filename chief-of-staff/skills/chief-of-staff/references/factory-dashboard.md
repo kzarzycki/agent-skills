@@ -1,6 +1,6 @@
 # Factory Dashboard
 
-One page for what runs across the factory: an unclogged **Needs You Now** action queue (live approvals & grouped question cards, with board reminders separated into a collapsed drawer), **Active Initiatives** with stage pills and estimated `%` progress (combining deterministic auto-discovery with an optional `initiatives.yml` manifest), and below-the-fold **Ops tabs** (work by repo, claim gaps, backlog, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
+One page for what runs across the factory: **Needs You Now** (the open asks, with the Owner backlog and board reminders apart), **Active Initiatives** with stage pills and estimated `%` progress (combining deterministic auto-discovery with an optional `initiatives.yml` manifest), and below-the-fold **Ops tabs** (work by repo, claim gaps, backlog, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
 
     uv run scripts/factory.py --home <setup>           # serve on dashboard.bind:dashboard.port
     uv run scripts/factory.py --home <setup> --once    # collect once, print the JSON
@@ -24,13 +24,16 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.stale_hours` | hours of unparked silence before an active initiative is marked stale (default `24`) |
 | `dashboard.bind`, `dashboard.port` | where it serves, `127.0.0.1:8765` by default; a setup whose titles name private repos keeps 127.0.0.1 |
 
-## Action Queue ("Needs You Now")
+## Needs You Now
 
-The top-fold action queue separates live gates from free-text board reminders so stale bullets never pile up:
+The count is the open asks and nothing else: each is live work blocked on the owner, as the gatekeeper's `ask.py` defines it. A `needs-owner` label, a ready high-risk PR or a board bullet is not counted by itself.
 
-- **Quick approvals**: blocking elicitations, single-gate merge/spec question cards (showing `header`, `question`, and recommended first option), ready `risk:high` PRs with passing CI, and `needs-owner` PRs/issues (deduplicated against open cards).
-- **Open question cards (grouped)**: non-blocking multi-question cards grouped **1 row per session** with count, oldest age, and inline expandable preview of each card's header and recommended option.
-- **Parked / Board reminders**: `## Needs the owner` bullets from root `board.md` and `managers[*].board` sit in a collapsed drawer. Any bullet whose referenced `#N` issue/PR is closed/merged or whose referenced session is archived is flagged `stale` with its reason and hidden behind a nested toggle.
+- **Store** (`scripts/factory_asks.py`): the setup folder's loop config picks it, one per setup. With `backend: omnigent` the asks are the open question cards of live sessions; else they are each dashboard repo's ask comments (`ask.py list --repo`).
+- **Rows** show the ask's kind (`decision`, `approval`, `owner step`), `urgent` ones first, then the longest waiting, with the time the ask was opened (a card with no time of its own: when it was first seen). An approval, or a wait on a PR to close, whose PR is merged is dropped at once.
+- **Done checks**: the served page checks `approval` asks and asks with a `done_check` every 60 s, doubling to 5 min while nothing closes, and closes the ones that are over (a card is withdrawn, never answered). The issue stays open. `--once` closes nothing.
+- **Permission prompts, not asks**: a tool approval that holds a session is listed apart, outside the count.
+- **Owner backlog**, outside the count: open issues labelled `loop:hold`, and a held PR only when it closes no issue and every session on it is archived.
+- **Parked / Board reminders**: `## Needs the owner` bullets from root `board.md` and `managers[*].board`, in a collapsed drawer. A bullet whose `#N` is closed or merged, or whose session is archived, is flagged `stale` and hidden behind a nested toggle.
 
 ## Active Initiatives & Estimated Progress
 
@@ -46,7 +49,7 @@ A 2-layer hybrid guarantees nothing drops even if no manifest is maintained, whi
 | Source | What | How often |
 |---|---|---|
 | Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
-| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic and approved spec, however old. About 12 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
+| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 12 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | Omnigent's `omnigent_usage_*`: cost and tokens by harness, model, host, project and role (24 h, 7 d) and cost per PR (7 d); burn rate per harness (15 min) and the breaker's own gauges; breaker events (24 h); `omnigent_rate_limit_used_percent` | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
 

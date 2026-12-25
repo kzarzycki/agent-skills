@@ -428,17 +428,31 @@ def parser() -> argparse.ArgumentParser:
     closing.add_argument("--ref")
     closing.add_argument("--note", default="done", help="the answer, or why it is over")
     for name, said in (("list", "the open asks"), ("check", "close every ask that is over")):
-        verbs.add_parser(name, help=said).add_argument("--ref")
+        verb = verbs.add_parser(name, help=said)
+        verb.add_argument("--ref")
+        verb.add_argument("--repo", help="owner/name: its GitHub store, with no checkout of it")
     return top
 
 
 def main(argv: list[str]) -> int:
     args = parser().parse_args(argv)
     try:
-        root = gk.toplevel()
-        if adapter := adapter_store():
+        repo = getattr(args, "repo", None)
+        root = None if repo else gk.toplevel()
+        adapter = adapter_store()
+        if adapter and repo:
+            raise gk.Refused(
+                "ask.py: --repo reads the GitHub store, and this setup's asks are the adapter's"
+            )
+        if adapter:
             return subprocess.run([sys.executable, str(adapter), *argv], check=False).returncode
-        store: Any = LocalStore(root) if local_tracker() else GitHubStore()
+        store: Any
+        if repo:
+            os.environ["GH_REPO"] = repo  # this process reads and writes that one repo
+            store = GitHubStore()
+        else:
+            assert root
+            store = LocalStore(root) if local_tracker() else GitHubStore()
         if args.verb == "check":
             return check_asks(store, args)
         if args.verb == "list":
