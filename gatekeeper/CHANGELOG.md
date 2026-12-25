@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.190 - 2026-12-25
 
 - `check build` and `check merge` accept the demo `demo.sh` posts from a cloud session: a `blob/<commit sha>/<file>?raw=true` GIF, PNG or JPG link to the PR's own repo. The Claude Code footer a cloud session's proxy appends is no longer read as a linked demo, nor as `## Evidence` content (#1620).
