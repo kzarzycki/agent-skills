@@ -1,6 +1,6 @@
 # Factory Dashboard
 
-One page for what runs across the factory: **Needs You Now** (the open asks, with the Owner backlog and board reminders apart), **Active Initiatives** (started epics and standalone work, each with a state from real progress; parked and all other work folded below), and below-the-fold **Ops tabs** (work by repo, claim gaps, backlog, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
+One page for what runs across the factory: **Needs You Now** (the open asks, with the Owner backlog and board reminders apart), **Active Initiatives** (started epics and standalone work, each with a state from real progress; parked and all other work folded below), and below-the-fold **Ops tabs** (work by repo, ready to build, recently completed 48 h, spend and circuit breaker, session tree and hosts). `factory.py` collects and serves it, so nothing but that process keeps it fresh: no agent, no LLM tokens.
 
     uv run scripts/factory.py --home <setup>           # serve on dashboard.bind:dashboard.port
     uv run scripts/factory.py --home <setup> --once    # collect once, print the JSON
@@ -43,7 +43,7 @@ The count is the open asks and nothing else: each is live work blocked on the ow
 - **Parked**, folded: the same kinds of row whose epic or issue carries `loop:hold`, or whose manifest entry is paused.
 - **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, one-offs and any kind of session the page does not know.
 
-An epic nobody has started, and a manifest entry with no work, are in the **Backlog** tab beside the approved specs; one on `loop:hold` is in the Owner backlog.
+An approved issue nobody works on is not listed in its epic's row: the row says how many are ready to build and links to them in the **Ready to build** tab. Every other open story stays in the row.
 
 **State**, the first that holds. GitHub's `updatedAt` counts for none, since a comment moves it:
 
@@ -65,12 +65,20 @@ Each row shows the date of its last real progress: running now, the last story c
 
 **Estimated `%` rubric:** `Brainstorm (10%, 15% with an open ask) → Spec (25%) → Build (50%) → Verify (75%) → Merge (90%) → Done (100%)`. Multi-item and epic rows roll up across closed stories (100%) and open items. A session's `status.progress` label (0–100) or a manifest `progress_override` newer than 48 h and than the latest live transition overrides the rubric.
 
+## Ready to build
+
+The tab lists each approved issue (stage *Spec approved*) that has no open PR and no session on it, so an open `approved:spec` issue is here or in Active Initiatives, never in both; one on `loop:hold` that no epic holds is in the Owner backlog instead. A session is on an issue by the same rule as in Active Initiatives: a live lead, worker, verifier or direct session counts between its turns too.
+
+- **Groups**: one per epic (or manifest entry), titled as its row in Active Initiatives and marked when that row is parked, then the standalone issues. Bugs (`kind:bug`) come first in each group.
+- **Wait**: the time since `approved:spec` was last added (else the approval label the issue carries), never GitHub's `updatedAt`. It sorts both ways, longest first by default; bugs stay first and an issue with no known approval time last.
+- **Below, not counted in the tab**: epics nobody has started and no approved spec covers, and manifest entries with no work. An epic on `loop:hold` is in the Owner backlog.
+
 ## Sources
 
 | Source | What | How often |
 |---|---|---|
 | Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
-| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 12 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
+| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 15 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | Omnigent's `omnigent_usage_*`: cost and tokens by harness, model, host, project and role (24 h, 7 d) and cost per PR (7 d); burn rate per harness (15 min) and the breaker's own gauges; breaker events (24 h); `omnigent_rate_limit_used_percent` | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
 
@@ -81,17 +89,17 @@ The Omnigent client is the installed `omnigent-agents` skill's `omnigent_agent.p
 Each item's stage comes from what GitHub shows, so nobody keeps a label up to date:
 
 - **Idea**: an open issue without an approved spec.
-- **Spec approved**: `approved:spec`, `spec:paths` or `approved:plan`, and no open PR yet. These form the backlog.
+- **Spec approved**: `approved:spec`, `spec:paths` or `approved:plan`, and no open PR yet. *Ready to build* lists the ones nobody works on.
 - **Building**: a draft PR.
 - **Verifying**: a PR out of draft, or a verifier session running on it.
 - **Queued**: `queued`/`loop:queued`, `approved:merge`, an approving review, or Mergify's merge-queue check in progress.
 - **Shipped**: merged. *Recently completed* lists the stories closed as completed and the PRs merged in the last 48 h, newest first.
 
-An issue takes the stage of its most advanced open PR. An epic takes the stage of its least advanced open story. An epic someone has started shows whether anyone moves it instead: **Needs owner** when an open story carries `needs-owner`, **Active** when an open story is building, verifying or queued or has a running session, **Waiting** when stories shipped but nobody works on the rest (a sub-epic passes its status up). Its line names the next step: how many stories need a spec and how many are ready to build, or closing the epic once every story is done. A session belongs to every item it records: the refs in its `inherit.work_items` label (Omnigent copies `inherit.*` labels to the sessions a session starts), the PR Omnigent links to it, and its `omni.pr` label. A session that records none falls back to a PR or issue number in its title. A lead's own GitHub records also count, because every lead writes them, cloud VMs included: an issue shows the session its `Session` field names, and a PR the session its last `Owner: <link>` comment names. Either way the item also gets every session started under that lead (by `parent_session_id` or the creator label), so its workers and verifiers show without any label. Its role is its `omni.role` label, else a guess from its title; a lead found this way reads "lead".
+An issue takes the stage of its most advanced open PR. An epic takes the stage of its least advanced open story. An epic someone has started shows whether anyone moves it instead: **Needs owner** when an open story carries `needs-owner`, **Active** when an open story is building, verifying or queued or has a running session, **Waiting** when stories shipped but nobody works on the rest (a sub-epic passes its status up). Its line names the next step: how many stories need a spec and how many have an approved one, or closing the epic once every story is done. A session belongs to every item it records: the refs in its `inherit.work_items` label (Omnigent copies `inherit.*` labels to the sessions a session starts), the PR Omnigent links to it, and its `omni.pr` label. A session that records none falls back to a PR or issue number in its title. A lead's own GitHub records also count, because every lead writes them, cloud VMs included: an issue shows the session its `Session` field names, and a PR the session its last `Owner: <link>` comment names. Either way the item also gets every session started under that lead (by `parent_session_id` or the creator label), so its workers and verifiers show without any label. Its role is its `omni.role` label, else a guess from its title; a lead found this way reads "lead".
 
 ## Claims and lineage
 
-Each PR and issue in flight (building, verifying or queued) is **claimed** while a live session works on it, **orphaned** when only archived sessions did, and **unclaimed** when no session ever recorded it. An issue also counts the sessions on its open PRs. *Claim gaps* lists the orphaned and unclaimed ones, so work nobody holds shows up. Archived sessions show as struck-through chips that still link to the session.
+Each PR and issue in flight (building, verifying or queued) is **claimed** while a live session works on it, **orphaned** when only archived sessions did, and **unclaimed** when no session ever recorded it. An issue also counts the sessions on its open PRs. *Work by repo* marks the orphaned and unclaimed ones. Archived sessions show as struck-through chips that still link to the session.
 
 *Session tree* nests every live session under the one that started it (`parent_session_id`, else the creator label) and names the PRs and issues each records.
 
