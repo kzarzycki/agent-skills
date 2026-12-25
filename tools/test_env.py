@@ -77,6 +77,9 @@ SESSION = (
     "AGENT_SESSION_ID",
     "CURSOR_AGENT",
     "ANTIGRAVITY_SESSION_ID",
+    # the backend a session runs in, by which agents.py starts its children (#5011)
+    "OMNIGENT",
+    "HERDR_ENV",
     "OMNIGENT_SESSION_LINK",  # engineering-loop's loop.session_link() reads it, through a constant (#3879, #4679)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",

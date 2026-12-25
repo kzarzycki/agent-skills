@@ -55,6 +55,16 @@ def test_with_nothing_configured_an_agent_runs_on_the_harness_in_use_and_no_mode
     assert choose("cloud: {}\n", role, env={"CODEX_THREAD_ID": "1"}).harness == "codex"
 
 
+def test_with_no_harness_configured_a_verifier_takes_the_lists_order_and_others_the_one_in_use() -> (
+    None
+):
+    text = "harnesses: [codex, claude]\nagents: {model: m-1}\n"
+    assert (choose(text).name, choose(text).model) == ("codex", "m-1")
+    got = choose(text, "worker")
+    assert (got.name, got.model) == ("claude", "m-1")
+    assert choose("harnesses: [codex]\n", "worker").name == "codex"  # the one in use isn't allowed
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_with_no_list_and_no_known_invoker_nothing_is_chosen(role) -> None:
     with pytest.raises(choice.Fail, match="invoking harness can't be determined"):

@@ -208,7 +208,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import fcntl
 import hashlib
 import http.client
@@ -263,8 +262,10 @@ def installed(skill: str) -> Path | None:
 
 def _load_choice() -> Any:
     """orchestrating-agents' ``choice.py``, which chooses what every start runs on, loaded by path under a name of this
-    module's, as ``claude_environments.py`` is."""
+    module's, as ``claude_environments.py`` is; agents.py's own where it runs this driver, so both raise one ``Fail``."""
     path = _resolver().installed("orchestrating-agents") / "choice.py"
+    if (theirs := sys.modules.get("choice")) and getattr(theirs, "__file__", "") == str(path):
+        return theirs
     spec = importlib.util.spec_from_file_location(f"{__name__}_choice", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -304,6 +305,7 @@ resolve_role = CHOICE.resolve_role
 role_fields = CHOICE.role_fields
 role_files = CHOICE.role_files
 roles_with = CHOICE.roles_with
+text_or_file = CHOICE.text_or_file
 
 # the roles whose sessions are a PR's throwaway children: their Claude sessions launch lean, and a merge or a taken
 # result may finish them. A `tools` key alone makes no role one of them (a lead declares it and keeps everything)
@@ -10166,26 +10168,6 @@ def add_standing(path: Path, text: str) -> None:
 
 def reason(e: Exception) -> str:
     return str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
-
-
-def text_or_file(arg: str) -> tuple[str, Path | None]:
-    """A brief or message argument: the file it names, read, and that file; else the text itself
-    and None, when it reads as text (it holds whitespace, or is too long for a file name). One word
-    naming no file (nothing there, a directory, a path through a file) is a usage error (exit 2),
-    since it is most likely a mistyped path; a file that exists but can't be read exits 1."""
-    try:
-        return Path(arg).read_text(), Path(arg)
-    except OSError as e:
-        no_file = isinstance(e, (FileNotFoundError, IsADirectoryError, NotADirectoryError))
-        if e.errno == errno.ENAMETOOLONG or (no_file and re.search(r"\s", arg)):
-            return arg, None
-        error = Fail(
-            f"{arg}: no such file; pass a file or the text itself"
-            if no_file
-            else f"{arg}: {reason(e)}"
-        )
-        error.code = 2 if no_file else 1
-        raise error from e
 
 
 def keeps(args: argparse.Namespace, verifier: bool) -> bool:

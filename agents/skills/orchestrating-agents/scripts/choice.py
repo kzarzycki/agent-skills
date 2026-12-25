@@ -2,14 +2,15 @@
 
 ``choose`` takes the loop config (loop_config.py), the role, the flags, the author's signature and the backend's
 ``probe`` (why a candidate can't run here, else ''), and gives a ``Choice``. `harnesses:` is permission and
-`agents.<role>` preference: a candidate outside the list is skipped, and with no harness configured the ones allowed are
-the candidates. Around it: the model families, the cloud pools' balancing, the job's size and risk, the records of a
+`agents.<role>` preference: a candidate outside the list is skipped, and with no harness configured a verifier takes the
+list's order and any other role the harness in use. Around it: the model families, the cloud pools' balancing, the job's size and risk, the records of a
 harness found out of quota or logged out, and where a role's file is. agents.py and the Omnigent driver load this file
 by path; it starts nothing. A module, not a command: ../references/loop-config.md documents the config."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import json
 import os
@@ -44,6 +45,26 @@ class Fail(Exception):
 
     code = 1
     status: int | None = None
+
+
+def text_or_file(arg: str) -> tuple[str, Path | None]:
+    """A brief or message argument: the file it names, read, and that file; else the text itself
+    and None, when it reads as text (it holds whitespace, or is too long for a file name). One word
+    naming no file (nothing there, a directory, a path through a file) is a usage error (exit 2),
+    since it is most likely a mistyped path; a file that exists but can't be read exits 1."""
+    try:
+        return Path(arg).read_text(), Path(arg)
+    except OSError as e:
+        no_file = isinstance(e, (FileNotFoundError, IsADirectoryError, NotADirectoryError))
+        if e.errno == errno.ENAMETOOLONG or (no_file and re.search(r"\s", arg)):
+            return arg, None
+        error = Fail(
+            f"{arg}: no such file; pass a file or the text itself"
+            if no_file
+            else f"{arg}: {e.strerror or e}"
+        )
+        error.code = 2 if no_file else 1
+        raise error from e
 
 
 class GhFail(Fail):
@@ -1286,6 +1307,11 @@ def choose(
                 f"--author {author} names no model family, so `cross_family: required` can't be kept: give the"
                 " author's harness or signature (<harness>/<model>/<effort>)"
             )
+    own = LOOP_CONFIG.invoking_harness(env)
+    if (
+        role != "verifier" and own in allowed
+    ):  # the list permits; only a verifier prefers its order (#5009)
+        allowed = [own, *(name for name in allowed if name != own)]
     candidates = role_candidates(got, allowed)
     pick, states = select_harness(
         candidates,
