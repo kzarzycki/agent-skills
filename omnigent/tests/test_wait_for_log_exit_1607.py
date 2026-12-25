@@ -164,28 +164,99 @@ def test_job_py_writes_loop_exit_and_wait_for_reads_real_exit_code(
     assert non_blank[-1] == f"loop-exit {gpid} 3"
 
 
+def test_log_only_wait_for_reads_loop_exit_without_pid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """wait-for --log (without --pid) reads `loop-exit <pid> <n>` and prefers it over a bare `exit`."""
+    monkeypatch.setattr(oa, "WAIT_FOR_EVERY", 0.01)
+    log = tmp_path / "run.log"
+    argv = ["wait-for", "--log", str(log), "--budget", "0.05"]
+
+    log.write_text("run 12345\n4 passed\nloop-exit 12345 0\n")
+    assert oa.main(argv) == 0
+    assert capsys.readouterr().out == "exit 0\n4 passed\n"
+
+    log.write_text("run 12345\nexit 0\nFAILED test_x\nloop-exit 12345 3\n")
+    assert oa.main(argv) == 3
+    assert capsys.readouterr().out.splitlines() == [
+        "exit 3",
+        "run 12345",
+        "exit 0",
+        "FAILED test_x",
+    ]
+
+
+def test_job_py_precedes_loop_exit_with_newline_when_output_lacks_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Output without a trailing newline never concatenates with `loop-exit <pid> <n>`."""
+    monkeypatch.setattr(oa, "WAIT_FOR_EVERY", 0.02)
+    rec = tmp_path / "job.json"
+    log = tmp_path / "job.log"
+    pidfile = tmp_path / "job.pid"
+    started = subprocess.run(
+        [
+            sys.executable,
+            str(JOB_PY),
+            "start",
+            "--record",
+            str(rec),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pidfile),
+            "--",
+            "sh",
+            "-c",
+            "printf abc; exit 0",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert started.returncode == 0
+    rc = oa.main(["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "30"])
+    assert rc == 0
+    assert capsys.readouterr().out == "exit 0\nabc\n"
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        data = json.loads(rec.read_text(encoding="utf-8"))
+        if data.get("status") == "exited":
+            break
+        time.sleep(0.05)
+    gpid = data["guardian_pid"]
+    assert f"abc\nloop-exit {gpid} 0\n" in log.read_text(encoding="utf-8")
+
+
 def test_no_pack_copy_writes_legacy_exit_recipe() -> None:
-    """Every copy of the detached recipe in the pack writes `loop-exit <pid> <n>`, never `echo "exit $?"`."""
+    """Every tracked copy of the detached recipe in the pack writes `loop-exit <pid> <n>`, never `echo "exit $?"`."""
     offenders: list[str] = []
     skip_dirs = {
-        ".git",
         ".agents",
         ".claude",
         "tests",
         "acceptance",
         "changelog.d",
-        "__pycache__",
-        ".venv",
     }
-    for path in REPO.rglob("*"):
-        if not path.is_file() or path.suffix not in {".py", ".md", ".sh"}:
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    for raw in tracked.split(b"\0"):
+        if not raw:
             continue
-        if path.name == "CHANGELOG.md":
+        rel = Path(raw.decode("utf-8", errors="surrogateescape"))
+        if rel.suffix not in {".py", ".md", ".sh"} or rel.name == "CHANGELOG.md":
             continue
-        if any(part in skip_dirs for part in path.relative_to(REPO).parts):
+        if any(part in skip_dirs for part in rel.parts):
+            continue
+        path = REPO / rel
+        if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for lineno, line in enumerate(text.splitlines(), 1):
             if any(pat.search(line) for pat in LEGACY_RECIPE_PATTERNS):
-                offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
+                offenders.append(f"{rel}:{lineno}: {line.strip()}")
     assert not offenders, "Legacy detached exit recipe found:\n" + "\n".join(offenders)

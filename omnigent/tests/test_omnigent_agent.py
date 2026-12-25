@@ -8722,10 +8722,11 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     assert not release.exists()
     assert json.loads(record.read_text())["status"] == "running"
     release.touch()
+    expected_exit = f"loop-exit {pid.read_text().strip()} 3\n"
     deadline = time.monotonic() + 10
-    while not (log.is_file() and "exit 3\n" in log.read_text()) and time.monotonic() < deadline:
+    while not (log.is_file() and expected_exit in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert "exit 3\n" in log.read_text()
+    assert expected_exit in log.read_text()
     assert json.loads(record.read_text())["exit_code"] == 3
     assert int(pid.read_text()) != os.getpid()
 

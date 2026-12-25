@@ -666,8 +666,15 @@ def safe_append_log(log_path: Path | None, line: str) -> None:
         return
     with contextlib.suppress(OSError, BrokenPipeError):
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_nl = False
+        with contextlib.suppress(OSError), open(log_path, "rb") as reader:
+            reader.seek(0, os.SEEK_END)
+            if reader.tell() > 0:
+                reader.seek(-1, os.SEEK_END)
+                needs_nl = reader.read(1) != b"\n"
+        payload = (f"\n{line}" if needs_nl else line).encode("utf-8")
         with open(log_path, "ab", buffering=0) as handle:
-            handle.write(line.encode("utf-8"))
+            handle.write(payload)
 
 
 def caller_protected_ids() -> tuple[set[int], set[int]]:
