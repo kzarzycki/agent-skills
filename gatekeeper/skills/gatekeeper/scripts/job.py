@@ -366,11 +366,11 @@ def _environment(block: bytes) -> list[bytes]:
     if len(block) < head:
         return []
     argc = struct.unpack_from("i", block)[0]
-    path_end = block.find(b"\0", head)
-    if argc < 0 or path_end < 0:
+    if argc < 0:
         return []
+    after_path = block[head:].partition(b"\0")[2].lstrip(b"\0")
     # the last piece is what follows the final NUL: nothing, or a piece cut short
-    pieces = block[path_end:].lstrip(b"\0").split(b"\0")[:-1]
+    pieces = after_path.split(b"\0")[:-1]
     entries = pieces[argc:]
     return entries[: entries.index(b"")] if b"" in entries else entries
 

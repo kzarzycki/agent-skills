@@ -407,6 +407,7 @@ ID = b"AGENT_JOB_ID=job-x"
         ([b"worker"], [b"MESSAGE=checking " + ID + b" now"], False),
         ([b"worker"], [b"MESSAGE=x AGENT_JOB_ANCESTORS=job-x"], False),
         ([b"worker"], [ID + b"y"], False),
+        ([b"worker"], [b"MESSAGE=x AGENT_JOB_ANCESTORS=job-a,job-x"], False),
     ],
     ids=[
         "env",
@@ -417,6 +418,7 @@ ID = b"AGENT_JOB_ID=job-x"
         "in-a-value",
         "ancestor-in-a-value",
         "longer",
+        "ancestor-list-in-a-value",
     ],
 )
 def test_only_a_whole_environment_entry_names_the_job(argv, env, mine) -> None:
