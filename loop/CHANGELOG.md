@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.184 - 2026-12-25
+
+- `loop.py ask-guard` flags a turn that ends `USER NEEDED` with no open ask (#5285).
+
 ## 0.37.183 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
