@@ -154,6 +154,7 @@ def everything() -> tuple[list[dict], list[dict]]:
         sess("solo-lead", "lead"),
         sess("brainstorm", "brainstorm"),
         sess("direct", "direct"),
+        sess("idle-chat", "direct", updated=NOW - 9 * DAY),
         sess("held-worker", "worker", "idle", 9),
         sess("idle-worker", "worker"),
         sess("idle-verifier", "verifier"),
@@ -191,6 +192,7 @@ def test_every_pr_and_session_is_in_exactly_one_row(factory) -> None:
     assert where == {
         "prs": {"pr-a-53"},
         "dependencies": {"pr-a-54", "pr-a-55"},
+        "chats": {"sess-idle-chat"},
         "helpers": {"sess-idle-worker", "sess-idle-verifie"},
         "other": {"sess-busy-worker", "sess-alert", "sess-one-off", "sess-mystery"},
     }
@@ -651,7 +653,7 @@ def test_the_folded_headers_count_every_row(factory) -> None:
     assert len(listed(html)) == len(rows(w))
     head = html[html.index('id="other-work"') :].split("</summary>")[0]
     counts = [int(n) for n in re.findall(r"\((\d+)", re.sub(r"<[^>]+>", "", head))]
-    assert counts == [9, 1, 2, 2, 4] and "1 failing CI" in head
+    assert counts == [10, 1, 2, 1, 2, 4] and "1 failing CI" in head
     assert '<details class="fold" id="other-work">' in html  # folded
     assert '<details class="fold" id="parked"><summary>Parked (1)' in html
     assert "Check for remaining work, then close or add a story." in html
@@ -665,3 +667,10 @@ def test_the_page_escapes_what_a_row_carries(factory) -> None:
     entries = [{"id": "x", "title": bad}]
     e = epic(1, 0, 1, title=bad)
     assert "<img" not in render(work(factory, [repo(issues=[e])], manifest=entries))
+
+
+def test_a_link_moves_no_ask_of_a_session_a_manifest_entry_lists(factory) -> None:
+    entry = {"id": "x", "title": "X", "sessions": ["s"]}
+    asks = [ask(session="s", links=["o/a#1"])]
+    w = work(factory, [repo(issues=[epic(1, 0, 1)])], [sess("s", "lead")], asks, [entry])
+    assert [r["id"] for r in w["main"] if r["state"] == "needs_you"] == ["x"]

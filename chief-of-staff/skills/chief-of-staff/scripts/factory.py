@@ -916,7 +916,7 @@ def board_items(repos, sessions, ended_ids):
 
 
 def partition_work(manifest, repos, sessions, asks, now):
-    """Active Initiatives: ({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, ref or session id
+    """Active Initiatives: ({main, parked, other_work, caps, ready, unstarted_epics, unstarted}, ask id
     -> row id), with every open PR and every live session but a coordinator's in exactly one row, and every idle
     approved issue in `ready` instead (factory_work.py has the rules).
     `asks` are `shape_asks`'s rows."""
@@ -960,10 +960,11 @@ def owner_backlog(repos):
     return sorted(out, key=lambda x: x.get("updated") or "", reverse=True)
 
 
-def shape_asks(asks, repos, ref_to_init):
+def shape_asks(asks, repos):
     """The Needs You Now rows: every open ask, urgent first, then the longest waiting, unknown times last. An
     approval (or a wait for a PR to close) on a PR already merged is dropped at once, before the done check closes
-    it."""
+    it. `links`, the items the raw question links, places the ask and never leaves the collector: it can name a repo
+    the page redacts."""
     by_name = {r["full"]: r for r in repos}
     out = []
     for ask in asks:
@@ -1000,14 +1001,13 @@ def shape_asks(asks, repos, ref_to_init):
                 "session": asker,
                 "session_link": link,
                 "created_at": opened_at(ask.get("opened")) or card.get("created_at"),
-                "initiative_id": ref_to_init.get(f"{ALIASES.get(full, full)}#{number}")
-                or ref_to_init.get(asker),
+                "links": [f"{m[1]}#{m[2]}" for m in GH_URL_RE.finditer(ask.get("question") or "")],
             }
         )
     return sorted(out, key=lambda a: (a["urgency"] != "urgent", a["created_at"] or float("inf")))
 
 
-def build_action_queue(cards, repos, asks, board_bullets, ref_to_init):
+def build_action_queue(cards, repos, asks, board_bullets, ask_to_init):
     """The Needs You Now payload: the open asks, the Owner backlog outside their count, prompts that hold a session
     but are no ask (tool approvals), and the board's parked reminders."""
     held = [
@@ -1016,7 +1016,11 @@ def build_action_queue(cards, repos, asks, board_bullets, ref_to_init):
         if c.get("blocking") and not c.get("record")
     ]
     return {
-        "asks": shape_asks(asks, repos, ref_to_init),
+        "asks": [
+            {k: v for k, v in a.items() if k != "links"}
+            | {"initiative_id": ask_to_init.get(a["id"])}
+            for a in shape_asks(asks, repos)
+        ],
         "backlog": owner_backlog(repos),
         "held_prompts": held,
         "parked": {
@@ -1209,10 +1213,10 @@ def collect(og, asks, gh_cache, now, reconcile=False):
             errors.update({k: clean(v, 200) for k, v in found.items()})
     except Exception as e:  # noqa: BLE001 — keep the last asks and say why they are stale
         errors["asks"] = clean(str(e), 200)
-    work, ref_to_init = partition_work(
-        manifest_entries, repos, sessions, shape_asks(asking, repos, {}), now
+    work, ask_to_init = partition_work(
+        manifest_entries, repos, sessions, shape_asks(asking, repos), now
     )
-    action_queue = build_action_queue(cards, repos, asking, bullets, ref_to_init)
+    action_queue = build_action_queue(cards, repos, asking, bullets, ask_to_init)
     return {
         "asof": now,
         "github_asof": gh_cache.get("at"),

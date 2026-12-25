@@ -155,7 +155,7 @@ function setFilter(f) { FILTER = f; storeSet("factory.filter", f); rerender(); }
 function setTab(t) { TAB = t; storeSet("factory.tab", t); rerender(); }
 const SORTS = (() => { try { return JSON.parse(storeGet("factory.sort", "{}")) || {}; } catch (_) { return {}; } })();
 // What each key sorts by. `state` is the order the collector gave: needs you, moving, all stories done, stalled.
-const SORT_KEYS = {state: ["State", r => r.order], progress: ["Progress", r => r.progress_ratio], recency: ["Recency", r => r.last_progress_at],
+const SORT_KEYS = {state: ["State", r => r.order], progress: ["Progress", r => r.progress_ratio], recency: ["Recency", r => r.last_used_at ?? r.last_progress_at],
   age: ["Age", r => r.created_at], repo: ["Repo", r => r.repo], cost: ["Cost", r => r.cost]};
 // Ready to build sorts by the wait alone: the earlier the approval, the longer the wait.
 const READY_KEYS = {wait: ["Wait", i => i.approved_at && -i.approved_at]};
@@ -376,7 +376,8 @@ function initRow(it) {
   if (it.stories && it.stories[1]) chips.push('<span>'+it.stories[0]+'/'+it.stories[1]+' done</span>');
   if (it.ready) chips.push('<a class="chip" href="#ready-'+esc(it.id)+'" data-tab="ready">'+it.ready+' ready to build</a>');
   if (it.cost != null) chips.push('<span title="cost of its PRs\' sessions, 7 days">'+usd(it.cost)+'</span>');
-  chips.push('<span title="a story closed or a PR merged">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
+  if (it.last_used_at) chips.push('<span title="the latest use of the chat or a session under it">last used '+day(it.last_used_at)+' ('+ago(it.last_used_at)+')</span>');
+  else chips.push('<span title="a story closed or a PR merged">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
   if (it.created_at) chips.push('<span>opened '+ago(it.created_at)+'</span>');
 
   let body = "";
