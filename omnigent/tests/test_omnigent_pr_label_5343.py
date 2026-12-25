@@ -168,13 +168,32 @@ def test_a_worker_of_several_prs_is_replaced_once_all_are_taken(
     assert omnigent_agent.replaced(og, "w", rows[0]) is gone
 
 
+@pytest.mark.parametrize(
+    "other", [{"created_at": 1}, {"labels": {"omni.role": "proof", "omni.pr": "o/r#7"}}]
+)
+def test_an_older_worker_or_another_role_on_the_pr_replaces_nobody(other: dict) -> None:
+    labels = {"omni.role": "worker", "omni.pr": "o/r#7"}
+    mine = {"id": "w", "created_at": 2, "labels": labels}
+    og = base.FakeOmnigent()
+    rows = [mine, {"id": "n", "created_at": 3, "labels": labels, **other}]
+    og.call = lambda *_, **__: {"data": rows}  # type: ignore[method-assign]
+    assert omnigent_agent.replaced(og, "w", mine) is False
+
+
 def test_a_cloud_session_is_told_to_link_the_pr_it_opens() -> None:
     assert "sys_session_link_pr" in omnigent_agent.CLOUD_NOTE
 
 
 @pytest.mark.parametrize(
     ("label", "matches"),
-    [("7", True), ("#7", True), ("o/r#7", True), ("o/r#3, o/r#7", True), ("o/r#17,o/r#3", False)],
+    [
+        ("7", True),
+        ("#7", True),
+        ("o/r#7", True),
+        ("o/r#3, o/r#7", True),
+        ("o/r#7,o/r#3", True),
+        ("o/r#17,o/r#3", False),
+    ],
 )
 def test_the_activity_telemetry_finds_a_pr_among_several(label: str, matches: bool) -> None:
     scripts = Path(omnigent_agent.__file__).parents[2] / "omnigent-telemetry" / "scripts"
