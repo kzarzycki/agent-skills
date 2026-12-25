@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.186 - 2026-12-25
+
+- An approval's record says how it was given: a `Given:` line on `spec`, `plan`, `merge` and `breakglass` (a question card, `verified` or `unverified`; an agent session with no card; a person's terminal or label), and on `spec` and `plan` a sentence that says the same. `approve --question-id <id>` names the card and refuses one the ask store reads as anything but `answered`. The gate now finds a `merge` or `breakglass` record under any one plain sentence, not only `Approved by the owner.`, which those two keep until every repo's gatekeeper is this one (#5304).
+- **A product change can be made to need an end-to-end test.** With `land.head_proof.test_paths` set, `check merge` and `land`
+  refuse a PR that changes files outside `test_paths` and `exempt_paths` unless it adds or edits an end-to-end test and the
+  head's `head_proof.status` names it; a `default` status no longer counts. A refactor lands on the verifier's
+  `Behaviour change: no (<test>)` naming the covering test that ran. Without `test_paths` nothing changes (#5306, #3410).
+
 ## 0.37.185 - 2026-12-25
 
 - **A proof recorded after a push no longer leaves `loop:approvals` stale.** `record approval merge`, `record verdict`,
