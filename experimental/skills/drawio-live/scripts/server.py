@@ -9,7 +9,6 @@ Usage: server.py FILE [--port 8765] [--host AUTO] [--editor-url URL]
   --host defaults to the machine's Tailscale IP (100.64/10) if present,
   else 127.0.0.1. --editor-url defaults to http://<host>:8090/.
 """
-
 import argparse, hashlib, json, os, socket, sys, tempfile
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -18,7 +17,6 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 
 def tailscale_ip():
     import subprocess
-
     ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
     try:
         ips += socket.gethostbyname_ex(socket.gethostname())[2]
@@ -27,7 +25,7 @@ def tailscale_ip():
     for ip in ips:
         if ip.count(".") == 3:
             a, b = (int(x) for x in ip.split(".")[:2])
-            if a == 100 and 64 <= b <= 127:  # Tailscale CGNAT range 100.64/10
+            if a == 100 and 64 <= b <= 127:   # Tailscale CGNAT range 100.64/10
                 return ip
     return "127.0.0.1"
 
@@ -63,11 +61,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(ROOT, "index.html")) as f:
-                page = (
-                    f.read()
-                    .replace("{{EDITOR_URL}}", EDITOR_URL)
-                    .replace("{{TITLE}}", os.path.basename(FILE))
-                )
+                page = (f.read()
+                        .replace("{{EDITOR_URL}}", EDITOR_URL)
+                        .replace("{{TITLE}}", os.path.basename(FILE)))
             self._send(200, page.encode(), "text/html; charset=utf-8")
         elif self.path == "/diagram":
             data, etag = read_file()
@@ -86,7 +82,7 @@ class H(BaseHTTPRequestHandler):
         if not data.lstrip().startswith(b"<"):
             return self._send(400, b"not xml", "text/plain")
         etag = hashlib.sha1(data).hexdigest()
-        if etag == read_file()[1]:  # identical content: don't touch the file's mtime
+        if etag == read_file()[1]:   # identical content: don't touch the file's mtime
             return self._send(200, json.dumps({"etag": etag}).encode())
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(FILE))
         with os.fdopen(fd, "wb") as f:
@@ -98,8 +94,6 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
-print(
-    f"drawio-live bridge: http://{HOST}:{args.port}/ -> {FILE} (editor: {EDITOR_URL})",
-    file=sys.stderr,
-)
+print(f"drawio-live bridge: http://{HOST}:{args.port}/ -> {FILE} (editor: {EDITOR_URL})",
+      file=sys.stderr)
 HTTPServer((HOST, args.port), H).serve_forever()

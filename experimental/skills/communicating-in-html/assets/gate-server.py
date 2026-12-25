@@ -13,7 +13,6 @@ Usage:
   gate-server.py --dir <root> --port 8877 \
       --state _gate/state.json --answers _gate/answers
 """
-
 import argparse
 import json
 import time

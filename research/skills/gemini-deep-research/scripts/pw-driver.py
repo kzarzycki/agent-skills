@@ -69,8 +69,8 @@ URL_NEW = "https://gemini.google.com/app"
 
 NAV_TIMEOUT = 45
 ACTION_TIMEOUT = 30
-POLL_INTERVAL_S = 60  # research completion poll interval
-PROGRESS_EVERY = 5  # emit RESEARCH_PROGRESS every N polls
+POLL_INTERVAL_S = 60           # research completion poll interval
+PROGRESS_EVERY = 5             # emit RESEARCH_PROGRESS every N polls
 PLAN_POLL_INTERVAL_S = 3
 
 # Exit codes (kept as module-level so callers can reference them)
@@ -174,7 +174,9 @@ class Pw:
         network error (Chrome briefly offline, port not yet listening, etc).
         """
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=2) as r:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/json/list", timeout=2
+            ) as r:
                 return json.loads(r.read())
         except Exception:
             return []
@@ -632,7 +634,9 @@ EXTRACT_SCRIPT_PATH = Path(__file__).parent / "extract-report-pw.js"
 
 
 # Regex for Gemini tab URLs that imply a logged-in session.
-_LOGGED_IN_PATH_RE = re.compile(r"^https://gemini\.google\.com/app")
+_LOGGED_IN_PATH_RE = re.compile(
+    r"^https://gemini\.google\.com/app"
+)
 
 
 def _scan_targets_for_login(targets: list[dict]) -> dict | None:
@@ -666,8 +670,7 @@ def cmd_login(pw: Pw, args) -> int:
     # just reuse it and the user would never see a visible window.
     subprocess.run(
         ["pkill", "-f", f"remote-debugging-port={pw.port}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     time.sleep(1.5)
     print("Launching Chrome for Gemini login...", flush=True)
@@ -692,8 +695,7 @@ def cmd_login(pw: Pw, args) -> int:
         # 1) Tab-enumeration check: scan every open tab
         targets = pw.list_targets()
         gemini_pages = [
-            (t.get("url") or "")
-            for t in targets
+            (t.get("url") or "") for t in targets
             if t.get("type") == "page" and "gemini.google.com" in (t.get("url") or "")
         ]
         sig = tuple(sorted(gemini_pages))
@@ -837,9 +839,7 @@ def cmd_start_research(pw: Pw, args) -> int:
             break
         # Preferred: click the sidebar "New chat" link — it's an <a href="/app">
         # handled by the SPA router, which reliably resets conversation state.
-        _run_js(
-            pw,
-            r"""
+        _run_js(pw, r"""
             const candidates = Array.from(document.querySelectorAll(
               'a[aria-label="New chat"], button[aria-label="New chat"], [aria-label="New chat"]'
             )).filter(e => e.offsetParent);
@@ -850,15 +850,12 @@ def cmd_start_research(pw: Pw, args) -> int:
             }
             if (b) b.click();
             return { clicked: !!b };
-        """,
-        )
+        """)
         time.sleep(3)
         current = pw.current_url() or ""
     if re.search(r"/app/[0-9a-f]+", current):
-        print(
-            f"(warning: still in existing conversation {current}, continuing anyway)",
-            file=sys.stderr,
-        )
+        print(f"(warning: still in existing conversation {current}, continuing anyway)",
+              file=sys.stderr)
 
     # Activate research mode (Tools -> Deep Research -> Pro)
     try:
@@ -1042,15 +1039,11 @@ def main() -> int:
     p.add_argument("--session", default=DEFAULT_SESSION)
     p.add_argument("--profile", default=str(DEFAULT_PROFILE))
     p.add_argument("--browser", default=DEFAULT_BROWSER)
-    p.add_argument(
-        "--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port"
-    )
+    p.add_argument("--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("login", help="one-time headed login (Google SSO)")
-    sp.add_argument(
-        "--timeout", type=int, default=600, help="max seconds to wait for SSO completion"
-    )
+    sp.add_argument("--timeout", type=int, default=600, help="max seconds to wait for SSO completion")
 
     sp = sub.add_parser("status", help="check login state")
     sp.add_argument("--close", action="store_true", help="close session after check")
