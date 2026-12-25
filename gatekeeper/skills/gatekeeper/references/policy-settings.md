@@ -38,7 +38,7 @@ it does, and what happens when it is off.
 
 The other keys of the file, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
-- `checks.` `steps`, `not_ready_exit`, `env`, `pack_staleness`, `report`, `acceptance`, `gate_base`, `wall_clock_variable`
+- `checks.` `steps`, `not_ready_exit`, `env`, `pack_staleness`, `report`, `changed_map`, `acceptance`, `gate_base`, `wall_clock_variable`
 - `loop.`: no key; each one it held is renamed or moved to `.agents/loop.yml`'s `workflow:` (MIGRATING.md, #4755), and refused naming its new place
 - `branches.<branch or glob>.` `spec`, `loop`, `checks`, `risk`, `verifier`, `plan`, `signoff`, `land`
 - `mutate.` `inconclusive_exit`
