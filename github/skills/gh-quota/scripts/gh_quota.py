@@ -103,13 +103,6 @@ def is_script(path: Path) -> bool:
         return False
 
 
-def find_system_gh(path: str) -> Path | None:
-    """The gh to run past the shim: the first binary among `real_ghs`, else the first script, since a script may be
-    a launcher that looks gh up on PATH again and so calls back into the shim (#5373)."""
-    reals = real_ghs(path)
-    return next((found for found in reals if not is_script(found)), reals[0] if reals else None)
-
-
 def without_shims(path: str) -> str:
     """`path` without the folders whose gh is a copy of the shim."""
     return os.pathsep.join(
@@ -301,8 +294,10 @@ def read_headers(bucket: str) -> tuple[dict[str, int], int]:
     """(limit, remaining, used, reset) from the headers of one call on `bucket`, a refused one included, and 1 when the
     call was answered, so counted. The real gh is run, not the shim, so a sample logs nothing."""
     path = os.environ.get("PATH", "")
-    real = find_system_gh(path)
+    reals = real_ghs(path)
+    real = reals[0] if reals else None
     env = None
+    # a script may be a launcher that sets up credentials, so it is run, and without the shims it cannot call back
     if real and is_script(real):
         env = {**os.environ, "PATH": without_shims(path)}
     done = subprocess.run(

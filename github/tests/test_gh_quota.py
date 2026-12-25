@@ -824,22 +824,29 @@ def test_a_binary_gh_keeps_the_shim_on_path_so_its_own_calls_count(
     assert done.returncode == 0 and logged_args(log)[-2:] == ["-c 'gh -c true'", "-c true"]
 
 
-def test_find_system_gh_takes_a_binary_over_a_wrapper_and_skips_every_shim(
-    setup: tuple[dict[str, str], Path], tmp_path: Path
+def test_rate_runs_the_launcher_ahead_of_a_binary_gh_and_skips_every_shim(
+    setup: tuple[dict[str, str], Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, _ = setup
+    env, log = setup
+    # the next gh answers only with the credential the launcher sets; a binary gh behind them has none
+    (tmp_path / "real" / "gh").write_text(
+        '#!/bin/sh\n[ -n "$LAUNCHER_TOKEN" ] || exit 4\n'
+        "printf 'X-Ratelimit-Limit: 5000\\nX-Ratelimit-Remaining: 4999\\n"
+        "X-Ratelimit-Used: 1\\nX-Ratelimit-Reset: 9\\n\\n'\n"
+    )
     other = tmp_path / "other"
     other.mkdir()
     shutil.copy(SCRIPTS / "gh", other / "gh")
-    env = wrapped(env, tmp_path)
     binary = tmp_path / "bin"
     binary.mkdir()
-    (binary / "gh").write_bytes(b"\x7fELF")
-    (binary / "gh").chmod(0o755)
-    path = f"{tmp_path / 'shims'}:{other}:{tmp_path / 'launcher'}:{binary}"
-    assert gq.find_system_gh(path) == binary / "gh"
-    assert gq.find_system_gh(f"{other}:{tmp_path / 'launcher'}") == tmp_path / "launcher" / "gh"
-    assert gq.find_system_gh(str(other)) is None
+    shutil.copy(Path(shutil.which("false") or "/bin/false").resolve(), binary / "gh")
+    env = wrapped(env, tmp_path, add="export LAUNCHER_TOKEN=1", first=True)
+    monkeypatch.delenv("LAUNCHER_TOKEN", raising=False)
+    monkeypatch.setenv("PATH", f"{other}:{env['PATH']}:{binary}")
+    monkeypatch.setenv("HOME", env["HOME"])
+    monkeypatch.setenv("GH_QUOTA_LOG", str(log))
+    assert gq.read_headers("core")[0]["used"] == 1
+    assert not log.exists()
 
 
 def test_rate_through_a_wrapper_logs_nothing(
