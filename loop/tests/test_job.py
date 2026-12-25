@@ -359,11 +359,20 @@ def test_bsd_ps_eww_fallback_matches_job_id(monkeypatch: pytest.MonkeyPatch) -> 
         "  102 /usr/bin/python3 other.py AGENT_JOB_ID=job-abc1234\n"
         "  103 /usr/bin/sleep 60 AGENT_JOB_ID=job-abc123\n"
     )
-    monkeypatch.setattr(
-        job.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=fake_out, stderr=""),
-    )
+    arguments = fake_out
+    for env in (
+        " PATH=/usr/bin AGENT_JOB_ID=job-abc123 HOME=/tmp",
+        " AGENT_JOB_ID=job-abc1234",
+        " AGENT_JOB_ID=job-abc123",
+    ):
+        arguments = arguments.replace(env, "", 1)
+
+    def ps(cmd, **_):
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=fake_out if cmd[1] == "eww" else arguments, stderr=""
+        )
+
+    monkeypatch.setattr(job.subprocess, "run", ps)
     assert job.pids_with_job_id("job-abc123") == {101, 103}
 
 

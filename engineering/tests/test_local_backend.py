@@ -3,6 +3,7 @@ closed, never launches a harness outside `harnesses:`, and never runs one in a m
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import re
@@ -89,7 +90,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     w.allow("harnesses: [claude, codex]\n")
     yield w
     for meta in (w.home / backend.STATE).glob("*/agent.json"):
-        backend.close(meta.parent.name, 0.1)
+        with contextlib.suppress(backend.Refused):  # a test's own unreadable record of an ended run
+            backend.close(meta.parent.name, 0.1)
 
 
 def agent_id(capsys: pytest.CaptureFixture[str]) -> str:
@@ -284,6 +286,8 @@ def test_the_printed_mode_and_flags_never_skip_approvals(world, capsys, harness)
             "allowUnsandboxedCommands": False,
         }
         assert "mode acceptEdits" in out
+        # the developer's own exclusions still apply, so the mode claims no more than that
+        assert "except your own sandbox.excludedCommands, which run outside it where" in out
     else:
         assert argv[argv.index("--sandbox") + 1] == "workspace-write"
         assert "approval_policy=never" in argv and "--ignore-rules" in argv
@@ -451,36 +455,71 @@ def ended(world: World, capsys: pytest.CaptureFixture[str]) -> str:
     return agent
 
 
-@pytest.mark.parametrize(
-    "name, content",
-    [
-        ("agent.json", b"{"),
-        ("agent.json", b"\xff\xfe"),
-        ("agent.json", b"[]"),
-        ("agent.json", b'{"harness": "codex"}'),
-        ("job.json", b""),
-        ("job.json", b"\xff\xfe"),
-        ("job.json", b'{"job_id": "j"}'),
-        ("job.json", b'{"command": []}'),
-    ],
-)
-def test_an_unreadable_record_is_listed_as_one_and_close_removes_it(
-    world, capsys, name, content
-) -> None:
-    bad = ended(world, capsys)
+def two_ended(world: World, capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
+    first = ended(world, capsys)
     world.report = world.repo / "tmp/other.md"
-    good = ended(world, capsys)
-    (world.home / backend.STATE / bad / name).write_bytes(content)
+    return first, ended(world, capsys)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{", b"\xff\xfe", b"[]", b'{"harness": "codex"}'],
+    ids=["cut", "bytes", "list", "part"],
+)
+def test_an_unreadable_agent_record_is_listed_as_one_and_close_removes_it(
+    world, capsys, content
+) -> None:
+    bad, good = two_ended(world, capsys)
+    (world.home / backend.STATE / bad / "agent.json").write_bytes(content)
     assert backend.main(["list"]) == 0
     out = capsys.readouterr().out
-    assert f"{bad} unreadable" in out and f"{good} ended codex" in out
+    assert f"{bad} unreadable: its record can't be read; `close` stops and removes it" in out
+    assert f"{good} ended codex" in out
     assert backend.main(["close", bad]) == 0
-    said = capsys.readouterr()
-    assert f"closed {bad}" in said.out
-    # a job record job.py can stop by is stopped by it; without one, close says that nothing was
-    assert ("nothing was stopped" in said.err) == (name == "job.json")
+    assert f"closed {bad}" in capsys.readouterr().out
     backend.main(["list"])
     assert bad not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"\xff\xfe", b'{"job_id": "j"}', b'{"command": []}'],
+    ids=["cut", "bytes", "no-command", "no-id"],
+)
+def test_an_unreadable_job_record_is_listed_and_close_keeps_the_agent(
+    world, capsys, content
+) -> None:
+    bad, good = two_ended(world, capsys)
+    folder = world.home / backend.STATE / bad
+    (folder / "job.json").write_bytes(content)
+    assert backend.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert f"{bad} unreadable: its job record can't be read" in out and f"delete {folder}" in out
+    assert f"{good} ended codex" in out
+    assert backend.main(["close", bad]) == 1
+    assert "was not stopped: its job record can't be read" in capsys.readouterr().err
+    assert (folder / "agent.json").is_file()
+
+
+def test_close_keeps_a_live_agent_and_its_claim_where_the_job_record_is_cut(
+    world, capsys, monkeypatch
+) -> None:
+    monkeypatch.setenv("STUB", "hang")
+    assert world.start() == 0
+    agent = agent_id(capsys)
+    pid = child_pid(world)
+    folder = world.home / backend.STATE / agent
+    record = folder / "job.json"
+    saved = record.read_bytes()
+    record.write_bytes(saved[: len(saved) // 2])
+    try:
+        assert backend.main(["close", agent]) == 1
+        assert f"delete {folder}" in capsys.readouterr().err
+        assert not gone(pid) and (folder / "agent.json").is_file()
+        assert world.start() == 1
+        assert f"is {agent}'s, which isn't closed" in capsys.readouterr().err
+    finally:
+        record.write_bytes(saved)  # else nothing can stop the stub
 
 
 def test_waiting_on_an_unreadable_agent_record_says_to_close_it(world, capsys) -> None:

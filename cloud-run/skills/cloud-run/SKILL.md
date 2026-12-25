@@ -22,7 +22,9 @@ anything is launched or changed when its `harnesses:` list, read for that checko
 when another harness invokes them, or a config doesn't parse; `check` reports the same. A refused `run` exits 125 and names
 the host fallback with its `LOOP_HOST_RUN=` prefix, which the hook below lets through. Without that skill the list has no
 reader, since this package depends on nothing: they refuse where a `loop.yml` or `loop.local.yml` of the checkout, its main
-checkout or `~/.agents/` has a top-level `harnesses:` key, naming the file and the skill to install, and go on where none has.
+checkout or `~/.agents/`, or a `setup:` file one names, may set the list, naming the file and the skill to install. Outside
+whole-line comments, a mention of `harnesses`, an escape that could spell it, bytes that aren't UTF-8 and a `setup` that isn't
+a plain `setup: <file>` line all count; otherwise they go on.
 
 `start`, `run` and `check` find the environment in this order: the checkout's pin, its main checkout's pin (a new worktree
 has none of its own), then the account's environment with the `name` in the committed definition, or the repository's name

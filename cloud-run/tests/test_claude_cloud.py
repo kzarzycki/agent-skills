@@ -859,24 +859,68 @@ def test_without_the_reader_any_file_that_sets_the_list_refuses_naming_it(
 
 
 @pytest.mark.parametrize(
-    "text, refuses",
+    "text",
     [
-        ("harnesses:\n- claude\n", True),
-        ('"harnesses": [claude]\n', True),
-        ("'harnesses' : [claude]\n", True),
-        ("{harnesses: [claude]}\n", True),
-        ("\ufeffharnesses: [claude]\r\n", True),
-        ("# harnesses: [claude]\ncloud:\n  harnesses: x\nmy_harnesses: y\n", False),
-        ("", False),
+        "harnesses:\n- claude\n",
+        "{harnesses: [claude]}\n",
+        "{backend: native, harnesses: [codex]}\n",
+        "  harnesses: [codex]\n",
+        '"harn\\u0065sses": [codex]\n',
+        '"harn\\x65sses": [codex]\n',
+        '"harn\\U00000065sses": [codex]\n',
+        '{"harn\\\n  esses": [codex]}\n',
+        "? harnesses\n: [codex]\n",
+        "\ufeffharnesses: [claude]\r\n",
+        "# a note\u2028harnesses: [codex]\n",
+        "{setup: mine.yml}\n",
+        "  setup: mine.yml\n",
+        "? setup\n: mine.yml\n",
+        "setup: >-\n  mine.yml\n",
+        "setup: mine\n  .yml\n",
+        "setup: *file\n",
+        "setup: gone.yml\n",
     ],
 )
-def test_without_the_reader_only_a_top_level_key_refuses(
-    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, text: str, refuses: bool
+def test_without_the_reader_a_local_file_that_may_set_the_list_refuses(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     root = make_repo(tmp_path)
-    listed(text)
+    (root / "mine.yml").write_text("harnesses: [codex]\n")
+    (root / ".agents/loop.local.yml").write_bytes(text.encode())
     no_reader(monkeypatch)
-    assert (cc.list_file(root) is not None) == refuses
+    with pytest.raises(cc.NotAllowed):
+        cc.refuse_unlisted(root)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "# harnesses: [claude]\n  # setup: {\ncloud:\n  env: x\n",
+        "cloud:\n  setup_script: .agents/scripts/cloud-setup.sh\n",
+        "setup: none.yml  # mine\ncloud:\n  env: x\n",
+    ],
+)
+def test_without_the_reader_a_local_file_that_cannot_set_the_list_goes_on(
+    tmp_path: Path, world: World, text: str
+) -> None:
+    root = make_repo(tmp_path)
+    (root / "none.yml").write_text("cloud:\n  env: y\n")
+    (root / ".agents/loop.local.yml").write_text(text)
+    assert cc.list_file(root) is None
+
+
+def test_without_the_reader_the_packs_own_loop_file_goes_on(tmp_path: Path, world: World) -> None:
+    root = make_repo(tmp_path)
+    own = Path(__file__).resolve().parents[2] / ".agents/loop.yml"
+    (root / ".agents/loop.yml").write_bytes(own.read_bytes())
+    assert cc.list_file(root) is None
+
+
+def test_without_the_reader_a_dangling_link_is_no_file(tmp_path: Path, world: World) -> None:
+    root = make_repo(tmp_path)
+    (root / ".agents/loop.local.yml").symlink_to("missing")
+    assert cc.list_file(root) is None
 
 
 @pytest.mark.parametrize("named", ["mine.yml", "'mine.yml'  # my own"])
@@ -885,16 +929,15 @@ def test_without_the_reader_the_setup_file_a_checkout_names_is_looked_at_too(
 ) -> None:
     root = make_repo(tmp_path)
     (root / ".agents/loop.local.yml").write_text(f"setup: {named}\n")
+    (root / "mine.yml").write_text("cloud:\n  env: x\n")
     assert cc.list_file(root) is None
     (root / "mine.yml").write_text("harnesses: [codex]\n")
     assert cc.list_file(root) == root.resolve() / "mine.yml"
 
 
-def test_without_the_reader_a_file_that_is_not_utf8_is_still_looked_at(
-    tmp_path: Path, world: World
-) -> None:
+def test_without_the_reader_a_file_that_is_not_utf8_refuses(tmp_path: Path, world: World) -> None:
     root = make_repo(tmp_path)
-    (root / ".agents/loop.yml").write_bytes(b"# caf\xe9\nharnesses: [codex]\n")
+    (root / ".agents/loop.yml").write_bytes(b"cloud:\n  env: caf\xe9\n")
     assert cc.list_file(root) == root.resolve() / ".agents/loop.yml"
 
 

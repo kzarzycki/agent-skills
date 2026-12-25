@@ -42,9 +42,9 @@ offered: it isn't proven here.
 | Command | Does |
 |---|---|
 | `start <claude\|codex> <brief> <report> [--model M] [--workspace DIR]` | starts the CLI in the checkout with the brief on stdin and prints its id, permission mode and log; the brief names the report path |
-| `wait <id> [--timeout S]` | 0: the report is written; 1: the CLI ended without it, naming the log; 3: it wrote `<report>.question`; 4: still running |
+| `wait <id> [--timeout S]` | 0: the report is written; 1: the CLI ended without it, naming the log; 3: it wrote `<report>.question`; 4: still running. A report is complete when the CLI has exited; what a leftover child writes later isn't waited for |
 | `list` | the agents not closed yet |
-| `close <id>` | stops the CLI and everything it started (gatekeeper skill's `job.py`, whose docstring names a macOS limit) |
+| `close <id>` | stops the CLI and everything it started (gatekeeper skill's `job.py`, whose docstring names a macOS limit). Where the job record can't be read it refuses and names the folder to delete by hand once no process is left |
 
 A report or question file already at the path, or another open agent's claim on it, refuses the start. Nothing resumes an
 agent: answer a question in a new brief.
@@ -53,8 +53,10 @@ Permissions are set by flags, over the developer's own defaults, and nobody can 
 
 | CLI | Mode | A verifier pass can't |
 |---|---|---|
-| `claude` | `--permission-mode acceptEdits --permission-prompts none`, Bash in the [sandbox](https://code.claude.com/docs/en/sandbox-reference.md) with no unsandboxed commands; it refuses to start where the sandbox can't (Linux needs `bubblewrap` and `socat`) | reach a host that isn't allowed (so no `gh`, push or package install), write outside the workspace and its temporary folder, edit `.claude` or `.git` settings |
+| `claude` | `--permission-mode acceptEdits --permission-prompts none`, Bash in the [sandbox](https://code.claude.com/docs/en/sandbox-reference.md) with no unsandboxed retries, except [your own `sandbox.excludedCommands`](https://code.claude.com/docs/en/sandbox-setup), which run outside it where your allow rules or `acceptEdits` permit them; it refuses to start where the sandbox can't (Linux needs `bubblewrap` and `socat`) | reach a host that isn't allowed (so no `gh`, push or package install), write outside the workspace and its temporary folder, edit `.claude` or `.git` settings |
 | `codex` | `--sandbox workspace-write`, `approval_policy=never`, network off, execpolicy `.rules` ignored | reach the network (so no `gh`, push or package install), write outside the workspace and temporary folders, commit (`.git` is read-only) |
+
+The limits in the last column are the sandbox's: a `claude` command you excluded from it has none of them.
 
 A report folder outside the workspace is added as a writable directory. The developer's allow rules and allowed hosts
 for Claude Code, and each CLI's hooks and MCP servers, still apply, and hooks and MCP servers run outside the sandbox.

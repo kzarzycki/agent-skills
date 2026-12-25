@@ -15422,6 +15422,19 @@ def run_check(
     with stops_raise():
         step = None
         record: dict[str, Any] | None = None
+
+        def stop_step() -> None:
+            """Kill all of the check, or say that what it left may still run."""
+            try:
+                job_helper.stop_job_processes(record, kill_only=True)
+            except job_helper.ListingError as exc:
+                if step.returncode is None:  # unreaped, so the group number is still the check's
+                    job_helper.kill_child_group(step.pid)
+                    step.wait()  # reaped: the number is free, so nothing signals it again
+                raise Refused(
+                    f"`{shlex.join(words)}`: processes it started may still run, since they can't be listed: {exc}"
+                ) from None
+
         try:
             try:
                 step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
@@ -15446,15 +15459,19 @@ def run_check(
                 remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 output, _ = step.communicate(timeout=remaining)
             except subprocess.TimeoutExpired:
-                job_helper.stop_job_processes(record, kill_only=True)
+                stop_step()
                 step.wait()
                 return TIMED_OUT, SPENT
             if not job_helper.wait_for_group_exit(record, deadline=deadline, reap=False):
-                job_helper.stop_job_processes(record, kill_only=True)
+                stop_step()
                 return TIMED_OUT, SPENT
-        except BaseException:
+        except BaseException as failed:
             if record is not None:
-                job_helper.stop_job_processes(record, kill_only=True)
+                try:
+                    stop_step()
+                except Refused as left:  # the error on its way out stays the one raised
+                    if str(left) != str(failed):
+                        print(left, file=sys.stderr)
             elif step is not None:
                 with contextlib.suppress(OSError):
                     os.killpg(step.pid, signal.SIGKILL)

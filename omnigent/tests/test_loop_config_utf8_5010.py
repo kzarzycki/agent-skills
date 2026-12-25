@@ -39,15 +39,12 @@ def test_a_reader_of_another_hosts_checkout_that_meets_bytes_is_a_config_error(
         LC.load_config(tmp_path / "repo", home=tmp_path / "home", read=read)
 
 
-def test_a_committed_policy_that_is_not_utf8_is_a_config_error(tmp_path: Path) -> None:
-    def git(*args: str) -> None:
-        cmd = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args]
-        subprocess.run(cmd, check=True, capture_output=True)
+def test_a_committed_policy_that_is_not_utf8_is_a_config_error(tmp_path: Path, monkeypatch) -> None:
+    def git(_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[0] == "show":  # as `text=True` does on the file's bytes
+            BAD.decode("utf-8")
+        return subprocess.CompletedProcess(args, 0, "", "")
 
-    git("init", "-q")
-    (tmp_path / ".gatekeeper.yml").write_bytes(b"# caf\xe9\n")
-    git("add", ".gatekeeper.yml")
-    git("commit", "-q", "-m", "one")
-    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(LC, "_git", git)
     with pytest.raises(LC.ConfigError, match="not readable"):
         LC.load_gatekeeper(tmp_path)

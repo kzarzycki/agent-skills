@@ -59,7 +59,10 @@ def launch_command(harness: str, model: str = "", add_dir: str = "") -> tuple[li
         cmd += ["--settings", json.dumps(CLAUDE_SETTINGS), "--output-format", "text"]
         cmd += ["--add-dir", add_dir] if add_dir else []
         cmd += ["--model", model] if model else []
-        mode = "acceptEdits, no permission prompts, Bash only inside the sandbox"
+        mode = (
+            "acceptEdits, no permission prompts, Bash inside the sandbox except your own sandbox.excludedCommands,"
+            " which run outside it where your allow rules or acceptEdits permit them"
+        )
     elif harness == "codex":
         cmd = ["codex", "exec", "--sandbox", "workspace-write", "--ignore-rules"]
         cmd += ["-c", "approval_policy=never"]
@@ -237,14 +240,20 @@ def wait(agent: str, timeout: float = WAIT_LIMIT) -> int:
     return EXIT_FAILED
 
 
+def by_hand(agent: str) -> str:
+    """What to do with an agent whose job ``job.py`` can't stop."""
+    return f"its job record can't be read; once no process of it is left, delete {agent_dir(agent)}"
+
+
 def listing() -> None:
     for meta in sorted((Path.home() / STATE).glob("*/agent.json")):
         agent = meta.parent.name
         found = agent_record(agent)
-        if found is None or job_record(agent) is None:
-            print(
-                f"{agent} unreadable: its record under {meta.parent} can't be read; `close` removes it"
-            )
+        if job_record(agent) is None:
+            print(f"{agent} unreadable: {by_hand(agent)}")
+            continue
+        if found is None:
+            print(f"{agent} unreadable: its record can't be read; `close` stops and removes it")
             continue
         try:
             # draining: no process is left, and job.py is about to say so
@@ -259,16 +268,11 @@ def close(agent: str, timeout: float = 5.0) -> None:
     folder = agent_dir(agent)
     with claims():  # a start in progress has no job record yet
         unreadable = job_record(agent) is None
-    if unreadable:
-        print(
-            f"local backend: {agent}'s job record can't be read, so nothing was stopped: check that no process"
-            " of it is left",
-            file=sys.stderr,
-        )
-    else:
-        done = job("stop", "--record", str(folder / "job.json"), "--timeout", str(timeout))
-        if done.returncode:
-            raise Refused(f"{agent} was not stopped: {done.stderr.strip()}")
+    if unreadable:  # it may be running, so its claim on the report stays
+        raise Refused(f"{agent} was not stopped: {by_hand(agent)}")
+    done = job("stop", "--record", str(folder / "job.json"), "--timeout", str(timeout))
+    if done.returncode:
+        raise Refused(f"{agent} was not stopped: {done.stderr.strip()}")
     (folder / "agent.json").unlink()
     print(f"closed {agent}; log {folder / 'log'}")
 

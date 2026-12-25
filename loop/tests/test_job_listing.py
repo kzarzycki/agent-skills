@@ -243,8 +243,6 @@ def test_a_nested_guardian_stops_its_group_on_term(started, tmp_path: Path, lead
     data = json.loads(record.read_text())
     if leader == "has ended":
         until(lambda: not alive(data["pid"]), "the leader ends")
-    time.sleep(job.NESTED_STOP_GRACE + 0.5)
-    assert alive(member)  # nothing stops it unasked
     os.kill(data["guardian_pid"], signal.SIGTERM)
     until(lambda: not alive(member), "the member ends")
     until(lambda: json.loads(record.read_text())["status"] == "exited", "the record closes")
@@ -257,8 +255,10 @@ def test_a_term_to_a_top_level_guardian_leaves_its_job_running(started, tmp_path
     record = started("sleep 60", env=env)
     data = json.loads(record.read_text())
     os.kill(data["guardian_pid"], signal.SIGTERM)
-    time.sleep(job.NESTED_STOP_GRACE + 0.5)
-    assert alive(data["pid"])
+    with pytest.raises(
+        AssertionError, match="timed out"
+    ):  # a guardian that stops it does so at once
+        until(lambda: not alive(data["pid"]), "the job is stopped", timeout=0.5)
 
 
 def test_the_record_holds_the_commands_exit_code_while_what_it_started_runs_on(
@@ -320,3 +320,151 @@ def test_an_ownership_check_ps_cannot_answer_is_an_error_not_someone_elses_proce
     finally:
         child.kill()
         child.wait()
+
+
+def ps_reads(monkeypatch: pytest.MonkeyPatch, *reads: tuple[str, str]) -> list[str]:
+    """macOS's route with `ps` answering each (with environment, arguments alone) pair in turn, the last one again."""
+    asked: list[str] = []
+    no_proc(monkeypatch)
+
+    def run(cmd, **_):
+        turn = min(len(asked) // 2, len(reads) - 1)
+        asked.append(cmd[1])
+        return subprocess.CompletedProcess(cmd, 0, stdout=reads[turn][cmd[1] != "eww"], stderr="")
+
+    monkeypatch.setattr(job.subprocess, "run", run)
+    return asked
+
+
+@pytest.mark.parametrize("named", ["AGENT_JOB_ID=job-x", "AGENT_JOB_ANCESTORS=job-a,job-x"])
+def test_a_command_that_only_mentions_a_jobs_id_is_not_the_jobs(monkeypatch, named) -> None:
+    argv = f"7 echo {named} now\n"
+    ps_reads(monkeypatch, (f"7 echo {named} now HOME=/h\n", argv))
+    assert job.pids_with_job_id("job-x") == set()
+    ps_reads(monkeypatch, (f"7 echo {named} now HOME=/h {named}\n", argv))
+    assert job.pids_with_job_id("job-x") == {7}
+
+
+def test_a_process_that_changed_between_the_reads_is_read_again(monkeypatch) -> None:
+    stale = ("7 sh -c x AGENT_JOB_ID=job-x\n", "7 sleep 9\n")
+    fresh = ("7 sleep 9 AGENT_JOB_ID=job-x\n", "7 sleep 9\n")
+    asked = ps_reads(monkeypatch, stale, fresh)
+    assert job.pids_with_job_id("job-x") == {7}
+    assert asked == ["eww", "-ww"] * 2
+
+
+@pytest.mark.parametrize("argv", ["7 sleep 9\n", "7 sh -c\n"], ids=["other", "prefix-of-a-word"])
+def test_one_that_never_reads_the_same_twice_is_an_error_not_ours_and_not_gone(
+    monkeypatch, argv
+) -> None:
+    ps_reads(monkeypatch, ("7 sh -cx AGENT_JOB_ID=job-x\n", argv))
+    with pytest.raises(job.ListingError, match="pid 7 names the job and changed"):
+        job.pids_with_job_id("job-x")
+
+
+def test_one_gone_by_the_second_read_and_one_that_names_no_job_are_left_out(monkeypatch) -> None:
+    ps_reads(monkeypatch, ("7 sh AGENT_JOB_ID=job-x\n8 new HOME=/h\n", "8 other\n"))
+    assert job.pids_with_job_id("job-x") == set()
+
+
+def dead_listing(*_, **__):
+    raise job.ListingError("ps refused")
+
+
+def signals(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    sent: list[tuple] = []
+    monkeypatch.setattr(job.os, "killpg", lambda *a: sent.append(("group", *a)))
+    monkeypatch.setattr(job.os, "kill", lambda *a: sent.append(("pid", *a)))
+    return sent
+
+
+RECORD = {
+    "pgid": 999999,
+    "pid": 999999,
+    "guardian_pgid": 998888,
+    "status": "running",
+    "job_id": "j",
+}
+
+
+@pytest.mark.parametrize("kill_only", [True, False])
+def test_a_stop_that_cannot_list_signals_nothing_and_does_not_say_none_is_left(
+    monkeypatch, kill_only
+) -> None:
+    sent = signals(monkeypatch)
+    monkeypatch.setattr(job, "inspect_job_processes", dead_listing)
+    with pytest.raises(job.ListingError):
+        job.stop_job_processes(RECORD, kill_only=kill_only)
+    assert sent == []
+
+
+@pytest.mark.parametrize("kill_only, answered", [(True, 1), (False, 1), (False, 2)])
+def test_a_later_inspection_that_fails_is_raised_with_no_further_signal(
+    monkeypatch, kill_only, answered
+) -> None:
+    proc = job.ProcInfo(pid=999999, ppid=1, pgid=999999, stat="S", command="x")
+    sent = signals(monkeypatch)
+    counts: list[int] = []
+
+    def inspect(*_, **__):
+        if len(counts) >= answered:
+            raise job.ListingError("ps refused")
+        counts.append(len(sent))
+        return [proc], "owned", False, {proc.pid: proc}
+
+    monkeypatch.setattr(job, "inspect_job_processes", inspect)
+    with pytest.raises(job.ListingError):
+        job.stop_job_processes(RECORD, kill_only=kill_only, timeout=0.01 if answered == 2 else 5)
+    # only what followed an inspection that answered: TERM, or KILL where that is all
+    assert {s[2] for s in sent} == {signal.SIGKILL if kill_only else signal.SIGTERM}
+
+
+GUARDIAN = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import job
+def refused(*_, **__):
+    raise job.ListingError("ps refused")
+job.inspect_job_processes = refused
+sys.exit(job.main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.parametrize("leader", ["unreaped", "reaped"])
+def test_a_nested_guardian_that_cannot_list_kills_only_its_own_unreaped_childs_group(
+    tmp_path: Path, leader
+) -> None:
+    pid_file, record = tmp_path / "member", tmp_path / "job.json"
+    end = "wait" if leader == "unreaped" else "exit 0"
+    script = f"(trap '' TERM; exec sleep 60) & echo $! > {pid_file}; {end}"
+    read, write = os.pipe()
+    args = ["_guard", "--record", str(record), "--job-id", "job-inner", "--ready-fd", str(write)]
+    guardian = subprocess.Popen(
+        [sys.executable, "-c", GUARDIAN, str(GATEKEEPER_JOB_SCRIPT.parent), *args]
+        + ["--", "sh", "-c", script],
+        env={**os.environ, job.ANCESTORS_ENV: "job-outer"},
+        pass_fds=(write,),
+        start_new_session=True,
+    )
+    os.close(write)
+    data: dict = {}
+    try:
+        assert os.read(read, 64)
+        member = int(wait_for_file(pid_file))
+        data = json.loads(record.read_text())
+        if leader == "reaped":
+            until(lambda: json.loads(record.read_text())["exit_code"] == 0, "the leader is reaped")
+        guardian.send_signal(signal.SIGTERM)
+        if leader == "unreaped":
+            until(lambda: not alive(member), "the group is killed")
+        else:
+            with pytest.raises(AssertionError, match="timed out"):
+                until(lambda: not alive(member), "the group is signalled", timeout=0.5)
+            assert json.loads(record.read_text())["status"] == "running"
+            assert guardian.poll() is None
+    finally:
+        os.close(read)
+        with contextlib.suppress(KeyError, OSError):
+            os.killpg(data["pgid"], signal.SIGKILL)
+        guardian.kill()
+        guardian.wait()

@@ -605,7 +605,18 @@ def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) ->
 # the checkout's own layer over it too; a bare `loop.local.yml` is also the machine layer's name, whose `host:` map is a
 # host's config the gatekeeper reads for `land.needs` (~/.agents/loop.local.yml), not the loop's workflow
 LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml", ".agents/loop.local.yml"})
-REFUSAL_LOOK = re.compile(r"cloud-run/skills/cloud-run/scripts/claude_cloud\.py:\d+: 'loop\.yml'")
+CLAUDE_CLOUD = "cloud-run/skills/cloud-run/scripts/claude_cloud.py"
+
+
+def refusal_look() -> set[str]:
+    """The one allowed read: `loop.yml` named inside `claude_cloud.py`'s `list_file`."""
+    import ast
+
+    tree = ast.parse((REPOSITORY / CLAUDE_CLOUD).read_text())
+    [look] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "list_file"]
+    return {
+        f"{CLAUDE_CLOUD}:{line}: 'loop.yml'" for line in range(look.lineno, look.end_lineno + 1)
+    }
 
 
 def loop_config_reads(path: Path) -> list[str]:
@@ -639,7 +650,7 @@ def test_neither_the_gatekeeper_nor_a_guard_reads_the_loop_config() -> None:
     reads = [read for path in scripts for read in loop_config_reads(path)]
     # #5010: without omnigent-agents' reader, cloud-run looks for the `harnesses:` key in the text of the files that
     # reader would read, only to refuse; it takes no setting from them
-    assert [r for r in reads if not REFUSAL_LOOK.fullmatch(r)] == []
+    assert sorted(set(reads) - refusal_look()) == []
 
 
 def test_the_loop_config_scan_finds_a_read() -> None:
