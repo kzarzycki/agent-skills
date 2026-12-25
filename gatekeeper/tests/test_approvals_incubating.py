@@ -247,3 +247,16 @@ def test_graduate_refuses_a_pr_merged_into_a_feature_branch(
     with pytest.raises(approvals.Refused):
         approvals.graduate(9, 5)
     assert graduating == []
+
+
+def test_stale_days_is_accepted_in_policy() -> None:
+    loop = loop_md("incubating:\n  append_paths: [mise.toml]\n  stale_days: 14\n")
+    assert approvals.settings(loop)["incubating"]["stale_days"] == 14
+    assert merge([new_file("new/skill.md")], loop=loop) == []
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "true", '"14"', "14.5"])
+def test_invalid_stale_days_is_refused(raw: str) -> None:
+    loop = loop_md(f"incubating:\n  stale_days: {raw}\n")
+    with pytest.raises(approvals.Refused, match="stale_days"):
+        approvals.settings(loop)
