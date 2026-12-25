@@ -38,11 +38,15 @@ The count is the open asks and nothing else: each is live work blocked on the ow
 
 ## Active Initiatives
 
-`scripts/factory_work.py` puts every open PR and every live session but a coordinator's (role `manager`, or a title that is only `CoS`, `Chief of Staff`, `PM` or `Project Manager`) in exactly one row of three lists:
+`scripts/factory_work.py` puts every open PR and every live session but a coordinator's (role `manager`, a `session` of `managers` or the `cos_session` in `cos.yml`, or a title that is only `CoS`, `Chief of Staff`, `PM` or `Project Manager`) in exactly one row of three lists:
 
-- **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions (role `brainstorm` or `direct`, or one with no role that the owner opened or that is kept: `omnigent.keep`, legacy `omni.keep`). A PR that closes no issue shows in the epic or issue whose session works on it.
+- **Main list**: started epics (manifest entries, and `epic` issues with a story, an open PR or a live session), with their stories, PRs and sessions inside them only; and standalone work: an open issue in flight with no parent epic, a live lead with none, and the owner's own brainstorm and direct sessions (role `brainstorm` or `direct`, or one with no role that the owner opened or that is kept: `omnigent.keep`, legacy `omni.keep`). A PR that declares no issue shows in the epic or issue whose session works on it.
 - **Parked**, folded: the same kinds of row whose epic or issue carries `loop:hold`, or whose manifest entry is paused.
-- **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, one-offs and any kind of session the page does not know.
+- **Other work**, folded, with each group's count in its closed header: PRs without issue or epic; dependency updates (by bot author, `renovate/` or `dependabot/` branch, or `dependencies` label) and how many fail CI; idle workers and verifiers; alerts, scheduled and one-off runs (Omnigent's schedule label, or a title that opens with `alert:`, `job:`, `one-off:`, `scheduled:` or `triage:`) and any kind of session the page does not know.
+
+**What ties work to an issue**: a PR closes it (GitHub's own link), or a line of its body opens with `Closes`, `Fixes`, `Resolves` or `Part of` and the ref; a session claims it, or a PR on it (Stages lists the records that count). A plain `#N` ties nothing, nor does a coordinator that started two sessions. A session that claims no work shows with the nearest session above it that has a row; one that claims other work never does.
+
+**Summary**: the manifest's, else an epic's next step, else the last status line of its newest session, left empty when that line is a prompt of a plugin, the harness or Omnigent (`[System: …]`).
 
 An approved issue nobody works on is not listed in its epic's row: the row says how many are ready to build and links to them in the **Ready to build** tab. Every other open story stays in the row.
 
@@ -50,7 +54,7 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 
 | State | When |
 |---|---|
-| needs you | an open ask on it |
+| needs you | an open ask on it: the ask names its issue or PR, or, naming none, is asked by a session in the row, or by a coordinator all of whose claims are in it |
 | parked | `loop:hold`, or paused in the manifest |
 | all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
 | moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
@@ -96,7 +100,7 @@ Each item's stage comes from what GitHub shows, so nobody keeps a label up to da
 - **Queued**: `queued`/`loop:queued`, `approved:merge`, an approving review, or Mergify's merge-queue check in progress.
 - **Shipped**: merged. *Recently completed* lists the stories closed as completed and the PRs merged in the last 48 h, newest first.
 
-An issue takes the stage of its most advanced open PR. An epic takes the stage of its least advanced open story. An epic someone has started shows whether anyone moves it instead: **Needs owner** when an open story carries `needs-owner`, **Active** when an open story is building, verifying or queued or has a running session, **Waiting** when stories shipped but nobody works on the rest (a sub-epic passes its status up). Its line names the next step: how many stories need a spec and how many have an approved one, or closing the epic once every story is done. A session belongs to every item it records: the refs in its `inherit.work_items` label (Omnigent copies `inherit.*` labels to the sessions a session starts), the PR Omnigent links to it, and its `omni.pr` label. A session that records none falls back to a PR or issue number in its title. A lead's own GitHub records also count, because every lead writes them, cloud VMs included: an issue shows the session its `Session` field names, and a PR the session its last `Owner: <link>` comment names. Either way the item also gets every session started under that lead (by `parent_session_id` or the creator label), so its workers and verifiers show without any label. Its role is its `omni.role` label, else a guess from its title; a lead found this way reads "lead".
+An issue takes the stage of its most advanced open PR. An epic takes the stage of its least advanced open story. An epic someone has started shows whether anyone moves it instead: **Needs owner** when an open story carries `needs-owner`, **Active** when an open story is building, verifying or queued or has a running session, **Waiting** when stories shipped but nobody works on the rest (a sub-epic passes its status up). Its line names the next step: how many stories need a spec and how many have an approved one, or closing the epic once every story is done. A session belongs to every item it records: the refs in its `inherit.work_items` label (Omnigent copies `inherit.*` labels to the sessions a session starts), the PR Omnigent links to it, and its `omni.pr` label. A coordinator's own `inherit.work_items`, copied unchanged to a session below it, is no claim of that session. A lead, worker or verifier that records none falls back to a PR or issue number in its title. A lead's own GitHub records also count, because every lead writes them, cloud VMs included: an issue shows the session its `Session` field names, and a PR the session its last `Owner: <link>` comment names. Either way the item also gets every session started under that lead (by `parent_session_id` or the creator label), so its workers and verifiers show without any label; under a coordinator it gets the coordinator alone. Its role is its `omni.role` label, else a guess from its title; a lead found this way reads "lead".
 
 ## Claims and lineage
 

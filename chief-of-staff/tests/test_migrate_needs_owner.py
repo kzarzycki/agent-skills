@@ -46,6 +46,8 @@ class Forge:
         self.prs: list[dict[str, Any]] = []
         self.notes: dict[int, list[dict[str, Any]]] = {}
         self.asks: list[str] = []
+        self.asking: list[str] = []  # the sessions with a card that names no item
+        self.elsewhere: list[str] = []  # those with one that names another item
         self.writes: list[tuple[Any, ...]] = []
         self.refuse: str = ""
 
@@ -72,7 +74,9 @@ class Forge:
 
     def run(self, _path: Any, args: list[str], _home: Path, env: Any = None) -> Any:
         if args[0] == "list":
-            return [{"blocked_ref": ref} for ref in self.asks]
+            on_session = [{"blocked_ref": "session", "session": sid} for sid in self.asking]
+            on_session += [{"blocked_ref": "o/r#99", "session": sid} for sid in self.elsewhere]
+            return [{"blocked_ref": ref} for ref in self.asks] + on_session
         if self.refuse == "ask":
             raise RuntimeError("the server is down")
         asked = dict(zip(args[1::2], args[2::2], strict=True))
@@ -170,6 +174,28 @@ def test_a_failed_hold_or_ask_leaves_needs_owner_on(
     forge.issues, forge.asks, forge.refuse = [item(2, "needs-owner", claim=LIVE)], [], "ask"
     assert run(tmp_path, capsys, "--apply", str(plan))[0] == 1
     assert forge.labels(2) == ["needs-owner"]
+
+
+def test_a_card_on_the_items_session_is_its_ask_unless_a_coordinator_asks(
+    forge: Forge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forge.asking, forge.elsewhere = [LIVE, MANAGER], [STOPPED]
+    forge.issues = [
+        item(1, "needs-owner", claim=LIVE),
+        item(2, "needs-owner"),
+        item(5, "needs-owner", claim=MANAGER),
+        item(6, "needs-owner", claim=STOPPED),
+    ]
+    forge.prs = [item(3, body=f"Part of #2\nImpl: x · Session: https://s.invalid/c/{LIVE}")]
+    _, items, _ = run(tmp_path, capsys)
+    assert {n: i["action"] for n, i in items.items()} == {
+        1: "asked",
+        2: "asked",
+        5: "ask",
+        6: "park",
+    }
+    run(tmp_path, capsys, "--apply", str(plan_of(tmp_path, capsys)))
+    assert [w[1]["--ref"] for w in forge.writes if w[0] == "ask"] == ["o/r#5"]
 
 
 def test_live_work_gets_an_ask_on_its_session_and_a_pr_is_held_first(
