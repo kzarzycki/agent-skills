@@ -10,6 +10,7 @@ from test_loop import loop
 from test_loop_brief_2870 import clone, git, stand_in  # noqa: F401  (clone is a fixture)
 
 ROLE = Path("loop/skills/engineering-loop/verifier.md")
+PROTOCOL = Path("loop/skills/verify/SKILL.md")
 RUNNER = Path("loop/skills/engineering-loop/scripts/acceptance.py")
 
 
@@ -18,7 +19,7 @@ def other_checkout(tmp_path: Path) -> tuple[Path, Path]:
     other = tmp_path / "other"
     other.mkdir()
     git(other, "init", "-q", "-b", "main")
-    for rel in (ROLE, RUNNER):
+    for rel in (ROLE, PROTOCOL, RUNNER):
         (other / rel).parent.mkdir(parents=True, exist_ok=True)
         (other / rel).write_text("other\n")
     return other, other / "loop/skills/engineering-loop/scripts/loop.py"
@@ -40,7 +41,7 @@ def test_the_reviewed_worktrees_own_files_are_named(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     work, base, head = clone
-    for rel in (ROLE, RUNNER):
+    for rel in (ROLE, PROTOCOL, RUNNER):
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
         (work / rel).write_text("mine\n")
     other, script = other_checkout(tmp_path)
@@ -49,6 +50,7 @@ def test_the_reviewed_worktrees_own_files_are_named(
     assert loop.brief(7, None, []) == 0
     out = capsys.readouterr().out
     assert f"following {ROLE}." in out
+    assert f"read `{PROTOCOL}` as a file" in out
     assert f"- Acceptance tests: uv run {RUNNER} 2870" in out
     assert str(other) not in out and "../other" not in out
 
@@ -66,6 +68,7 @@ def test_far_maps_into_the_tree_and_does_not_raise(
     assert loop.brief(7, None, [], far=Path("/abs")) == 0
     out = capsys.readouterr().out
     assert f"following /abs/tmp/loop/pr7-v1-tree/{ROLE}." in out
+    assert f"read `/abs/tmp/loop/pr7-v1-tree/{PROTOCOL}` as a file" in out
     assert f"uv run /abs/tmp/loop/pr7-v1-tree/{RUNNER} 2870" in out
 
 
@@ -82,4 +85,5 @@ def test_a_reviewed_tree_without_the_files_gets_the_scripts_own_copy(
     assert loop.brief(7, None, []) == 0
     out = capsys.readouterr().out
     assert f"following {os.path.relpath(other / ROLE)}." in out
+    assert f"read `{os.path.relpath(other / PROTOCOL)}` as a file" in out
     assert f"uv run {os.path.relpath(other / RUNNER)} 2870" in out

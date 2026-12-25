@@ -1550,6 +1550,25 @@ def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
     return mapped if root is not None or mapped.is_file() else path
 
 
+def verify_skill_path(top: Path, root: Path | None = None) -> Path:
+    """The `verify` skill's `SKILL.md` in the reviewed checkout (or `root` for a `--far` worktree): the checkout's own
+    copy at the running script's relative path, else under its `SKILL_HOMES` or `.agents/plugins/*/skills/` (when the
+    script runs from a separate pack clone against a consuming repo), else the running script's sibling copy (#5259)."""
+    sibling = Path(__file__).resolve().parents[2] / "verify" / "SKILL.md"
+    in_top = reviewed_path(sibling, top)
+    if in_top.is_file() and (
+        in_top.is_relative_to(top) or in_top.resolve().is_relative_to(top.resolve())
+    ):
+        return reviewed_path(sibling, top, root) if root is not None else in_top
+    for candidate in (
+        *(top / home / "verify" / "SKILL.md" for home in SKILL_HOMES),
+        *sorted(top.glob(".agents/plugins/*/skills/verify/SKILL.md")),
+    ):
+        if candidate.is_file():
+            return (root or top) / candidate.relative_to(top)
+    return reviewed_path(sibling, top, root) if root is not None else sibling
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -1642,13 +1661,15 @@ def brief(
         if not far.is_absolute():
             raise gatekeeper.Refused(f"--far {far}: an absolute path on the verifier's host")
         role = reviewed_path(role, top, tree)  # the worktree's own copy
+        protocol = verify_skill_path(top, tree)
         runner = reviewed_path(runner, top, tree)
     else:
         role = reviewed_path(role, top)
+        protocol = verify_skill_path(top)
         runner = reviewed_path(runner, top)
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
-        "- Protocol: the `verify` skill; the parameters below are its run parameters",
+        f"- Protocol: the `verify` skill — read `{os.path.relpath(protocol) if not far else protocol}` as a file, not through the Skill tool (it sets `disable-model-invocation: true`); the parameters below are its run parameters",
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
