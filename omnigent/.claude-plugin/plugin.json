@@ -6,6 +6,7 @@
     "name": "Krzysztof Zarzycki"
   },
   "dependencies": [
+    "agents",
     "gatekeeper",
     "cloud-run"
   ]

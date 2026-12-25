@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "engineering/skills/orchestrating-agents/scripts"
+SCRIPTS = ROOT / "agents/skills/orchestrating-agents/scripts"
 
 
 def _load():

@@ -56,8 +56,15 @@
       "tags": ["github", "issues", "labels", "project-board", "tracker"]
     },
     {
+      "name": "agents",
+      "description": "Start, message, wait on, list and close agents with one command, with or without Omnigent: it chooses the harness and model from the loop config, and a backend runs the agent. Depends on nothing.",
+      "source": "./agents",
+      "category": "workflow",
+      "tags": ["agents", "orchestration", "subagents", "codex", "harness"]
+    },
+    {
       "name": "cloud-run",
-      "description": "Run a command in a Claude cloud session on a pushed head and get its exit code; set up and check the repo's cloud environment. Depends on nothing.",
+      "description": "Run a command in a Claude cloud session on a pushed head and get its exit code; set up and check the repo's cloud environment.",
       "source": "./cloud-run",
       "category": "development",
       "tags": ["cloud", "claude-cloud", "remote-run", "tests"]

@@ -24,7 +24,7 @@ from engineering.tests.test_consumer_e2e import (
 from engineering.tests.test_two_target_install import _apm
 
 # the packs that declare no dependency, so apm 0.39 decided their type from `.claude-plugin/`
-LEAF_PACKS = ["guards", "resources", "cloud-run", "gatekeeper"]
+LEAF_PACKS = ["guards", "resources", "agents", "gatekeeper"]
 APM_RELEASES = ["0.33.0", "0.39.2"]
 
 
@@ -95,7 +95,7 @@ def test_the_leaf_packs_install_as_plain_skills_without_a_native_plugin(
         for name in LEAF_PACKS
         for path in (REPOSITORY / name).glob("skills/*/SKILL.md")
     }
-    assert {"guards", "agent-limits", "cloud-run", "gatekeeper"} <= expected
+    assert {"guards", "agent-limits", "orchestrating-agents", "gatekeeper"} <= expected
     assert _installed_skills(consumer, ".agents") == expected
     assert _installed_skills(consumer, ".claude") == expected
     assert not (consumer / ".agents" / "plugins").exists()

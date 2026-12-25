@@ -25,7 +25,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 SKILLS = {
     "chief-of-staff": REPOSITORY / "chief-of-staff" / "skills" / "chief-of-staff",
     "omnigent-agents": REPOSITORY / "omnigent" / "skills" / "omnigent-agents",
-    "orchestrating-agents": REPOSITORY / "engineering" / "skills" / "orchestrating-agents",
+    "orchestrating-agents": REPOSITORY / "agents" / "skills" / "orchestrating-agents",
 }
 SCRIPT = SKILLS["omnigent-agents"] / "scripts" / "omnigent_agent.py"
 NATIVE = {"claude": "claude-native", "codex": "codex-native"}

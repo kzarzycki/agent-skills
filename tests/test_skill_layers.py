@@ -123,6 +123,7 @@ def problems(root: Path, data: dict) -> list[str]:
 PLUGIN_PLANE = {
     "gatekeeper": "enforcement",
     "guards": "adapters",
+    "agents": "craft",
     "cloud-run": "adapters",
     "loop": "flow",
     "chief-of-staff": "supervision",
