@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.192 - 2026-12-25
+
+- `loop_config.py`'s `GATEKEEPER_SCHEMA` accepts `incubating.stale_days` (integer) to match `gatekeeper.py`'s `SCHEMA` (#1331).
+- omnigent-agents: `wait-for --log --pid` ends only on a `loop-exit <pid> <n>` line matching that run's pid while the process is alive, so a command whose output contains a bare `exit 0` line no longer ends the wait early; once the pid is gone, a final bare `exit <n>` line still counts for logs written by the old recipe (#1607).
+- `loop_config.py` and `omnigent_agent.py` add vendor-generic `cloud.pools.<name>` multi-cloud load balancing across lead, worker, and verifier starts, selecting the least-loaded eligible pool under its `soft_cap` while respecting `priority`, `weight`, `roles`, `enabled`, `harnesses:`, and `verifier.cross_family` (`preferred` / `required`), with explicit `--harness` overrides and automatic spillover for positional cloud agents (#5357).
+
 ## 0.37.191 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
