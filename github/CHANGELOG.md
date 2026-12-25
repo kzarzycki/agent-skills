@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.190 - 2026-12-25
 
 - Add `ci_duration.py` under `gh-quota` to monitor GitHub Actions job queue wait vs execution durations, runner minutes (GitHub-hosted vs self-hosted), YAML budget breaches with slowest-step breakdowns, and `> 2x` trailing-baseline regressions in Markdown, JSON, and Prometheus formats (#5354).
