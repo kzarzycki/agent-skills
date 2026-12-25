@@ -489,6 +489,7 @@ def test_a_resume_job_py_refuses_puts_the_last_turn_back(world: World, capsys) -
     assert world.report.read_text() == "run 0\n"
     assert agents.main(["wait", agent]) == 0
     assert agents.main(["message", agent, "go on then"]) == 0
+    assert (world.report.parent / "report.md.1").exists()  # the refused message was no turn
 
 
 def test_a_native_subagents_wait_message_and_close_name_the_harnesss_own_tools(
