@@ -100,6 +100,20 @@ def test_codex_unavailable_skips_to_agy_on_its_own_model(og, role_file, monkeypa
     assert f"agy/{AGY_M}=selected; claude/{CLAUDE_M}=available" in line
 
 
+def test_an_agy_verifier_with_no_model_is_recorded_on_the_one_that_runs(og, role_file) -> None:
+    loop_yml("agents:\n  verifier: {harness: agy}\n")
+    assert start(og, role_file, "v1") == 0
+    assert made(og) == [("antigravity-native-ui", AGY_M, None)]
+    assert record("v1") == f"Harnesses: agy/{AGY_M}=selected"
+
+
+def test_an_agy_verifier_agents_py_chose_needs_no_host_named(og, role_file) -> None:
+    """Its probe found agy on this host; only a person's `--harness agy` must name one."""
+    given = ["--harness", "agy", "--model", AGY_M, "--chosen", f"Harnesses: agy/{AGY_M}=selected"]
+    assert start(og, role_file, "v1", *given) == 0
+    assert made(og) == [("antigravity-native-ui", AGY_M, None)]
+
+
 def test_codex_and_agy_unavailable_skip_to_claude_on_its_own_model(
     og, role_file, monkeypatch
 ) -> None:

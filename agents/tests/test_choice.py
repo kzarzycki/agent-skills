@@ -62,7 +62,9 @@ def test_with_no_harness_configured_a_verifier_takes_the_lists_order_and_others_
     assert (choose(text).name, choose(text).model) == ("codex", "m-1")
     got = choose(text, "worker")
     assert (got.name, got.model) == ("claude", "m-1")
-    assert choose("harnesses: [codex]\n", "worker").name == "codex"  # the one in use isn't allowed
+    # the one in use isn't allowed, so it is no candidate: the first allowed one takes the model
+    got = choose("harnesses: [codex]\nagents: {model: m-1}\n", "worker")
+    assert (got.name, got.model, got.own_entry) == ("codex", "m-1", True)
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -145,6 +147,12 @@ def test_a_verifier_of_the_authors_own_family_is_marked_never_refused_without_a_
     assert not choose(text).same_family
 
 
+def test_only_a_verifiers_choice_carries_the_record_the_gate_reads() -> None:
+    text = "harnesses: [claude, codex]\n"
+    assert choose(text).record == "Harnesses: claude=selected; codex=available"
+    assert choose(text, "worker").record == ""
+
+
 REQUIRED = {"verifier": {"cross_family": "required"}}
 
 
@@ -203,6 +211,11 @@ def test_a_named_pool_is_kept_until_it_is_full_and_then_its_flags_stay_behind() 
         "agy-cloud", "agy", "m-gemini", "low",
     )  # fmt: skip
     assert got.note.endswith("dropped --model m-mine") and not got.own_entry
+    flags = {"model": "m-gemini"}  # the pool's own, so nothing is lost
+    got = choose(
+        POOLS, "worker", flags=flags, keep="claude-cloud", counts=lambda _: {"claude-cloud": 2}
+    )
+    assert "dropped" not in got.note
 
 
 def test_a_pool_a_flag_names_runs_whatever_its_load_unless_the_cloud_is_off() -> None:

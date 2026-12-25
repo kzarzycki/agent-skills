@@ -88,3 +88,30 @@ def test_a_codex_session_gets_no_claude_only_setting(og, monkeypatch) -> None:
     assert start("worker", "codex") == 0
     assert og.made == ["codex"]
     assert og.modes.get("s0") != "bypassPermissions"
+
+
+def config(text: str) -> None:
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents/loop.yml").write_text(text)
+
+
+def test_an_auto_workers_fallback_runs_its_own_model(og) -> None:
+    config(
+        "harnesses: [claude]\nagents:\n  worker:\n    harness: codex\n    model: gpt-6.1-sol\n"
+        "    fallback: [{harness: claude, model: claude-opus-5-5}]\n"
+    )
+    argv = ["start", "auto", "child", "b.md", str(Path.cwd() / "r.md"), "--role", "worker"]
+    assert omnigent_agent.main(argv) == 0
+    assert og.made == ["claude"] and list(og.overrides.values()) == ["claude-opus-5-5"]
+
+
+def test_a_start_agents_py_chose_keeps_its_record_and_asks_nothing_again(og, monkeypatch) -> None:
+    monkeypatch.setattr(
+        omnigent_agent.CHOICE, "choose", lambda *_a, **_k: pytest.fail("it chose again")
+    )
+    record = "Harnesses: agy=available (skipped: no agy here); codex=selected"
+    assert start("verifier", "codex", "--chosen", record) == 0
+    assert (Path.cwd() / "r.md.harnesses").read_text() == record + "\n"
+    argv = ["start", "auto", "w", "b.md", str(Path.cwd() / "w.md"), "--harness", "claude"]
+    assert omnigent_agent.main([*argv, "--chosen", ""]) == 0
+    assert og.made == ["codex", "claude"]

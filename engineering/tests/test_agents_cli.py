@@ -39,6 +39,7 @@ case "${STUB:-report}" in
   report) echo "run $n" > "$report" ;;
   question) echo 'which?' > "$report.question" ;;
   hang) exec sleep 60 ;;
+  leftover) sleep 60 & echo $! > "$STUB_LOG/../child"; echo "run $n" > "$report" ;;
 esac
 """
 
@@ -181,6 +182,20 @@ def test_one_config_gives_the_same_harness_model_and_brief_on_both_backends(
         [argv] = world.launches()
         assert argv[0] == harness
         assert ("-m" in argv) == (override is not None) and (override is None or override in argv)
+
+
+def test_a_start_says_what_this_machine_changes_and_whose_family_verifies(
+    world: World, capsys
+) -> None:
+    world.config("harnesses: [claude]\nagents: {verifier: {harness: claude-cloud}}\n")
+    assert world.start("--author", "claude/m/high") == 0
+    out = capsys.readouterr().out
+    assert "harness claude cloud (from machine)" in out and "; same family as the author\n" in out
+    assert "claude-cloud: no cloud session without Omnigent; claude runs here\n" in out
+    agents.beside(world.report, ".agent-brief.md").unlink()
+    assert world.start("--author", "codex/m/high", "--harness", "claude") == 0
+    out = capsys.readouterr().out
+    assert "same family" not in out and "no cloud session" not in out
 
 
 def test_the_brief_holds_the_role_line_the_paths_and_the_task(world: World) -> None:
@@ -426,6 +441,36 @@ def test_a_running_agent_reads_no_message_and_an_answer_clears_its_question(
     assert not Path(f"{world.report}.question").exists()
 
 
+def test_a_message_stops_what_the_last_turn_left_running(world: World, capsys, monkeypatch) -> None:
+    """The new turn's job record replaces the last one's, so what that one started would be in none."""
+    monkeypatch.setenv("STUB", "leftover")
+    agent = codex_agent(world, capsys)
+    child = int((world.tmp / "child").read_text())
+    os.kill(child, 0)
+    monkeypatch.setenv("STUB", "report")
+    host = world.home / ".agents/host.md"
+    host.write_text("Protected: codex\n")  # job.py may not stop it, so the message changes nothing
+    assert agents.main(["message", agent, "go on then"]) == 1
+    assert "its last turn was not stopped" in capsys.readouterr().err
+    os.kill(child, 0)
+    assert world.report.read_text() == "run 0\n" and len(world.launches()) == 1
+    host.unlink()
+    assert agents.main(["message", agent, "go on then"]) == 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+    assert agents.main(["wait", agent]) == 0
+
+
+def test_an_agent_whose_job_record_cannot_be_read_takes_no_message(world: World, capsys) -> None:
+    agent = codex_agent(world, capsys)
+    record = agents.local_backend.agent_dir(agent) / "job.json"
+    kept = record.read_text()
+    record.write_text("{")
+    assert agents.main(["message", agent, "go on then"]) == 1
+    assert "its record can't be read, so it can't be resumed" in capsys.readouterr().err
+    record.write_text(kept)
+
+
 def test_a_log_that_names_no_conversation_is_no_guess(world: World, capsys, monkeypatch) -> None:
     monkeypatch.setenv("STUB_NO_ID", "1")
     agent = codex_agent(world, capsys)
@@ -449,6 +494,9 @@ def test_a_resume_job_py_refuses_puts_the_last_turn_back(world: World, capsys) -
 def test_a_native_subagents_wait_message_and_close_name_the_harnesss_own_tools(
     world: World, capsys
 ) -> None:
+    # an id is a name, never a path to someone's record
+    record = {"report": "r.md", "workspace": str(world.repo), "harness": "claude"}
+    (world.home / ".agents/x.json").write_text(json.dumps(record))
     for argv in (["wait", "x"], ["message", "x", "go on"], ["close", "x"], ["close", "../x"]):
         assert agents.main(argv) == 1
         assert "with that harness's tools" in capsys.readouterr().err
@@ -537,6 +585,8 @@ def test_only_a_cloud_worker_reports_on_its_pr(omnigent: World, capsys, monkeypa
         ran.clear()
         sid = session(omnigent, capsys, "--harness", harness, "--pr", "7", role=role)
         assert ("--pr" in ran[0]) == on_pr, (role, harness)
+        chosen = ran[0][ran[0].index("--chosen") + 1]  # so the driver chooses nothing
+        assert chosen.startswith("Harnesses: ") if role == "verifier" else chosen == ""
         assert agents.main(["wait", sid]) == 0
         assert ("--pr" in ran[1]) == waits, (role, harness)
 
