@@ -54,6 +54,13 @@ def redact(text: str) -> str:
     return SECRET.sub("[redacted]", text)
 
 
+def split(url: str):
+    try:
+        return urlsplit(url)
+    except ValueError:  # such as an unclosed IPv6 bracket
+        raise Refused("that is not a valid URL") from None
+
+
 def config_path(explicit: str | None = None) -> Path:
     chosen = explicit or os.environ.get("NOTIFY_OWNER_CONFIG")
     return Path(chosen or "~/.config/notify-owner/apprise.yml").expanduser()
@@ -66,7 +73,7 @@ def check_payload(title: str, link: str | None) -> None:
         raise Refused("the title looks like it holds a secret")
     if link is None:
         return
-    parts = urlsplit(link)
+    parts = split(link)
     if len(link) > MAX_LINK or parts.scheme not in ("http", "https") or not parts.netloc:
         raise Refused(f"the link must be an http(s) URL of at most {MAX_LINK} characters")
     if not link.isprintable() or " " in link or SECRET.search(link):
@@ -148,7 +155,7 @@ def confirmed(question: str, ask) -> bool:
 def setup(path: Path, ask=input, secret=read_token, transport=apprise_transport) -> int:
     server = ask("ntfy server URL (https://host[:port]): ").strip().rstrip("/")
     server = server if "://" in server else f"https://{server}"
-    parts = urlsplit(server)
+    parts = split(server)
     host = parts.hostname or ""
     if parts.scheme != "https" or not host or "@" in parts.netloc or parts.path or parts.query:
         raise Refused("the server must be https://host[:port], with no login or path")
