@@ -125,18 +125,21 @@ def test_one_sessions_cards_sort_longest_waiting_first_and_unknown_times_last(
     ]
 
 
-def test_a_card_with_no_time_marks_no_initiative_stale(factory) -> None:
+def test_a_card_with_no_time_still_needs_the_owner(factory) -> None:
     live = {"id": "s1", "link": "l", "title": "t", "repo": "App", "role": "lead", "status": "idle"}
     live |= {"items": [], "updated": NOW, "created": NOW, "line": "", "mine": True, "cards": 1}
     live |= {"keep": False, "direct": True, "initiative": None, "progress_label": None}
     live |= {"paused_ending": False, "scheduled": False, "parent": None}
 
-    def stale(*times: float | None) -> list[bool]:
-        cards = [{"session": "s1", "created_at": t} for t in times]
-        return [i["card_stale"] for i in factory.build_initiatives([], [], [live], cards, NOW)[0]]
+    def asked(*times: float | None) -> list[tuple]:
+        asks = [
+            {"ref": "session", "session": "s1", "urgency": "normal", "created_at": t} for t in times
+        ]
+        work, _ = factory.partition_work([], [], [live], asks, NOW)
+        return [(r["state"], r["asks"], r["asked_at"]) for r in work["main"]]
 
-    assert stale(None) == [False]
-    assert stale(None, NOW - 90 * 3600) == [True]
+    assert asked(None) == [("needs_you", 1, None)]
+    assert asked(None, NOW - 90) == [("needs_you", 2, NOW - 90)]
 
 
 def test_the_page_says_an_unknown_time_is_unknown() -> None:

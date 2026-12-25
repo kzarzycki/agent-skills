@@ -863,12 +863,12 @@ def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
     }
 
 
-def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, factory) -> None:
+def test_the_manifest_overlays_what_is_discovered(tmp_path: Path, factory) -> None:
     factory.configure(
         values(
             tmp_path,
             "server: https://a.invalid\n"
-            "dashboard:\n  repos: {o/a: a, o/b: b}\n  stale_hours: 24\n  redact: [secretplan\\w*]\n",
+            "dashboard:\n  repos: {o/a: a, o/b: b}\n  redact: [secretplan\\w*]\n",
         )
     )
     now = 1_700_000_000.0
@@ -906,27 +906,20 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
             direct=True,
             cards=1,
         ),
-        # Unparked idle session >24h -> must show as stale.
+        # An idle session of the owner's own, with nothing done in the window -> stalled.
         sess(stale_id, title="Quiet thread", mine=True, updated=now - 30 * 3600),
-        # Label-grouped initiative with explicit status.progress label.
+        # Claimed by the manifest entry that names its label, with an explicit status.progress label.
         sess(
             lbl_id, title="Worker A", status="running", initiative="Speed Track", progress_label=70
         ),
     ]
-    cards = [
+    asks = [
         {
-            "id": "question_1",
+            "id": "q",
+            "ref": "session",
             "session": direct_id,
-            "link": sessions[1]["link"],
-            "title": sessions[1]["title"],
-            "repo": "a",
-            "ask": "Pick?",
-            "header": "Pick",
-            "question": "Pick?",
-            "recommended": "A",
-            "blocking": False,
+            "urgency": "normal",
             "created_at": now - 300,
-            "source": "inbox",
         }
     ]
     repos = [
@@ -993,7 +986,7 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
             "title": "Paused Track",
             "owner": None,
             "summary": None,
-            "label": None,
+            "label": "speed track",
             "epics": [],
             "issues": [],
             "prs": [],
@@ -1015,12 +1008,12 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
             "progress_override": None,
         },
     ]
-    inits, _ = factory.build_initiatives(manifest, repos, sessions, cards, now)
-    by_id = {i["id"]: i for i in inits}
-    # Coordinator PM is NOT listed as a standalone initiative.
-    assert not any(i["title"] == "Harness PM" for i in inits)
-    # Direct brainstorm is present, redacted, needs_you, 15% (Brainstorm with cards).
-    d_init = by_id[f"sess-{direct_id[:8]}"]
+    work, _ = factory.partition_work(manifest, repos, sessions, asks, now)
+    by_id = {i["id"]: i for i in [*work["main"], *work["parked"]]}
+    # The coordinator PM is NOT listed.
+    assert not any(i["title"] == "Harness PM" for i in by_id.values())
+    # The direct brainstorm is present, redacted, needs_you, 15% (Brainstorm with an open ask).
+    d_init = by_id[f"sess-{direct_id[:12]}"]
     assert (
         d_init["state"] == "needs_you" and d_init["stage"] == "Brainstorm" and d_init["pct"] == 15
     )
@@ -1030,13 +1023,14 @@ def test_initiatives_hybrid_discovery_progress_and_stale_radar(tmp_path: Path, f
     assert (
         c_init["repos"] == ["a", "b"] and c_init["pct"] == 50 and c_init["override_stale"] is True
     )
-    # Label-grouped initiative respects status.progress=70.
-    assert (
-        by_id["lbl-speed-track"]["pct"] == 70 and by_id["lbl-speed-track"]["pct_source"] == "label"
-    )
-    # Idle >24h unparked session is flagged stale; finished manifest entry is done (100%).
-    assert by_id[f"sess-{stale_id[:8]}"]["state"] == "stale"
-    assert by_id["finished-one"]["state"] == "done" and by_id["finished-one"]["pct"] == 100
+    # A paused entry is parked, even with a running session, whose status.progress it shows.
+    paused = by_id["paused-one"]
+    assert (paused["state"], paused["paused"]) == ("parked", "waiting on example")
+    assert (paused["pct"], paused["pct_source"]) == (70, "label")
+    assert by_id[f"sess-{stale_id[:12]}"]["state"] == "stalled"
+    # All of a finished entry's work is closed: it asks for a last check, and `prune` may remove it.
+    done = by_id["finished-one"]
+    assert (done["state"], done["pct"], done["finished"]) == ("all_stories_done", 100, True)
 
 
 def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
@@ -1081,54 +1075,29 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
                 ],
             },
         },
-        initiatives=[
-            {
-                "id": "init-a",
-                "title": "Initiative Alpha " + bad,
-                "source": "manifest",
-                "owner": "pm",
-                "state": "needs_you",
-                "stage": "Verify",
-                "pct": 65,
-                "pct_source": "auto",
-                "override_stale": False,
-                "progress_detail": "2/3 done",
-                "summary": "Waiting on merge",
-                "paused": None,
-                "repos": ["app"],
-                "link": "https://github.com/o/app/issues/1",
-                "running": 1,
-                "cards": 1,
-                "card_stale": False,
-                "updated": 1,
-                "prs": [],
-                "issues": [],
-                "sessions": [],
-            },
-            {
-                "id": "init-b",
-                "title": "Stale Thread",
-                "source": "direct",
-                "owner": None,
-                "state": "stale",
-                "stage": "Brainstorm",
-                "pct": 10,
-                "pct_source": "auto",
-                "override_stale": False,
-                "progress_detail": "brainstorm",
-                "summary": "No reply",
-                "paused": None,
-                "repos": [],
-                "link": "",
-                "running": 0,
-                "cards": 0,
-                "card_stale": False,
-                "updated": 1,
-                "prs": [],
-                "issues": [],
-                "sessions": [],
-            },
-        ],
+        work={
+            "main": [
+                {
+                    "id": "init-a",
+                    "order": 0,
+                    "title": "Initiative Alpha " + bad,
+                    "source": "manifest",
+                    "state": "needs_you",
+                    "stage": "Verify",
+                    "pct": 65,
+                    "asks": 1,
+                },
+                {
+                    "id": "init-b",
+                    "order": 1,
+                    "title": "Quiet Thread",
+                    "source": "direct",
+                    "state": "stalled",
+                    "stage": "Brainstorm",
+                    "pct": 10,
+                },
+            ]
+        },
     )
     html = render(data)
     assert "<script>" not in html and "&lt;script&gt;" in html
@@ -1136,12 +1105,12 @@ def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
     assert "1 ask<" in html and "urgent" in html
     assert "Owner backlog (1)" in html and "Parked idea" in html
     assert "1 resolved/stale hidden" in html
-    assert "65%" in html and "Initiative Alpha" in html and "Stale Thread" in html
+    assert "65%" in html and "Initiative Alpha" in html and "Quiet Thread" in html
 
-    # Filter click shows only stale initiatives.
-    click_stale = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: s => s === '[data-filter]' ? {dataset: {filter: 'stale'}} : null}}));"
-    filtered = render(data, click_stale)
-    assert "Stale Thread" in filtered and "Initiative Alpha" not in filtered
+    # A state chip shows only the work in that state.
+    click = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: s => s === '[data-filter]' ? {dataset: {filter: 'stalled'}} : null}}));"
+    filtered = render(data, click)
+    assert "Quiet Thread" in filtered and "Initiative Alpha" not in filtered
 
 
 NOW = 1_700_000_000.0
@@ -1153,7 +1122,7 @@ def configured(tmp_path: Path, factory, extra: str = ""):
             tmp_path,
             "server: https://a.invalid\n"
             + extra
-            + "dashboard:\n  repos: {o/a: a}\n  stale_hours: 24\n  redact: [acme]\n",
+            + "dashboard:\n  repos: {o/a: a}\n  redact: [acme]\n",
         )
     )
     return factory
@@ -1189,22 +1158,26 @@ def repo(**k: object) -> dict:
 @pytest.mark.parametrize(
     "refs, done",
     [
-        ({}, False),  # pre-repo: nothing listed
         ({"issues": ["o/untracked#1"]}, False),
         ({"issues": ["o/a#404"]}, False),  # unknown number
         ({"issues": ["o/a#2", "o/a#404"]}, False),
         ({"issues": ["o/a#2"], "prs": ["o/a#3"]}, True),
+        ({"epics": ["o/a#2"]}, True),
     ],
 )
 def test_a_manifest_initiative_is_done_only_when_all_its_work_is_closed(
     tmp_path: Path, factory, refs: dict, done: bool
 ) -> None:
     configured(tmp_path, factory)
-    inits, _ = factory.build_initiatives(
+    work, _ = factory.partition_work(
         [entry("x", **refs)], [repo(closed_numbers=[2, 3])], [], [], NOW
     )
-    assert (inits[0]["state"] == "done") is done
-    assert (inits[0]["pct"] == 100) is done
+    [row] = work["main"]
+    assert (row["state"], row["finished"]) == (
+        "all_stories_done" if done else "stalled",
+        done,
+    )
+    assert (row["pct"] == 100) is done
 
 
 @pytest.mark.parametrize(
@@ -1224,8 +1197,8 @@ def test_only_a_whole_coordinator_title_hides_a_session(
 ) -> None:
     configured(tmp_path, factory)
     lead = session("1" * 32, title=title, role="lead", status="running")
-    inits, _ = factory.build_initiatives([], [], [lead], [], NOW)
-    assert [i["title"] for i in inits] == ([] if coordinator else [title])
+    work, _ = factory.partition_work([], [], [lead], [], NOW)
+    assert [i["title"] for i in work["main"]] == ([] if coordinator else [title])
 
 
 def test_a_harness_parked_question_blocks_and_a_card_does_not(factory) -> None:
@@ -1250,13 +1223,13 @@ def test_a_bad_manifest_warns_and_the_pass_goes_on(
     configured(tmp_path, factory)
     (tmp_path / "initiatives.yml").write_bytes(content)
     assert factory.init_mod.load_manifest(tmp_path / "initiatives.yml")[1]  # warns, never raises
-    lead = session("1" * 32, title="Real work", status="running")
+    lead = session("1" * 32, title="Real work", role="lead")
     monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([lead], [], {}, []))
     monkeypatch.setattr(factory, "limits", lambda *a: {})
     monkeypatch.setattr(factory, "spend", lambda: None)
     data = factory.collect(None, None, {"at": NOW}, NOW)
     assert data["errors"]["initiatives"]
-    assert [i["title"] for i in data["initiatives"]] == ["Real work"]
+    assert [i["title"] for i in data["work"]["main"]] == ["Real work"]
 
 
 def test_manifest_ids_and_board_names_are_redacted(tmp_path: Path, factory) -> None:
@@ -1268,12 +1241,12 @@ def test_manifest_ids_and_board_names_are_redacted(tmp_path: Path, factory) -> N
         "managers:\n  - scope: [a]\n    registry: a.registry\n    board: acme/board.md\n",
     )
     lead = session("1" * 32)
-    inits, ref_to_init = factory.build_initiatives(
+    work, ref_to_init = factory.partition_work(
         [entry("acme-launch", sessions=[lead["id"]])], [], [lead], [], NOW
     )
     bullets = factory.board_items([], [], set())
     assert [b["board"] for b in bullets] == ["[private]"]
-    assert "acme" not in json.dumps([inits, ref_to_init, bullets])
+    assert "acme" not in json.dumps([work, ref_to_init, bullets])
 
 
 @pytest.mark.parametrize("hours, pct", [(47, 95), (49, 10)])
@@ -1281,34 +1254,6 @@ def test_a_manual_progress_override_expires_after_48_hours(factory, hours: int, 
     at = dt.datetime.fromtimestamp(NOW - hours * 3600, dt.UTC).isoformat()
     got = factory.compute_progress([], 0, False, None, {"pct": 95, "updated_at": at}, 0.0, NOW)
     assert got[0] == pct and got[4] is (pct != 95)
-
-
-@pytest.mark.parametrize("draft", [True, False])
-def test_a_draft_high_risk_pr_waits_for_no_approval(tmp_path: Path, factory, draft: bool) -> None:
-    configured(tmp_path, factory)
-    pr = {"number": 5, "title": "t", "ci": "pass", "draft": draft, "risk_high": True, "updated": ""}
-    repos = [repo(prs=[pr])]
-    inits, ref_to_init = factory.build_initiatives([], repos, [], [], NOW)
-    queue = factory.build_action_queue([], repos, [], [], ref_to_init)
-    assert (inits[0]["state"] == "needs_you") is not draft
-    assert queue["asks"] == []  # a PR waiting for a merge go is an ask only once one is opened
-
-
-@pytest.mark.parametrize(
-    "lead, cards",
-    [
-        ({"status": "running"}, []),  # else active
-        ({"updated": NOW - 30 * 3600}, []),  # else stale
-        ({}, [{"session": "1" * 32, "created_at": NOW}]),  # else needs_you
-    ],
-    ids=["active", "stale", "needs_you"],
-)
-def test_paused_suppresses_every_alert(tmp_path: Path, factory, lead: dict, cards: list) -> None:
-    configured(tmp_path, factory)
-    s = session("1" * 32, **lead)
-    manifest = [entry("x", sessions=[s["id"]], paused="waiting")]
-    inits, _ = factory.build_initiatives(manifest, [], [s], cards, NOW)
-    assert inits[0]["state"] == "paused"
 
 
 def test_a_pass_survives_a_manifest_loader_that_raises(
