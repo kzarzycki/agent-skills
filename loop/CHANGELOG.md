@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.189 - 2026-12-25
+
+- cloud-lead.md: a worker or verifier a cloud lead creates carries `omni.pr` beside `omni.role` (#5343).
+
 ## 0.37.188 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.

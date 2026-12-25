@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.189 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.188 - 2026-12-25
 
 - `agent-hygiene` no longer fails its round on a system daemon's folder in macOS's per-user `$TMPDIR` that macOS refuses to remove (`EPERM`) and that carries no `restricted` flag: it is kept and named as `skip tmp`. Any other failed remove, or one of a test run's own scratch, still fails the round (#5340).
