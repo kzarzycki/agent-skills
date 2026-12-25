@@ -449,8 +449,8 @@ def test_an_empty_first_argument_is_not_taken_for_padding(length, argv) -> None:
 
 
 def test_a_layout_that_is_not_the_known_one_is_read_as_before() -> None:
-    """One NUL after the path, then the arguments: not padded to 8."""
-    odd = struct.pack("i", 1) + b"/bin/x\0" + b"w\0" + ID + b"\0"
+    """One NUL after the path, then the arguments: not padded to 8, so 8 bytes on is past the first entry's start."""
+    odd = struct.pack("i", 2) + b"x\0" + b"abc\0d\0" + ID + b"\0"
     assert job._environment(odd) == [ID]
 
 
