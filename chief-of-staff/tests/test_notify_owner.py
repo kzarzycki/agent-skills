@@ -151,6 +151,7 @@ def test_a_missing_or_empty_config_is_not_sent(tmp_path: Path, config: Path) -> 
         ("Hi", f"https://ui.example/?t={TOKEN}"),
         ("Hi", "https://ui.example/?token=abcdefgh12345678"),
         ("Hi", "file:///etc/passwd"),
+        ("Hi", "ftp://ui.example/file"),
         ("Hi", "https://ui.example/a b"),
         ("Hi", "https://ui.example/" + "x" * 500),
     ],
@@ -224,11 +225,10 @@ def test_setup_order_and_arrival_confirmation(
 
 
 def test_setup_sends_nothing_until_the_phone_is_ready(tmp_path: Path) -> None:
-    def transport(*args) -> bool:
-        raise AssertionError("sent before the phone was ready")
-
+    pushed: list[tuple] = []
     ask = answers([], ["https://push.example", "owner", "n"])
-    assert notify_owner.setup(tmp_path / "a.yml", ask, lambda: TOKEN, transport) == 1
+    code = notify_owner.setup(tmp_path / "a.yml", ask, lambda: TOKEN, lambda *a: pushed.append(a))
+    assert (code, pushed) == (1, [])
 
 
 def test_setup_fails_when_the_test_push_fails(

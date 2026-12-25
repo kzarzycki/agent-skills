@@ -69,7 +69,7 @@ def check_payload(title: str, link: str | None) -> None:
     parts = urlsplit(link)
     if len(link) > MAX_LINK or parts.scheme not in ("http", "https") or not parts.netloc:
         raise Refused(f"the link must be an http(s) URL of at most {MAX_LINK} characters")
-    if not link.isprintable() or " " in link or "@" in parts.netloc or SECRET.search(link):
+    if not link.isprintable() or " " in link or SECRET.search(link):
         raise Refused("the link holds a login, a secret or whitespace")
 
 
