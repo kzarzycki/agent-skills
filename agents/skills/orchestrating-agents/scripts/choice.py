@@ -3,9 +3,9 @@
 ``choose`` takes the loop config (loop_config.py), the role, the flags, the author's signature and the backend's
 ``probe`` (why a candidate can't run here, else ''), and gives a ``Choice``. `harnesses:` is permission and
 `agents.<role>` preference: a candidate outside the list is skipped, and with no harness configured a verifier takes the
-list's order and any other role the harness in use. Around it: the model families, the cloud pools' balancing, the job's size and risk, the records of a
-harness found out of quota or logged out, and where a role's file is. agents.py and the Omnigent driver load this file
-by path; it starts nothing. A module, not a command: ../references/loop-config.md documents the config."""
+list's order and any other role the harness in use. Around it: the model families, the cloud pools' balancing, the job's
+size and risk, the records of a harness found out of quota or logged out, and where a role's file is. agents.py and the
+Omnigent driver load this file by path; it starts nothing. A module, not a command: ../references/loop-config.md documents the config."""
 
 from __future__ import annotations
 
@@ -1308,9 +1308,8 @@ def choose(
                 " author's harness or signature (<harness>/<model>/<effort>)"
             )
     own = LOOP_CONFIG.invoking_harness(env)
-    if (
-        role != "verifier" and own in allowed
-    ):  # the list permits; only a verifier prefers its order (#5009)
+    # the list permits; only a verifier prefers its order (#5009)
+    if role != "verifier" and own in allowed:
         allowed = [own, *(name for name in allowed if name != own)]
     candidates = role_candidates(got, allowed)
     pick, states = select_harness(
