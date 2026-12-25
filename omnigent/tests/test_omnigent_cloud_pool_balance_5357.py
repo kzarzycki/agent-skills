@@ -1175,3 +1175,21 @@ def test_f13_a_moved_start_takes_the_pools_model_and_effort() -> None:
             )
             assert (got.name, got.model, got.effort) == ("acme", "acme-pro-1", "low")
             assert got.note == "spillover from opus-pool (1/1) -> acme (0/5)" + said
+
+
+def test_a_pool_needs_its_agent_registered_and_a_host_that_is_ready_for_it() -> None:
+    pool = CloudPool("acme", "acme", "acp:acme", 5)
+    og = make_og()
+    og.harnesses["acme"] = "acp:acme"
+
+    def gap(state: object) -> str:
+        og.host_rows = [
+            {"host_id": "h", "status": "online", "configured_harnesses": {"acp:acme": state}}
+        ]
+        return omnigent_agent.cloud_pool_gap(og, pool)
+
+    assert gap(True) == ""
+    for unready in (False, *omnigent_agent.UNREADY_HARNESS):
+        assert gap(unready) == "no online host offers acp:acme", unready
+    og.harnesses["acme"] = "acp:other"
+    assert gap(True) == "no acme agent on acp:acme is registered"
