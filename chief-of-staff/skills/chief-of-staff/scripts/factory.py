@@ -234,50 +234,65 @@ ISSUE_CAP, PR_CAP = (
     60,
 )  # the newest open ones read per repo; the page says when a repo reaches one
 ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}}"
-GQL = (
-    """query($o:String!,$n:String!,$q:String!,$h:String!){
+GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!){
  tracked: search(type:ISSUE, query:$q, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
  held: search(type:ISSUE, query:$h, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
  repository(owner:$o,name:$n){
  issues(states:OPEN, first:@ISSUES@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ @ISSUE@ } }
+}}""".replace("@ISSUE@", ISSUE).replace("@ISSUES@", str(ISSUE_CAP))
+GQL_OPEN_PRS = """query($o:String!,$n:String!){
+ repository(owner:$o,name:$n){
  open: pullRequests(states:OPEN, first:@PRS@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
+}}""".replace("@PRS@", str(PR_CAP))
+GQL_HISTORY = """query($o:String!,$n:String!){
+ repository(owner:$o,name:$n){
  done: issues(states:CLOSED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url closedAt stateReason labels(first:20){nodes{name}} subIssuesSummary{total} } }
  merged: pullRequests(states:MERGED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url body mergedAt labels(first:5){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} } }
  refs(refPrefix:"refs/tags/", first:10, orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){ nodes{ name target{ ... on Tag{tagger{date}} ... on Commit{committedDate} } } }
-}}""".replace("@ISSUE@", ISSUE)
-    .replace("@ISSUES@", str(ISSUE_CAP))
-    .replace("@PRS@", str(PR_CAP))
-)
+}}"""
+GQL_QUERIES = (GQL_ISSUES, GQL_OPEN_PRS, GQL_HISTORY)
+GQL = "\n".join(GQL_QUERIES)
 
 
-def gh_repo(full):
-    o, n = full.split("/")
-    q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
+def _gh_graphql(query, variables):
+    cmd = ["gh", "api", "graphql", "-f", "query=" + query]
+    for flag, k, v in variables:
+        cmd.extend([flag, f"{k}={v}"])
     out = subprocess.run(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "-f",
-            "query=" + GQL,
-            "-F",
-            f"o={o}",
-            "-F",
-            f"n={n}",
-            "-f",
-            f"q={q}",
-            "-f",
-            f'h=repo:{full} is:issue is:open label:"loop:hold"',
-        ],
+        cmd,
         capture_output=True,
         text=True,
         check=False,
         timeout=120,
     )
     if out.returncode:
-        raise RuntimeError(out.stderr.strip()[:200])
-    data = json.loads(out.stdout)["data"]
-    return {**data["repository"], "tracked": data["tracked"], "held": data["held"]}
+        raise RuntimeError((out.stderr.strip() or out.stdout.strip())[:200])
+    payload = json.loads(out.stdout)
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("repository") is None:
+        errs = payload.get("errors") or []
+        msg = "; ".join(
+            e.get("message", "") for e in errs if isinstance(e, dict) and e.get("message")
+        )
+        raise RuntimeError((msg or out.stdout.strip())[:200])
+    return data
+
+
+def gh_repo(full):
+    o, n = full.split("/")
+    q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
+    h = f'repo:{full} is:issue is:open label:"loop:hold"'
+    repo_vars = [("-F", "o", o), ("-F", "n", n)]
+    issues = _gh_graphql(GQL_ISSUES, [*repo_vars, ("-f", "q", q), ("-f", "h", h)])
+    open_prs = _gh_graphql(GQL_OPEN_PRS, repo_vars)
+    history = _gh_graphql(GQL_HISTORY, repo_vars)
+    return {
+        **issues["repository"],
+        **open_prs["repository"],
+        **history["repository"],
+        "tracked": issues["tracked"],
+        "held": issues["held"],
+    }
 
 
 SESSION_ID = re.compile(r"/c/([0-9a-f]{32})\b")
@@ -1308,6 +1323,12 @@ def check():
     assert (
         "search(type:ISSUE," in GQL and GQL.count("closedByPullRequestsReferences") == 6
     )  # every issue list asks the issue fields
+    assert (
+        len(GQL_QUERIES) == 3
+        and "pullRequests(states:OPEN" not in GQL_ISSUES
+        and "search(type:ISSUE," not in GQL_OPEN_PRS
+        and "pullRequests(states:OPEN" not in GQL_HISTORY
+    )  # split into independent queries to stay under GitHub's GraphQL resource limits
     configure(
         cos_values.Values(
             {
