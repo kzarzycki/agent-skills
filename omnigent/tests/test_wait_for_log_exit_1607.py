@@ -15,7 +15,7 @@ import pytest
 from test_omnigent_agent import omnigent_agent as oa
 
 REPO = Path(__file__).resolve().parents[2]
-JOB_PY = REPO / "gatekeeper/skills/gatekeeper/scripts/job.py"
+JOB_PY = REPO / "agents/skills/orchestrating-agents/scripts/job.py"
 
 LEGACY_RECIPE_PATTERNS = (
     re.compile(r'echo\s+"exit \$\?"'),

@@ -107,7 +107,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | File | Sections | Read when |
 |---|---|---|
 | [references/runs.md](references/runs.md) | A dead child is resumed, Follow-ups, Cold start, A child that leaves its tree dirty, A failed `run` or `wait`, what the script guards against, Children are your sub-agents, Finished sessions | a child died, a run or wait failed, a follow-up, or finishing sessions |
-| [references/loop-config.md](references/loop-config.md) | Model and effort, Allowed harnesses | before changing what a start runs |
+| orchestrating-agents' references/loop-config.md | Model and effort, Allowed harnesses | before changing what a start runs |
 | [references/start-options.md](references/start-options.md) | Permission mode, No prompts, Effort, MCP registry services, Lean children, Lead window, Other agents (verifier harnesses), Author family, Signature, Permission prompts | a start needs an option, or a child is prompted |
 | [references/cloud.md](references/cloud.md) | Cloud workers, `claude-cloud-run`, Cloud environments, agy proxy auth | a start with `--pr`, `claude-cloud-run`, or a cloud environment |
 | [references/hosts.md](references/hosts.md) | `gate-host`, `gate-run`, `match-hosts`, Usage, A queue failure on the PR, Host capacity | placing a gate, counting spend, a queue failure, a full host |

@@ -32,7 +32,7 @@ names each unknown or mistyped key, `keys` lists every key with its default and 
 setup's file; both hold placeholder values only. A key the loader does not list is an error, never
 a default, so a typo is caught; a value that is a secret goes in the harness's credential store,
 never in this file. Two kinds of setting live in other layers, and the loader refuses them naming where:
-the model each agent runs is a loop.yml `agents:` entry, resolved with omnigent-agents' `loop_config.py show
+the model each agent runs is a loop.yml `agents:` entry, resolved with orchestrating-agents' `loop_config.py show
 --role <role>` (never `models.tiers`), and a host's `capabilities`, `placement: manual` and `max_load` are
 Omnigent's host registry's (`GET /v1/hosts`, `omnigent_agent.py hosts --json`; never `hosts.*`).
 

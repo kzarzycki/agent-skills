@@ -13,7 +13,7 @@ def _read(path: str) -> str:
 
 
 def test_the_loop_config_accepts_a_split_stage_skill() -> None:
-    script = ROOT / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
+    script = ROOT / "agents/skills/orchestrating-agents/scripts/loop_config.py"
     spec = importlib.util.spec_from_file_location("loop_config_split_stage", script)
     assert spec and spec.loader
     loop_config = importlib.util.module_from_spec(spec)

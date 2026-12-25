@@ -19,7 +19,9 @@ import pytest
 REPOSITORY = Path(__file__).resolve().parents[1]
 MIGRATING = REPOSITORY / "MIGRATING.md"
 GATEKEEPER = REPOSITORY / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py"
-LOOP_CONFIG = REPOSITORY / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"
+LOOP_CONFIG = (
+    REPOSITORY / "agents" / "skills" / "orchestrating-agents" / "scripts" / "loop_config.py"
+)
 ISSUE = re.compile(r"#(\d+)")
 # the Part D stories whose breaking changes are refused (#4754 only adds a key)
 PART_D = {4753, 4755, 4832, 4757, 4756, 4758, 4681, 4683, 4595}

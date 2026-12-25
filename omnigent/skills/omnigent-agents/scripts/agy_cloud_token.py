@@ -35,22 +35,18 @@ from datetime import datetime
 from pathlib import Path
 
 
-def _cloud_run_scripts() -> Path:
+def _installed(skill: str) -> Path:
     spec = importlib.util.spec_from_file_location(
         f"{__name__}_installed", Path(__file__).resolve().with_name("_installed.py")
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.installed("cloud-run")
+    return module.installed(skill)
 
 
-def _load(name: str):
-    path = Path(__file__).resolve().with_name(f"{name}.py")
-    if (
-        name == "claude_cloud"
-    ):  # the cloud-run skill's (#4758), found as omnigent_agent.installed finds a sibling skill
-        path = _cloud_run_scripts() / f"{name}.py"
+def _load(skill: str, name: str):
+    path = _installed(skill) / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -58,9 +54,9 @@ def _load(name: str):
     return module
 
 
-CC = _load("claude_cloud")
+CC = _load("cloud-run", "claude_cloud")
 ENVS = CC.ENVS
-LOOP = _load("loop_config")
+LOOP = _load("orchestrating-agents", "loop_config")
 Refused = ENVS.Refused
 LOGIN = Path(".gemini/antigravity-cli/antigravity-oauth-token")  # under the home directory
 # seconds left under which the login is refreshed: past the next 30-minute run

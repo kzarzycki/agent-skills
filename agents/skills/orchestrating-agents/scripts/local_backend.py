@@ -7,8 +7,8 @@
     python3 local_backend.py close <id>
 
 The CLI's stdin is the brief, which names the report path; the CLI writes it, or `<report>.question`. The harness is
-taken as given and checked against `harnesses:` (the omnigent-agents skill's loop_config.py) right before the launch.
-The process is the gatekeeper skill's job.py's to start, inspect and stop; each agent's record and log are under
+taken as given and checked against `harnesses:` (loop_config.py) right before the launch.
+The process is job.py's to start, inspect and stop; each agent's record and log are under
 `~/.agents/local-agents/<id>/`. Permissions and their limits: backends/native.md. agy is not offered: it isn't proven
 here.
 """
@@ -28,8 +28,7 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
-from _installed import installed
-
+HERE = Path(__file__).resolve().parent
 STATE = Path(".agents") / "local-agents"
 QUESTION = ".question"
 WAIT_LIMIT = 570.0
@@ -77,8 +76,8 @@ def launch_command(harness: str, model: str = "", add_dir: str = "") -> tuple[li
 
 
 def loop_config():
-    """The omnigent-agents skill's ``loop_config.py``, the one reader of ``harnesses:``, loaded by path."""
-    path = installed("omnigent-agents") / "loop_config.py"
+    """``loop_config.py`` beside this file, the one reader of ``harnesses:``, loaded by path."""
+    path = HERE / "loop_config.py"
     spec = importlib.util.spec_from_file_location("local_backend_loop_config", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -97,8 +96,8 @@ def refuse_unlisted(harness: str, root: Path) -> None:
 
 
 def job(*args: str, **kw: object) -> subprocess.CompletedProcess:
-    """The gatekeeper skill's ``job.py`` with ``args``."""
-    cmd = [sys.executable, str(installed("gatekeeper") / "job.py"), *args]
+    """``job.py`` with ``args``."""
+    cmd = [sys.executable, str(HERE / "job.py"), *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)  # type: ignore[call-overload]
 
 

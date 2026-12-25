@@ -36,7 +36,7 @@ child to start.
 
 `scripts/local_backend.py` runs `claude` or `codex` with a brief file in and a report file out, so the CLI is listed,
 watched and closed. The loop's instructions don't use it yet, and the section above holds for them until they do (#4630).
-The CLI runs only where `harnesses:` allows it (the omnigent-agents skill's SKILL.md has the setting). agy isn't
+The CLI runs only where `harnesses:` allows it ([loop-config.md](../references/loop-config.md), Allowed harnesses). agy isn't
 offered: it isn't proven here.
 
 | Command | Does |
@@ -44,7 +44,7 @@ offered: it isn't proven here.
 | `start <claude\|codex> <brief> <report> [--model M] [--workspace DIR]` | starts the CLI in the checkout with the brief on stdin and prints its id, permission mode and log; the brief names the report path |
 | `wait <id> [--timeout S]` | 0: the report is written; 1: the CLI ended without it, naming the log; 3: it wrote `<report>.question`; 4: still running. A report is complete when the CLI has exited; what a leftover child writes later isn't waited for |
 | `list` | the agents not closed yet |
-| `close <id>` | stops the CLI and everything it started (gatekeeper skill's `job.py`, whose docstring names a macOS limit). Where the job record can't be read it refuses and names the folder to delete by hand once no process is left |
+| `close <id>` | stops the CLI and everything it started (`scripts/job.py`, whose docstring names a macOS limit). Where the job record can't be read it refuses and names the folder to delete by hand once no process is left |
 
 A report or question file already at the path, another open agent's claim on it, or an agent whose record can't be read
 (so its claim can't be told) refuses the start. Nothing resumes an

@@ -227,7 +227,7 @@ def test_a_gate_step_silent_past_300s_is_not_killed_with_the_real_policy(
     subprocess.run(["pkill", "-g", str(pid)], check=False)
 
 
-JOB = Path(__file__).resolve().parents[2] / "gatekeeper/skills/gatekeeper/scripts/job.py"
+JOB = Path(__file__).resolve().parents[2] / "agents/skills/orchestrating-agents/scripts/job.py"
 
 
 def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(

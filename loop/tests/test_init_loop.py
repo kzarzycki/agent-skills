@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "loop/skills/engineering-loop/scripts/init_loop.py"
-LOOP_CONFIG = ROOT / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
+LOOP_CONFIG = ROOT / "agents/skills/orchestrating-agents/scripts/loop_config.py"
 FILES = (".agents/loop.yml", ".agents/loop.md")
 
 

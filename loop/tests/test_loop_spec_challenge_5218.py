@@ -21,7 +21,7 @@ DUE = ("kind:enhancement", "size:M")
 
 
 def config_module() -> Any:
-    script = ROOT / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
+    script = ROOT / "agents/skills/orchestrating-agents/scripts/loop_config.py"
     spec = importlib.util.spec_from_file_location("loop_config_spec_challenge", script)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

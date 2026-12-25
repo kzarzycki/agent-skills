@@ -231,16 +231,6 @@ def test_a_config_that_does_not_parse_refuses(world, capsys) -> None:
     assert "loop config:" in refused(world, capsys)
 
 
-def test_a_missing_config_reader_refuses(world, capsys, monkeypatch) -> None:
-    def gone(skill: str) -> Path:
-        sys.exit(f"needs the `{skill}` skill")
-
-    monkeypatch.setattr(backend, "installed", gone)
-    with pytest.raises(SystemExit, match="omnigent-agents"):
-        world.start()
-    assert not (world.log / "argv").exists()
-
-
 @pytest.mark.parametrize("left", ["report.md", "report.md.question"])
 def test_an_earlier_report_or_question_is_never_taken_for_this_agents(world, capsys, left) -> None:
     world.report.parent.mkdir(parents=True)
@@ -309,7 +299,7 @@ def test_a_report_outside_the_workspace_has_its_folder_made_writable(
 
 def test_the_markers_kept_from_the_child_are_the_ones_that_name_an_invoker() -> None:
     """``from_env.py``'s, read from its source file, so neither package depends on the other for it."""
-    path = ROOT / "omnigent/skills/omnigent-agents/scripts/from_env.py"
+    path = ROOT / "agents/skills/orchestrating-agents/scripts/from_env.py"
     spec = importlib.util.spec_from_file_location("local_backend_from_env", path)
     assert spec and spec.loader
     from_env = importlib.util.module_from_spec(spec)

@@ -1,7 +1,6 @@
 # Loop config: model, effort and harnesses
 
-Read before changing what a start runs or where a value comes from. A section or name cited here without a file is listed in the
-index, [SKILL.md](../SKILL.md). A `scripts/` path is relative to this skill's folder.
+Read before changing what a start runs or where a value comes from. A `scripts/` path is relative to this skill's folder.
 
 **Model and effort.** Every start takes its model, effort and agent from configuration, never from code:
 `scripts/loop_config.py` is the one resolver, read it before changing what a start runs or where a value comes from.
@@ -94,7 +93,7 @@ replay (#4225). Where `plan` names a skill, the loop's `loop.py claim --pr` refu
 `## Plan` comment.
 
 `loop:` holds no key here: its keys are the repo policy's (`.gatekeeper.yml`), and `check` refuses one here, naming it.
-`loop.ignore_branches` moved to the `guards` package's `.agents/guards.yml` (#4756), and `check` refuses it in either
+`loop.ignore_branches` moved to the push guards' `.agents/guards.yml` (#4756), and `check` refuses it in either
 file, naming that one. `workflow:` is refused in `.gatekeeper.yml`. `target_policy(data, base)` resolves a parsed `.gatekeeper.yml`'s `branches:` for a base branch
 as the gatekeeper does.
 
@@ -112,7 +111,7 @@ host:
 ```
 
 How many heavy runs this host takes at once is not here: it is the resources package's optional queue
-(`~/.agents/resources.yml`, its `agent-limits` skill), which the gatekeeper reaches through
+(`~/.agents/resources.yml`), which the gatekeeper reaches through
 `GATEKEEPER_RUN_PREFIX`; `gate-host` reads the slot files that queue holds, in the gatekeeper folder of
 `${XDG_CACHE_HOME:-~/.cache}`. The keys that queue replaced (`heavy_wrapper`, `min_available_mb`,
 `max_swap_used_mb`, `load_wait_seconds`) are refused here with one line naming their new home (MIGRATING.md).

@@ -116,7 +116,7 @@ skills:
   operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
-  cloud-run: {plane: adapters}   # runs a command in a Claude cloud session; used by loop and omnigent (#4758)
+  cloud-run: {plane: adapters, implements: [orchestrating-agents]}   # runs a command in a Claude cloud session; used by loop and omnigent (#4758)
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
@@ -125,8 +125,7 @@ skills:
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
-  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines, and its local backend reads `harnesses:` with that skill's loop_config.py until the reader moves (#5011)", removed_by: "#3910"}
-  orchestrating-agents -> gatekeeper: {reason: "its local backend tracks the CLI's process with the gatekeeper skill's job.py until that script moves", removed_by: "#5011"}
+  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
   orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
 ```
@@ -281,7 +280,7 @@ skill's policy.md has every key):
 
 The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
 the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup and this machine,
-`<repo>/.agents/` for the repo and this checkout, whose local file its linked worktrees read too), which omnigent-agents' `loop_config.py` resolves
+`<repo>/.agents/` for the repo and this checkout, whose local file its linked worktrees read too), which orchestrating-agents' `loop_config.py` resolves
 layer first; its `workflow.stage_skills` names the skill for each loop stage (#4681). Where a step may run is no file's list of hosts: a repo declares what a step needs
 (`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
 `GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it

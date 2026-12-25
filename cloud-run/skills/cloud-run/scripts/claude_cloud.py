@@ -257,80 +257,14 @@ def checkout(path: str = ".") -> Path:
     return Path(done.stdout.strip())
 
 
-# an escape in a double-quoted scalar, a line continuation included, can spell a key the text doesn't show
-ESCAPE = re.compile(r"\\(?:[xuU]|$)")
-SETUP_WORD = re.compile(r"(?<![\w.-])setup(?![\w.-])")
-# the one form of the `setup:` key followed here: at the start of its line, the path plain or quoted on the same line
-PLAIN_SETUP = re.compile(
-    r"""(["']?)setup\1[ \t]*:[ \t]+(?:"([^"\\]+)"|'([^']+)'|([^\s"'#\[\]{}&*!|>%@`][^#]*?))[ \t]*(?:(?<=[ \t])#.*)?"""
-)
-
-
-def uncommented(path: Path) -> list[str] | None:
-    """``path``'s lines but whole-line comments, none where it isn't there; None where it can't be read as UTF-8."""
-    try:
-        text = path.read_bytes().decode("utf-8-sig")
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError):
-        return None
-    return [line for line in text.splitlines() if not line.lstrip(" \t").startswith("#")]
-
-
-def may_list(lines: list[str] | None) -> bool:
-    """Whether a file holding ``lines`` could set ``harnesses:``."""
-    return lines is None or any("harnesses" in line or ESCAPE.search(line) for line in lines)
-
-
-def setup_names(lines: list[str]) -> list[str] | None:
-    """The paths ``lines`` name as ``setup:``; None where ``setup`` stands in any other way."""
-    names = []
-    for i, line in enumerate(lines):
-        if not SETUP_WORD.search(line):
-            continue
-        plain = PLAIN_SETUP.fullmatch(line)
-        after = next((later for later in lines[i + 1 :] if later.strip()), "")
-        if not plain or after.startswith((" ", "\t")):  # or its value goes on
-            return None
-        names.append(next(name for name in plain.groups()[1:] if name))
-    return names
-
-
-def list_file(root: Path) -> Path | None:
-    """The first file ``loop_config.py`` would read for ``root`` that could set ``harnesses:``: a cautious look at the
-    text, not a parse, so it errs towards naming a file."""
-    home = Path.home()
-    for base in filter(None, (root, main_checkout(root), home)):
-        for name in ("loop.local.yml", "loop.yml"):
-            path = base / ".agents" / name
-            lines = uncommented(path)
-            if may_list(lines):
-                return path
-            # the reader takes `setup:` from a checkout's local file only
-            if base == home or name != "loop.local.yml":
-                continue
-            names = setup_names(lines or [])
-            if names is None:
-                return path
-            for each in names:
-                named = base / Path(each).expanduser()
-                if not named.is_file() or may_list(uncommented(named)):
-                    return named
-    return None
-
-
 def refuse_unlisted(root: Path) -> None:
-    """Refuse where ``root``'s ``harnesses:`` leaves ``claude`` out, as the omnigent-agents skill's ``loop_config.py``,
-    its one reader, decides. That skill may not be installed, since cloud-run depends on nothing: then a file that may
-    set the list refuses, since nothing can read it."""
-    scripts = INSTALLED.found("omnigent-agents")
+    """Refuse where ``root``'s ``harnesses:`` leaves ``claude`` out, as the orchestrating-agents skill's
+    ``loop_config.py``, its one reader, decides."""
+    scripts = INSTALLED.found("orchestrating-agents")
     if scripts is None:
-        if path := list_file(root):
-            raise NotAllowed(
-                f"{path} may set `harnesses:`, which can't be checked: install the omnigent-agents skill (the omnigent"
-                " package), which reads it"
-            )
-        return
+        raise NotAllowed(
+            "`harnesses:` can't be read: install the orchestrating-agents skill (the agents package), which reads it"
+        )
     reader = _load("loop_config", scripts / "loop_config.py")
     try:
         config = reader.load_config(root)

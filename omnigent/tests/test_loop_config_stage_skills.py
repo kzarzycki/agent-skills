@@ -17,9 +17,9 @@ from hypothesis import strategies as st
 
 SCRIPT = (
     Path(__file__).parents[2]
-    / "omnigent"
+    / "agents"
     / "skills"
-    / "omnigent-agents"
+    / "orchestrating-agents"
     / "scripts"
     / "loop_config.py"
 )

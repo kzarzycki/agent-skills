@@ -2102,11 +2102,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def loop_config():
-    """the omnigent-agents skill's `loop_config.py`, the one resolver of the loop's operational config, loaded by path
+    """the orchestrating-agents skill's `loop_config.py`, the one resolver of the loop's operational config, loaded by path
     from the skill beside this one (`installed`), as `environments_client` is."""
-    path = installed("omnigent-agents") / "loop_config.py"
+    path = installed("orchestrating-agents") / "loop_config.py"
     if not path.is_file():
-        raise Refused(f"{path} is missing: install the omnigent-agents skill beside this one")
+        raise Refused(f"{path} is missing: install the orchestrating-agents skill beside this one")
     spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

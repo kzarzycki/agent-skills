@@ -12,7 +12,8 @@ from approvals_harness import approvals
 from test_loop import loop
 
 LOOP_CONFIG = (
-    Path(__file__).resolve().parents[2] / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
+    Path(__file__).resolve().parents[2]
+    / "agents/skills/orchestrating-agents/scripts/loop_config.py"
 )
 
 

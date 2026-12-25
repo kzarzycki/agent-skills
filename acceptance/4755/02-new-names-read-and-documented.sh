@@ -4,4 +4,4 @@
 set -e
 uv run pytest -q -p no:cacheprovider gatekeeper/tests/test_approvals_setup_groups.py \
   gatekeeper/tests/test_approvals_config_split_4755.py tests/test_gatekeeper_yml.py
-exec uv run -q --script omnigent/skills/omnigent-agents/scripts/loop_config.py check
+exec uv run -q --script agents/skills/orchestrating-agents/scripts/loop_config.py check

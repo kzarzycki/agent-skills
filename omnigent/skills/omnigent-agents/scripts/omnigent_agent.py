@@ -3837,9 +3837,9 @@ HARNESS_AGENTS = {
 
 
 def _load_loop_config() -> Any:
-    """``loop_config.py`` beside this file, the one resolver of the loop's operational config, loaded by path under a
-    name of this module's, as ``claude_environments.py`` is."""
-    path = Path(__file__).resolve().with_name("loop_config.py")
+    """orchestrating-agents' ``loop_config.py``, the one resolver of the loop's operational config, loaded by path under
+    a name of this module's, as ``claude_environments.py`` is."""
+    path = _resolver().installed("orchestrating-agents") / "loop_config.py"
     spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

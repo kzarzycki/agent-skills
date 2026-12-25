@@ -101,6 +101,12 @@ FORWARDED = [
         ["--help"],
         "omnigent-agents/scripts/omnigent_agent.py",
     ),
+    # a project's pre-commit check of its .gatekeeper.yml and loop.yml runs this path (#5011)
+    (
+        "omnigent-agents/scripts/loop_config.py",
+        ["check"],
+        "orchestrating-agents/scripts/loop_config.py",
+    ),
 ]
 
 
@@ -301,6 +307,16 @@ def test_every_copy_of_the_resolver_is_listed_and_the_same() -> None:
     )
     assert found == sorted(RESOLVERS)
     assert len({(REPOSITORY / copy).read_bytes() for copy in RESOLVERS}) == 1
+
+
+def test_the_gatekeepers_job_tracker_is_the_agents_packages_byte_for_byte() -> None:
+    """`job.py` is the orchestrating-agents skill's (#5011), but `gatekeeper.py` runs each check through it as a module
+    and may name no other plane's skill, so its package, which installs alone, ships the same file."""
+    copies = (
+        "agents/skills/orchestrating-agents/scripts/job.py",
+        "gatekeeper/skills/gatekeeper/scripts/job.py",
+    )
+    assert len({(REPOSITORY / copy).read_bytes() for copy in copies}) == 1
 
 
 @pytest.mark.parametrize("copy", RESOLVERS)
@@ -589,6 +605,7 @@ def test_a_forwarded_script_loads_its_own_packages_resolver(forwarder: str, tmp_
         "agents/skills/orchestrating-agents",
         "engineering/skills/chief-of-staff",
         "engineering/skills/omnigent-telemetry",
+        "omnigent/skills/omnigent-agents",
     ],
 )
 def test_every_forwarder_drops_its_resolver_before_running_its_target(folder: str) -> None:

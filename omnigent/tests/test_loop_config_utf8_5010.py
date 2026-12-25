@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/loop_config.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "agents/skills/orchestrating-agents/scripts/loop_config.py"
+)
 spec = importlib.util.spec_from_file_location("loop_config_utf8", SCRIPT)
 assert spec and spec.loader
 LC = importlib.util.module_from_spec(spec)

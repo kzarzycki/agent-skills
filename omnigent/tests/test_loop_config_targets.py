@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"
+SCRIPT = ROOT / "agents" / "skills" / "orchestrating-agents" / "scripts" / "loop_config.py"
 
 
 def _load() -> Any:

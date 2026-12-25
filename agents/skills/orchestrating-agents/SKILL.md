@@ -55,6 +55,10 @@ separate process outside the backend, since nothing then lists, watches or close
 `scripts/omnigent_agent.py`, the Omnigent driver's former path, runs the `omnigent-agents`
 skill's for one release line, after a deprecation line on stderr: call that one.
 
+What a start runs, and on which harness it may, comes from the loop config, which `scripts/loop_config.py` reads
+(`from_env.py` beside it tells it the invoking harness): [references/loop-config.md](references/loop-config.md), before
+changing either. `scripts/job.py` starts, inspects and stops a detached run.
+
 Each file gives the backend's operations: **start** a child with its brief, **message**
 it, **wait** for its report, **watch** children nothing waits on, **list** them and
 **close** them; Omnigent's also **approves** a child's pending approval prompt

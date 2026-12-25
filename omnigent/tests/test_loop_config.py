@@ -23,7 +23,7 @@ READS_HARNESSES = True  # its defaults layer is the resolver's own (conftest.py)
 WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
 LC = omnigent_agent.LOOP_CONFIG
-SCRIPT = Path(omnigent_agent.__file__).with_name("loop_config.py")
+SCRIPT = Path(LC.__file__)
 SKILLS = Path(__file__).resolve().parents[2]
 
 
