@@ -10,7 +10,7 @@ from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
 WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
-TASK = "review PR 7\n- Budget: 40 tool calls\n"
+TASK = "review the parser\n- Budget: 40 tool calls\n"
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_the_brief_names_the_role_file_and_carries_none_of_its_text(
     body = omnigent_agent.FRONTMATTER.sub("", path.read_text(), count=1)
     sent = omnigent_agent.brief_of(Path.cwd() / "r.md").read_text()
     assert f"Your role file is {path}; read it first." in sent
-    assert "review PR 7" in sent
+    assert "review the parser" in sent
     assert "<role-file>" not in sent
     assert not [line for line in body.splitlines() if len(line) > 40 and line in sent]
 

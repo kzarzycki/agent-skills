@@ -1555,7 +1555,8 @@ CLOUD_NOTE = (
     "This session runs in a cloud VM, whose HTTPS proxy already authenticates `https://api.github.com`"
     " for this repo, so no token is needed. To open a PR when your brief or role asks for one, use"
     " `curl -sS -X POST -H 'Content-Type: application/json'"
-    " https://api.github.com/repos/<owner>/<repo>/pulls -d '<json>'` (the GitHub connector's host is"
+    " https://api.github.com/repos/<owner>/<repo>/pulls -d '<json>'`, then `sys_session_link_pr` its URL, which"
+    " records it as `omni.pr` (the GitHub connector's host is"
     " not allowed here, and the proxy answers 415 to a body without that header); where your rules"
     " refuse `gh` beyond search, call any other REST endpoint the same way; never write under `.git/` (not even `.git/info/exclude`),"
     " since a write there waits on a permission prompt nobody in the cloud answers; `tmp/loop/` is"
@@ -7742,7 +7743,8 @@ def start(
             # the PR `reap` reads to hold this worker until it closes: an unlabelled one can be
             # neither held nor found by `reap --merged`, so a failed label fails the start
             try:
-                og.label(sid, {PR_LABEL: f"{slug}#{pr}"})
+                had = (took.get("labels") or {}).get(PR_LABEL, "")
+                og.label(sid, {PR_LABEL: with_refs(had, [f"{slug}#{pr}"])})
             except Fail as e:
                 abandon(sid)
                 raise failed(f"start failed: {sid}: not labelled with PR #{pr}: {e}") from e
@@ -9242,17 +9244,35 @@ def pr_labels(label: object) -> list[tuple[str, int]]:
     return [found for ref in label_refs(label) if (found := pr_label(ref))]
 
 
+def with_refs(label: object, refs: Iterable[str]) -> str:
+    """The ``PR_LABEL`` value ``label`` with ``refs`` added, each once, after those it holds."""
+    return ",".join(dict.fromkeys([*label_refs(label), *refs]))
+
+
+def label_sent_pr(og: Omnigent, session: dict, sid: str, ref: str) -> None:
+    """Record PR ``ref`` on the helper (a worker or verifier) a ``send --pr`` just reached: one started before its PR
+    existed has no ``PR_LABEL`` yet, so nothing could tell when its PR ended (#5343). Any other session keeps its own
+    list (``own-pr``). The message is delivered, so a failed label only warns."""
+    labels = session.get("labels") or {}
+    if labels.get("omni.role") not in roles_with("one-per-pr"):
+        return
+    try:
+        own_pr(og, sid, [ref])
+    except Fail as e:
+        print(f"session {sid}: not labelled with {ref}: {e}", file=sys.stderr)
+
+
 def own_pr(og: Omnigent, sid: str, refs: list[str]) -> str:
     """Add PRs ``refs`` (``owner/name#N``) to ``sid``'s ``PR_LABEL`` list in one write, so a dequeue of any reaches
     ``sid``: what a lead's ``land`` and a takeover write. Idempotent; the labels it holds already are kept."""
     for ref in refs:
         if not pr_label(ref):
             raise Fail(f"own-pr needs owner/name#N, not {ref!r}")
-    held = label_refs((og.info(sid).get("labels") or {}).get(PR_LABEL, ""))
-    added = [r for r in dict.fromkeys(refs) if r not in held]
+    held = (og.info(sid).get("labels") or {}).get(PR_LABEL, "")
+    added = [r for r in dict.fromkeys(refs) if r not in label_refs(held)]
     if not added:
         return f"{sid}: already owns {', '.join(refs)}"
-    og.label(sid, {PR_LABEL: ",".join([*held, *added])})
+    og.label(sid, {PR_LABEL: with_refs(held, added)})
     return f"{sid}: owns {', '.join(added)}"
 
 
@@ -9349,8 +9369,8 @@ def held_by(session: dict) -> str:
 
 
 def replaced(og: Omnigent, sid: str, info: dict) -> bool:
-    """Whether ``sid``, a ``--pr`` worker, was replaced: a live worker (``omni.role`` ``worker``, as ``sid`` is) of the same
-    PR (the same ``PR_LABEL``) was made after it, which is how ``start --pr`` replaces one; a proof run on the PR is no
+    """Whether ``sid``, a ``--pr`` worker, was replaced: live workers (``omni.role`` ``worker``, as ``sid`` is) made after
+    it hold every PR its ``PR_LABEL`` lists, which is how ``start --pr`` replaces one; a proof run on the PR is no
     replacement. A session with no PR label, or whose lists can't be
     read, is not known to be replaced."""
     label, made = held_by(info), float(info.get("created_at") or 0)
@@ -9360,14 +9380,16 @@ def replaced(og: Omnigent, sid: str, info: dict) -> bool:
         page = og.call("GET", "/v1/sessions?kind=any&limit=1000")
     except Exception:  # noqa: BLE001 - unread: not known to be replaced, so it stays news
         return False
-    return any(
-        str(s.get("id")) != sid
+    newer = {
+        ref
+        for s in page.get("data", [])
+        if str(s.get("id")) != sid
         and not s.get("archived")
-        and held_by(s) == label
         and (s.get("labels") or {}).get("omni.role") == "worker"
         and float(s.get("created_at") or 0) > made
-        for s in page.get("data", [])
-    )
+        for ref in label_refs(held_by(s))
+    }
+    return set(label_refs(label)) <= newer
 
 
 def pr_head_sha(ref: str) -> str:
@@ -10646,6 +10668,31 @@ def verifier_without_role(args: argparse.Namespace) -> bool:
     )
 
 
+# a PR named in a title or a report's file name: `PR #12`, `pr-12-v1`, `PR owner/repo#12`
+PR_NAMED = re.compile(r"(?<![a-z])pr[\s_-]*(?:[\w.-]+/[\w.-]+)?#?(\d+)(?!\d)", re.IGNORECASE)
+# a brief that asks for a review of a PR (`Review PR #12 as the verifier`, a PR's link). A brief that only mentions one
+# (`background: PR #12`) reviews something else, so the verb must come first in the same clause
+PR_REVIEW_ASKED = re.compile(
+    r"\b(?:re-?)?(?:review|verif)\w*\b[^\n.;:]{0,40}?"
+    r"(?:https?://\S+/pull/|(?<![a-z])pr[\s_-]*(?:[\w.-]+/[\w.-]+)?#?)(\d+)",
+    re.IGNORECASE,
+)
+
+
+def verifier_pr_unnamed(title: str, report: Path, brief: str) -> str:
+    """The number of the PR a verifier's start is about when its title, its report's name or its brief names one, else
+    empty: such a start without ``--pr`` is refused, since its session would carry no ``PR_LABEL`` and nothing could
+    tell when its PR merged or closed (#5343). A verifier of something else (a spec, a local diff) names none."""
+    for pattern, text in (
+        (PR_NAMED, title),
+        (PR_NAMED, report.stem),
+        (PR_REVIEW_ASKED, brief),
+    ):
+        if m := pattern.search(text):
+            return m[1]
+    return ""
+
+
 def reviews(role: str | None) -> bool:
     """Whether ``role`` is a reviewing role file (frontmatter ``reviews``): only that one reviews a PR,
     so only it takes ``--pr`` as the PR it reviews and may start on a clone other sessions hold."""
@@ -11884,6 +11931,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " fallback included, starts with --role verifier"
             )
         harnesses_line = ""
+        if verifier and not args.pr:
+            asked = verifier_pr_unnamed(args.title, args.report, text_or_file(args.brief)[0])
+            if asked:
+                raise Fail(
+                    f"a verifier of PR #{asked} started without --pr: pass --pr {asked} (or --pr owner/repo#{asked}),"
+                    f" so the session records the PR as its `{PR_LABEL}` label, which its cleanup after the PR merges"
+                    " or closes reads; a verifier of anything else names no PR in its title or report, nor asks for a"
+                    " PR's review in its brief"
+                )
         if verifier:
             # the candidates of the loop config's agents.verifier (harness, then fallback), each with its own model
             workspace_here = str(args.workspace or os.getcwd())
@@ -12125,6 +12181,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 )
             except Undeleted as e:  # the answer landed: say so below, then fail on the question
                 undeleted = e
+            if args.pr:
+                try:
+                    sent_ref = f"{pr_repo(*pr_where(og, args.pr, workspace, host))}#{args.pr}"
+                    label_sent_pr(og, session, args.session, sent_ref)
+                except Fail as e:
+                    print(f"session {args.session}: PR not labelled: {e}", file=sys.stderr)
             if undeleted:
                 raise undeleted
             opened = still_open(og, args.session)  # a card blocks nothing: it stays open
