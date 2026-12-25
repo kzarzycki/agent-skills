@@ -46,6 +46,7 @@ from approvals_harness import (  # noqa: F401
     green_base,
     hub,
     merging,
+    no_asks,
     others_open,
     pushed,
     refs,

@@ -374,7 +374,28 @@ def open_ask(store: Any, args: argparse.Namespace) -> Ask:
     return ask
 
 
-def close_ask(store: Any, args: argparse.Namespace) -> Ask:
+def close_approvals(store: Any, args: argparse.Namespace) -> dict[str, list[Ask]]:
+    """Close the item's open approval asks that `args.approval`, a recorded approval, answers: one whose
+    `github_approval` names another point stays open. Also the asks still open there, so a caller keeps its hold."""
+    if args.id or not args.ref:
+        raise gk.Refused("ask.py: close --approval takes --ref and no id")
+    ref = store.ref(args.ref)
+    closed, still = [], []
+    for ask in [ask for ask in store.read(ref) if "closed" not in ask]:
+        name, _, argument = ask.get("done_check", "").partition(":")
+        other = name == "github_approval" and (argument or "spec") != args.approval
+        if ask["kind"] == "approval" and not other:
+            closed.append(shut(store, ref, ask["id"], f"the {args.approval} approval is recorded"))
+        else:
+            still.append(ask)
+    return {"closed": closed, "open": still}
+
+
+def close_ask(store: Any, args: argparse.Namespace) -> Any:
+    if args.approval:
+        return close_approvals(store, args)
+    if not args.id:
+        raise gk.Refused("ask.py: close takes an ask's id, or --approval with --ref")
     if args.ref:
         return shut(store, store.ref(args.ref), args.id, args.note)
     found = sorted({ref for ref, ask in every(store, None, sweep=True) if ask["id"] == args.id})
@@ -423,14 +444,26 @@ def parser() -> argparse.ArgumentParser:
     opening.add_argument("--urgency", choices=URGENCIES, default="normal")
     opening.add_argument("--done-check", help="a read-only predicate that closes the ask")
     opening.add_argument("--id")
+    opening.add_argument("--repo", help="owner/name: its GitHub store, with no checkout of it")
     closing = verbs.add_parser("close", help="close an ask: answered, or done")
-    closing.add_argument("id")
+    closing.add_argument("id", nargs="?")
+    closing.add_argument(
+        "--approval",
+        choices=("spec", "plan", "merge"),
+        help="in place of an id: every approval ask on --ref that this recorded approval answers",
+    )
     closing.add_argument("--ref")
     closing.add_argument("--note", default="done", help="the answer, or why it is over")
     for name, said in (("list", "the open asks"), ("check", "close every ask that is over")):
         verb = verbs.add_parser(name, help=said)
         verb.add_argument("--ref")
         verb.add_argument("--repo", help="owner/name: its GitHub store, with no checkout of it")
+        if name == "list":
+            verb.add_argument(
+                "--adapter",
+                action="store_true",
+                help="only what an adapter holds: a built-in store's asks show on the item itself",
+            )
     return top
 
 
@@ -446,6 +479,9 @@ def main(argv: list[str]) -> int:
             )
         if adapter:
             return subprocess.run([sys.executable, str(adapter), *argv], check=False).returncode
+        if getattr(args, "adapter", False):
+            print("[]")
+            return 0
         store: Any
         if repo:
             os.environ["GH_REPO"] = repo  # this process reads and writes that one repo
