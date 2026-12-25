@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.184 - 2026-12-25
+
+- **Factory Dashboard.** Needs You Now counts open asks only, urgent first; parked `loop:hold` issues are listed as the Owner backlog outside the count; asks that are over close themselves (#5285).
+- Factory Dashboard: a session kept with `sys_session_keep` is read as kept, and its row carries the
+  redacted reason as `keep_reason` (#5302).
+
 ## 0.37.183 - 2026-12-25
 
 - `notify-owner` (`scripts/notify_owner.py`, send and setup): a title-and-link push to the owner's phone through a mode-0600 Apprise config file, with or without Omnigent (#5294).
