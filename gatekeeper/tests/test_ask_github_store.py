@@ -180,6 +180,51 @@ def test_a_recorded_spec_approval_closes_the_ask(
     assert code == 0 and found["closed"][0]["note"] == "the spec approval is recorded"
 
 
+@pytest.mark.parametrize("point", ["spec", "plan", "merge"])
+def test_only_a_trusted_accounts_record_closes_an_approval_ask(
+    forge: GitHub, capsys: pytest.CaptureFixture[str], point: str
+) -> None:
+    forge.items[7]["labels"].add(f"approved:{point}")  # left from an earlier text or head
+    run(
+        capsys,
+        "open",
+        "--kind",
+        "approval",
+        "--ref",
+        "7",
+        "--done-check",
+        f"github_approval:{point}",
+    )
+    record = f"Approved: {point}\nBy: owner\n"
+    record += f"Spec: {ask.gk._body_sha('spec')}\n" if point == "spec" else ""
+    forge.note(7, record, login="stranger")
+    assert run(capsys, "check")[0] == 3
+    assert "needs-owner" in forge.items[7]["labels"]
+    forge.note(7, record)
+    forge.note(7, f"Withdrawn: {point}\nBy: owner\n")
+    assert run(capsys, "check")[0] == 3
+    forge.note(7, record)
+    assert run(capsys, "check")[0] == 0
+
+
+def test_the_repo_is_read_once_however_many_items_wait(
+    forge: GitHub, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in (8, 9):
+        forge.items[number] = {**forge.items[7], "number": number, "labels": set(), "comments": []}
+    for number in (7, 8, 9):
+        run(capsys, "open", "--kind", "decision", "--ref", str(number))
+    calls: list[tuple[str, ...]] = []
+
+    def counted(*args: str, data: str | None = None) -> str:
+        calls.append(args)
+        return forge.gh(*args, data=data)
+
+    monkeypatch.setattr(ask.gk.github, "gh", counted)
+    assert len(run(capsys, "list")[1]) == 3
+    assert calls.count(("api", "repos/{owner}/{repo}")) == 1
+
+
 def test_a_strangers_comment_is_not_an_ask(
     forge: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:

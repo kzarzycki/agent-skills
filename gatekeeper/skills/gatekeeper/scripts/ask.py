@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import functools
 import importlib.util
 import json
 import os
@@ -94,10 +95,13 @@ class GitHubStore:
         found = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)?#)?(\d+)", text)
         if not found:
             raise gk.Refused(f"ask.py: {text!r} is no issue or PR: write 12, #12 or owner/repo#12")
-        repo = gk.github.rest("repos/{owner}/{repo}")["full_name"]
-        if found[1] and found[1].lower() != repo.lower():
-            raise gk.Refused(f"ask.py: {text} is not in this checkout's repo, {repo}")
-        return f"{repo}#{found[2]}"
+        if found[1] and found[1].lower() != self.repo.lower():
+            raise gk.Refused(f"ask.py: {text} is not in this checkout's repo, {self.repo}")
+        return f"{self.repo}#{found[2]}"
+
+    @functools.cached_property
+    def repo(self) -> str:
+        return str(gk.github.rest("repos/{owner}/{repo}")["full_name"])
 
     @staticmethod
     def number(ref: str) -> int:
@@ -174,22 +178,24 @@ class GitHubStore:
         return dict(gk.github.rest(f"repos/{{owner}}/{{repo}}/issues/{self.number(ref)}"))
 
     def approved(self, ref: str, point: str, since: str) -> bool:
-        """Whether the item's `point` approval is recorded as the gate reads it; a plan's or merge's also has to be
-        newer than the ask, since an older one approved an older plan or head."""
+        """Whether the item's `point` approval is recorded as the gate reads it, in trusted comments alone, since a
+        record closes the ask; a plan's or merge's also has to be newer than the ask, since an older one approved an
+        older plan or head."""
         number, item = self.number(ref), self.item(ref)
+        notes = [note for note in gk.github.rest_notes(number)["nodes"] if self.trusted(note)]
+        if point != "spec":
+            notes = [note for note in notes if note["createdAt"] >= since]
         node = {
             "number": number,
             "body": item.get("body") or "",
             "labels": {"nodes": item.get("labels") or []},
-            "comments": gk.github.rest_notes(number),
+            "comments": {"totalCount": len(notes), "nodes": notes},
         }
         if point == "spec":
             return not gk.approvals(f"#{number}", node, point, gk.spec_holder(node))
-        newer = [note for note in node["comments"]["nodes"] if note["createdAt"] >= since]
-        recent = {**node, "comments": {"totalCount": len(newer), "nodes": newer}}
-        return f"approved:{point}" in gk.names(node) and any(
-            record.get("by") == "owner" for record in gk.records(recent, point)
-        )
+        # the newest of the owner's `Approved:` and `Withdrawn:` records decides
+        status = gk._point_status(node, point, "by", {"owner"}, "owner")
+        return status == "approved" and f"approved:{point}" in gk.names(node)
 
     def done(self, ask: Ask) -> str | None:
         """Why the ask is over by what GitHub shows now, else None."""
@@ -229,11 +235,10 @@ class LocalStore:
 
     def read(self, ref: str) -> list[Ask]:
         found = BLOCK.findall((self.root / ref).read_text(encoding="utf-8"))
-        return (
-            list(yaml.safe_load(found[-1][len("```yaml\n") : -len("```\n")])["asks"])
-            if found
-            else []
-        )
+        if not found:
+            return []
+        block = found[-1][len("```yaml\n") : -len("```\n")]
+        return list(yaml.safe_load(block)["asks"] or [])
 
     def refs(self, sweep: bool) -> list[str]:
         found = []

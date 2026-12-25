@@ -66,6 +66,11 @@ def test_open_list_close_round_trip(repo: Path, capsys: pytest.CaptureFixture[st
     assert (repo / TICKET).read_text().count("asks:") == 1
 
 
+def test_an_empty_asks_block_holds_none(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / TICKET).write_text(BODY + "\n```yaml\nasks:\n```\n")
+    assert run(capsys, "list")[:2] == (0, [])
+
+
 def test_a_closed_id_is_never_reused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run(capsys, "open", "--kind", "decision", "--ref", TICKET, "--id", "one")
     run(capsys, "close", "one", "--ref", TICKET)

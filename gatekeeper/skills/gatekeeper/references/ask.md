@@ -35,7 +35,7 @@ A `done_check` is one of these, each read-only; nothing else runs, since an ask 
 
 | Predicate | Holds when |
 |---|---|
-| `github_approval[:spec\|plan\|merge]` | the approval (spec by default) is recorded on the item; a plan's or merge's also has to be newer than the ask |
+| `github_approval[:spec\|plan\|merge]` | the approval (spec by default) is recorded on the item; only a trusted comment counts, a later `Withdrawn:` voids it, and a plan's or merge's also has to be newer than the ask |
 | `github_pr_closed` | the PR is merged or closed |
 | `github_secret:<NAME>` | the repo has the Actions secret |
 | `path_exists:<path>` | the repo-relative path exists in the checkout |
