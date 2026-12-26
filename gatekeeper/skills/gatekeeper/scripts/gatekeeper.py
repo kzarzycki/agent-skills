@@ -8721,36 +8721,89 @@ def full_check_line() -> None:
 
 
 PRECOMMIT_INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
+PRECOMMIT_INSTALL_DEFAULT = "pre-commit install"
+PRECOMMIT_HOOK_TYPES = frozenset(
+    {
+        "pre-commit",
+        "pre-merge-commit",
+        "pre-push",
+        "pre-rebase",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-checkout",
+        "post-merge",
+        "post-rewrite",
+    }
+)
+
+
+def _precommit_hook_types(config: Path) -> list[str] | None:
+    """Return `default_install_hook_types` from `.pre-commit-config.yaml` when it is a non-empty list of supported
+    pre-commit install hook types, else None."""
+    try:
+        data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("default_install_hook_types")
+    if not isinstance(raw, list) or not raw:
+        return None
+    if not all(isinstance(h, str) and h in PRECOMMIT_HOOK_TYPES for h in raw):
+        return None
+    return raw
 
 
 def precommit_hook_line() -> None:
-    """`check build`'s self-healing hook check (#2422): a repo with a `.pre-commit-config.yaml` whose checkout has no
-    pre-commit hook (a fresh cloud clone or a linked worktree, whose hooks dir `git rev-parse --git-path` resolves)
+    """`check build`'s self-healing hook check (#2422): a repo with a `.pre-commit-config.yaml` whose checkout lacks
+    a required hook (a fresh cloud clone or a linked worktree, whose hooks dir `git rev-parse --git-path` resolves)
     gets the hooks installed when `pre-commit` is on PATH, one informational line; else one warning naming the
-    install command. Never fatal, so an absent `pre-commit` or no network never fails `check build`."""
+    install command. Honors `default_install_hook_types` when declared in `.pre-commit-config.yaml` (#5471), else
+    checks `hooks/pre-commit` and runs `PRECOMMIT_INSTALL`. Never fatal, so an absent `pre-commit` or no network
+    never fails `check build`."""
     try:
         root = toplevel()
-        if not (root / ".pre-commit-config.yaml").is_file():
+        config = root / ".pre-commit-config.yaml"
+        if not config.is_file():
             return
-        hook = Path(git("-C", str(root), "rev-parse", "--git-path", "hooks/pre-commit").strip())
-        if not hook.is_absolute():
-            hook = root / hook
-        if hook.exists():
+        configured = _precommit_hook_types(config)
+        hook_types = configured if configured is not None else ["pre-commit"]
+        install_cmd = PRECOMMIT_INSTALL_DEFAULT if configured is not None else PRECOMMIT_INSTALL
+        missing_hooks: list[str] = []
+        for hook_type in dict.fromkeys(hook_types):
+            hook = Path(
+                git("-C", str(root), "rev-parse", "--git-path", f"hooks/{hook_type}").strip()
+            )
+            if not hook.is_absolute():
+                hook = root / hook
+            if not hook.exists():
+                missing_hooks.append(hook_type)
+        if not missing_hooks:
             return
         if shutil.which("pre-commit") is None:
-            print(
-                f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{PRECOMMIT_INSTALL}`",
-                file=sys.stderr,
-            )
+            if configured is None:
+                print(
+                    f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{install_cmd}`",
+                    file=sys.stderr,
+                )
+            else:
+                names = ", ".join(missing_hooks)
+                noun = "hook is" if len(missing_hooks) == 1 else "hooks are"
+                print(
+                    f"warning: configured git {noun} missing ({names}) and `pre-commit` is not on PATH:"
+                    f" run `{install_cmd}`",
+                    file=sys.stderr,
+                )
             return
         done = subprocess.run(
-            PRECOMMIT_INSTALL.split(), cwd=root, capture_output=True, text=True, check=False
+            install_cmd.split(), cwd=root, capture_output=True, text=True, check=False
         )
         if done.returncode == 0:
-            print(f"installed the git hooks: `{PRECOMMIT_INSTALL}`", file=sys.stderr)
+            print(f"installed the git hooks: `{install_cmd}`", file=sys.stderr)
         else:
             print(
-                f"warning: `{PRECOMMIT_INSTALL}` failed (exit {done.returncode}): run it by hand",
+                f"warning: `{install_cmd}` failed (exit {done.returncode}): run it by hand",
                 file=sys.stderr,
             )
     except (Refused, OSError, subprocess.CalledProcessError):
