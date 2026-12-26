@@ -10306,33 +10306,56 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str
     )
 
 
+def _turn_ending_assistant_desc(
+    items_desc: list[dict], nxt: dict | None = None
+) -> tuple[bool, dict | None]:
+    """Scan a newest-first page ``items_desc`` for a completed assistant turn: a
+    ``phase="final_answer"`` message, or an unphased (not ``"commentary"``) assistant message
+    that ended a turn (at the end of non-``resource_event``/non-``reasoning`` items or followed
+    by a user message, not a mid-turn preamble before a tool call). Carries ``nxt`` (the
+    immediately following newer meaningful item) across page boundaries."""
+    for item in items_desc:
+        if item.get("type") in ("resource_event", "reasoning"):
+            continue
+        if item.get("type") == "message" and item.get("role") == "assistant":
+            phase = item.get("phase")
+            if phase == "final_answer":
+                return True, item
+            if phase != "commentary" and (
+                nxt is None or (nxt.get("type") == "message" and nxt.get("role") == "user")
+            ):
+                return True, item
+        nxt = item
+    return False, nxt
+
+
 def _turn_ending_assistant(items: list[dict]) -> bool:
-    """Whether ``items`` contains a completed assistant response: a ``phase="final_answer"`` message,
-    or an unphased (not ``"commentary"``) assistant message that ended a turn (at the end of
-    non-``resource_event`` items or followed by a user message, not a mid-turn preamble before a tool
-    call)."""
-    seq = [i for i in items if i.get("type") != "resource_event"]
-    for idx, item in enumerate(seq):
-        if item.get("type") != "message" or item.get("role") != "assistant":
-            continue
-        phase = item.get("phase")
-        if phase == "final_answer":
-            return True
-        if phase == "commentary":
-            continue
-        nxt = next((j for j in seq[idx + 1 :] if j.get("type") != "reasoning"), None)
-        if nxt is None or (nxt.get("type") == "message" and nxt.get("role") == "user"):
-            return True
-    return False
+    """Whether chronological (oldest-first) ``items`` contain a completed assistant turn: a
+    ``phase="final_answer"`` message, or an unphased (not ``"commentary"``) assistant message
+    that ended a turn (at the end of non-``resource_event``/non-``reasoning`` items or followed
+    by a user message, not a mid-turn preamble before a tool call)."""
+    return _turn_ending_assistant_desc(list(reversed(items)))[0]
 
 
 def completed_pass(og: Omnigent, sid: str) -> bool:
-    """Whether archived session ``sid`` produced a completed assistant response: an archived
-    verifier that never got its brief (#4778), only emitted ``phase="commentary"`` commentary, or
-    stalled on a tool call before replying (#5468) ran no pass. A history that can't be read counts
-    as a pass, so the guard fails closed."""
+    """Whether archived session ``sid`` produced a completed assistant turn (``phase="final_answer"``
+    or a turn-ending unphased assistant reply, walking older history pages as needed). An archived
+    verifier that never got its brief (#4778), only emitted ``phase="commentary"`` messages, or
+    stalled after an unphased mid-turn preamble before a tool call (#5468) ran no pass. A history
+    (or any older page of it) that can't be read counts as a pass, so the guard fails closed."""
     try:
-        return _turn_ending_assistant(og.items(sid))
+        after, nxt = "", None
+        while True:
+            page = og.older(sid, after)
+            data = page.get("data") or []
+            found, nxt = _turn_ending_assistant_desc(data, nxt)
+            if found:
+                return True
+            if not data or not page.get("has_more"):
+                return False
+            after = str(page.get("last_id") or data[-1].get("id") or "")
+            if not after:
+                return False
     except Exception:  # noqa: BLE001 - unread: counted as a pass
         return True
 
@@ -10344,9 +10367,11 @@ def earlier_verifier_session(
     {} (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment the other guard
     reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness is no earlier
     pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose harness can't be
-    read still counts. An archived session whose status is ``awaiting_approval`` or that never produced an assistant
-    message (``completed_pass``) ran no pass (#4778, #5468); a live one still counts, since its start may be briefing
-    it or waiting for approval now. Sessions that can't be listed are none known."""
+    read still counts. An archived session whose status is ``awaiting_approval`` or that never produced a completed
+    assistant turn (``completed_pass``: ``phase="final_answer"`` or a turn-ending unphased reply, not
+    ``phase="commentary"`` or a mid-turn preamble before a tool call) ran no pass (#4778, #5468); a live one still
+    counts, since its start may be briefing it or waiting for approval now. Sessions that can't be listed are none
+    known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"

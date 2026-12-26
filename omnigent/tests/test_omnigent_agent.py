@@ -10919,3 +10919,278 @@ def test_live_awaiting_approval_or_completed_archived_verifier_still_blocks_5468
             about=omnigent_agent.pr_ref("o/r#7"),
         )
     assert not og.bodies
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        # 1. Terminal phase="commentary" with no following function_call -> no completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "Inspecting diff..."}],
+                },
+            ],
+            False,
+        ),
+        # 2. phase="final_answer" followed by later activity -> still counts as a completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+            True,
+        ),
+        # 3. Bare user brief with no assistant item -> no completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+            ],
+            False,
+        ),
+        # 4. Unphased assistant answer followed by a follow-up user turn that stalled -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "follow up"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+            True,
+        ),
+        # 5. Trailing resource_event after a completed unphased assistant answer -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "resource_event"},
+            ],
+            True,
+        ),
+        # 6a. Trailing reasoning item after a completed unphased assistant answer -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "reasoning"},
+            ],
+            True,
+        ),
+        # 6b. Reasoning item between an unphased assistant preamble and a function_call -> preamble only.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Running checks..."}],
+                },
+                {"type": "reasoning"},
+                {"type": "function_call", "name": "bash"},
+            ],
+            False,
+        ),
+    ],
+)
+def test_turn_ending_assistant_and_completed_pass_cases_5468(
+    history: list[dict], expected: bool
+) -> None:
+    """_turn_ending_assistant and completed_pass agree on all edge cases (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [{**item, "id": f"i{idx}"} for idx, item in enumerate(history)]
+    assert omnigent_agent._turn_ending_assistant(history) is expected
+    assert omnigent_agent.completed_pass(og, "s0") is expected
+
+
+def _tool_turn(pairs: int) -> list[dict]:
+    """Synthetic tool-call/output pairs plus a trailing stalled call (2*pairs + 1 items)."""
+    items: list[dict] = []
+    for n in range(pairs):
+        items.append({"type": "function_call", "name": f"tool_{n}"})
+        items.append({"type": "function_call_output", "output": "ok"})
+    items.append({"type": "function_call", "name": "stalled"})
+    return items
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        # 1. Completed phase="final_answer" older than 100 newer items -> still blocks.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                *_tool_turn(52),
+            ],
+            True,
+        ),
+        # 2. Completed unphased turn older than 100 newer items -> still blocks.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "follow up"}],
+                },
+                *_tool_turn(52),
+            ],
+            True,
+        ),
+        # 3a. Unphased preamble at the end of the older page followed by a function_call at the
+        # start of the newer 100-item page (no subsequent completed turn) -> does NOT block.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                # Exactly 100 newer items so the preamble is the newest item of page 2 and the
+                # first function_call is the oldest item of page 1.
+                {"type": "function_call", "name": "first_on_page_1"},
+                {"type": "function_call_output", "output": "ok"},
+                *_tool_turn(48),
+                {"type": "function_call_output", "output": "ok"},
+            ],
+            False,
+        ),
+        # 3b. Same page boundary with a reasoning item at the start of the newer page before the
+        # function_call -> still recognized as a preamble, does NOT block.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                {"type": "reasoning"},
+                {"type": "function_call", "name": "after_reasoning"},
+                *_tool_turn(48),
+                {"type": "function_call_output", "output": "ok"},
+            ],
+            False,
+        ),
+    ],
+)
+def test_completed_pass_paginates_older_history_5468(history: list[dict], expected: bool) -> None:
+    """completed_pass walks older pages via Omnigent.older and carries next-item context across
+    page boundaries (>100 items) (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [{**item, "id": f"i{idx}"} for idx, item in enumerate(history)]
+    assert len(og.sessions["s0"]) > 100
+    assert omnigent_agent.completed_pass(og, "s0") is expected
+
+
+def test_completed_pass_older_page_read_failure_fails_closed_5468() -> None:
+    """A read failure while fetching an older page causes completed_pass to refuse conservatively
+    (return True) (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [
+        {"id": f"i{idx}", "type": "function_call", "name": f"t{idx}"} for idx in range(105)
+    ]
+    real_older = og.older
+    calls: list[str] = []
+
+    def failing_second_page(sid: str, after: str = "") -> dict:
+        calls.append(after)
+        if after:
+            raise omnigent_agent.Fail(f"GET /v1/sessions/{sid}/items?after={after}: HTTP 503")
+        return real_older(sid, after)
+
+    og.older = failing_second_page
+    assert omnigent_agent.completed_pass(og, "s0") is True
+    assert len(calls) == 2 and calls[0] == "" and calls[1] != ""
