@@ -538,6 +538,22 @@ def shape_repo(full, r, sessions_by_pr, now):
     for i in issues.values():
         if i["parent"] in issues:
             issues[i["parent"]]["children"].append(i["number"])
+        kept, dropped_open, dropped_closed = [], 0, 0
+        for s in i["stories"]:
+            if s["repo"] == full and s["number"] in ideas:
+                if s.get("closed_at"):
+                    dropped_closed += 1
+                else:
+                    dropped_open += 1
+            else:
+                kept.append(s)
+        if dropped_open or dropped_closed:
+            i["stories"] = kept
+            done, total = i["progress"]
+            i["progress"] = [
+                max(0, done - dropped_closed),
+                max(0, total - dropped_open - dropped_closed),
+            ]
         for n in i["prs"]:  # the sessions on an issue's open PRs work on the issue too
             i["sessions"] = with_team(i["sessions"], pr_sessions[n])
         i["claim"] = claim(i["sessions"])

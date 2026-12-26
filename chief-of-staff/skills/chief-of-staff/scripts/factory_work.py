@@ -206,6 +206,12 @@ class Work:
             for i in r.get("issues") or []
             if not any(str(label).lower() == "idea" for label in (i.get("labels") or []))
         }
+        self.ideas = {(r["full"], i["number"]) for r in repos for i in r.get("ideas") or []} | {
+            (r["full"], i["number"])
+            for r in repos
+            for i in r.get("issues") or []
+            if any(str(label).lower() == "idea" for label in (i.get("labels") or []))
+        }
         self.prs = {(r["full"], p["number"]): p for r in repos for p in r.get("prs") or []}
         self.sessions = {s["id"]: s for s in sessions if not is_coordinator(s)}
         self.started: dict[
@@ -363,6 +369,7 @@ class Work:
             i = self.issues[ref]
             below = [(ref[0], n) for n in i.get("children") or []]
             below += [(s["repo"], s["number"]) for s in i.get("stories") or []]
+            below = [b for b in below if b not in self.ideas]
             stories.update(below)
             todo += below
         return issues, stories
