@@ -340,3 +340,82 @@ def test_html_defense_in_depth_for_idea_label_inside_repo_issues() -> None:
     assert html.count("Hidden idea epic") == 1
     assert "need you" not in html
     assert "Epics (" not in html
+
+
+def test_idea_sub_issue_excluded_from_parent_epic_stories(factory) -> None:
+    epic_raw = raw_issue(
+        10,
+        ["epic"],
+        title="Parent epic",
+        total=2,
+        completed=1,
+    )
+    epic_raw["subIssues"] = {
+        "nodes": [
+            {
+                "number": 11,
+                "closedAt": None,
+                "repository": {"nameWithOwner": "org/app"},
+            },
+            {
+                "number": 12,
+                "closedAt": STAMP,
+                "repository": {"nameWithOwner": "org/app"},
+            },
+        ]
+    }
+    idea_child = raw_issue(11, ["idea"], title="Speculative idea child", parent=10)
+
+    shaped = factory.shape_repo("org/app", raw_repo([epic_raw, idea_child]), {}, NOW)
+    assert [i["number"] for i in shaped["ideas"]] == [11]
+    assert [i["number"] for i in shaped["issues"]] == [10]
+
+    epic = shaped["issues"][0]
+    assert [s["number"] for s in epic["stories"]] == [12]
+    assert epic["children"] == []
+    assert epic["progress"] == [1, 1]
+
+    work, _ = factory.partition_work([], [shaped], [], [], NOW)
+    assert len(work["main"]) == 1
+    row = work["main"][0]
+    assert row["stories"] == [1, 1]
+    assert row["state"] == "all_stories_done"
+
+    # Defense in depth: even when an idea ref still appears in repo["issues"][*]["stories"],
+    # factory_work excludes it from the epic's story tree.
+    direct_shaped = {
+        "full": "org/app",
+        "repo": "app",
+        "prs": [],
+        "issues": [
+            {
+                "number": 20,
+                "title": "Direct epic",
+                "url": "https://github.com/org/app/issues/20",
+                "labels": ["epic"],
+                "epic": True,
+                "stage": "Idea",
+                "progress": [0, 0],
+                "children": [],
+                "stories": [{"repo": "org/app", "number": 21, "closed_at": None}],
+                "needs_owner": False,
+                "updated": STAMP,
+                "created": STAMP,
+            }
+        ],
+        "ideas": [
+            {
+                "number": 21,
+                "title": "Direct idea sub-issue",
+                "url": "https://github.com/org/app/issues/21",
+                "labels": ["idea"],
+                "updated": STAMP,
+            }
+        ],
+        "merged": [],
+        "completed": [],
+        "tags": [],
+    }
+    direct_work, _ = factory.partition_work([], [direct_shaped], [], [], NOW)
+    assert direct_work["main"] == []
+    assert [e["number"] for e in direct_work["unstarted_epics"]] == [20]
