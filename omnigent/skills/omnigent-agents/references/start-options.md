@@ -75,13 +75,14 @@ not checked. A chief of staff the owner starts in the UI gets no flag. To give i
 agent's name or id starts that agent, found among the server's agents, then the caller's own
 (`scope=user`). `claude` and `codex` take the server's native agent, though the UI may register a
 user copy of it. Several user agents can share a name, since each upload of one spec registers
-another agent under it. When their records and configs (`GET /v1/agents/{id}/config`) match apart from
+another agent under it. When their records, configs (`GET /v1/agents/{id}/config`) and the permission mode in their
+downloaded specs (`GET /v1/agents/{id}/download`) match apart from
 identity and bookkeeping (`id`, `version`, `created_at`, `updated_at`, `object`), the name starts the newest by `created_at`: copies of one spec can't be told
 apart, and an agent record has no host (`--host` picks that per session), so an id in project
-config would only be wrong on another server. Both are compared since each holds fields the other
-lacks: the record policies, skills and terminals, the config instructions and model. When they
+config would only be wrong on another server. All three are compared since each holds fields the others
+lack: the record policies, skills and terminals, the config instructions and model, the spec the permission mode. When they
 differ, or a server agent shares the name (only a user agent has a config to compare), the name
-fails, listing their ids: pass the id. A native harness (`*-native`) runs in a pane on this host, so it reads its brief
+fails, listing their ids (and, for user agents, each one's version and permission mode): pass the id. A server with no download route (HTTP 404 or 405; omnigent 0.27.0 has none) leaves the modes unknown: the newest starts, and `start` says so on stderr. A native harness (`*-native`) runs in a pane on this host, so it reads its brief
 from a file as the aliases do; any other may run its tools on another machine, so its brief goes
 inline in the first message. Permission mode applies to the aliases only, except Antigravity: it asks for approval of every
 command, and its only other mode skips them all, so `start` refuses it a `--role` unless

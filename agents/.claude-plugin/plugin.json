@@ -1,6 +1,6 @@
 {
   "name": "agents",
-  "version": "0.37.196",
+  "version": "0.37.197",
   "description": "Start, message, wait on, list and close agents with one command, with or without Omnigent: it chooses the harness and model from the loop config, and a backend runs the agent.",
   "author": {
     "name": "Krzysztof Zarzycki"

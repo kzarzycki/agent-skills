@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.197 - 2026-12-26
+
+- chief-of-staff: the dashboard shows work queued behind another open PR (a stacked PR) or an open `blocked_by` issue as `Waiting for <repo>#<n>`, linked, with its own filter and count, instead of Stalled (#5412).
+
 ## 0.37.196 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.

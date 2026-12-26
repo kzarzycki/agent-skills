@@ -60,7 +60,10 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 | parked | `loop:hold`, or paused in the manifest |
 | all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
 | moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
+| waiting | it would be stalled, but every open PR on it is stacked on another open PR of the same repo (its base is that PR's head branch), or its issue has an open `blocked_by` issue on GitHub (every issue, for a manifest entry of several) |
 | stalled | none of these |
+
+A waiting row reads `Waiting for <repo>#<n>`, linked, and names each such PR or issue. What it waits for keeps its own state. A row with one open PR idle on its own stays stalled, and so does one in a cycle, one that waits only for work inside itself, and one whose blocker closed or merged. A fork's branch is never a base here.
 
 Each row shows the date of its last real progress: running now, the last story closed or PR merged, or none yet.
 
@@ -71,7 +74,7 @@ Each row shows the date of its last real progress: running now, the last story c
 3. The GitHub issue and PR URLs in its question are all in one row: that row. A merged PR is in the row of the issues it declares.
 4. Otherwise the asking session's own row. A coordinator has none: its ask is on the one row that holds all its claims when the question links nothing, else on no row (it still shows in Needs You Now).
 
-**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
+**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled, then waiting (both oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
 
 **Cap**: every open issue and open PR is read, 50 a page, up to 20 pages (1,000) of each; a note names each repo with more.
 
