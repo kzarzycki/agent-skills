@@ -4,7 +4,6 @@
 import argparse
 import json
 import sys
-from datetime import datetime
 
 
 def parse_args():
@@ -15,12 +14,11 @@ def parse_args():
 
 
 def load_posts(path):
-    src = sys.stdin if path == "-" else open(path, "r", encoding="utf-8")
-    try:
-        data = json.load(src)
-    finally:
-        if src is not sys.stdin:
-            src.close()
+    if path == "-":
+        data = json.load(sys.stdin)
+    else:
+        with open(path, encoding="utf-8") as src:
+            data = json.load(src)
     return data if isinstance(data, list) else data.get("posts", data.get("results", []))
 
 
@@ -94,17 +92,18 @@ def main():
     latest = dates[-1] if dates else "?"
 
     print(
-        summary(posts, originals, reposts, {"raw": raw_count, "earliest": earliest, "latest": latest}),
+        summary(
+            posts, originals, reposts, {"raw": raw_count, "earliest": earliest, "latest": latest}
+        ),
         file=sys.stderr,
     )
 
-    out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout
-    try:
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as out:
+            out.writelines(format_post(i, post) for i, post in enumerate(posts, 1))
+    else:
         for i, post in enumerate(posts, 1):
-            out.write(format_post(i, post))
-    finally:
-        if out is not sys.stdout:
-            out.close()
+            sys.stdout.write(format_post(i, post))
 
 
 if __name__ == "__main__":

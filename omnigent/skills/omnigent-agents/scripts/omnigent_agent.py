@@ -2293,10 +2293,17 @@ def first_message(
     elif not top_level:
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
+    pin = ""
+    if not cloud and not top_level and not pr and role and Path(role).stem == "verifier":
+        pin = (
+            f"Report path: {report} — write your final report to this exact path,"
+            " never to `<workspace>/tmp/loop/` unless that is this path.\n\n"
+        )
     return (
         preamble.format(
             report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline, cloud)
         )
+        + pin
         + brief
     )
 

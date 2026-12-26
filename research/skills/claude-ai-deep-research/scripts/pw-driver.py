@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import socket
 import subprocess
@@ -70,8 +69,8 @@ URL_ROOT = "https://claude.ai/"
 
 NAV_TIMEOUT = 45
 ACTION_TIMEOUT = 30
-POLL_INTERVAL_S = 60           # research completion poll interval
-PROGRESS_EVERY = 5             # emit RESEARCH_PROGRESS every N polls
+POLL_INTERVAL_S = 60  # research completion poll interval
+PROGRESS_EVERY = 5  # emit RESEARCH_PROGRESS every N polls
 PLAN_POLL_INTERVAL_S = 5
 CONNECTORS_DIALOG_WAIT_S = 2
 
@@ -113,7 +112,7 @@ class Pw:
 
     def _run(self, *args, timeout=ACTION_TIMEOUT, check=True, capture=True):
         cmd = ["playwright-cli", f"-s={self.session}", *args]
-        r = subprocess.run(cmd, capture_output=capture, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=capture, text=True, timeout=timeout, check=False)
         if check and r.returncode != 0:
             raise RuntimeError(
                 f"playwright-cli {args[0] if args else ''} failed (exit {r.returncode})\n"
@@ -127,7 +126,7 @@ class Pw:
 
     def is_running(self) -> bool:
         """True only if THIS session's stanza in `playwright-cli list` is open."""
-        r = subprocess.run(["playwright-cli", "list"], capture_output=True, text=True)
+        r = subprocess.run(["playwright-cli", "list"], capture_output=True, text=True, check=False)
         lines = r.stdout.splitlines()
         marker = f"- {self.session}:"
         in_stanza = False
@@ -176,11 +175,9 @@ class Pw:
         network error (Chrome briefly offline, port not yet listening, etc).
         """
         try:
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}/json/list", timeout=2
-            ) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=2) as r:
                 return json.loads(r.read())
-        except Exception:
+        except (OSError, ValueError):
             return []
 
     def launch_chrome(self, headed: bool = True, landing_url: str = URL_NEW) -> None:
@@ -265,7 +262,7 @@ class Pw:
                     self.chrome_proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self.chrome_proc.kill()
-            except Exception as e:
+            except OSError as e:
                 print(f"(kill_chrome: {e})", file=sys.stderr)
         self.chrome_proc = None
 
@@ -317,11 +314,7 @@ class Pw:
 
     def exists(self, locator: str) -> bool:
         """Return True if a Playwright locator currently matches >=1 element."""
-        js = (
-            "return document.body ? "
-            "Array.from(document.querySelectorAll('*')).length >= 0 : false;"
-        )
-        # We don't use this dummy JS — instead, use Playwright's own count via eval.
+        # Use Playwright's own count via eval.
         # But eval runs in page context, so we can't call getByRole. Use a JS
         # equivalent keyed on aria-label / role + accessible name.
         raise NotImplementedError("use js_exists() with explicit query")
@@ -589,7 +582,9 @@ def cmd_login(pw: Pw, args) -> int:
     # just reuse it and the user would never see a visible window.
     subprocess.run(
         ["pkill", "-f", f"remote-debugging-port={pw.port}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
     )
     time.sleep(1.5)
     print("Launching Chrome for claude.ai login…", flush=True)
@@ -616,7 +611,8 @@ def cmd_login(pw: Pw, args) -> int:
         targets = pw.list_targets()
         # Log URL changes so the user can see what we're seeing.
         claude_pages = [
-            (t.get("url") or "") for t in targets
+            (t.get("url") or "")
+            for t in targets
             if t.get("type") == "page" and "claude.ai" in (t.get("url") or "")
         ]
         sig = tuple(sorted(claude_pages))
@@ -635,7 +631,7 @@ def cmd_login(pw: Pw, args) -> int:
         #    rare case where login lands back on the same tab.
         try:
             result = _run_js(pw, JS_LOGIN_STATUS)
-        except Exception as e:
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
             print(f"(eval error: {e})", file=sys.stderr, flush=True)
             result = None
         state = (result or {}).get("state")
@@ -819,7 +815,7 @@ def cmd_wait_complete(pw: Pw, args) -> int:
         try:
             r = _run_js(pw, JS_CHECK_COMPLETION, timeout=15)
             consecutive_errors = 0
-        except Exception as e:
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
             consecutive_errors += 1
             if consecutive_errors >= 3:
                 print(f"ERROR: completion check failed 3x: {e}", file=sys.stderr)
@@ -868,7 +864,7 @@ def cmd_extract(pw: Pw, args) -> int:
 
     try:
         result = _run_js(pw, script_body, timeout=60)
-    except Exception as e:
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
         print(f"ERROR: extractor eval failed: {e}", file=sys.stderr)
         return EXIT_EXTRACTION_FAIL
 
@@ -912,11 +908,15 @@ def main() -> int:
     p.add_argument("--session", default=DEFAULT_SESSION)
     p.add_argument("--profile", default=str(DEFAULT_PROFILE))
     p.add_argument("--browser", default=DEFAULT_BROWSER)
-    p.add_argument("--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port")
+    p.add_argument(
+        "--port", type=int, default=DEFAULT_CDP_PORT, help="Chrome DevTools remote debugging port"
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("login", help="one-time headed login")
-    sp.add_argument("--timeout", type=int, default=600, help="max seconds to wait for SSO completion")
+    sp.add_argument(
+        "--timeout", type=int, default=600, help="max seconds to wait for SSO completion"
+    )
 
     sp = sub.add_parser("status", help="check login state")
     sp.add_argument("--close", action="store_true", help="close session after check")
