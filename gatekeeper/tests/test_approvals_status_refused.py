@@ -148,7 +148,7 @@ def test_a_record_go_on_a_stale_head_is_refused(
 
 
 def record_note(head: str, login: str, marked: bool = True) -> dict[str, Any]:
-    """An approver's merge record on `head` as a comment by `login`, with the `Status: refused` line when `marked`."""
+    """An approver's merge record on `head` as a comment by `login`, with the `Commit-status: refused` line when `marked`."""
     lines = f"Approved: merge\nBy: owner\nHead: {head}" + (
         f"\n{approvals.UNSTATUSED}" if marked else ""
     )

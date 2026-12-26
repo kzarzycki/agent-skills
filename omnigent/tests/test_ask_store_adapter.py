@@ -101,6 +101,43 @@ def test_selected_follows_the_loop_configs_backend(tmp_path: Path, config: str, 
     assert said.returncode == code, said.stderr
 
 
+@pytest.mark.parametrize(
+    ("extra_env", "make_config", "loop_yml", "code"),
+    [
+        ({"OMNIGENT_SESSION_ID": ME}, False, "", 0),
+        ({"OMNIGENT_RUNNER_PRIMARY_SESSION_ID": ME}, False, "", 0),
+        ({"OMNIGENT_SERVER": "http://localhost:6767"}, False, "", 0),
+        ({}, True, "", 0),
+        ({"OMNIGENT_SESSION_ID": ME}, True, "backend: native\n", 10),
+        ({"OMNIGENT_SERVER": "http://localhost:6767"}, True, "backend: herdr-link\n", 10),
+    ],
+)
+def test_selected_detects_active_omnigent_when_backend_unset(
+    tmp_path: Path,
+    extra_env: dict[str, str],
+    make_config: bool,
+    loop_yml: str,
+    code: int,
+) -> None:
+    work = tmp_path / "work"
+    home = tmp_path / "home"
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    (work / ".agents").mkdir()
+    (work / ".agents/loop.yml").write_text(loop_yml)
+    if make_config:
+        (home / ".omnigent").mkdir(parents=True)
+        (home / ".omnigent/config.yaml").write_text("server: http://localhost:6767\n")
+    said = subprocess.run(
+        [sys.executable, str(ADAPTER), "selected"],
+        cwd=work,
+        env={**os.environ, "HOME": str(home), **extra_env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert said.returncode == code, said.stderr
+
+
 def test_open_posts_a_card_with_the_ask_and_list_reads_it_back(adapter: Any, capsys) -> None:
     code, opened = run(
         adapter, capsys, "open", "--kind", "owner_step", "--ref", "o/r#941",

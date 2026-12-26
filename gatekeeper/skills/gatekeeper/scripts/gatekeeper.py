@@ -96,8 +96,20 @@ POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
 VOICED = {"owner": "Approved by the owner."}
-# any other line that may stand atop a record (record_lines): one plain sentence. It starts with a letter and holds no
-# `:`, `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
+# the exact voice sentences `provenance()` and `adopted()` write atop a record (record_lines): arbitrary prose above a
+# record is refused (#5420)
+VOICE_LINES = frozenset(
+    {
+        *VOICED.values(),
+        "Approved by the owner on a card.",
+        "Recorded by an agent session, with no card.",
+        "Approved from a terminal.",
+        "Approved by an account GitHub no longer names.",
+    }
+)
+VOICE_LOGIN = re.compile(r"Approved by [A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\.")
+# one plain summary line under the heading in a folded record (record_lines): starts with a letter and holds no `:`,
+# `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
 LEADING = re.compile(r"[^\W\d_][^:<`]*")
 # the harnesses' own variables that say an agent session runs `approve` (provenance); a runner's are its adapter's to
 # read (`ask.py session`), since the gatekeeper names no runner (#4683)
@@ -3488,25 +3500,48 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
+def _is_voice_line(line: str) -> bool:
+    """Whether `line` is one of the exact provenance voice sentences `gatekeeper.py` writes atop a record (#5420)."""
+    return line in VOICE_LINES or bool(VOICE_LOGIN.fullmatch(line))
+
+
+def _has_refused_status(lines: Iterable[str]) -> bool:
+    """Whether any `Status:` line in `lines` has a value other than `approved` (#5420)."""
+    for line in lines:
+        key, sep, value = line.partition(":")
+        if sep and key.strip().lower() == "status" and value.strip().lower() != "approved":
+            return True
+    return False
+
+
 def record_lines(body: str, *headings: str) -> list[str]:
     """A record's lines as a parser reads them, from the one of `headings` it opens with; none for any other comment.
-    At most one line may stand atop the heading: VOICED's, or a plain sentence (LEADING), whose words decide nothing
-    (#5304). A folded record shows that sentence and one summary line before the fold, no more, since `machine` drops
-    what stands between them: longer prose that folds a record quotes it."""
+    At most one line may stand atop the heading, and only an exact provenance voice sentence (_is_voice_line), never
+    arbitrary prose (#5304, #5420). A folded record shows at most that first line and one plain summary line (LEADING)
+    before the fold, since `machine` drops what stands between them: longer prose that folds a record quotes it."""
     lines = machine(body).strip().splitlines()
-    if lines and lines[0].strip() not in headings:
-        if lines[0].strip() not in VOICED.values():
-            folded = machine(body) != body
-            top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
-            if len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
-                return []
+    if not lines:
+        return []
+    folded = machine(body) != body
+    if folded:
+        top = body.split("<details>", 1)[0].strip().splitlines()
+        if len(top) > 2:
+            return []
+        if len(top) == 2 and not LEADING.fullmatch(top[1].strip()):
+            return []
+    if lines[0].strip() not in headings:
+        if not _is_voice_line(lines[0].strip()):
+            return []
         lines = lines[1:]
     return lines if lines and lines[0].strip() in headings else []
 
 
 def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
-    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment, or for an `Approved:`
+    record whose `Status:` field is present and not `approved` (#5420)."""
     if not (lines := record_lines(body, f"{kind}: {point}")):
+        return None
+    if kind == "Approved" and _has_refused_status(lines[1:]):
         return None
     return {
         key.strip().lower(): value.strip()
@@ -6282,8 +6317,10 @@ def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
 # the first line of the record `approve merge --withdraw` writes, beside `Approved: merge`
 WITHDRAWN = "Withdrawn: merge"
 # the line an `Approved: merge` record carries when GitHub refused its `owner` status (unwritten), which lets it stand
-# as the go alone (recorded_go); a record without it still needs its status
-UNSTATUSED = "Status: refused"
+# as the go alone (recorded_go); a record without it still needs its status. Named `Commit-status:` rather than
+# `Status:` so a record carrying `Status: refused` is never read as an approval (#1816, #5420)
+UNSTATUSED = "Commit-status: refused"
+UNSTATUSED_KEY, UNSTATUSED_VALUE = (part.lower() for part in UNSTATUSED.split(": ", 1))
 
 
 def recorded_go(
@@ -6293,23 +6330,24 @@ def recorded_go(
     (#1816): the newest `Approved: merge` record that says its status was refused (UNSTATUSED), or `Withdrawn: merge`
     record, naming `head` and written by an approver (a comment is anyone's to write in a public repo, so its author is
     what counts: approver_note), decides: `owner` for a go, '' for a withdrawal, None with no such record. An `Approved: merge` record without the line, as a host
-    writes beside its status, is still no go alone. With `after` (an ISO 8601 UTC time, a status's), only records
-    written after it count."""
+    writes beside its status, is still no go alone, and any `Approved: merge` record carrying a `Status:` other than
+    `approved` is refused (#5420). With `after` (an ISO 8601 UTC time, a status's), only records written after it count."""
     for note in reversed(notes(pull)):
         if after is not None and not (note.get("createdAt") or "") > after:
             continue
         if not (lines := record_lines(note["body"], "Approved: merge", WITHDRAWN)):
             continue
         found = fields("\n".join(lines))
+        is_withdrawn = lines[0].strip() == WITHDRAWN
         if (
             found.get("head", "").lower() != head.lower()
             or found.get("by") not in VOICED
-            or lines[0].strip() != WITHDRAWN
-            and found.get("status") != UNSTATUSED.split(": ", 1)[1].lower()
+            or (not is_withdrawn and _has_refused_status(lines[1:]))
+            or (not is_withdrawn and found.get(UNSTATUSED_KEY, "").lower() != UNSTATUSED_VALUE)
             or not approver_note(note)
         ):
             continue
-        return "" if lines[0].strip() == WITHDRAWN else found["by"]
+        return "" if is_withdrawn else found["by"]
     return None
 
 
