@@ -831,13 +831,18 @@ def test_an_unreaped_zombie_is_not_listed_and_hangs_no_wait() -> None:
         zombie.wait()
 
 
+def process_stat(state: str, threads: int) -> str:
+    """Process 7's `stat` up to its thread count, field 20."""
+    return f"7 (w) {state} 1 7 " + "0 " * 14 + str(threads)
+
+
 def proc_tree(
     root: Path, state: str, tasks: dict[str, str | None], environ: bytes | None = b""
 ) -> None:
     """A /proc of one process, 7, in ``state``, with ``tasks`` (name: state, None for one gone meanwhile)."""
     process = root / "7"
     (process / "task").mkdir(parents=True)
-    (process / "stat").write_text(f"7 (w) {state} 1 7 0")
+    (process / "stat").write_text(process_stat(state, len(tasks)))
     (process / "cmdline").write_bytes(b"")
     if environ is not None:
         (process / "environ").write_bytes(environ)
@@ -1148,10 +1153,12 @@ def replacing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str, last: int | None
 ) -> list[int]:
     """A headless process whose one running thread is replaced during a scan: thread 8, then 9 and so on, each
-    ending ``ends`` ("before its stat" or "before it is read") and starting the next one, which only a later
-    listing shows. Thread ``last`` stays, and later listings show it; None: none
-    stays. Returns the running thread of each listing."""
+    ending as ``ends`` says and starting the next one, which only a later listing shows. Thread ``last`` stays, and
+    later listings show it; None: none stays. Returns the running thread of each listing.
+    "before the listing reaches it": the listing shows only the main thread. "after its memory is gone": the thread's
+    `stat` still says it runs, and its environment and command line are refused."""
     proc_tree(tmp_path, "Z", {"7": "Z"})
+    (tmp_path / "7/stat").write_text(process_stat("Z", 2))  # and the running one
     task, listed, read = tmp_path / "7/task", Path.iterdir, Path.read_bytes
     listings: list[int] = []
 
@@ -1165,13 +1172,19 @@ def replacing(
         thread.mkdir(exist_ok=True)
         (thread / "cmdline").write_bytes(b"worker\0-x\0")
         (thread / "environ").write_bytes(b"AGENT_JOB_ID=job-h\0")
-        if tid == last or ends == "before it is read":
+        if tid == last or ends != "before its stat":
             (thread / "stat").write_text(f"{tid} (w) S 1 7 0")
+            (thread / "statm").write_text("600 300 200 1 0 90 0")
+        if tid != last and ends == "before the listing reaches it":
+            return iter([task / "7"])
         return iter([task / "7", thread])
 
     def read_bytes(path: Path) -> bytes:
         if path.parent.parent == task and path.parent.name != str(last):
-            (path.parent / "stat").unlink(missing_ok=True)
+            if ends == "after its memory is gone":
+                (path.parent / "statm").write_text("0 0 0 0 0 0 0")
+            else:
+                (path.parent / "stat").unlink(missing_ok=True)
             raise ProcessLookupError(3, "ended")
         return read(path)
 
@@ -1180,7 +1193,15 @@ def replacing(
     return listings
 
 
-ENDS = pytest.mark.parametrize("ends", ["before its stat", "before it is read"])
+ENDS = pytest.mark.parametrize(
+    "ends",
+    [
+        "before the listing reaches it",
+        "before its stat",
+        "before it is read",
+        "after its memory is gone",
+    ],
+)
 
 
 @ENDS
@@ -1201,10 +1222,11 @@ def test_a_scan_of_a_process_that_never_stops_replacing_threads_ends(
     assert len(listings) == 1 + job.TASK_RELISTS
 
 
-def test_a_process_whose_thread_is_replaced_before_its_stat_is_still_listed(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("ends", ["before the listing reaches it", "before its stat"])
+def test_a_process_whose_replaced_thread_is_not_seen_is_still_listed(
+    tmp_path: Path, monkeypatch, ends
 ) -> None:
-    replacing(tmp_path, monkeypatch, "before its stat", last=9)
+    replacing(tmp_path, monkeypatch, ends, last=9)
     [found] = job._list_processes_proc(tmp_path)
     assert (found.pid, found.command) == (7, "worker -x")
 
