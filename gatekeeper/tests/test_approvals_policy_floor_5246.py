@@ -241,6 +241,7 @@ def test_an_unknown_key_of_another_section_warns_and_each_command_goes_on(
         ("v0.38.0", "v0.38.0", False),
         ("v0.38.0", "0.38.0-dev", False),  # the channel a release was tagged on
         ("v0.38.0-dev", "0.38.0", False),
+        ("v0.38.0-next", "0.38.0", False),
         ("v0.38.0-alpha.2", "0.38.0", True),
         ("v0.37.9", "0.37.10", True),  # by number, never as text
         ("v0.37.10", "0.37.9", False),

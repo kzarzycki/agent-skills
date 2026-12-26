@@ -911,7 +911,7 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
         elif key == "branches":
             errors += _target_errors(value, where, strict)
         elif key == "min_pack":  # no section: the oldest gatekeeper that may judge
-            if not (isinstance(value, str) and RELEASE.fullmatch(value)):
+            if not RELEASE.fullmatch(str(value)):
                 errors.append(
                     f"{where}: min_pack: must be a release such as `0.38.0`, not {value!r}"
                 )

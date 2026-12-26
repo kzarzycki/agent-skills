@@ -1056,7 +1056,7 @@ def pack_floor(parsed: dict[str, Any], file: str) -> None:
     if MIN_PACK not in parsed:
         return
     floor = parsed[MIN_PACK]
-    wanted = release_order(floor) if isinstance(floor, str) else None
+    wanted = release_order(str(floor))
     if wanted is None:
         raise Refused(f"{file}'s `{MIN_PACK}` must be a release such as `0.38.0`, not {floor!r}")
     running_pack = pack_version()
