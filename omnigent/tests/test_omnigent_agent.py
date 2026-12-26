@@ -7726,7 +7726,7 @@ def test_copies_that_differ_only_in_permission_mode_are_refused_naming_each_one_
     with pytest.raises(omnigent_agent.Fail) as refused:
         omnigent_agent.Omnigent().create("claude-cloud", "t", permission_mode="bypassPermissions")
     assert str(refused.value) == (
-        "agents c1 (version ?, permission mode none), c2 (version ?, permission mode"
+        "agents c1 (version 1, permission mode none), c2 (version 2, permission mode"
         " bypassPermissions) are all called claude-cloud: give the agent's id"
     )
     assert all(path != "/v1/sessions" for _, path, _ in calls)

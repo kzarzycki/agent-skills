@@ -195,7 +195,7 @@ file (a proof log, the previous report) beside its report there before its brief
 saying it left the far worktree's tracked changes unchecked, since the file API runs no git.
 ``start`` waits for room on the host the new session's load lands on: ``--host``'s, else this one,
 for a cloud start too, whose bridge runs there; another host is read through a live session on it. ``AGENT`` is a registered
-agent's name or id; a name several agents hold starts the newest when their records and configs match
+agent's name or id; a name several agents hold starts the newest when their records, configs and permission modes match
 apart from identity and bookkeeping (copies of one spec), else fails, listing their ids. A ``GET`` is retried on a timeout or reset; a ``POST`` never is. ``start`` refuses a
 brief with an empty backtick span (a name an unquoted heredoc ran). Every brief or message argument is a
 file or the text itself: one naming no file is the text when it holds whitespace, else exit 2;
@@ -2853,20 +2853,23 @@ class Omnigent:
         return str(self.record(name)["id"])
 
     def permission_mode_of(self, agent_id: str) -> str:
-        """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (``config.yaml`` in
-        ``GET /v1/agents/{id}/download``'s archive), or ``""``: neither the record nor
+        """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost ``config.yaml`` in
+        ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), or ``""``: neither the record nor
         ``/config`` carries it, and the server refuses a ``--permission-mode`` the spec declares no
         default for."""
         blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
-            for member in tar.getmembers():
-                if member.isfile() and posixpath.basename(member.name) == "config.yaml":
-                    text = (
-                        (tar.extractfile(member) or io.BytesIO()).read().decode("utf-8", "replace")
-                    )
-                    found = re.search(r"^[ \t-]*permission_mode:[ \t]*(\S+)", text, re.MULTILINE)
-                    return found.group(1).strip("'\"") if found else ""
-        return ""
+            configs = [
+                m
+                for m in tar.getmembers()
+                if m.isfile() and posixpath.basename(m.name) == "config.yaml"
+            ]
+            if not configs:
+                return ""
+            outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
+            text = (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
+        found = re.search(r"(?:^|[{,])[ \t]*permission_mode:[ \t]*([^\s,}#]+)", text, re.MULTILINE)
+        return found.group(1).strip("'\"") if found else ""
 
     def harness(self, name: str) -> str:
         return str(self.record(name).get("harness") or "")
@@ -2954,19 +2957,18 @@ class Omnigent:
         if len(named) > 1 and on_server:
             raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
         if len(named) > 1:
+            configs = {i: self.call("GET", f"/v1/agents/{i}/config") for i in named}
             specs = [
                 [
-                    *(
-                        {k: v for k, v in d.items() if k not in IDENTITY}
-                        for d in (a, self.call("GET", f"/v1/agents/{i}/config"))
-                    ),
+                    *({k: v for k, v in d.items() if k not in IDENTITY} for d in (a, configs[i])),
                     self.permission_mode_of(i),
                 ]
                 for i, a in named.items()
             ]
             if any(spec != specs[0] for spec in specs):
                 modes = ", ".join(
-                    f"{i} (version {a.get('version') or '?'}, permission mode {spec[-1] or 'none'})"
+                    f"{i} (version {a.get('version') or configs[i].get('version') or '?'},"
+                    f" permission mode {spec[-1] or 'none'})"
                     for (i, a), spec in zip(named.items(), specs)
                 )
                 raise Fail(f"agents {modes} are all called {name}: give the agent's id")
