@@ -2280,7 +2280,8 @@ def first_message(
 
 
 PACK_URL = "https://github.com/kzarzycki/agent-skills"  # the pack's repo, whose releases are PACK_RELEASE tags
-PACK_RELEASE = r"engineering-v\d+\.\d+\.\d+"
+PACK_VERSION = r"\d+\.\d+\.\d+"
+PACK_RELEASE = rf"engineering-v{PACK_VERSION}(?:-dev)?"
 # a brief's own pin of the pack: a line `Pack: engineering-vX.Y.Z`, written on purpose
 PACK_PIN = re.compile(rf"^Pack:[ \t]*`?({PACK_RELEASE})`?[ \t]*$", re.MULTILINE)
 
@@ -2294,19 +2295,58 @@ def pack_latest() -> str:
     )
 
 
+def pack_installed(script: Path | None = None) -> str | None:
+    """The release tag (PACK_RELEASE) of the pack ``script`` (this driver) was installed from, else None: from its
+    plugin's manifest (a checkout, a Claude Code plugin cache), else from the ``apm.lock.yaml`` of the APM install
+    that deployed its skill (the project's, or a user's ``~/.apm``)."""
+    up = (script or Path(__file__)).resolve().parents
+    if len(up) < 5:
+        return None
+    try:
+        manifest = json.loads((up[3] / ".claude-plugin" / "plugin.json").read_text())
+    except (OSError, ValueError):
+        manifest = {}
+    version = str(manifest.get("version"))
+    if manifest.get("name") == "omnigent" and re.fullmatch(PACK_VERSION, version):
+        # a manifest names no release line: every release is tagged `-dev`, and its stable tag is the same commit
+        return f"engineering-v{version}-dev"
+    if up[3].name not in (".agents", ".claude"):
+        return None
+    for lock in (up[4] / "apm.lock.yaml", up[4] / ".apm" / "apm.lock.yaml"):
+        try:
+            entries = re.split(r"(?m)^- ", lock.read_text())
+        except OSError:
+            continue
+        for entry in entries:
+            if not (
+                re.search(r"(?m)^(?:  )?repo_url: kzarzycki/agent-skills$", entry)
+                and re.search(r"(?m)^  virtual_path: omnigent$", entry)
+            ):
+                continue
+            ref = re.search(rf"(?m)^  resolved_ref: omnigent-v({PACK_VERSION}(?:-dev)?)$", entry)
+            if ref:
+                return f"engineering-v{ref[1]}"
+            # pinned by a commit or a branch: the version it was locked at
+            locked = re.search(rf"(?m)^  version: ['\"]?({PACK_VERSION})['\"]?$", entry)
+            return f"engineering-v{locked[1]}-dev" if locked else None
+    return None
+
+
 def pack_line(brief: str, one_command: bool = False) -> str:
-    """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
-    in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
-    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
+    """A cloud session's line on where the pack's scripts come from (#1987): a clone of the release ``brief`` pins with a
+    ``Pack:`` line, else of the one this driver was installed from (``pack_installed``, so the VM's scripts match the
+    role text the brief carries, #5283), else of the newest, resolved in the VM at run time; never the checkout's
+    vendored copy, which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
     says where the loop's reference files are, since an inlined role file cites them, and, unpinned, has the
     session check first that the release reads the repo's policy (POLICY_CHECK), except with ``one_command``:
     ``claude-cloud-run``'s session never lands (#5085). Only its launch says so, never the brief's text."""
     pin = PACK_PIN.search(brief)
-    ref, which = (
-        (pin[1], f"the release this brief pins, {pin[1]}")
-        if pin
-        else (pack_latest(), "its latest release")
-    )
+    if pin:
+        ref, which = pin[1], f"the release this brief pins, {pin[1]}"
+    elif own := pack_installed():
+        ref, which = own, f"the release this brief was written with, {own}"
+    else:
+        ref, which = pack_latest(), "its latest release"
     return (
         f"The pack's scripts (the loop's, its gate's, this driver's): run them from a clone of {which},"
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
@@ -2320,7 +2360,7 @@ def pack_line(brief: str, one_command: bool = False) -> str:
     )
 
 
-# the newest release may no longer read a repo's policy that the repo's own pin reads: checked at the start, since
+# an unpinned release may no longer read a repo's policy that the repo's own pin reads: checked at the start, since
 # `land` refuses the same only after a build and a verifier pass (#4364); a pinned release is the repo's on purpose
 POLICY_CHECK = (
     " Before any build, in the target checkout (not the pack's own repo) run"
