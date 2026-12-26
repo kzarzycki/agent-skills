@@ -5,6 +5,20 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- gatekeeper: `local-ci` lists the largest stale ignored build directories (and free disk space) before refusing on `checks.not_ready_exit`, keeping local paths out of GitHub commit statuses (#952).
+- Shorten `land_wait` in `test_land_wait_ceiling_asks_the_owner` to `6 * POLL` (matching `batch_wait`) instead of simulating two hours of real git polling, eliminating the 60 s timeout flake under load (#4728).
+- gatekeeper: `boarded()` fallback message names the highest level label present on the PR instead of printing `None` when the flagged level has no label; strengthened the `flagged_as()` guard test and replaced stale `risk.paths` / `risk:high` prose in `policy-keys.md` with `risk.levels` (#4815).
+- gatekeeper: `pin_target()` and `deployed_is_tag()` now accept a `LICENSE` file apm copies directly into a vendored skill folder (`.claude/skills/<skill>/LICENSE`, `.agents/skills/<skill>/LICENSE`) when the tag lacks `<package>/skills/<skill>/LICENSE` and the file matches the tag's root `LICENSE` byte for byte (#5023).
+- gatekeeper: `pin_target()` passes the base tree to `deployed_is_tag()`, which skips tree presence checks when none of the lock's mapped deployed files exist in either the base or head tree while still checking that every entry exists in the tag and every skill the tag ships is covered (#5024).
+- gatekeeper: `check merge --no-write` judges read-only without recording `approved:*` labels or running `flag()` writes, so read-only callers such as CI rehearsals return empty `errors` instead of HTTP 403 (#5114).
+- gatekeeper: `MIGRATING.md` now notes that `risk.levels` defaults `reviewed_by` to `either` (a writer's approval counts as review and merge go) and shows `reviewed_by: verifier` on every level to keep verifier-only review; `check setup` messages for old risk keys now name `reviewed_by` (#5126).
+- gatekeeper: parameterize `test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line` with a silent success case asserting empty stdout, covering quiet internal `checked("merge")` calls (#5240).
+- gatekeeper: `risk_rows` now sets `reviewed_by: verifier` on every level when converting legacy `risk` keys into `risk.levels`, so a person's approving review cannot stand in for the verifier or a recorded go on converted policies including critical paths (#5280).
+- gatekeeper: replace the sample hex commit id in `select-affected.md` with `"<commit sha>"`, clean the other shipped files flagged by `detect-secrets-hook` 1.5.0, and run `lint:detect-secrets` on changed shipped files in both `lint-changed` and `check-fast` so no unexempted finding can merge (#5424).
+- gatekeeper: verify GitHub blob demo links (`blob/<sha>/<file>?raw=true`) exist as files at the referenced commit via a single contents API call during demo checks, failing with a clear message when missing or invalid (#5428).
+
 ## 0.37.199 - 2026-12-26
 
 - gatekeeper: `land` says the landing lock `was already taken by another land` when its release finds another land's commit there, in place of `was not released`, which now names only a real failure (#1080).

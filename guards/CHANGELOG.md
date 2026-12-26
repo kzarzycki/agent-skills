@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- Moved the canonical `approve_guard.py` into `guards/skills/guards/scripts/` (shipped to all targets: Claude, Codex, and Antigravity) and added `--check-role` mode so non-Claude harnesses reuse the exact same refusal rule and message as the Claude Code hook (#5113).
+
 ## 0.37.199 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.

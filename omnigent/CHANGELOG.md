@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- omnigent-agents: cloud sessions state one PR per session in the preamble (`CLOUD_ONE_PR`); `start`/`run`/`send`/`wait` refuse a second `--pr`, `send --pr` refuses a different PR for a cloud session already labelled with one, a local `--pr` start from a working-tree checkout sends the PR's head branch as `cloud_ref`, and `wait`/`watch` refuse a `DONE:` or `READY` line whose SHA isn't the PR's open head, naming the branch holding it (#947).
+- Pin explicit `Report path: <report>` directive in non-cloud verifier briefs so verifiers write to the exact path passed to `omnigent_agent.py start` instead of falling back to `<workspace>/tmp/loop/` (#4783).
+- Stub `pack_behind` in `omnigent/tests/conftest.py` so omnigent tests never fail on a rebased branch whose upstream still holds a pre-rebase commit modifying `omnigent_agent.py` (#4825).
+- `omnigent`: ignore `PermissionError` in `test_omnigent_agent_stall.py`'s `fast` fixture teardown so macOS uncollected zombie process groups do not fail the teardown (#5122).
+- omnigent-agents: explicitly forbid `sys_ask_user_question` in worker and verifier `PREAMBLE` and `PR_PREAMBLE`, routing questions to the starting session via `<report>.question` or the report (#5167).
+- omnigent-agents: admit cloud starts joining an already-running shared runner (`shared_runner_running` or `shared_worker: true` in `GET /v1/hosts`) on `SHARED_CLOUD_MIN_AVAILABLE_MB` (100 MB, override `OMNIGENT_SHARED_CLOUD_MIN_AVAILABLE_MB`) instead of 250 MB, and honor per-host `OMNIGENT_CLOUD_MIN_AVAILABLE_MB_<HOST>` and host-record `cloud_min_mb` while keeping 250 MB when a new runner must start (#5423).
+
 ## 0.37.199 - 2026-12-26
 
 - omnigent-agents: `start` and `run` with `--author` and no `--role` take the `verifier` role and print the role file, so the report carries the lines the gate reads (#948).

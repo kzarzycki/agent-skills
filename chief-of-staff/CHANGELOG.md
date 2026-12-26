@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- `chief-of-staff`: tightened **Delegate, don't investigate** in `SKILL.md` and `references/starting-leads.md` to delegate multi-file, log, session-list/history, and bulky report lookups (>~10 KB or >2 reads) to a `research` subagent or the owning PM/worker (#5168).
+- `chief-of-staff`: exclude `idea`-labelled issues (case-insensitive) from active counts, epics, owner backlog, ready queue, and pipeline stages in the Factory Dashboard (`factory.py`, `factory_work.py`, `factory.html`), collecting them into a collapsed-by-default `Ideas (N)` `<details>` section that is omitted when empty (#5457).
+
 ## 0.37.199 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
