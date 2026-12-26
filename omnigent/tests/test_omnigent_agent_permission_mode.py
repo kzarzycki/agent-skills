@@ -113,7 +113,9 @@ def test_a_server_without_the_download_route_leaves_the_mode_unknown(
 
 
 @pytest.mark.parametrize(
-    "blob", [b"", b"<html></html>", _archive({"config.yaml": "name: a\n" * 500})[:40]]
+    "blob",
+    [b"", b"<html></html>", _archive({"config.yaml": "name: a\n" * 500})[:40]],
+    ids=["empty", "not-gzip", "truncated"],  # the archive's bytes hold the time, so no stable id
 )
 def test_an_unreadable_download_fails_naming_the_agent(
     monkeypatch: pytest.MonkeyPatch, blob: bytes
