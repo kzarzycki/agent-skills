@@ -10306,15 +10306,33 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str
     )
 
 
+def _turn_ending_assistant(items: list[dict]) -> bool:
+    """Whether ``items`` contains a completed assistant response: a ``phase="final_answer"`` message,
+    or an unphased (not ``"commentary"``) assistant message that ended a turn (at the end of
+    non-``resource_event`` items or followed by a user message, not a mid-turn preamble before a tool
+    call)."""
+    seq = [i for i in items if i.get("type") != "resource_event"]
+    for idx, item in enumerate(seq):
+        if item.get("type") != "message" or item.get("role") != "assistant":
+            continue
+        phase = item.get("phase")
+        if phase == "final_answer":
+            return True
+        if phase == "commentary":
+            continue
+        nxt = next((j for j in seq[idx + 1 :] if j.get("type") != "reasoning"), None)
+        if nxt is None or (nxt.get("type") == "message" and nxt.get("role") == "user"):
+            return True
+    return False
+
+
 def completed_pass(og: Omnigent, sid: str) -> bool:
-    """Whether archived session ``sid`` produced at least one assistant message: an archived
-    verifier that never got its brief (#4778) or stalled on an approval prompt before replying
-    (#5468) ran no pass. A history that can't be read counts as a pass, so the guard fails
-    closed."""
+    """Whether archived session ``sid`` produced a completed assistant response: an archived
+    verifier that never got its brief (#4778), only emitted ``phase="commentary"`` commentary, or
+    stalled on a tool call before replying (#5468) ran no pass. A history that can't be read counts
+    as a pass, so the guard fails closed."""
     try:
-        return any(
-            i.get("type") == "message" and i.get("role") == "assistant" for i in og.items(sid)
-        )
+        return _turn_ending_assistant(og.items(sid))
     except Exception:  # noqa: BLE001 - unread: counted as a pass
         return True
 

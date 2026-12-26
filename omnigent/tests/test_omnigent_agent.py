@@ -10726,6 +10726,54 @@ def test_verifier_brief_pins_explicit_report_path(
         ),
         # Archived unbriefed verifier still does not block (#4778).
         ({"archived": True, "status": "idle"}, [{"type": "resource_event"}]),
+        # Exact 4-item Codex stalled history: resource_event, user brief, commentary assistant
+        # preamble, and a function_call with no function_call_output or final_answer (#5468).
+        (
+            {
+                "archived": True,
+                "status": "idle",
+                "labels": {
+                    "omni.role": "verifier",
+                    "omni.pr": "o/r#7",
+                    "omni.head": "a" * 40,
+                    "omnigent.intentionally_stopped": "true",
+                },
+            },
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "I'll inspect the diff..."}],
+                },
+                {"type": "function_call", "name": "shell"},
+            ],
+        ),
+        # Unphased harness (Claude / Antigravity) mid-turn assistant preamble followed by a
+        # stalled function_call with no subsequent turn-ending assistant reply (#5468).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+        ),
     ],
 )
 def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
@@ -10785,7 +10833,7 @@ def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
                 },
             ],
         ),
-        # Archived idle verifier with a completed assistant pass still blocks (#2987).
+        # Archived idle verifier with a completed unphased assistant pass still blocks (#2987).
         (
             {"archived": True, "status": "idle"},
             [
@@ -10799,6 +10847,32 @@ def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
                     "type": "message",
                     "role": "assistant",
                     "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+            ],
+        ),
+        # Archived Codex verifier ending with phase="final_answer" still blocks (#5468).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "Checking diff..."}],
+                },
+                {"type": "function_call", "name": "shell"},
+                {"type": "function_call_output", "output": "ok"},
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: 0 blocker, 0 major"}],
                 },
             ],
         ),
