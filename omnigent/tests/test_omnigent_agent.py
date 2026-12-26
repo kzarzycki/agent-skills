@@ -7072,8 +7072,14 @@ def test_status_prints_each_session_s_state_queued_inputs_and_last_message(
     og.send(busy, "go")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     assert omnigent_agent.main(["status", ended, busy, gone]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    out = re.sub(
+        r"(?m)^latest item: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$",
+        "latest item: <when>",
+        capsys.readouterr().out,
+    )
+    assert out.splitlines() == [
         f"{ended}: turn ended",
+        "latest item: <when>",
         "last message: DONE: #12 merged",
         f"{busy} (1 queued input): running",
         "last message: (none)",
