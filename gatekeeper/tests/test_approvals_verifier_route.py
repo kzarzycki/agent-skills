@@ -49,9 +49,7 @@ def test_a_satisfied_fallback_verdict_lands_at_any_risk(
     assert gate(family, risk, monkeypatch) == []
 
 
-def test_the_dated_override_is_gone(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The key is unknown now: it warns (#2475) and has no effect."""
-    gate("codex/terra-6.1/med", "low", monkeypatch, "lower_tier_until: 2099-01-01\n")
-    assert "lower_tier_until" in capsys.readouterr().err
+def test_the_dated_override_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key is unknown now, under `risk`: refused, since a dropped risk key may be a merge rule (#5246)."""
+    with pytest.raises(approvals.Refused, match=r"`risk\.lower_tier_until`"):
+        gate("codex/terra-6.1/med", "low", monkeypatch, "lower_tier_until: 2099-01-01\n")
