@@ -231,6 +231,7 @@ RECENT = 2 * 86400  # "recently completed": the last 48 h
 # repo, and the page names a repo that hits it. Epics and approved specs (`tracked`) are searched for as well, so
 # they stay on the page even then.
 PAGE_SIZE, MAX_PAGES = 50, 20
+COMMIT_PAGE_SIZE, COMMIT_BACKFILL_SIZE, MAX_COMMIT_PAGES = 10, 25, 10
 ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}} blockedBy(first:50){nodes{number state repository{nameWithOwner}}}"
 GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String,$first:Boolean=true){
  tracked: search(type:ISSUE, query:$q, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
@@ -240,8 +241,12 @@ GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String
 }}""".replace("@ISSUE@", ISSUE).replace("@PAGE@", str(PAGE_SIZE))
 GQL_OPEN_PRS = """query($o:String!,$n:String!,$cursor:String){
  repository(owner:$o,name:$n){
- open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName baseRefName isCrossRepository author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
-}}""".replace("@PAGE@", str(PAGE_SIZE))
+ open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName baseRefName isCrossRepository author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} recentCommits: commits(last:@COMMITS@){pageInfo{hasPreviousPage startCursor} nodes{commit{authoredDate committedDate parents{totalCount}}}} } }
+}}""".replace("@PAGE@", str(PAGE_SIZE)).replace("@COMMITS@", str(COMMIT_PAGE_SIZE))
+GQL_PR_COMMITS = """query($o:String!,$n:String!,$pr:Int!,$before:String){
+ repository(owner:$o,name:$n){
+ pullRequest(number:$pr){ commits(last:@COMMITS@, before:$before){ pageInfo{hasPreviousPage startCursor} nodes{ commit{ authoredDate committedDate parents{totalCount} } } } }
+}}""".replace("@COMMITS@", str(COMMIT_BACKFILL_SIZE))
 GQL_HISTORY = """query($o:String!,$n:String!){
  repository(owner:$o,name:$n){
  done: issues(states:CLOSED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url closedAt stateReason labels(first:20){nodes{name}} subIssuesSummary{total} } }
@@ -298,7 +303,59 @@ def _gh_pages(query, variables, key, later=()):
     return first
 
 
-def gh_repo(full):
+def commit_at(commit):
+    """Effective ISO timestamp of a non-merge commit (`min(authoredDate, committedDate)`), or None for merge commits
+    (parent count > 1) or missing data."""
+    if not isinstance(commit, dict):
+        return None
+    parents = (commit.get("parents") or {}).get("totalCount")
+    if parents is None or parents > 1:
+        return None
+    dates = [commit[k] for k in ("authoredDate", "committedDate") if commit.get(k)]
+    return min(dates, key=ts) if dates else None
+
+
+def latest_non_merge_commit(pr):
+    """ISO timestamp of the latest non-merge commit on `pr`, else None."""
+    nodes = ((pr.get("recentCommits") or pr.get("commits") or {}).get("nodes")) or []
+    dates = [at for n in nodes if (at := commit_at((n or {}).get("commit")))]
+    return max(dates, key=ts) if dates else None
+
+
+def _backfill_pr_commits(repo_vars, pr, cutoff):
+    """When the fetched tail of `pr`'s commits are all merge commits and a non-merge commit after `cutoff` cannot be
+    ruled out, read earlier pages until a non-merge commit is found, history passes `cutoff`, or history ends."""
+    rc = pr.get("recentCommits")
+    if not isinstance(rc, dict) or latest_non_merge_commit(pr) is not None:
+        return
+    nodes = list(rc.get("nodes") or [])
+    info = rc.get("pageInfo") or {}
+    pages = 0
+    while info.get("hasPreviousPage") and info.get("startCursor") and pages < MAX_COMMIT_PAGES:
+        committed = [
+            ts(c["committedDate"])
+            for n in nodes
+            if isinstance(c := (n or {}).get("commit"), dict) and c.get("committedDate")
+        ]
+        if committed and min(committed) <= cutoff:
+            break
+        data = _gh_graphql(
+            GQL_PR_COMMITS,
+            [*repo_vars, ("-F", "pr", str(pr["number"])), ("-f", "before", info["startCursor"])],
+        )
+        page = ((data["repository"].get("pullRequest") or {}).get("commits")) or {}
+        older = page.get("nodes") or []
+        if not older:
+            break
+        nodes = [*older, *nodes]
+        pr["recentCommits"] = {"nodes": nodes, "pageInfo": page.get("pageInfo") or {}}
+        if latest_non_merge_commit(pr) is not None:
+            break
+        info = page.get("pageInfo") or {}
+        pages += 1
+
+
+def gh_repo(full, now=None):
     o, n = full.split("/")
     q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
     h = f'repo:{full} is:issue is:open label:"loop:hold"'
@@ -310,6 +367,9 @@ def gh_repo(full):
         later=[("-F", "first", "false")],
     )
     open_prs = _gh_pages(GQL_OPEN_PRS, repo_vars, "open")
+    cutoff = (time.time() if now is None else now) - factory_work.COMMIT_WINDOW
+    for pr in open_prs["repository"]["open"]["nodes"]:
+        _backfill_pr_commits(repo_vars, pr, cutoff)
     history = _gh_graphql(GQL_HISTORY, repo_vars)
     return {
         **issues["repository"],
@@ -393,6 +453,7 @@ def shape_repo(full, r, sessions_by_pr, now):
                 "base": p.get("baseRefName"),
                 "created": p["createdAt"],
                 "updated": p["updatedAt"],
+                "last_commit_at": latest_non_merge_commit(p),
                 **works_on(p, full),
                 "lead": owner,
                 "sessions": sess,
@@ -1818,6 +1879,27 @@ def check():
     stale_ov = {"pct": 42, "updated_at": "1970-01-01T00:00:00Z"}
     assert compute_progress(["Build"], 0, False, None, stale_ov, 1000, 200000)[4] is True
     assert parse_progress_label("45%") == 45 and parse_progress_label("105") is None
+    assert "recentCommits: commits(last:" in GQL_OPEN_PRS
+    assert (
+        commit_at(
+            {
+                "authoredDate": "2026-01-01T00:00:00Z",
+                "committedDate": "2026-01-05T00:00:00Z",
+                "parents": {"totalCount": 1},
+            }
+        )
+        == "2026-01-01T00:00:00Z"
+    )
+    assert (
+        commit_at(
+            {
+                "authoredDate": "2026-01-05T00:00:00Z",
+                "committedDate": "2026-01-05T00:00:00Z",
+                "parents": {"totalCount": 2},
+            }
+        )
+        is None
+    )
     print("ok")
 
 
