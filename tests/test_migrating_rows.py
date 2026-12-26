@@ -34,6 +34,7 @@ NOT_PART_D = {
         "SAID_AS",
         "OLD_RISK_TYPES",  # what the old risk keys held, checked where the base's are read (#5005)
         "OLD_LEVEL_TYPES",
+        "OLD_RISK_REVIEWED_BY",  # shared refusal suffix for OLD_LEVELS and OLD_RISK_KEYS (#5126)
     },
     "loop_config": {"HOSTS_GONE", "HOST_QUEUE_GONE"},  # #4040; the text GATEKEEPER_GONE reuses
 }

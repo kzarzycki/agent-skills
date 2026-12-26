@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse a worker, verifier or land session's command that records an approval (#4679, #5113).
 
-An approval is the owner's go, which an agent session records only on the owner's word (engineering-loop's lead.md);
+An approval is the owner's go, which an agent session records only on the owner's word;
 a worker, a verifier or a land session never does. The runner names a session's role in ``AGENT_ROLE``.
 
 Modes::

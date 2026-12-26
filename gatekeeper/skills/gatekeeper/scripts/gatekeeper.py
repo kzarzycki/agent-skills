@@ -8136,7 +8136,11 @@ def gated(
     if revert:
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
-    issues = adopting(closing_issues(pull), loop, record=record)
+    issues = (
+        adopted(closing_issues(pull), loop)
+        if record
+        else adopting(closing_issues(pull), loop, record=False)
+    )
     found += asked([issue["number"] for issue in issues], repo)
     # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from;
     # nor does a PR into a base that requires none (spec_exempt)
