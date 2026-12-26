@@ -64,6 +64,10 @@ harness's model family and ignores `family:`; a third vendor's family is its mod
 allows one with any entry for that pool in a local file (`loop.local.yml` or `~/.agents/loop.yml`); an `agent` or
 `harness_id` other than the default must come from such a file too, never from the repo's.
 
+A pool that can never run for you (a login `harnesses:` leaves out, a role it doesn't take, or any pool this machine can't
+run where there is no Omnigent) is passed over, so a role with no harness configured starts on the harness in use. A pool
+that is only full, down or cooling is not swapped for it.
+
 **Daily-quota cooldown (#5379).** A start, `wait` or `watch` that fails because a pool's vendor reports its daily allowance spent
 ("used today's allowance", or an HTTP 429 naming a daily allowance, quota or limit) cools that pool down until the reset the error names, else the next
 00:00 UTC. Pool selection skips it, a preferred or positional pool included, so starts fail over to another vendor; with
