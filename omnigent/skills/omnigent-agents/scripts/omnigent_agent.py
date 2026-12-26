@@ -230,6 +230,7 @@ import sys
 import tarfile
 import threading
 import time
+import zlib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -423,6 +424,7 @@ TRANSIENT = (
     ssl.SSLEOFError,
     socket.gaierror,  # name resolution on an overloaded host
 )
+NO_ROUTE = (404, 405)  # a server whose release lacks the route
 TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right now
 # A 503 revive waits these out: a cold-starting runner answers it until its session is initialized (#5052)
 REVIVE_BACKOFF = (15.0, 30.0)
@@ -2852,24 +2854,40 @@ class Omnigent:
     def agent_id(self, name: str) -> str:
         return str(self.record(name)["id"])
 
-    def permission_mode_of(self, agent_id: str) -> str:
-        """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost ``config.yaml`` in
-        ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), or ``""``: neither the record nor
-        ``/config`` carries it, and the server refuses a ``--permission-mode`` the spec declares no
-        default for."""
-        blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
-            configs = [
-                m
-                for m in tar.getmembers()
-                if m.isfile() and posixpath.basename(m.name) == "config.yaml"
-            ]
-            if not configs:
-                return ""
-            outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
-            text = (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
-        found = re.search(r"(?:^|[{,])[ \t]*permission_mode:[ \t]*([^\s,}#]+)", text, re.MULTILINE)
-        return found.group(1).strip("'\"") if found else ""
+    def permission_mode_of(self, agent_id: str) -> str | None:
+        """The ``executor.config.permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost
+        ``config.yaml`` in ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), ``""`` when
+        it declares none, or None when the server has no such route (``NO_ROUTE``): neither the record nor ``/config``
+        carries the mode, and the server refuses a ``--permission-mode`` the spec declares no default for."""
+        try:
+            blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
+        except Fail as e:
+            if e.status in NO_ROUTE:
+                return None
+            raise
+        where = f"agent {agent_id}'s downloaded spec"
+        try:
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+                configs = [
+                    m
+                    for m in tar.getmembers()
+                    if m.isfile() and posixpath.basename(m.name) == "config.yaml"
+                ]
+                if not configs:
+                    return ""
+                outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
+                text = (
+                    (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
+                )
+        except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
+            raise Fail(f"{where} is no readable .tar.gz: {type(e).__name__}: {e}") from e
+        try:
+            node = LOOP_CONFIG.parse(text, f"{where}, {outermost.name}")
+        except LOOP_CONFIG.ConfigError as e:
+            raise Fail(str(e)) from e
+        for key in ("executor", "config", "permission_mode"):
+            node = node.get(key) if isinstance(node, dict) else None
+        return "" if node is None else str(node)
 
     def harness(self, name: str) -> str:
         return str(self.record(name).get("harness") or "")
@@ -2921,7 +2939,8 @@ class Omnigent:
         can't be told
         apart: the name resolves to the highest ``version``, then the newest by ``created_at``
         (a re-registered older definition has the later ``created_at`` but not the higher version). The record carries policies,
-        skills and terminals, the config instructions and model, so both are compared. Agents
+        skills and terminals, the config instructions and model, the spec the permission mode, so all three are
+        compared; a server with no download route has the first two compared, and stderr says so. Agents
         that differ are refused, listing their ids, rather than picked by order, and so is a
         server agent sharing its name with a user agent, since only a user agent has a config
         (the server's answers 404)."""
@@ -2968,10 +2987,16 @@ class Omnigent:
             if any(spec != specs[0] for spec in specs):
                 modes = ", ".join(
                     f"{i} (version {a.get('version') or configs[i].get('version') or '?'},"
-                    f" permission mode {spec[-1] or 'none'})"
+                    f" permission mode {'unknown' if spec[-1] is None else spec[-1] or 'none'})"
                     for (i, a), spec in zip(named.items(), specs)
                 )
                 raise Fail(f"agents {modes} are all called {name}: give the agent's id")
+            if specs[0][-1] is None:
+                print(
+                    f"agents {', '.join(named)} are all called {name}: this server has no agent download, so their"
+                    " permission modes were not compared; give the agent's id to pick one",
+                    file=sys.stderr,
+                )
         return max(
             named.values(),
             key=lambda a: (a.get("version") or 0, a.get("created_at") or 0, str(a.get("id"))),
