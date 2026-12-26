@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.195 - 2026-12-26
+
+- A cloud VM's verifier pass is waited on with `wait-for --stall 0`, since `claude -p` prints nothing until it ends and
+  the 300 s default killed it; a verifier brief with no `verify` skill to name says how to get one (#5301).
+
 ## 0.37.194 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.
