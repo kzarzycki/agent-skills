@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.202 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.201 - 2026-12-26
 
 - `chief-of-staff`: exclude `idea`-labelled sub-issues from parent epic `stories` and `progress` counts in `factory.py` and `factory_work.py` so they appear only in the folded Ideas section and do not count as remaining epic work (#5464).
