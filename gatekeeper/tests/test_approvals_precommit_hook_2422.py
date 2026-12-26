@@ -34,10 +34,13 @@ def where(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A real repo and a linked worktree of it, each with a config and no hook; `check build`'s GitHub half stubbed."""
     repo = tmp_path / "repo"
     committed(repo)
-    # a template repo built before this test's environment may hold a host's templated hook: none is installed here
-    (repo / git_in(repo, "rev-parse", "--git-path", "hooks/pre-commit").strip()).unlink(
-        missing_ok=True
-    )
+    # a template repo built before this test's environment may hold host-templated hooks (e.g. post-checkout):
+    # clear every file in hooks/ before creating the linked worktree so none leaks into the test
+    hooks_dir = (repo / git_in(repo, "rev-parse", "--git-path", "hooks").strip()).resolve()
+    if hooks_dir.is_dir():
+        for hook_file in hooks_dir.iterdir():
+            if hook_file.is_file() or hook_file.is_symlink():
+                hook_file.unlink()
     assert not (repo / ".git" / "hooks" / "pre-commit").exists()
     (repo / ".pre-commit-config.yaml").write_text("repos: []\n")
     git_in(repo, "add", "-A")
@@ -49,19 +52,29 @@ def where(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     return {"repo": repo, "linked": linked, "bin": tmp_path / "bin"}
 
 
-def fake_pre_commit(where: dict[str, Path], monkeypatch: pytest.MonkeyPatch, present: bool) -> Path:
-    """A `pre-commit` that writes the hook git resolves for the cwd, or none on the path at all."""
+def fake_pre_commit(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    present: bool,
+    *,
+    exit_code: int = 0,
+) -> Path:
+    """A `pre-commit` that writes the hook git resolves for the cwd (or fails with exit_code), or none on PATH."""
     log = where["bin"].parent / "pre-commit.log"
     bin_dir = where["bin"]
     bin_dir.mkdir(exist_ok=True)
     if present:
         tool = bin_dir / "pre-commit"
-        tool.write_text(
-            "#!/bin/sh\n"
-            'echo "$@" >> "' + str(log) + '"\n'
-            "hook=$(git rev-parse --git-path hooks/pre-commit)\n"
-            'mkdir -p "$(dirname "$hook")" && : > "$hook"\n'
-        )
+        if exit_code == 0:
+            body = (
+                "#!/bin/sh\n"
+                'echo "$@" >> "' + str(log) + '"\n'
+                "hook=$(git rev-parse --git-path hooks/pre-commit)\n"
+                'mkdir -p "$(dirname "$hook")" && : > "$hook"\n'
+            )
+        else:
+            body = f'#!/bin/sh\necho "$@" >> "{log}"\nexit {exit_code}\n'
+        tool.write_text(body)
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     git = Path(os.popen("command -v git").read().strip()).parent
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{git}{os.pathsep}/usr/bin:/bin")
@@ -159,6 +172,32 @@ def test_default_install_hook_types_installs_when_any_configured_hook_is_missing
 
 
 @pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_installs_when_middle_hook_is_missing(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [pre-commit, commit-msg, pre-push, post-checkout]\nrepos: []\n"
+    )
+    _write_hook(cwd, "pre-commit")
+    _write_hook(cwd, "pre-push")
+    _write_hook(cwd, "post-checkout")
+    assert not hook_of(cwd, "commit-msg").exists()
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert log.read_text().strip() == "install"
+    assert [line for line in err.splitlines() if "git hooks" in line] == [
+        f"installed the git hooks: `{INSTALL_DEFAULT}`"
+    ]
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
 def test_default_install_hook_types_skips_when_all_configured_hooks_exist(
     where: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -230,29 +269,62 @@ def test_default_install_hook_types_warns_with_plain_install_when_pre_commit_mis
         line for line in capsys.readouterr().err.splitlines() if f"`{INSTALL_DEFAULT}`" in line
     ]
     assert len(warnings) == 1 and warnings[0].startswith("warning:")
+    assert "post-checkout" in warnings[0]
+    assert "no git pre-commit hook is installed" not in warnings[0]
+    assert INSTALL not in warnings[0]
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_warns_on_nonzero_exit_and_stays_nonfatal(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True, exit_code=2)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [pre-commit, post-checkout]\nrepos: []\n"
+    )
+    _write_hook(cwd, "pre-commit")
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    assert log.read_text().strip() == "install"
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if f"`{INSTALL_DEFAULT}`" in line
+    ]
+    assert len(warnings) == 1 and warnings[0].startswith("warning:")
+    assert "exit 2" in warnings[0]
     assert INSTALL not in warnings[0]
 
 
 @pytest.mark.parametrize(
-    "config_text",
+    "config_bytes",
     [
-        "default_install_hook_types: []\nrepos: []\n",
-        "default_install_hook_types: pre-commit\nrepos: []\n",
-        "default_install_hook_types: ['../evil']\nrepos: []\n",
-        "default_install_hook_types: [pre-commit, 123]\nrepos: []\n",
-        ":::invalid yaml:::\n",
+        b"default_install_hook_types: []\nrepos: []\n",
+        b"default_install_hook_types: pre-commit\nrepos: []\n",
+        b"default_install_hook_types: ['../evil']\nrepos: []\n",
+        b"default_install_hook_types: [pre-commit, 123]\nrepos: []\n",
+        b"default_install_hook_types: [post-checkot]\nrepos: []\n",
+        b"default_install_hook_types: [post-checkout, manual]\nrepos: []\n",
+        f"default_install_hook_types: [{'x' * 500}]\nrepos: []\n".encode(),
+        b"default_install_hook_types: [\n",
+        b"- pre-commit\n",
+        b"[2025-02-30]\n",
+        b"\xff\xfe\x00",
     ],
 )
 def test_invalid_or_empty_default_install_hook_types_falls_back_to_precommit_install(
     where: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    config_text: str,
+    config_bytes: bytes,
 ) -> None:
     log = fake_pre_commit(where, monkeypatch, present=True)
     cwd = where["repo"]
     monkeypatch.chdir(cwd)
-    (cwd / ".pre-commit-config.yaml").write_text(config_text)
+    (cwd / ".pre-commit-config.yaml").write_bytes(config_bytes)
 
     assert approvals.main(["check", "build", "--issue", "1"]) == 0
     err = capsys.readouterr().err

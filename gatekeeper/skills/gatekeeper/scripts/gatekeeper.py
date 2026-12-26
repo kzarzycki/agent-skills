@@ -8722,21 +8722,34 @@ def full_check_line() -> None:
 
 PRECOMMIT_INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
 PRECOMMIT_INSTALL_DEFAULT = "pre-commit install"
+PRECOMMIT_HOOK_TYPES = frozenset(
+    {
+        "pre-commit",
+        "pre-merge-commit",
+        "pre-push",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-checkout",
+        "post-merge",
+        "post-rewrite",
+    }
+)
 
 
 def _precommit_hook_types(config: Path) -> list[str] | None:
-    """Return `default_install_hook_types` from `.pre-commit-config.yaml` when it is a non-empty list of valid hook
-    type names, else None."""
+    """Return `default_install_hook_types` from `.pre-commit-config.yaml` when it is a non-empty list of supported
+    pre-commit install hook types, else None."""
     try:
         data = yaml.safe_load(config.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, yaml.YAMLError):
         return None
     if not isinstance(data, dict):
         return None
     raw = data.get("default_install_hook_types")
     if not isinstance(raw, list) or not raw:
         return None
-    if not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9-]+", h) for h in raw):
+    if not all(isinstance(h, str) and h in PRECOMMIT_HOOK_TYPES for h in raw):
         return None
     return raw
 
@@ -8756,23 +8769,31 @@ def precommit_hook_line() -> None:
         configured = _precommit_hook_types(config)
         hook_types = configured if configured is not None else ["pre-commit"]
         install_cmd = PRECOMMIT_INSTALL_DEFAULT if configured is not None else PRECOMMIT_INSTALL
-        missing = False
-        for hook_type in hook_types:
+        missing_hooks: list[str] = []
+        for hook_type in dict.fromkeys(hook_types):
             hook = Path(
                 git("-C", str(root), "rev-parse", "--git-path", f"hooks/{hook_type}").strip()
             )
             if not hook.is_absolute():
                 hook = root / hook
             if not hook.exists():
-                missing = True
-                break
-        if not missing:
+                missing_hooks.append(hook_type)
+        if not missing_hooks:
             return
         if shutil.which("pre-commit") is None:
-            print(
-                f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{install_cmd}`",
-                file=sys.stderr,
-            )
+            if configured is None:
+                print(
+                    f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{install_cmd}`",
+                    file=sys.stderr,
+                )
+            else:
+                names = ", ".join(missing_hooks)
+                noun = "hook is" if len(missing_hooks) == 1 else "hooks are"
+                print(
+                    f"warning: configured git {noun} missing ({names}) and `pre-commit` is not on PATH:"
+                    f" run `{install_cmd}`",
+                    file=sys.stderr,
+                )
             return
         done = subprocess.run(
             install_cmd.split(), cwd=root, capture_output=True, text=True, check=False
