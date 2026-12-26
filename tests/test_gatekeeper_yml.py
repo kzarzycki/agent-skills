@@ -531,6 +531,26 @@ def test_the_two_schemas_name_the_same_keys() -> None:
             assert set(ours[name]) == set(section), name
 
 
+@pytest.mark.parametrize("floor", ["0.0.1", "v0.0.1-dev", "0.38", "latest", "''", ""])
+def test_min_pack_is_a_release_to_the_gatekeeper_and_to_the_pre_commit_check(floor: str) -> None:
+    """#5246: what commits is what the gatekeeper reads."""
+    text = f"min_pack: {floor}\n" + STRICT
+    said = []
+    for read in (
+        lambda: gk.settings(gk.Policy(text)),
+        lambda: loop_config.validate_gatekeeper(loop_config.parse(text, "p"), "p"),
+    ):
+        try:
+            read()
+        except (gk.Refused, loop_config.ConfigError) as refused:
+            assert "must be a release such as `0.38.0`" in str(refused)
+            said.append("refused")
+        else:
+            said.append("read")
+    assert said == ["read" if floor.count(".") == 2 else "refused"] * 2
+    assert loop_config.RELEASE.pattern == gk.RELEASE.pattern
+
+
 # --- #4755: every old key is refused, by the gatekeeper and by the pre-commit check, naming its replacement ---
 
 OLD_KEYS = [

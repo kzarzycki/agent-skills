@@ -129,8 +129,9 @@ How many checks a host runs at once is not the gatekeeper's: it runs each check 
 
 The policy is the project's `.gatekeeper.yml`, pure YAML at the repo root, and only the gatekeeper reads it
 (the agent runner's `loop_config.py check` validates it in pre-commit). It refuses, naming
-the key, a section or key it doesn't know and a value of the wrong type, so a mistyped
-setting is never read as a rule nobody wrote. [policy.md](policy.md) has every key, with an
+the key, a value of the wrong type, a misspelt key, a top-level section it doesn't know and an unknown key under
+`risk`, `land` or `checks`, so neither a typo nor a newer pack's rule is dropped unread: update the pack (policy.md, A
+policy newer than the gatekeeper; an unknown key elsewhere only warns). [policy.md](policy.md) has every key, with an
 example file, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come
 from its `tracker:` section (references/policy-keys.md, `tracker`); the loop's operational settings are `.agents/loop.yml`'s
 (references/policy-land-needs.md, Operational settings).
