@@ -10306,12 +10306,15 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str
     )
 
 
-def briefed(og: Omnigent, sid: str) -> bool:
-    """Whether session ``sid`` started: its history holds an item past the opening ``resource_event`` (an ``error``
-    item, a runner that failed to launch, is no start), as ``started_late`` judges it. A history that can't be read
-    counts as started, so the guard that asks fails closed."""
+def completed_pass(og: Omnigent, sid: str) -> bool:
+    """Whether archived session ``sid`` produced at least one assistant message: an archived
+    verifier that never got its brief (#4778) or stalled on an approval prompt before replying
+    (#5468) ran no pass. A history that can't be read counts as a pass, so the guard fails
+    closed."""
     try:
-        return any(i.get("type") not in ("resource_event", "error") for i in og.first_items(sid, 5))
+        return any(
+            i.get("type") == "message" and i.get("role") == "assistant" for i in og.items(sid)
+        )
     except Exception:  # noqa: BLE001 - unread: counted as a pass
         return True
 
@@ -10323,8 +10326,9 @@ def earlier_verifier_session(
     {} (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment the other guard
     reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness is no earlier
     pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose harness can't be
-    read still counts. An archived session that never got its brief (``briefed``) ran no pass (#4778); a live one
-    still counts, since its start may be briefing it now. Sessions that can't be listed are none known."""
+    read still counts. An archived session whose status is ``awaiting_approval`` or that never produced an assistant
+    message (``completed_pass``) ran no pass (#4778, #5468); a live one still counts, since its start may be briefing
+    it or waiting for approval now. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10347,7 +10351,9 @@ def earlier_verifier_session(
             return {}
         # ponytail: an unbriefed live session is a start in flight, so creation order arbitrates two starts as before;
         # one whose archive failed blocks the head until reaped. Upgrade: a server-side claim on the head.
-        if not s.get("archived") or briefed(og, str(s.get("id"))):
+        if not s.get("archived"):
+            return s
+        if str(s.get("status")) != "awaiting_approval" and completed_pass(og, str(s.get("id"))):
             return s
     return {}
 

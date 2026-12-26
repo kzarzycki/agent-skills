@@ -10694,3 +10694,154 @@ def test_verifier_brief_pins_explicit_report_path(
         brief=brief,
     )
     assert "Report path:" not in worker
+
+
+@pytest.mark.parametrize(
+    ("session_extra", "history"),
+    [
+        # Archived while still in awaiting_approval (even with unread or brief-only history).
+        ({"archived": True, "status": "awaiting_approval"}, None),
+        # Archiving flips awaiting_approval -> idle with omnigent.intentionally_stopped=true
+        # and no assistant reply was ever produced (#5468).
+        (
+            {
+                "archived": True,
+                "status": "idle",
+                "labels": {
+                    "omni.role": "verifier",
+                    "omni.pr": "o/r#7",
+                    "omni.head": "a" * 40,
+                    "omnigent.intentionally_stopped": "true",
+                },
+            },
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+        ),
+        # Archived unbriefed verifier still does not block (#4778).
+        ({"archived": True, "status": "idle"}, [{"type": "resource_event"}]),
+    ],
+)
+def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_extra: dict,
+    history: list[dict] | None,
+) -> None:
+    """An archived verifier that stalled in awaiting_approval or stopped before any assistant reply
+    does not block a fresh verifier start on the same (PR, head, harness) (#5468)."""
+    head = "a" * 40
+    sessions_path = "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
+    earlier = {
+        "id": "stalled-1",
+        "status": "idle",
+        "harness": "codex",
+        "labels": {"omni.role": "verifier", "omni.pr": "o/r#7", "omni.head": head},
+        **session_extra,
+    }
+    og = Posting()
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == sessions_path:
+            return {"data": [earlier]}
+        return real(method, path, *a)
+
+    og.call = call
+    if history is not None:
+        og.sessions["stalled-1"] = history
+    monkeypatch.setattr(omnigent_agent, "pr_head_sha", lambda ref: head if ref == "o/r#7" else "")
+    sid, _ = omnigent_agent.start(
+        og,
+        "codex",
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        "/x/engineering-loop/verifier.md",
+        0,
+        about=omnigent_agent.pr_ref("o/r#7"),
+    )
+    assert sid and sid != "stalled-1"
+
+
+@pytest.mark.parametrize(
+    ("session_extra", "history"),
+    [
+        # Live awaiting_approval verifier still blocks so concurrent starts never race.
+        (
+            {"archived": False, "status": "awaiting_approval"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+            ],
+        ),
+        # Archived idle verifier with a completed assistant pass still blocks (#2987).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+            ],
+        ),
+    ],
+)
+def test_live_awaiting_approval_or_completed_archived_verifier_still_blocks_5468(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_extra: dict,
+    history: list[dict],
+) -> None:
+    """Live awaiting_approval verifiers and archived verifiers with an assistant pass still block (#5468)."""
+    head = "a" * 40
+    sessions_path = "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
+    earlier = {
+        "id": "first",
+        "status": "idle",
+        "harness": "codex",
+        "labels": {"omni.role": "verifier", "omni.pr": "o/r#7", "omni.head": head},
+        **session_extra,
+    }
+    og = Posting()
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == sessions_path:
+            return {"data": [earlier]}
+        return real(method, path, *a)
+
+    og.call = call
+    og.sessions["first"] = history
+    monkeypatch.setattr(omnigent_agent, "pr_head_sha", lambda ref: head if ref == "o/r#7" else "")
+    with pytest.raises(
+        omnigent_agent.Fail, match=rf"PR o/r#7 head {head[:12]} .*{og.base}/c/first"
+    ):
+        omnigent_agent.start(
+            og,
+            "codex",
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            "/x/engineering-loop/verifier.md",
+            0,
+            about=omnigent_agent.pr_ref("o/r#7"),
+        )
+    assert not og.bodies
