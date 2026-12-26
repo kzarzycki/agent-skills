@@ -140,3 +140,5 @@ Token-shaped strings and the `dashboard.redact` words are redacted from every ti
 ## Hosting
 
 Run it as a service of the account that owns the setup, with `omnigent login` and `gh auth login` done for that account. It binds 127.0.0.1 by default; reach it from elsewhere through something that adds its own login (a tailnet-only proxy), never a public address.
+
+The HTML morning digest and fork-health renderer live in `scripts/digest_html.py`.
