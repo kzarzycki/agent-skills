@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.199 - 2026-12-26
+
+- gatekeeper: `land` says the landing lock `was already taken by another land` when its release finds another land's commit there, in place of `was not released`, which now names only a real failure (#1080).
+- gatekeeper: a landing-lock push reported as refused that origin holds counts as done, so a land no longer waits on its own lock after a cloud session's `Cannot update this protected ref` (#950).
+- gatekeeper: the line for a board `Risk` field that could not be set to `Low` names the value it still shows (#1079).
+- gatekeeper: a commit landing after a verifier `Risk: high` verdict no longer drops the gate's `risk:high` (#2977). `judged()` now reads the passes on every head, so a head no pass covers yet keeps the risk the earlier heads' passes give, and `unflag()` takes the label off only once a pass on the head (a first pass, or `Scope: full`) says `Risk: low`.
+- gatekeeper: refuse any approval record (`spec`, `plan`, `merge`, `breakglass`) whose `Status:` field is present and not `approved` (including `Status: refused` and `Status: dismissed`), or that has arbitrary prose above the record heading (#5420). Cloud-session commit-status refusals (#1816) now write and read `Commit-status: refused` instead of `Status: refused`.
+
 ## 0.37.197 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
