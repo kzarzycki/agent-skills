@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.199 - 2026-12-26
+
+- **demo.sh**: set `PRE_COMMIT_ALLOW_NO_CONFIG=1` when committing to the config-less media-only demo branch so repos with a `pre-commit` hook installed do not reject the commit (#5425).
+
 ## 0.37.197 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
