@@ -35,7 +35,7 @@ Every owner message gets exactly one of these, in the same turn:
 |---|---|---|
 | A new ask (no lead is on it) | File its intent issue with the owner's words and only cheap missing facts, then start a lead on it; investigate nothing first (Starting a lead) | One line: started, with the lead's session named. A question only when the lead can't begin without the answer. |
 | A follow-up on a lead's ask | Relay it (Relaying) | One line naming the lead it went to. |
-| A question about the project | Answer from the board, the leads' reports and what `watch` last printed. A question that needs investigation is a new ask. | The answer, one line per lead, each with its PR or issue link. |
+| A question about the project | Answer from the board, the leads' reports and what `watch` last printed. Delegate multi-file, log, session-list/history, or bulky report lookups (>~10 KB or >2 reads) to a `research` subagent or owning PM/worker; a question that needs investigation is a new ask. | The answer, one line per lead, each with its PR or issue link. |
 | A discussion that needs focused design thinking (plain at once, else after 2–3 rounds of questions) | Break it out to a `--direct` lead (Adopted sessions), which works it out with the owner and implements it; keep only the hand-off and the result | One line with the lead's session. |
 | Several asks in one message | One lead per independent ask | One line saying what was split out. |
 | A preference or a standing decision | Keep it where the next chief of staff finds it (Handover) | A short acknowledgement. |
