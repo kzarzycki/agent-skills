@@ -236,3 +236,90 @@ def test_watch_refuses_ended_session_whose_done_sha_is_not_pr_head(
     monkeypatch.setattr(omnigent_agent.time, "sleep", switch_to_ended)
     with pytest.raises(omnigent_agent.Fail, match="claude/session-branch"):
         omnigent_agent.watch(fake, [sid], timeout=5.0)
+
+
+def test_reported_head_mismatch_ignores_url_and_session_id_hex_before_head_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = "a1b2c3d4e5f6" + "a" * 28
+    session_id = "0123456789abcdef0123456789abcdef"
+    _mock_gh(monkeypatch, "claude/ready-7-fix", head, ["claude/wrong-side-branch"])
+
+    # URL containing hex token and bare 32-hex session ID before matching head SHA pass.
+    assert (
+        omnigent_agent.reported_head_mismatch(
+            f"DONE: https://example.com/c/{session_id} pushed {head[:12]}",
+            "o/r",
+            7,
+        )
+        == ""
+    )
+    assert (
+        omnigent_agent.reported_head_mismatch(
+            f"DONE: session {session_id} pushed {head[:12]}",
+            "o/r",
+            7,
+        )
+        == ""
+    )
+
+    # When no SHA on the line matches, the real commit SHA is flagged (not the URL hex token).
+    msg = omnigent_agent.reported_head_mismatch(
+        f"DONE: https://example.com/c/{session_id} pushed bbbbbbb12345",
+        "o/r",
+        7,
+    )
+    assert "bbbbbbb12345" in msg
+    assert session_id[:12] not in msg
+    assert "claude/wrong-side-branch" in msg
+
+
+def test_wait_with_pr_checks_fetched_comment_body_for_reported_head_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = "a1b2c3d4e5f6" + "a" * 28
+    comment_url = "https://github.com/o/r/pull/7#issuecomment-123"
+    _mock_gh(monkeypatch, "claude/ready-7-fix", head, ["claude/session-branch"])
+
+    fake = FakeOmnigent()
+    sid = fake.create("claude-cloud", "worker")
+    fake.info = lambda _s: {  # type: ignore[method-assign]
+        "id": sid,
+        "title": "worker",
+        "status": "idle",
+        "agent_name": "claude-cloud",
+        "harness": "acp:claude-cloud",
+        "git_branch": "claude/session-branch",
+        "labels": {omnigent_agent.PR_LABEL: "o/r#7"},
+    }
+    fake.items = lambda _s: [  # type: ignore[method-assign]
+        {
+            "id": "m1",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": comment_url}],
+        }
+    ]
+    monkeypatch.setattr(omnigent_agent, "TURN_END_SECONDS", 0.0)
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0.0)
+    monkeypatch.setattr(omnigent_agent, "pr_where", lambda *_a, **_k: (None, 7))
+    monkeypatch.setattr(omnigent_agent, "pr_repo", lambda *_a, **_k: "o/r")
+
+    # Mismatched SHA inside the PR comment body raises Fail naming the branch.
+    monkeypatch.setattr(
+        omnigent_agent,
+        "pr_report",
+        lambda *_a, **_k: "READY FOR VERIFIER: head bbbbbbb12345",
+    )
+    report_bad = tmp_path / "bad.md"
+    with pytest.raises(omnigent_agent.Fail, match="claude/session-branch"):
+        omnigent_agent.wait(fake, sid, report_bad, timeout=5.0, pr=7)
+
+    # Matching SHA inside the PR comment body passes.
+    monkeypatch.setattr(
+        omnigent_agent,
+        "pr_report",
+        lambda *_a, **_k: f"DONE: pushed {head[:12]}",
+    )
+    report_ok = tmp_path / "ok.md"
+    assert omnigent_agent.wait(fake, sid, report_ok, timeout=5.0, pr=7) == str(report_ok)

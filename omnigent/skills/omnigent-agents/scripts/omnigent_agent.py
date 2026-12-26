@@ -8972,12 +8972,15 @@ def wait(
         and (line := side_branch(info, pr, repo_of(info)))
     ):
         print(f"session {sid}: {line}", file=sys.stderr)
-    if pr and (
-        mismatch := reported_head_mismatch(
-            said, repo_of(info), pr, str(info.get("git_branch") or "")
+    if pr:
+        report_text = (
+            report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
         )
-    ):
-        raise Fail(f"session {sid}: {mismatch}")
+        reported_text = f"{said}\n{report_text}" if report_text else said
+        if mismatch := reported_head_mismatch(
+            reported_text, repo_of(info), pr, str(info.get("git_branch") or "")
+        ):
+            raise Fail(f"session {sid}: {mismatch}")
     return str(report)
 
 
@@ -8991,15 +8994,16 @@ def reported_head_mismatch(said: str, repo: str, pr: int, session_branch: str = 
     """When a ``DONE:`` or ``READY`` line in ``said`` names a commit SHA that isn't PR ``repo#pr``'s open head,
     return a refusal naming the PR head and the branch holding the reported SHA (#947); else ``""``.
     Lines naming ``merged`` are ignored, and an unreadable PR lookup returns ``""`` rather than failing a watch."""
-    found_sha = ""
+    candidates: list[str] = []
     for m in REPORTED_HEAD.finditer(said or ""):
         line = m.group("line")
         if re.search(r"\bmerged\b", line, re.IGNORECASE):
             continue
-        if sha_match := COMMIT_SHA.search(line):
-            found_sha = sha_match.group(1).lower()
+        cleaned = re.sub(r"https?://\S+", "", line)
+        if matches := [sm.group(1).lower() for sm in COMMIT_SHA.finditer(cleaned)]:
+            candidates = matches
             break
-    if not found_sha:
+    if not candidates:
         return ""
     try:
         pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
@@ -9008,8 +9012,9 @@ def reported_head_mismatch(said: str, repo: str, pr: int, session_branch: str = 
         head_ref, head_sha = str(pull["head"]["ref"]), str(pull["head"]["sha"]).lower()
     except (Fail, ValueError, KeyError, TypeError):
         return ""
-    if head_sha.startswith(found_sha) or found_sha.startswith(head_sha):
+    if any(head_sha.startswith(sha) or sha.startswith(head_sha) for sha in candidates):
         return ""
+    found_sha = candidates[-1]
     branches: list[str] = []
     try:
         raw = json.loads(gh("api", f"repos/{repo}/commits/{found_sha}/branches-where-head"))
