@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -3491,6 +3492,15 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
+def _has_refused_status(lines: Iterable[str]) -> bool:
+    """Whether any `Status:` line in `lines` has a value other than `approved` (#5420)."""
+    for line in lines:
+        key, sep, value = line.partition(":")
+        if sep and key.strip().lower() == "status" and value.strip().lower() != "approved":
+            return True
+    return False
+
+
 def record_lines(body: str, *headings: str) -> list[str]:
     """A record's lines as a parser reads them, from the one of `headings` it opens with; none for any other comment.
     At most one line may stand atop the heading: VOICED's, or a plain sentence (LEADING), whose words decide nothing
@@ -3498,18 +3508,25 @@ def record_lines(body: str, *headings: str) -> list[str]:
     what stands between them: longer prose that folds a record quotes it."""
     lines = machine(body).strip().splitlines()
     if lines and lines[0].strip() not in headings:
-        if lines[0].strip() not in VOICED.values():
-            folded = machine(body) != body
-            top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
-            if len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
+        folded = machine(body) != body
+        top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
+        if lines[0].strip() in VOICED.values():
+            if folded and (
+                len(top) > 2 or (len(top) == 2 and not LEADING.fullmatch(top[1].strip()))
+            ):
                 return []
+        elif len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
+            return []
         lines = lines[1:]
     return lines if lines and lines[0].strip() in headings else []
 
 
 def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
-    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment, or for an `Approved:`
+    record whose `Status:` field is present and not `approved` (#5420)."""
     if not (lines := record_lines(body, f"{kind}: {point}")):
+        return None
+    if kind == "Approved" and _has_refused_status(lines[1:]):
         return None
     return {
         key.strip().lower(): value.strip()
@@ -4073,31 +4090,71 @@ def no_evidence(pull: dict[str, Any]) -> list[str]:
     return [f"PR #{pull['number']}: its body has no `## Evidence` section with content"]
 
 
+def demo_blob_exists(repo: str, sha: str, path: str) -> bool:
+    """Whether `path` is a file at commit `sha` of `repo`, via one GitHub contents API call."""
+    encoded = urllib.parse.quote(urllib.parse.unquote(path), safe="")
+    try:
+        body = github.gh(
+            "api",
+            "-H",
+            "Accept: application/vnd.github.object+json",
+            f"repos/{repo}/contents/{encoded}?ref={sha}",
+        )
+    except subprocess.CalledProcessError as exc:
+        err = exc.stderr or ""
+        if "HTTP 404" in err or "Not Found" in err or "No commit found" in err:
+            return False
+        raise
+    found = json.loads(body)
+    return isinstance(found, dict) and found.get("type") == "file"
+
+
 def demo_form(pull: dict[str, Any]) -> list[str]:
     """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
-    screenshot instead of embedding it, or embeds none; a PR with no demo has none. Embedded is a user-attachments URL,
-    or the form `demo.sh` posts from a cloud session, where nothing can be attached: a GIF, PNG or JPG of the PR's own
-    repo at a commit sha, `blob/<sha>/<file>?raw=true`. A stranger's demo neither holds nor clears the merge."""
+    screenshot instead of embedding it, embeds none, or references a blob link that does not exist at that commit;
+    a PR with no demo has none. Embedded is a user-attachments URL, or the form `demo.sh` posts from a cloud session,
+    where nothing can be attached: a GIF, PNG or JPG of the PR's own repo at a commit sha, `blob/<sha>/<file>?raw=true`.
+    A stranger's demo neither holds nor clears the merge."""
     shown = lambda note: not note.get("isMinimized") and trusted(pull, note)
     demo = headed(pull, "## Demo", shown) if "comments" in pull else None
     if demo is None:
         return []
     urls = URL.findall(FOOTER.sub("", demo["body"]))
+    repo = pull["baseRepository"]["nameWithOwner"]
     committed = re.compile(
-        rf"https://github\.com/(?i:{re.escape(pull['baseRepository']['nameWithOwner'])})"
-        r"/blob/[0-9a-f]{40}/[^/?#]+\.(?:gif|png|jpg|jpeg)\?raw=true"
+        rf"https://github\.com/(?i:{re.escape(repo)})"
+        r"/blob/(?P<sha>[0-9a-f]{40})/(?P<path>[^/?#]+\.(?:gif|png|jpg|jpeg))\?raw=true"
     )
-    linked = [url for url in urls if not (url.startswith(ATTACHMENT) or committed.fullmatch(url))]
-    if not linked and urls:
-        return []
-    what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
-    return [
-        (
-            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
-            " `scripts/demo.sh`, which embeds each video or screenshot inline, as a `https://github.com/user-attachments/`"
-            " attachment or, from a cloud session, a `blob/<commit sha>/<file>.gif|png|jpg|jpeg?raw=true` link to this repo"
-        )
-    ]
+    linked: list[str] = []
+    blobs: list[tuple[str, str, str]] = []
+    for url in urls:
+        if url.startswith(ATTACHMENT):
+            continue
+        if match := committed.fullmatch(url):
+            blobs.append((url, match.group("sha"), match.group("path")))
+        else:
+            linked.append(url)
+    if linked or not urls:
+        what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
+        return [
+            (
+                f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
+                " `scripts/demo.sh`, which embeds each video or screenshot inline, as a `https://github.com/user-attachments/`"
+                " attachment or, from a cloud session, a `blob/<commit sha>/<file>.gif|png|jpg|jpeg?raw=true` link to this repo"
+            )
+        ]
+    seen: set[tuple[str, str]] = set()
+    missing: list[str] = []
+    for url, sha, path in blobs:
+        decoded = urllib.parse.unquote(path)
+        if (sha, decoded) in seen:
+            continue
+        seen.add((sha, decoded))
+        if not demo_blob_exists(repo, sha, path):
+            missing.append(
+                f"PR #{pull['number']}: its `## Demo` comment links {url}, but `{decoded}` does not exist at commit `{sha}` in `{repo}`"
+            )
+    return missing
 
 
 def proofs(
@@ -6285,8 +6342,10 @@ def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
 # the first line of the record `approve merge --withdraw` writes, beside `Approved: merge`
 WITHDRAWN = "Withdrawn: merge"
 # the line an `Approved: merge` record carries when GitHub refused its `owner` status (unwritten), which lets it stand
-# as the go alone (recorded_go); a record without it still needs its status
-UNSTATUSED = "Status: refused"
+# as the go alone (recorded_go); a record without it still needs its status. Named `Commit-status:` rather than
+# `Status:` so a record carrying `Status: refused` is never read as an approval (#1816, #5420)
+UNSTATUSED = "Commit-status: refused"
+UNSTATUSED_KEY, UNSTATUSED_VALUE = (part.lower() for part in UNSTATUSED.split(": ", 1))
 
 
 def recorded_go(
@@ -6296,23 +6355,24 @@ def recorded_go(
     (#1816): the newest `Approved: merge` record that says its status was refused (UNSTATUSED), or `Withdrawn: merge`
     record, naming `head` and written by an approver (a comment is anyone's to write in a public repo, so its author is
     what counts: approver_note), decides: `owner` for a go, '' for a withdrawal, None with no such record. An `Approved: merge` record without the line, as a host
-    writes beside its status, is still no go alone. With `after` (an ISO 8601 UTC time, a status's), only records
-    written after it count."""
+    writes beside its status, is still no go alone, and any `Approved: merge` record carrying a `Status:` other than
+    `approved` is refused (#5420). With `after` (an ISO 8601 UTC time, a status's), only records written after it count."""
     for note in reversed(notes(pull)):
         if after is not None and not (note.get("createdAt") or "") > after:
             continue
         if not (lines := record_lines(note["body"], "Approved: merge", WITHDRAWN)):
             continue
         found = fields("\n".join(lines))
+        is_withdrawn = lines[0].strip() == WITHDRAWN
         if (
             found.get("head", "").lower() != head.lower()
             or found.get("by") not in VOICED
-            or lines[0].strip() != WITHDRAWN
-            and found.get("status") != UNSTATUSED.split(": ", 1)[1].lower()
+            or (not is_withdrawn and _has_refused_status(lines[1:]))
+            or (not is_withdrawn and found.get(UNSTATUSED_KEY, "").lower() != UNSTATUSED_VALUE)
             or not approver_note(note)
         ):
             continue
-        return "" if lines[0].strip() == WITHDRAWN else found["by"]
+        return "" if is_withdrawn else found["by"]
     return None
 
 
@@ -16459,9 +16519,10 @@ def run_local_ci(
             else ""
         )
         if machine:
+            stale = format_stale_builds()
             raise Refused(
                 f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.not_ready_exit`): {nothing}; fix the machine,"
-                f" then run it again{told}"
+                f" then run it again{stale}{told}"
             )
         if code:
             raise Refused(f"{command} exited {code}: {nothing}{told}")
@@ -16476,6 +16537,224 @@ def run_local_ci(
     else:
         gate_event(branch, "ok", lambda: gate_url(result))
     return result | ({"left": done["left"]} if done["left"] else {})
+
+
+# Regenerable build/cache directory names and Cache Directory Tagging signature for low-disk hints (#952).
+BUILD_OUTPUT_DIRS = frozenset(
+    {
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        ".gradle",
+        ".kotlin",
+        ".cxx",
+        ".next",
+        ".turbo",
+        "target",
+        "DerivedData",
+        "coverage",
+        ".build",
+        ".terraform",
+        "test-results",
+        "playwright-report",
+        "snapshot_failures",
+        ".apm-local",
+    }
+)
+CACHE_DIR_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
+STALE_BUILD_AGE_SECONDS = 24 * 3600
+STALE_BUILD_MAX_DEPTH = 4
+STALE_BUILD_LIMIT = 5
+
+
+def _is_build_output_dir(path: Path) -> bool:
+    if path.name in BUILD_OUTPUT_DIRS or path.parts[-2:] == ("static", "web-ui"):
+        return True
+    tag = path / "CACHEDIR.TAG"
+    try:
+        if tag.is_file() and not tag.is_symlink():
+            with tag.open("rb") as fh:
+                return fh.read(len(CACHE_DIR_TAG)) == CACHE_DIR_TAG
+    except OSError:
+        return False
+    return False
+
+
+def _dir_size_and_mtime(path: Path, max_entries: int = 100_000) -> tuple[int, float]:
+    total = 0
+    try:
+        newest = path.lstat().st_mtime
+    except OSError:
+        return 0, 0.0
+    stack = [path]
+    seen = 0
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    newest = max(newest, info.st_mtime)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        total += info.st_size
+                    if seen >= max_entries:
+                        break
+        except OSError:
+            continue
+    return total, newest
+
+
+def _ignored_in_repo(repo: Path, paths: list[Path]) -> set[Path]:
+    rels: list[tuple[str, Path]] = []
+    for p in paths:
+        try:
+            rels.append((p.relative_to(repo).as_posix() + "/", p))
+        except ValueError:
+            continue
+    if not rels:
+        return set()
+    by_rel = dict(rels)
+    payload = ("\0".join(by_rel) + "\0").encode("utf-8", errors="surrogateescape")
+    try:
+        done = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), "check-ignore", "-z", "--stdin"],
+            input=payload,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, TypeError):
+        return set()
+    if done.returncode not in (0, 1):
+        return set()
+    ignored: set[Path] = set()
+    for raw in done.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if raw and (found := by_rel.get(raw) or by_rel.get(raw.rstrip("/") + "/")):
+            ignored.add(found)
+    return ignored
+
+
+def _stale_build_roots() -> list[Path]:
+    found: list[Path] = []
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                if line.startswith("worktree "):
+                    found.append(Path(line.removeprefix("worktree ")))
+    except (OSError, subprocess.SubprocessError, TypeError):
+        pass
+    dev = Path.home() / "dev"
+    if dev.is_dir():
+        found.append(dev)
+    unique: list[Path] = []
+    for candidate in sorted({p.resolve() for p in found if p.is_dir()}, key=lambda p: len(p.parts)):
+        if not any(candidate.is_relative_to(parent) for parent in unique):
+            unique.append(candidate)
+    return unique
+
+
+def stale_build_dirs(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> list[tuple[int, float, Path]]:
+    """Return up to ``limit`` largest stale ignored build/cache directories as ``(bytes, mtime, path)`` (#952)."""
+    now = time.time()
+    cutoff = now - min_age_seconds
+    by_repo: dict[Path, list[Path]] = {}
+    loose: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for root in _stale_build_roots() if roots is None else roots:
+        if not root.is_dir():
+            continue
+        root_resolved = root.resolve()
+        stack: list[tuple[Path, int, Path | None]] = [(root_resolved, 0, None)]
+        while stack:
+            cur, depth, repo = stack.pop()
+            if cur in seen_dirs:
+                continue
+            seen_dirs.add(cur)
+            if (cur / ".git").exists():
+                repo = cur
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
+                    continue
+                child = Path(entry.path)
+                if _is_build_output_dir(child):
+                    if repo is not None:
+                        by_repo.setdefault(repo, []).append(child)
+                    else:
+                        loose.append(child)
+                elif depth + 1 < STALE_BUILD_MAX_DEPTH:
+                    stack.append((child, depth + 1, repo))
+    candidates = list(loose)
+    for repo, paths in by_repo.items():
+        candidates.extend(_ignored_in_repo(repo, paths))
+    found: list[tuple[int, float, Path]] = []
+    for path in dict.fromkeys(candidates):
+        size, newest = _dir_size_and_mtime(path)
+        if size > 0 and newest <= cutoff:
+            found.append((size, newest, path))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found[:limit]
+
+
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1_000_000_000:
+        return f"{size_bytes / 1_000_000_000:.1f} GB"
+    if size_bytes >= 1_000_000:
+        return f"{size_bytes / 1_000_000:.1f} MB"
+    if size_bytes >= 1_000:
+        return f"{size_bytes / 1_000:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def format_stale_builds(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> str:
+    """Format the largest stale build directories for a machine-fault refusal (#952); ``""`` when none are found."""
+    try:
+        items = stale_build_dirs(roots=roots, min_age_seconds=min_age_seconds, limit=limit)
+    except OSError:
+        return ""
+    if not items:
+        return ""
+    now = time.time()
+    free_note = ""
+    try:
+        free_note = f" ({_format_size(shutil.disk_usage(Path.cwd()).free)} free)"
+    except OSError:
+        pass
+    lines = [f"stale build output{free_note}:"]
+    for size, newest, path in items:
+        days = max(0, int((now - newest) // 86400))
+        lines.append(f"  {_format_size(size)}  {path}  (idle {days}d)")
+    return "\n" + "\n".join(lines)
 
 
 def run_steps(

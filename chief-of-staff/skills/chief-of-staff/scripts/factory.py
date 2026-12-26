@@ -44,6 +44,7 @@ from factory_work import compute_progress, ts
 
 # Set from the setup's values by configure(); the pack holds no repo, project or private word of its own.
 SERVER, LINK, PROM, BOARD = "", "/c/", None, Path("board.md")
+REPORTS_DIR = Path("tmp/loop")
 INIT_FILE, MANAGER_BOARDS = Path("initiatives.yml"), []
 COORDINATORS = set()  # the configured session ids of the chief of staff and the managers
 MANAGER_REPOS = {}  # a manager's session id and its folder -> its repo
@@ -62,15 +63,17 @@ WAKE = (
 )  # a view of stale GitHub data wakes the collector instead of waiting for its next pass
 # Token-looking strings never reach the page.
 SECRET = re.compile(r"\b(gh[pousr]_|github_pat_|sk-|xox[bpa]-|eyJ|AKIA)[A-Za-z0-9_\-.]{8,}")
+DIGEST_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.html$")
 
 
 def configure(values):
     """Read the setup's `server`, `board` and `dashboard.*` values (cos.yml) into the module."""
-    global SERVER, LINK, PROM, BOARD, INIT_FILE, EPIC_DAYS, STANDALONE_DAYS, MANAGER_BOARDS, HOME
-    global REPOS, PROJECTS, ALIASES, PRIVATE, MANAGER_REPOS, COORDINATORS
+    global SERVER, LINK, PROM, BOARD, REPORTS_DIR, INIT_FILE, EPIC_DAYS, STANDALONE_DAYS
+    global MANAGER_BOARDS, HOME, REPOS, PROJECTS, ALIASES, PRIVATE, MANAGER_REPOS, COORDINATORS
     SERVER = (values.get("server") or os.environ.get("RUNNER_SERVER_URL") or "").rstrip("/")
     PROM = (values.get("dashboard.prometheus") or "").rstrip("/") or None
     LINK, BOARD = SERVER + "/c/", values.path("board")
+    REPORTS_DIR = values.path("reports_dir")
     HOME = Path(values.home)
     INIT_FILE = values.path("dashboard.initiatives")
     EPIC_DAYS = values.get("dashboard.epic_moving_days")
@@ -1345,6 +1348,7 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         "failing_tasks": failing,
         "spend": money,
         "prometheus": bool(PROM),  # unset: the page shows no Prometheus panels at all
+        "digest_available": resolve_digest_path("morning-digest.html") is not None,
         **guard,
         "repos": repos,
         "errors": errors,
@@ -1370,9 +1374,59 @@ def loop(interval=60):
         WAKE.clear()
 
 
+def scrub_html(text: str) -> str:
+    """Scrub served HTML content with SECRET and dashboard.redact regexes without altering markup layout."""
+    t = SECRET.sub("[redacted]", text or "")
+    return PRIVATE.sub("[private]", t) if PRIVATE else t
+
+
+def resolve_digest_path(name, reports_dir=None):
+    """Resolve a validated digest HTML filename inside reports_dir; None if invalid, escaped, or missing."""
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or not DIGEST_NAME_RE.fullmatch(name)
+    ):
+        return None
+    base = (reports_dir if reports_dir is not None else REPORTS_DIR).resolve()
+    target = (base / name).resolve()
+    if target.parent != base or not target.is_relative_to(base):
+        return None
+    return target if target.is_file() else None
+
+
+def _valid_digest_segment(segment):
+    unquoted = urllib.parse.unquote(segment)
+    if (
+        segment == unquoted
+        and "/" not in unquoted
+        and "\\" not in unquoted
+        and ".." not in unquoted
+        and DIGEST_NAME_RE.fullmatch(unquoted)
+    ):
+        return unquoted
+    return None
+
+
 def route(raw):
-    """What a request path serves: "data", "page" or None (404); GET and HEAD share it."""
-    path = urllib.parse.urlsplit(raw).path.rstrip("/") or "/"
+    """What a request path serves: "data", "page", ("digest", filename), or None (404); GET and HEAD share it."""
+    url_path = urllib.parse.urlsplit(raw).path
+    if url_path in ("/digest", "/digest/"):
+        return ("digest", "morning-digest.html")
+    if url_path.startswith("/digest/"):
+        name = _valid_digest_segment(url_path[len("/digest/") :])
+        return ("digest", name) if name else None
+    parts = [p for p in url_path.split("/") if p]
+    if len(parts) >= 2 and parts[1] == "digest" and ".." not in parts:
+        if len(parts) == 2:
+            return ("digest", "morning-digest.html")
+        if len(parts) == 3:
+            name = _valid_digest_segment(parts[2])
+            return ("digest", name) if name else None
+        return None
+    path = url_path.rstrip("/") or "/"
     last = path.rsplit("/", 1)[-1]
     return (
         "data"
@@ -1384,8 +1438,28 @@ def route(raw):
 
 
 class Page(BaseHTTPRequestHandler):
+    def _serve_digest(self, filename: str, *, send_body: bool) -> None:
+        target = resolve_digest_path(filename)
+        if target is None:
+            if send_body:
+                self.send_error(404)
+            else:
+                self.send_response(404)
+                self.end_headers()
+            return
+        body = scrub_html(target.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+
     def do_GET(self):
         what = route(self.path)
+        if isinstance(what, tuple) and what[0] == "digest":
+            return self._serve_digest(what[1], send_body=True)
         if what == "data":
             now = LAST_VIEW[0] = time.time()
             with LOCK:
@@ -1406,7 +1480,10 @@ class Page(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_HEAD(self):
-        self.send_response(404 if route(self.path) is None else 200)
+        what = route(self.path)
+        if isinstance(what, tuple) and what[0] == "digest":
+            return self._serve_digest(what[1], send_body=False)
+        self.send_response(404 if what is None else 200)
         self.end_headers()
 
     def log_message(self, *a):

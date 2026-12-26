@@ -129,3 +129,108 @@ def test_needs_mb_flag_stays_named_when_the_host_turns_unreadable(
         omnigent_agent.wait_for_room(base.FakeOmnigent(), "far", "box", True, 700)
     assert re.search("waiting: read failed.*needs 700 MB", capsys.readouterr().err)
     assert omnigent_agent.memory_line(512.5, 1000) == "needs 512.5 MB, 1000 MB available"
+
+
+def test_shared_runner_up_reads_host_record_flags() -> None:
+    assert omnigent_agent.shared_runner_up(None) is False
+    assert omnigent_agent.shared_runner_up({}) is False
+    assert omnigent_agent.shared_runner_up({"shared_worker": False}) is False
+    assert omnigent_agent.shared_runner_up({"shared_worker": True}) is True
+    assert (
+        omnigent_agent.shared_runner_up({"shared_worker": True, "shared_runner_running": True})
+        is True
+    )
+    assert (
+        omnigent_agent.shared_runner_up({"shared_worker": True, "shared_runner_running": False})
+        is False
+    )
+    assert omnigent_agent.shared_runner_up({"shared_runner_running": True}) is True
+    assert omnigent_agent.shared_runner_up({"shared_worker": "yes"}) is False
+    assert omnigent_agent.shared_runner_up({"shared_runner_running": 1}) is False
+
+
+def test_shared_runner_cloud_start_admitted_below_250_mb_without_needs_mb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.far_host(
+        monkeypatch, tmp_path, "cc-experiments", meminfo=base.mem(150), loadavg="3.00 2 1"
+    )
+    og.procs.setdefault("far", {})["/there/repo/.claude/settings.local.json"] = base.PINNED
+    # Record exposes a running shared runner: admitted at 150 MB (>= 100 MB) without --needs-mb.
+    monkeypatch.setattr(
+        omnigent_agent,
+        "omnigent_host",
+        lambda _og, _h: {"shared_worker": True, "shared_runner_running": True},
+    )
+    cloud = [*base.far_start("claude-cloud", "cc-experiments"), "--workspace", "/there/repo"]
+    assert omnigent_agent.main(cloud) == 0 and og.sessions
+
+
+def test_dedicated_runner_cloud_start_keeps_250_mb_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.far_host(
+        monkeypatch, tmp_path, "cc-experiments", meminfo=base.mem(150), loadavg="3.00 2 1"
+    )
+    # Cold shared worker (no running runner yet) must keep the 250 MB floor.
+    monkeypatch.setattr(
+        omnigent_agent,
+        "omnigent_host",
+        lambda _og, _h: {"shared_worker": True, "shared_runner_running": False},
+    )
+    monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0)
+    cloud = [*base.far_start("claude-cloud", "cc-experiments"), "--workspace", "/there/repo"]
+    assert omnigent_agent.main(cloud) == 1 and og.sessions == {}
+
+    # Dedicated runner (no shared_worker) also keeps the 250 MB floor.
+    monkeypatch.setattr(omnigent_agent, "omnigent_host", lambda _og, _h: {})
+    assert omnigent_agent.main(cloud) == 1 and og.sessions == {}
+
+
+def test_cloud_min_mb_precedence_env_record_row_shared_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(omnigent_agent.HOST_LIMITS, "bridge-box", {"cloud_min_mb": 180})
+    shared = {"shared_worker": True, "shared_runner_running": True}
+    # Shared runner lowers default 250 -> 100 when no override is configured.
+    assert omnigent_agent.min_available_mb("other", cloud=True, record=shared) == 100
+    assert omnigent_agent.min_available_mb("other", cloud=True, record={}) == 250
+    # Static host row cloud_min_mb overrides shared default.
+    assert omnigent_agent.min_available_mb("bridge-box", cloud=True, record=shared) == 180
+    # Host record cloud_min_mb overrides static row.
+    assert (
+        omnigent_agent.min_available_mb(
+            "bridge-box", cloud=True, record={**shared, "cloud_min_mb": 120}
+        )
+        == 120
+    )
+    # Invalid record cloud_min_mb is ignored.
+    assert (
+        omnigent_agent.min_available_mb("other", cloud=True, record={**shared, "cloud_min_mb": -5})
+        == 100
+    )
+    assert (
+        omnigent_agent.min_available_mb(
+            "other", cloud=True, record={**shared, "cloud_min_mb": True}
+        )
+        == 100
+    )
+    # Per-host env var overrides record and row.
+    monkeypatch.setenv("OMNIGENT_CLOUD_MIN_AVAILABLE_MB_BRIDGE_BOX", "90")
+    assert (
+        omnigent_agent.min_available_mb(
+            "bridge-box", cloud=True, record={**shared, "cloud_min_mb": 120}
+        )
+        == 90
+    )
+    # Global OMNIGENT_CLOUD_MIN_AVAILABLE_MB still beats everything.
+    monkeypatch.setenv("OMNIGENT_CLOUD_MIN_AVAILABLE_MB", "400")
+    spec = importlib.util.spec_from_file_location("fresh_omnigent_agent_5423", base.spec.origin)
+    assert spec and spec.loader
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    monkeypatch.setitem(fresh.HOST_LIMITS, "bridge-box", {"cloud_min_mb": 180})
+    assert (
+        fresh.min_available_mb("bridge-box", cloud=True, record={**shared, "cloud_min_mb": 120})
+        == 400
+    )

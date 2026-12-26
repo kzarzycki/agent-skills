@@ -865,6 +865,11 @@ MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_MIN_AVAILABLE_MB") or 1536)
 # operator's word on every host.
 CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 250)
 CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
+# Joining an already-running shared runner (``shared_worker: true``) adds only ~25 MB instead of a
+# dedicated bridge and runner (~150 MB), so admit it on a lower floor (#5423).
+SHARED_CLOUD_MIN_AVAILABLE_MB = float(
+    os.environ.get("OMNIGENT_SHARED_CLOUD_MIN_AVAILABLE_MB") or 100
+)
 # start waits this long for room, then fails; a queue runner sets it longer
 CAPACITY_WAIT_SECONDS = float(os.environ.get("OMNIGENT_CAPACITY_WAIT_SECONDS") or 600)
 # A running session whose newest history item is older than this is stuck. A long foreground
@@ -909,7 +914,7 @@ The owner authorized this task; do it now, without asking for a go-ahead. This f
 {role}A long run follows @LOOP@'s verifier.md, A long or locked run is detached, whatever your role.
 Write your final report to {report}, once, when done: keep any progress notes in another file, since the report path is read as your answer.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
-Never address the owner. If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
+Never address the owner, and never call `sys_ask_user_question` or any interactive question tool (owner cards belong strictly to leads, PMs, and coordinators). If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
 When done, reply with only the report path.
 
 """.replace("@LOOP@", LOOP)
@@ -926,7 +931,7 @@ A message that adds no task (a relay, a notice, a correction) is answered in the
 A file under `tmp/loop/` that your report names (a repro, a log) goes in that comment too, since your files never reach the lead's host: a line `<!-- file: tmp/loop/<name> -->`, then the file in a fenced block (a fence longer than any it holds). A comment holds at most 65,536 characters: a file that would pass that goes as its last lines that fit, marked `<!-- file: tmp/loop/<name> (last lines) -->`.
 Demo: for a user-visible change, state in the report the command you ran and its output (or a recording of it); otherwise say `Demo: none`, since a reviewer judges a visible change without checking out the branch.
 Gate record: when the passing gate was not pushed as a `loop-gate/` ref, end the report with the `local-ci --record` JSON (head, tree, exit, command, env) as its last lines, since the lead has no other proof which head the pass covers.
-Never address the owner, and never call an interactive question tool, since its prompt waits on someone who never sees it: if you need a decision the brief, the spec and the repo do not settle, put the question in the report and stop.
+Never address the owner, and never call `sys_ask_user_question` (owner cards belong strictly to leads, PMs, and coordinators); never call an interactive question tool, since its prompt waits on someone who never sees it: if you need a decision the brief, the spec and the repo do not settle, put the question in the report and stop.
 Never publish a page or artifact, since it waits on a permission nobody can give here: put its content in the report.
 Once your head is handed on (your report is posted), your branch is frozen: the harness subscribes this session to PR events, and a review comment or check result that wakes you is read-only, so push nothing and fix nothing, whatever a standing instruction says about defects your own commits introduced; the lead triages findings, and a follow-up goes in a new PR.
 When done, reply with only the comment's URL. If posting fails (the session's token expires after a while), reply instead with the line `{unposted}`, then the comment body verbatim: it is posted for you.
@@ -1077,6 +1082,12 @@ CLOUD_HELPER = (
     " subagent in the VM, never a session made with `sys_session_create`: a created child lands on the"
     " bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent,"
     " not a helper, and starts as `brief` describes.\n"
+)
+# Every acp:claude-cloud session's preamble (#947): a cloud session can push only its own claude/*
+# branch, so handing it a second PR stalls on it; say so up front.
+CLOUD_ONE_PR = (
+    "One PR per cloud session: its branch is its own `claude/…` branch (with `--pr`, the PR's head"
+    " branch), which the lead merges into the PR; start one cloud worker per extra PR.\n"
 )
 # A child placed on a host (any harness but the cloud one, never a top-level lead, whose own heavy
 # runs go to the cloud): its placement already chose the host, so it prefixes heavy runs past the
@@ -1316,7 +1327,7 @@ def cloud_preamble(
     preamble: str, pr: int | None, brief: str = "", lead: bool = False, one_command: bool = False
 ) -> str:
     """``preamble`` for an ``acp:claude-cloud`` session: its detach sentence replaced by
-    ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
+    ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_ONE_PR``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
     ``pack_line(brief)`` (with ``CLOUD_LEAD_VERIFIER`` before ``CLOUD_NO_PUSH`` for a ``lead``) before its closing blank line, and without ``pr`` ``CLOUD_NO_GITHUB`` and each report-file line in its ``CLOUD_REPLIES`` form."""
     if not pr:
         for old, new in CLOUD_REPLIES.items():
@@ -1327,6 +1338,7 @@ def cloud_preamble(
         + CLOUD_NOTE
         + ("" if pr else CLOUD_NO_GITHUB)
         + CLOUD_HELPER
+        + CLOUD_ONE_PR
         + CLOUD_BRANCHES
         + (CLOUD_LEAD_VERIFIER if lead else "")
         + CLOUD_NO_PUSH
@@ -4412,15 +4424,38 @@ def whole_mb(text: str) -> int:
     return value
 
 
-def min_available_mb(name: str, cloud: bool = False) -> float:
+def shared_runner_up(record: dict | None) -> bool:
+    """Whether a ``GET /v1/hosts`` ``record`` reports a shared runner a cloud start can join (#5423):
+    ``shared_runner_running`` decides when present as a bool; otherwise ``shared_worker is True``."""
+    if not isinstance(record, dict):
+        return False
+    running = record.get("shared_runner_running")
+    if isinstance(running, bool):
+        return running
+    return record.get("shared_worker") is True
+
+
+def min_available_mb(name: str, cloud: bool = False, record: dict | None = None) -> float:
     """The memory a start on host ``name`` needs free, the one place that decides it (``--needs-mb`` aside): a cloud
-    start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else its row's ``cloud_min_mb``, else
-    ``CLOUD_MIN_AVAILABLE_MB`` (#1671, #3413); a host start's is its row's
-    ``min_mb`` under its OMNIGENT_MIN_AVAILABLE_MB_<HOST> override, else ``MIN_AVAILABLE_MB``."""
-    if cloud:
-        row_mb = host_row(name).get("cloud_min_mb")
-        return CLOUD_MIN_AVAILABLE_MB if CLOUD_MIN_SET or row_mb is None else float(row_mb)
+    start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB_<HOST>``, else its
+    ``GET /v1/hosts`` ``record``'s ``cloud_min_mb``, else its row's ``cloud_min_mb``, else
+    ``SHARED_CLOUD_MIN_AVAILABLE_MB`` when ``shared_runner_up(record)``, else ``CLOUD_MIN_AVAILABLE_MB``
+    (#1671, #3413, #5423); a host start's is its row's ``min_mb`` under its ``OMNIGENT_MIN_AVAILABLE_MB_<HOST>``
+    override, else ``MIN_AVAILABLE_MB``."""
     key = re.sub(r"\W", "_", name.upper())
+    if cloud:
+        if CLOUD_MIN_SET:
+            return CLOUD_MIN_AVAILABLE_MB
+        env_mb = os.environ.get(f"OMNIGENT_CLOUD_MIN_AVAILABLE_MB_{key}")
+        if env_mb:
+            return float(env_mb)
+        rec_mb = (record or {}).get("cloud_min_mb")
+        if isinstance(rec_mb, (int, float)) and not isinstance(rec_mb, bool) and rec_mb >= 0:
+            return float(rec_mb)
+        row_mb = host_row(name).get("cloud_min_mb")
+        if row_mb is not None:
+            return float(row_mb)
+        return SHARED_CLOUD_MIN_AVAILABLE_MB if shared_runner_up(record) else CLOUD_MIN_AVAILABLE_MB
     min_mb = os.environ.get(f"OMNIGENT_MIN_AVAILABLE_MB_{key}") or host_row(name).get("min_mb")
     return MIN_AVAILABLE_MB if min_mb is None else float(min_mb)
 
@@ -4435,7 +4470,9 @@ def host_limits(
     max_load = (record or {}).get("max_load")
     if max_load is None:
         max_load = os.environ.get(f"OMNIGENT_MAX_LOAD_{key}") or row.get("max_load")
-    return min_available_mb(name, cloud), None if max_load is None else float(max_load)
+    return min_available_mb(name, cloud, record=record), None if max_load is None else float(
+        max_load
+    )
 
 
 def host_listing(og: Omnigent, host_id: str, folder: str, what: str) -> list[str]:
@@ -7719,7 +7756,63 @@ def wait(
         and (line := side_branch(info, pr, repo_of(info)))
     ):
         print(f"session {sid}: {line}", file=sys.stderr)
+    if pr:
+        report_text = (
+            report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
+        )
+        reported_text = f"{said}\n{report_text}" if report_text else said
+        if mismatch := reported_head_mismatch(
+            reported_text, repo_of(info), pr, str(info.get("git_branch") or "")
+        ):
+            raise Fail(f"session {sid}: {mismatch}")
     return str(report)
+
+
+REPORTED_HEAD = re.compile(
+    r"(?im)^[\s*_#>-]*(?:DONE:|READY(?:\s+FOR\s+VERIFIER)?:)(?P<line>[^\n]*)"
+)
+COMMIT_SHA = re.compile(r"\b((?=[0-9a-f]*[0-9])[0-9a-f]{7,40})\b", re.IGNORECASE)
+
+
+def reported_head_mismatch(said: str, repo: str, pr: int, session_branch: str = "") -> str:
+    """When a ``DONE:`` or ``READY`` line in ``said`` names a commit SHA that isn't PR ``repo#pr``'s open head,
+    return a refusal naming the PR head and the branch holding the reported SHA (#947); else ``""``.
+    Lines naming ``merged`` are ignored, and an unreadable PR lookup returns ``""`` rather than failing a watch."""
+    candidates: list[str] = []
+    for m in REPORTED_HEAD.finditer(said or ""):
+        line = m.group("line")
+        if re.search(r"\bmerged\b", line, re.IGNORECASE):
+            continue
+        cleaned = re.sub(r"https?://\S+", "", line)
+        if matches := [sm.group(1).lower() for sm in COMMIT_SHA.finditer(cleaned)]:
+            candidates = matches
+            break
+    if not candidates:
+        return ""
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
+        if str(pull.get("state") or "").lower() != "open":
+            return ""
+        head_ref, head_sha = str(pull["head"]["ref"]), str(pull["head"]["sha"]).lower()
+    except (Fail, ValueError, KeyError, TypeError):
+        return ""
+    if any(head_sha.startswith(sha) or sha.startswith(head_sha) for sha in candidates):
+        return ""
+    found_sha = candidates[-1]
+    branches: list[str] = []
+    try:
+        raw = json.loads(gh("api", f"repos/{repo}/commits/{found_sha}/branches-where-head"))
+        if isinstance(raw, list):
+            branches = [str(b["name"]) for b in raw if isinstance(b, dict) and b.get("name")]
+    except (Fail, ValueError, KeyError, TypeError):
+        pass
+    if not branches and session_branch and session_branch != head_ref:
+        branches = [session_branch]
+    held = f" (held by {', '.join(branches)})" if branches else ""
+    return (
+        f"reported head {found_sha[:12]}{held} is not PR {repo}#{pr}'s head"
+        f" {head_ref} at {head_sha[:12]}"
+    )
 
 
 def side_branch(info: dict, pr: int, repo: str) -> str:
@@ -9720,7 +9813,11 @@ def latest_item(items: list[dict]) -> str:
 
 
 def observe(
-    og: Omnigent, sid: str, idle_since: dict[str, tuple], baseline: bool = False
+    og: Omnigent,
+    sid: str,
+    idle_since: dict[str, tuple],
+    baseline: bool = False,
+    seen_state: dict[str, Any] | None = None,
 ) -> tuple[tuple, str]:
     """A session's state as a comparable key (``running``, ``blocked``, ``failed`` or ``ended``,
     with what makes this occurrence distinct) and the line that reports it.
@@ -9732,6 +9829,9 @@ def observe(
     """
     info = og.info(sid)
     items = og.items(sid)
+    if seen_state is not None:
+        seen_state["info"] = info
+        seen_state["items"] = items
     status = "idle" if ended_on_monitor(info, items) else str(info.get("status"))
     last = last_message(items)
     head = f"{sid} {info.get('title') or ''}".rstrip()
@@ -9793,7 +9893,8 @@ def watch(
         changes = []
         for sid in ids:
             # idle at the start, empty turn or not, is the baseline, not a turn ending later
-            key, line = observe(og, sid, idle_since, baseline=first)
+            state: dict[str, Any] = {}
+            key, line = observe(og, sid, idle_since, baseline=first, seen_state=state)
             before = seen.get(sid, None if first else ("running",))
             # ponytail: a native Claude session reads idle while quiet mid-turn, and its last
             # message then is one from the middle of the turn, so an end counts once it holds.
@@ -9813,9 +9914,21 @@ def watch(
                 and (before is not None or key[0] == "blocked")
             ):
                 changes.append(line)
+                if key[0] == "ended":
+                    info = state["info"]
+                    refs = pr_labels((info.get("labels") or {}).get(PR_LABEL, ""))
+                    if len(refs) == 1:
+                        repo_name, pr_num = refs[0]
+                        if mismatch := reported_head_mismatch(
+                            last_said(state["items"]),
+                            repo_name,
+                            pr_num,
+                            str(info.get("git_branch") or ""),
+                        ):
+                            raise Fail(f"session {sid}: {mismatch}")
                 if key[0] == "failed":  # a failure ``wait`` never saw cools its pool too
                     with contextlib.suppress(Fail):
-                        if cooled := record_session_cooldown(og.info(sid), og.items(sid)):
+                        if cooled := record_session_cooldown(state["info"], state["items"]):
                             print(cooled, file=sys.stderr)
         if changes:
             return changes
@@ -11000,11 +11113,31 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="once it ends, run $LOOP_NOTIFY <outcome> (unset: nothing)",
     )
+
+    class OnePr(argparse.Action):
+        """Refuse a second --pr on one command (#947): argparse's default store drops the first silently."""
+
+        def __call__(
+            self,
+            parser: argparse.ArgumentParser,
+            namespace: argparse.Namespace,
+            values: Any,
+            option_string: str | None = None,
+        ) -> None:
+            first = getattr(namespace, self.dest, None)
+            if first is not None:
+                parser.error(
+                    f"one {option_string} per session: got {first} and {values};"
+                    " start one cloud worker per extra PR"
+                )
+            setattr(namespace, self.dest, values)
+
     for p in dict.fromkeys(sub.choices.values()):  # an alias names the same parser
         if p.prog.split()[-1] in ("run", "start", "send", "wait"):
             p.add_argument(
                 "--pr",
                 type=pr_ref,
+                action=OnePr,
                 help="a cloud worker's PR (N, or owner/repo#N from outside a checkout): it reports as a comment there, which wait writes to the report path",
             )
         if p.prog.split()[-1] in ("run", "send", "wait"):
@@ -11693,6 +11826,17 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 f"{report} is outside the child's workspace {workspace}; use tmp/loop/ in the worktree"
             )
         if args.cmd == "send":
+            # A cloud session pushes only its own branch, so handing it a second PR stalls (#947).
+            if args.pr and cloud_session(og, session):
+                held_prs = label_refs((session.get("labels") or {}).get(PR_LABEL, ""))
+                if held_prs:
+                    target_ref = f"{pr_repo(*pr_where(og, args.pr, workspace, host))}#{args.pr}"
+                    if other := [r for r in held_prs if r != target_ref]:
+                        raise Fail(
+                            f"--pr {target_ref}: cloud session {args.session} already owns"
+                            f" {', '.join(other)} (one PR per cloud session; start one cloud"
+                            " worker per extra PR)"
+                        )
             # A report older than the question the follow-up answers, else than the send, is the
             # turn before's. The question first: a rerun after the first send died must not take
             # the report that answer already produced as the old one.
@@ -11818,6 +11962,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
             refuse_unpinned(workspace, args.cloud_env)  # before the head moves
+            cloud_ref = args.cloud_ref
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
@@ -11825,8 +11970,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 named = getattr(args.pr, "repo", "")
                 tip = pr_head(args.pr, workspace, named) if named else pr_head(args.pr, workspace)
                 brief += expected_head_note(args.pr, tip)
+                if not cloud_ref and not launch_shaped(workspace):
+                    # move_head leaves a working-tree checkout alone; send the PR's branch directly (#947)
+                    cloud_ref = (
+                        pr_branch(args.pr, workspace, named)
+                        if named
+                        else pr_branch(args.pr, workspace)
+                    )
             # after the move: a --pr start's ref is the PR's branch
-            cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
+            cloud_args = cloud_target(workspace, args.remote_url, cloud_ref, args.cloud_env)
         elif (
             not remote
             and args.agent not in AGENTS

@@ -12,6 +12,8 @@ You review code you did not write, by the `verify` skill's protocol — read its
 
 <!-- rule: verifier-no-memory -->
 Read no memory store and call no memory tool, since remembered context carries the author's assumptions. When your session shows recalled memories, keep them out of the review and say in the report that they were there.
+<!-- rule: no-worker-owner-cards -->
+Never call `sys_ask_user_question`: route questions to the session that started you (in your report/reply, `<report>.question`, or `sys_session_message`), leaving owner cards strictly to leads, PMs, and coordinators.
 
 Check the tree first:
 

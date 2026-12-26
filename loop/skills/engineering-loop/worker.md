@@ -8,6 +8,7 @@ one-per-pr: true
 
 Build a spec item or a list of findings on your own branch. First read the notes, the spec, [coding-standards.md](coding-standards.md) and the project's `docs/coding-standards.md`.
 <!-- rule: spec-comments --> Read the spec's comments too, since one can narrow it. Run every command in your worktree, your runs where SKILL.md, Where work runs says. `scripts/` is this skill's, `<gatekeeper>`, `<guards>` and `<browsing>` those skills' folders.
+<!-- rule: no-worker-owner-cards --> Never call `sys_ask_user_question`: route questions to the session that started you (in your report/reply, `<report>.question`, or `sys_session_message`), leaving owner cards strictly to leads, PMs, and coordinators.
 
 1. **Build**, with the Build and Test skills where loop.yml's `workflow.stage_skills` names them (`test` may list several). With no PR yet, build only once `uv run <gatekeeper>/scripts/approvals.py check build --issue <n>` exits 0. Stop once the brief's criteria pass.
    - <!-- rule: how-not-whether --> A simplification (YAGNI, `ponytail:`) changes how a spec item is built, never whether: to narrow or drop one, ask in `<report>.question` and stop that item, since only the owner changes an approved spec.

@@ -3950,7 +3950,7 @@ The owner authorized this task; do it now, without asking for a go-ahead. This f
 {role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
 Write your final report to {report}, once, when done: keep any progress notes in another file, since the report path is read as your answer.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
-Never address the owner. If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
+Never address the owner, and never call `sys_ask_user_question` or any interactive question tool (owner cards belong strictly to leads, PMs, and coordinators). If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
 When done, reply with only the report path.
 
 """
@@ -4261,6 +4261,7 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4318,6 +4319,7 @@ def test_pr_is_refused_to_an_agent_that_is_not_a_cloud_agent(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-1")  # #947
     # a native worker given --pr ran its build on the orchestration host, starving its sessions
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
@@ -4720,6 +4722,7 @@ def test_run_keep_leaves_a_delivered_worker_open_for_a_relay(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -8708,6 +8711,20 @@ def test_lead_preamble_recognizes_merge_gates_as_standing_policy() -> None:
     assert "`merge: go`" in text and "`merge: approval`" in text
 
 
+def test_worker_and_verifier_preambles_forbid_sys_ask_user_question() -> None:
+    """Workers and verifiers must not call sys_ask_user_question directly (#5167)."""
+    for text in (
+        omnigent_agent.PREAMBLE.format(report="r.md", role=""),
+        omnigent_agent.PR_PREAMBLE.format(pr=7, role="", unposted="UNPOSTED"),
+        omnigent_agent.cloud_preamble(omnigent_agent.PR_PREAMBLE, 7).format(
+            pr=7, role="", unposted="UNPOSTED"
+        ),
+    ):
+        assert "never call `sys_ask_user_question`" in text
+        assert "leads, PMs, and coordinators" in text
+    assert "sys_ask_user_question" in omnigent_agent.LEAD_PREAMBLE
+
+
 def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> None:
     """One ending contract: the ending word and the report path on one line."""
     text = omnigent_agent.LEAD_PREAMBLE.format(report="r.md", role="")
@@ -10279,6 +10296,7 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n" + BUDGET + "\n")
