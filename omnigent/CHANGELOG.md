@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.199 - 2026-12-26
+
+- omnigent-agents: `start` and `run` with `--author` and no `--role` take the `verifier` role and print the role file, so the report carries the lines the gate reads (#948).
+- omnigent-agents: `status` and `watch` print the time of a session's latest item before its last message, so an old message beside a running turn does not read as its state (#953).
+- omnigent-agents: a cloud session without `--pr` is told to push its branch and hand its issue or PR text to its parent when GitHub's API stops answering, instead of stopping (#957).
+- omnigent-telemetry: SKILL.md says the 180 s usage timeout applies to each of six attempts, about 20 min in all (#1082).
+- `start` refuses a name shared by agent copies whose downloaded specs differ in `permission_mode`, naming each copy's id, version and mode, instead of silently taking one (#2982). On a server with no download route, it starts the newest and says the modes were not compared.
+- `ask_store_adapter.py selected` now selects Omnigent when `backend` is unset in `loop.yml` and Omnigent is active (inside an Omnigent session, `OMNIGENT_SERVER` set, or `~/.omnigent/config.yaml` present), while an explicit non-Omnigent `backend:` still opts out (#5420).
+
 ## 0.37.197 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
