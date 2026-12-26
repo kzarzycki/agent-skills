@@ -267,10 +267,9 @@ class Work:
     def waits(self) -> dict[Ref, list[Ref]]:
         """An open PR -> the open PRs whose head is its base; an open issue -> the open issues that block it. One that
         waits in turn for the item is left out: neither can move, so the item is stuck, not queued."""
-        heads: dict[tuple[str, str], list[Ref]] = {}
+        heads: dict[tuple[str, str | None], list[Ref]] = {}
         for ref, p in self.prs.items():
-            if p.get("head"):
-                heads.setdefault((ref[0], p["head"]), []).append(ref)
+            heads.setdefault((ref[0], p.get("head")), []).append(ref)
         raw = {ref: heads.get((ref[0], p.get("base")), []) for ref, p in self.prs.items()}
         for ref, i in self.issues.items():
             raw[ref] = [b for x in i.get("blocked_by") or [] if (b := self.ref(x))]

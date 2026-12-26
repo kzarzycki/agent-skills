@@ -23,7 +23,7 @@ def factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.delenv("RUNNER_SERVER_URL", raising=False)
     (tmp_path / "cos.yml").write_text(
-        "server: https://a.invalid\ndashboard:\n  repos: {org/app: app, org/lib: lib}\n"
+        "server: https://a.invalid\ndashboard:\n  repos: {org/app: app, org/lib: library}\n"
         "  aliases: {org/old: org/app}\n"
     )
     module.configure(cos_values.load(home=tmp_path))
@@ -150,7 +150,7 @@ def test_a_closed_blocker_blocks_nothing(factory) -> None:
 
 
 @pytest.mark.parametrize(
-    "repo, name", [("org/lib", "lib"), ("org/other", "other"), ("org/old", "app")]
+    "repo, name", [("org/lib", "library"), ("org/other", "other"), ("org/old", "app")]
 )
 def test_a_blocker_in_another_repo_is_named_and_linked(factory, repo, name) -> None:
     w = work(factory, [pr(3, closes=(9,))], [issue(9, (linked(5, repo, state="OPEN"),))])
