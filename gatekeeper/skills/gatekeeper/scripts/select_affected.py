@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -30,7 +31,9 @@ import yaml
 
 CONFIG = ".agents/affected-tests.yml"
 FULL_TOKEN = "__FULL__"
-COMMAND_TIMEOUT = 300  # seconds, for graph_command and known_suites_command
+COMMAND_TIMEOUT = 300  # seconds, for each configured command
+FILE_TESTS_MAX_AGE_DAYS = 7
+CLOCK_SKEW = timedelta(hours=1)
 PLACEHOLDER = re.compile(r"\{(\*\*)?([A-Za-z_]\w*)\}")
 TOKEN = re.compile(r"\{\*\*[A-Za-z_]\w*\}/?|\{[A-Za-z_]\w*\}|\*\*/|\*\*|\*|\?")
 
@@ -44,7 +47,8 @@ class GitError(Exception):
 
 
 class CommandError(Exception):
-    """A configured command (graph_command, known_suites_command) gave no usable answer."""
+    """A configured command (graph_command, known_suites_command, file_tests_command) gave no
+    usable answer."""
 
 
 class Rule(NamedTuple):
@@ -72,6 +76,8 @@ class Config(NamedTuple):
     known_suites: list[str] | None
     known_suites_command: str | None
     list_files: list[Path]  # files the config points at; a change to one is a config change
+    file_tests_command: str | None
+    file_tests_max_age_days: int
 
 
 def compile_glob(glob: str) -> re.Pattern[str]:
@@ -288,6 +294,8 @@ def load(path: Path, root: Path | None = None) -> Config:
             "skip_suites",
             "known_suites",
             "known_suites_command",
+            "file_tests_command",
+            "file_tests_max_age_days",
         ),
     )
     if ("targets" in top) == ("graph_command" in top):
@@ -297,6 +305,14 @@ def load(path: Path, root: Path | None = None) -> Config:
     cap = top.get("max_suites")
     if "max_suites" in top and (type(cap) is not int or cap < 1):
         raise ConfigError("max_suites must be a whole number above 0")
+    age = top.get("file_tests_max_age_days", FILE_TESTS_MAX_AGE_DAYS)
+    if type(age) is not int or age < 1:
+        raise ConfigError("file_tests_max_age_days must be a whole number above 0")
+    if "file_tests_max_age_days" in top and "file_tests_command" not in top:
+        raise ConfigError("file_tests_max_age_days needs file_tests_command")
+    file_command = None
+    if "file_tests_command" in top:
+        file_command = string(top["file_tests_command"], "file_tests_command")
     platforms, list_files = top.get("platforms", {}), []
     if isinstance(platforms, str):
         list_files.append(root / platforms)
@@ -319,7 +335,9 @@ def load(path: Path, root: Path | None = None) -> Config:
         if "graph_command" in top
         else targets_of(top["targets"])
     )
-    return Config(full, ignore, targets, cap, platforms, skip, known, command, list_files)
+    return Config(
+        full, ignore, targets, cap, platforms, skip, known, command, list_files, file_command, age
+    )
 
 
 def git(root: Path, *args: str) -> str:
@@ -358,6 +376,98 @@ def repo_files(root: Path) -> list[str]:
     except GitError:
         listed = [path.relative_to(root).as_posix() for path in root.rglob("*")]
     return sorted(path for path in set(listed) if (root / path).is_file())
+
+
+def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    if repeated:
+        raise ValueError(f"repeated key: {', '.join(repeated)}")
+    return dict(pairs)
+
+
+def made_at(root: Path, document: dict[str, Any]) -> datetime:
+    """When the map was made: `generated_at`, else the committer date of `commit`."""
+    commit = document.get("commit")
+    if "commit" in document and not (
+        isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit)
+    ):
+        raise ValueError("commit must be a commit SHA")
+    if "generated_at" in document:
+        stamp = document["generated_at"]
+        if not isinstance(stamp, str):
+            raise ValueError("generated_at must be an ISO 8601 string")
+        when = datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", stamp))
+        if when.tzinfo is None:
+            raise ValueError("generated_at needs a time zone")
+        return when
+    if commit is None:
+        raise ValueError("needs generated_at or commit")
+    seconds = git(root, "log", "-1", "--format=%ct", f"{commit}^{{commit}}", "--")
+    return datetime.fromtimestamp(int(seconds), timezone.utc)
+
+
+def file_tests(root: Path, command: str, max_age_days: int) -> dict[str, list[str]]:
+    """The source file -> test files map `file_tests_command` prints, or CommandError when it
+    can't be trusted: a failed command, another shape, or older than the max age."""
+    output = output_of(root, command, "file_tests_command")
+    try:
+        document = json.loads(output, object_pairs_hook=unique_pairs)
+        document = table(document, "it", ("files",), ("commit", "generated_at"))
+        files = document["files"]
+        if not isinstance(files, dict):
+            raise ConfigError("files must be a mapping")
+        for source, tests in files.items():
+            if not isinstance(tests, list) or not all(isinstance(t, str) and t for t in tests):
+                raise ValueError(f"files.{source} must be a list of non-empty strings")
+        age = datetime.now(timezone.utc) - made_at(root, document)
+    except (ValueError, OverflowError, RecursionError, ConfigError, GitError) as error:
+        raise CommandError(f"file_tests_command output: {' '.join(str(error).split())}") from error
+    if age < -CLOCK_SKEW:
+        raise CommandError("file_tests_command output is dated in the future")
+    if age > timedelta(days=max_age_days):
+        raise CommandError(f"file_tests_command output is older than {max_age_days} day(s)")
+    return files
+
+
+def suites_of_test(config: Config, root: Path, test: str) -> list[tuple[str, Target]]:
+    """What the runner takes for a mapped test file, with the target it comes from: the suite of a
+    naming rule whose test is the file itself, else the file where a target's `tests` hold it.
+    Empty when neither does or it is gone, since a runner may pass on a name it doesn't know."""
+    if not (root / test).is_file():
+        return []
+    found = []
+    for target in config.targets:
+        if not matches(test, target.paths):
+            continue
+        for naming in target.rules:
+            match = naming.source.fullmatch(test)
+            if match and fill(naming.test, match.groupdict()) == test:
+                found.append((fill(naming.suite, match.groupdict()), target))
+    return found or [
+        (test, target)
+        for target in config.targets
+        if any(
+            compile_glob(entry).fullmatch(test) if "*" in entry else entry == test
+            for entry in target.tests
+        )
+    ]
+
+
+def mapped_files(
+    config: Config, root: Path, changed: list[str]
+) -> dict[str, list[tuple[str, Target]]]:
+    """The changed files the map answers for. A file that is gone or unlisted, has no test or has
+    one that can't be run is left out, so it is selected as without a map."""
+    if config.file_tests_command is None:
+        return {}
+    listed = file_tests(root, config.file_tests_command, config.file_tests_max_age_days)
+    answered = {}
+    for path in changed:
+        picked = [suites_of_test(config, root, test) for test in listed.get(path, [])]
+        if picked and all(picked) and (root / path).is_file():
+            answered[path] = [pair for pairs in picked for pair in pairs]
+    return answered
 
 
 def result(
@@ -423,9 +533,22 @@ def select(
     if not direct:
         return result("none", "every changed file is ignored" if changed else "no file changed")
 
+    changed_files = list(dict.fromkeys(path for files in direct.values() for path in files))
+    note = ""
+    try:
+        mapped = mapped_files(config, root, changed_files)
+    except CommandError as error:
+        mapped, note = {}, f"; {error}"
+    # a mapped file runs its mapped tests alone; the targets below answer for the rest
+    rest = {
+        name: left
+        for name, files in direct.items()
+        if (left := [path for path in files if path not in mapped])
+    }
+
     # each dependent, with the changed targets it depends on
     dependents: dict[str, list[str]] = {}
-    for origin in (t.name for t in config.targets if t.name in direct):
+    for origin in (t.name for t in config.targets if t.name in rest):
         queue, seen = [origin], set()
         while queue:
             name = queue.pop()
@@ -445,26 +568,33 @@ def select(
         if why not in reasons.setdefault(suite, []):
             reasons[suite].append(why)
 
-    changed_files = list(dict.fromkeys(path for files in direct.values() for path in files))
+    for path, pairs in mapped.items():
+        for suite, target in pairs:
+            pick(target, suite, f"file-tests map for {path}")
     listed: list[str] | None = None
     for target in config.targets:
-        if target.name not in direct and target.name not in dependents:
+        if (
+            target.name in direct
+            or target.name in dependents
+            or any(target in owners for owners in owners_of.values())
+        ):
+            names.append(target.name)
+        if target.name not in rest and target.name not in dependents:
             continue
-        names.append(target.name)
         own = None
         if target.name not in dependents:
-            own = narrowed(root, target, direct[target.name])
+            own = narrowed(root, target, rest[target.name])
         if own is not None:
             for suite, path in own:
                 pick(target, suite, f"naming rule of {target.name} for {path}")
             continue
         why = (
-            [f"{target.name} changed: {', '.join(direct[target.name])}"]
-            if target.name in direct
+            [f"{target.name} changed: {', '.join(rest[target.name])}"]
+            if target.name in rest
             else []
         )
         why += [
-            f"{target.name} depends on {origin}, changed: {', '.join(direct[origin])}"
+            f"{target.name} depends on {origin}, changed: {', '.join(rest[origin])}"
             for origin in dependents.get(target.name, [])
             if origin != target.name
         ]
@@ -477,7 +607,7 @@ def select(
                 if not found:
                     return result(
                         "full",
-                        f"target {target.name}: tests glob {entry} matches no file",
+                        f"target {target.name}: tests glob {entry} matches no file{note}",
                         full_files=changed_files,
                     )
             for suite in found:
@@ -486,12 +616,12 @@ def select(
     if not reasons:
         return result(
             "full",
-            f"the affected targets declare no tests: {', '.join(names)}",
+            f"the affected targets declare no tests: {', '.join(names)}{note}",
             full_files=changed_files,
         )
     changed_in = ", ".join(t.name for t in config.targets if t.name in direct)
     answer = result(
-        "selected", f"changed: {changed_in}", names, list(reasons), suite_reasons=reasons
+        "selected", f"changed: {changed_in}{note}", names, list(reasons), suite_reasons=reasons
     )
     return answer | {"owners": owners_of, "changed": changed_files}
 

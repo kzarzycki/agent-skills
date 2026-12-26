@@ -64,6 +64,8 @@ A helper that several targets' tests use belongs in its own target they `depends
 | `skip_suites` | quarantined suites, removed from a selection |
 | `known_suites` | every suite that exists |
 | `known_suites_command` | a command that prints every suite that exists, one a line (not with `known_suites`) |
+| `file_tests_command` | a command that prints which test files exercise each source file ([below](#file-to-tests-map)) |
+| `file_tests_max_age_days` | a map older than this is not used; default 7 |
 
 Globs are relative to the repo root. `*` and `?` stay inside one path segment, `**` crosses them, `[` is
 literal, and there is no `{a,b}`: list each alternative. `*.md` is therefore the root's markdown only; write `**/*.md` for all of it. In a `naming_rules` entry
@@ -90,6 +92,34 @@ A suite declared by two targets is printed once in each of their templates. The 
 `graph_command` runs at the repo root without a shell, is split like a shell line and prints JSON or YAML of the
 shape `{"targets": [...]}`, each entry as above. `known_suites_command` runs the same way. Each has 300 seconds.
 Both run code from the checkout under test, as the repo's other checks do.
+
+## File-to-tests map
+
+A naming rule covers one test per source file. A shared file that many tests exercise has no such name, so it
+runs its target and every dependent. `file_tests_command` replaces that with the repo's own measured list (from
+coverage, a build graph or a test-impact tool; the selector collects nothing). It runs like `graph_command`, only
+when a changed file reaches a target, and prints JSON:
+
+```json
+{"commit": "4f2a9c1", "generated_at": "2026-01-31T02:00:00Z",
+ "files": {"lib/money.x": ["tests/cart_test.x", "tests/invoice_test.x"]}}
+```
+
+`files` and at least one of `commit` and `generated_at` are required, and no other key is allowed. The age is
+taken from `generated_at` (ISO 8601 with a time zone), else from the date of `commit`, which the checkout must
+have. Paths are relative to the repo root.
+
+A changed file in the map selects its listed tests only: neither its target nor the targets that depend on it
+run whole for it, so the list has to name the tests of every target that exercises the file. Each listed test is
+selected as the `suite` of a naming rule whose `test` is that same file, else as its path where a target's
+`tests` hold it.
+
+A changed file is selected as without a map, and the other files keep their mapped tests, when it is not listed,
+its list is empty, it was deleted, or a listed test is gone or has no rule or `tests` entry. When the command
+fails, prints another shape, or is older than `file_tests_max_age_days` or dated in the future, no file uses the
+map and the answer's `reason` says why. A test written after the map was made is not in it: the age limit and
+the nightly's full run bound that. If the command reads a committed file, list it in `full_suite_globs`, so a
+change to the map can't narrow its own run.
 
 ## What happens to a selection
 
