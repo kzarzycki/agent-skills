@@ -250,6 +250,9 @@ def test_land_wait_ceiling_asks_the_owner(
     lands = events_pushed
     monkeypatch.setattr(approvals, "time", Clock())
     monkeypatch.setattr(approvals, "QUEUE_POLL", approvals.POLL)
+    # a few rounds, not the 2 hours the policy's `timeouts` derive (#4728)
+    wait = 6 * approvals.POLL
+    monkeypatch.setattr(approvals, "land_wait", lambda: wait)
     lands["open"](7, {"7.txt": "7\n"})
     hold_lock(lands)
     code, lines = lands["land"]("7", "--wait")
@@ -257,7 +260,7 @@ def test_land_wait_ceiling_asks_the_owner(
     event = lands["event"]("pr7")
     assert event and event["state"] == "needs-owner"
     question = git_in(lands["origin"], "show", "refs/loop/land/pr7:question.md")
-    assert "stopped after 2 hours" in question
+    assert f"stopped after {approvals.said_span(wait)}" in question
 
 
 def test_land_waiting_on_the_owners_go_ends_needs_owner(
