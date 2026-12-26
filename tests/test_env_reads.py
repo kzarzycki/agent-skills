@@ -153,6 +153,48 @@ def test_a_test_started_by_a_git_hook_does_not_see_the_hooks_repository(tmp_path
     assert set(GIT_REPO_VARIABLES) <= set(test_env.RUNNER)
 
 
+def test_git_config_isolation(tmp_path: Path) -> None:
+    """#5110: with git's local env vars (including GIT_DIR and GIT_CONFIG) pointing at a throwaway repository, an
+    affected test passes and leaves that repository's `.git/config` byte-identical."""
+    listed = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert set(listed) <= set(test_env.GIT_REPO)
+    outer = tmp_path / "outer"
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    config = outer / ".git" / "config"
+    before = config.read_bytes()
+    env = {
+        **os.environ,
+        "GIT_DIR": str(outer / ".git"),
+        "GIT_COMMON_DIR": str(outer / ".git"),
+        "GIT_INDEX_FILE": str(outer / ".git" / "index"),
+        "GIT_WORK_TREE": str(outer),
+        "GIT_CONFIG": str(config),
+    }
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "gatekeeper/tests/test_approvals_record_idempotent.py::test_a_record_pushed_again_with_a_later_time_is_success",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-1500:]
+    assert config.read_bytes() == before
+
+
 # slow: a nested pytest of the selector's two whole test files (72 tests, serial), so its time is theirs: 31-38 s alone
 # (#4087), 12 s since test_affected_tests.py parses each source once (#4202), over 60 s on a loaded nightly before
 @pytest.mark.slow
