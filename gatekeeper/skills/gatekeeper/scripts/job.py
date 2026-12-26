@@ -84,6 +84,7 @@ EXIT_REFUSED = 2
 
 PR_SET_CHILD_SUBREAPER = 36
 GROUP_RELISTS = 3
+TASK_RELISTS = 3  # of a process's threads: one replacing them without end must not hold a scan
 TERMINAL_STATUSES = ("exited", "stopped")
 GROUP_EMPTIED = "group_emptied"  # in a record: the kernel was seen to hold no process of its group
 
@@ -255,21 +256,35 @@ def _start_id(pid: int) -> str | None:
     return None
 
 
+def _runs(task: Path) -> bool:
+    """Whether the `/proc` task `task` still runs."""
+    try:
+        text = (task / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    state = text[text.rfind(")") + 1 :].split()[:1]
+    return bool(state) and state[0] not in ("Z", "X", "x")
+
+
 def _live_tasks(process: Path) -> Iterator[Path]:
     """The tasks of the `/proc` entry `process` that still run. A process whose main thread alone has ended
-    (`pthread_exit`) reads as a zombie while its other threads run on."""
-    try:
-        tasks = list((process / "task").iterdir())
-    except OSError:
-        return
-    for task in tasks:
+    (`pthread_exit`) reads as a zombie while its other threads run on. A caller that takes a next one got no
+    answer yet, so where another thread ended meanwhile, they are listed again, up to TASK_RELISTS times: it may
+    have started a replacement the list lacks."""
+    for _ in range(1 + TASK_RELISTS):
         try:
-            text = (task / "stat").read_text(encoding="utf-8", errors="replace")
+            tasks = list((process / "task").iterdir())
         except OSError:
-            continue
-        state = text[text.rfind(")") + 1 :].split()[:1]
-        if state and state[0] not in ("Z", "X", "x"):
-            yield task
+            return
+        ended = False
+        for task in tasks:
+            if _runs(task):
+                yield task
+                ended = ended or not _runs(task)
+            elif task.name != process.name:  # the main thread's end is what brings a caller here
+                ended = True
+        if not ended:
+            return
 
 
 def _live_task(process: Path) -> Path | None:
