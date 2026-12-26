@@ -3,9 +3,9 @@
 `partition` puts every open PR and every live session but a coordinator's in exactly one row of `main` (started epics
 and standalone work), `parked` (the same, on `loop:hold` or paused in the manifest) or `other_work` (the folded
 groups, the owner's idle chats among them). A row's state comes from open asks, holds, running sessions, closed stories,
-merged PRs and the open PRs and issues its own wait on, never from GitHub's `updatedAt`, which a comment or a bot edit
-moves. An approved issue nobody works on is in no row: it is in `ready`, and its epic's row counts it. It reads and
-writes nothing."""
+merged PRs, recent non-merge commits on open PRs and the open PRs and issues its own wait on, never from GitHub's
+`updatedAt`, which a comment or a bot edit moves. An approved issue nobody works on is in no row: it is in `ready`, and
+its epic's row counts it. It reads and writes nothing."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 Ref = tuple[str, int]  # ("owner/repo", number): issues and PRs share one sequence
 DAY = 86400
+COMMIT_WINDOW = DAY  # non-merge commit on an open PR keeps work "moving" for 24 h
 INF = float("inf")
 HOLD = "loop:hold"
 # the default order
@@ -600,16 +601,23 @@ def shape(
     refs |= {ref for sid in row.sessions for ref in work.items[sid]}
     refs |= {r for x in row.entry.get("prs") or [] if (r := work.ref(x))}
     landed = {pr for ref in refs for pr in work.landed.get(ref, ())}
-    times = [work.closed.get(ref) or 0 for ref in refs | landed]
-    times += [
+    closed_times = [work.closed.get(ref) or 0 for ref in refs | landed]
+    closed_times += [
         ts(s.get("closed_at"))
         for ref in row.issues
         for s in work.issues[ref].get("stories") or []
         if s.get("closed_at")
     ]
+    commit_times = [
+        ts(p.get("last_commit_at"))
+        for ref in row.linked_prs
+        if (p := work.prs.get(ref)) and p.get("last_commit_at")
+    ]
     live = [work.sessions[sid] for sid in row.linked_sessions]
     running = sum(1 for s in live if s.get("status") == "running")
-    last = now if running else max(times, default=0) or None
+    closed_last = max(closed_times, default=0) or None
+    commit_last = max(commit_times, default=0) or None
+    last = now if running else max([*closed_times, *commit_times], default=0) or None
     issues = [(ref, work.issues[ref]) for ref in row.issues]
     prs = [(ref, work.prs[ref]) for ref in row.prs]
     mine = sorted(
@@ -630,7 +638,11 @@ def shape(
         state = "parked"
     elif total and done >= total and not row.linked_prs:
         state = "all_stories_done"
-    elif running or (last and now - last < window):
+    elif (
+        running
+        or (closed_last and now - closed_last < window)
+        or (commit_last and now - commit_last < COMMIT_WINDOW)
+    ):
         state = "moving"
     else:
         state = "waiting" if blockers else "stalled"

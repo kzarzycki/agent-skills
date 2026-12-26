@@ -378,7 +378,7 @@ function initRow(it) {
   if (it.ready) chips.push('<a class="chip" href="#ready-'+esc(it.id)+'" data-tab="ready">'+it.ready+' ready to build</a>');
   if (it.cost != null) chips.push('<span title="cost of its PRs\' sessions, 7 days">'+usd(it.cost)+'</span>');
   if (it.last_used_at) chips.push('<span title="the latest use of the chat or a session under it">last used '+day(it.last_used_at)+' ('+ago(it.last_used_at)+')</span>');
-  else chips.push('<span title="a story closed or a PR merged">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
+  else chips.push('<span title="a story closed, a PR merged, or a non-merge commit on an open PR">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
   if (it.created_at) chips.push('<span>opened '+ago(it.created_at)+'</span>');
 
   let body = "";
