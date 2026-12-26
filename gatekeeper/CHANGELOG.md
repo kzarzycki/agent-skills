@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.195 - 2026-12-26
+
+- A cancelled or skipped check on the default branch's tip no longer reads as a red base in `check merge` and
+  `land`: only `FAILURE`, `TIMED_OUT`, `STARTUP_FAILURE` or `ERROR` does, so `ACTION_REQUIRED` and `STALE` no longer
+  count either (#5153).
+- `job.py` lists a process's threads again, a limited number of times, when one ended during the scan, or the list
+  came back short, and no other answered, so a detached process that has just replaced its last thread is still
+  matched to its job (#5336).
+- `select_affected.py` takes an optional file-to-tests map (`file_tests_command`, `file_tests_max_age`): a changed
+  file the map lists runs only its listed tests, and a missing, invalid or stale map, or a file it can't answer for,
+  selects as before (#5401).
+
 ## 0.37.194 - 2026-12-25
 
 - No changes in this package; bumped in lockstep.

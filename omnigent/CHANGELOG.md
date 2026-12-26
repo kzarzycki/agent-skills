@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.195 - 2026-12-26
+
+- A cloud session's brief has its VM clone the pack release the starting driver was installed from, not the newest tag, so the scripts match the role text it carries; a `Pack:` line also takes a `-dev` tag (#5283).
+- A cloud session's preamble and nudge tell it to add `--stall 0` when waiting on a `cloud_verifier.py verify` run (#5301).
+
 ## 0.37.194 - 2026-12-25
 
 - `omnigent-agents`: a cloud start or wait that fails on a vendor's spent daily quota cools that cloud pool down, so
