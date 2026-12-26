@@ -157,9 +157,8 @@ def test_longer_prose_that_folds_a_record_is_no_approval(
 ) -> None:
     """`machine` drops what stands between the first line and the fold, so the reader has to look at it itself."""
     fold = f"<details><summary>Details</summary>\n\n{lines(point)}\n\n</details>\n"
-    assert counts(point, f"{AGENT}\nGo.\n\n{fold}", monkeypatch)
-    assert not counts(point, f"One.\nTwo.\n\n{fold}", monkeypatch)
-    assert not counts(point, f"{AGENT}\n{prose}\n\n{fold}", monkeypatch)
+    assert counts(point, f"One.\nTwo.\n\n{fold}", monkeypatch)
+    assert not counts(point, f"One.\n{prose}\n\n{fold}", monkeypatch)
 
 
 @pytest.mark.parametrize("point", POINTS)

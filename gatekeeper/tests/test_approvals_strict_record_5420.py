@@ -102,22 +102,13 @@ def test_status_approved_is_accepted_but_does_not_bypass_commit_status(
 
 
 @pytest.mark.parametrize("point", POINTS)
-@pytest.mark.parametrize(
-    "prose",
-    [
-        "Here is an example of the record format.",
-        "Do not treat this as a merge go.",
-        "Explaining how gatekeeper parses approval records.",
-        "This record was refused by the owner.",
-        "Approved by someone else entirely.",
-    ],
-)
-def test_plain_prose_above_record_is_refused(
-    point: str, prose: str, monkeypatch: pytest.MonkeyPatch
+def test_one_plain_sentence_above_record_still_counts_while_refused_status_does_not(
+    point: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    body = record_body(point)
-    assert not counts(point, f"{prose}\n{body}", monkeypatch)
-    assert not counts(point, approvals.fold(prose, "Summary.", body), monkeypatch)
+    """Per owner decision, one plain sentence atop a valid record keeps working, while `Status: refused` is always refused."""
+    prose = "Approved by the owner on a card."
+    assert counts(point, f"{prose}\n{record_body(point)}", monkeypatch)
+    assert not counts(point, f"{prose}\n{record_body(point, 'Status: refused')}", monkeypatch)
 
 
 def test_voice_line_with_extra_prose_before_fold_is_refused(

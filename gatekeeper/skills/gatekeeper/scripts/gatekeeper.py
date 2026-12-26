@@ -96,20 +96,8 @@ POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
 VOICED = {"owner": "Approved by the owner."}
-# the exact voice sentences `provenance()` and `adopted()` write atop a record (record_lines): arbitrary prose above a
-# record is refused (#5420)
-VOICE_LINES = frozenset(
-    {
-        *VOICED.values(),
-        "Approved by the owner on a card.",
-        "Recorded by an agent session, with no card.",
-        "Approved from a terminal.",
-        "Approved by an account GitHub no longer names.",
-    }
-)
-VOICE_LOGIN = re.compile(r"Approved by [A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\.")
-# one plain summary line under the heading in a folded record (record_lines): starts with a letter and holds no `:`,
-# `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
+# any other line that may stand atop a record (record_lines): one plain sentence. It starts with a letter and holds no
+# `:`, `<` or backtick, so a quote, a list item, a code fence, an HTML comment or another record's line is none
 LEADING = re.compile(r"[^\W\d_][^:<`]*")
 # the harnesses' own variables that say an agent session runs `approve` (provenance); a runner's are its adapter's to
 # read (`ask.py session`), since the gatekeeper names no runner (#4683)
@@ -3500,11 +3488,6 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
-def _is_voice_line(line: str) -> bool:
-    """Whether `line` is one of the exact provenance voice sentences `gatekeeper.py` writes atop a record (#5420)."""
-    return line in VOICE_LINES or bool(VOICE_LOGIN.fullmatch(line))
-
-
 def _has_refused_status(lines: Iterable[str]) -> bool:
     """Whether any `Status:` line in `lines` has a value other than `approved` (#5420)."""
     for line in lines:
@@ -3516,21 +3499,19 @@ def _has_refused_status(lines: Iterable[str]) -> bool:
 
 def record_lines(body: str, *headings: str) -> list[str]:
     """A record's lines as a parser reads them, from the one of `headings` it opens with; none for any other comment.
-    At most one line may stand atop the heading, and only an exact provenance voice sentence (_is_voice_line), never
-    arbitrary prose (#5304, #5420). A folded record shows at most that first line and one plain summary line (LEADING)
-    before the fold, since `machine` drops what stands between them: longer prose that folds a record quotes it."""
+    At most one line may stand atop the heading: VOICED's, or a plain sentence (LEADING), whose words decide nothing
+    (#5304). A folded record shows that sentence and one summary line before the fold, no more, since `machine` drops
+    what stands between them: longer prose that folds a record quotes it."""
     lines = machine(body).strip().splitlines()
-    if not lines:
-        return []
-    folded = machine(body) != body
-    if folded:
-        top = body.split("<details>", 1)[0].strip().splitlines()
-        if len(top) > 2:
-            return []
-        if len(top) == 2 and not LEADING.fullmatch(top[1].strip()):
-            return []
-    if lines[0].strip() not in headings:
-        if not _is_voice_line(lines[0].strip()):
+    if lines and lines[0].strip() not in headings:
+        folded = machine(body) != body
+        top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
+        if lines[0].strip() in VOICED.values():
+            if folded and (
+                len(top) > 2 or (len(top) == 2 and not LEADING.fullmatch(top[1].strip()))
+            ):
+                return []
+        elif len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
             return []
         lines = lines[1:]
     return lines if lines and lines[0].strip() in headings else []
