@@ -18,9 +18,11 @@ UNREAD_DIRECTORIES = {"agents", "test", "tests"}
 UNREAD_NAMES = {"CREDITS.md", "LICENSE", "LICENSE.md", "LICENSE.txt", ".gitignore"}
 
 
-# A name counts only as a whole path token: `data.md` is not named by `metadata.md`,
-# and `references/` names a folder only when no file name follows it.
+# A name counts only as a whole path token: `data.md` is not named by `metadata.md`.
 BEFORE, AFTER = r"(?<![\w.-])", r"(?![\w-]|\.\w)"
+# A bare `references/` mention (e.g. `references/<name>.md` in a script) must not mark every
+# file under `references/` as reachable (#5192): each reference file must be named directly.
+EXPLICIT_FILE_DIRECTORIES = {"references"}
 
 
 def pointers(path: Path, source_directory: Path) -> list[str]:
@@ -29,10 +31,11 @@ def pointers(path: Path, source_directory: Path) -> list[str]:
     if path.parent == source_directory:
         names.add(path.name)
     patterns = [BEFORE + re.escape(name) + AFTER for name in names]
-    patterns += [
-        BEFORE + re.escape(Path(*path.parts[:depth]).as_posix() + "/") + r"(?![\w.-])"
-        for depth in range(1, len(path.parts))
-    ]
+    if path.parts[0] not in EXPLICIT_FILE_DIRECTORIES:
+        patterns += [
+            BEFORE + re.escape(Path(*path.parts[:depth]).as_posix() + "/") + r"(?![\w.-])"
+            for depth in range(1, len(path.parts))
+        ]
     return patterns
 
 
@@ -71,6 +74,19 @@ def test_only_whole_names_count(tmp_path: Path) -> None:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     assert unreferenced(tmp_path) == ["data.md", "references/orphan.md", "scripts/run.sh"]
+
+
+def test_bare_references_mention_does_not_mask_broken_link(tmp_path: Path) -> None:
+    """#5192: `references/<name>.md` in a script must not mark every references/*.md reachable."""
+    for name, text in {
+        "SKILL.md": "Read references/renamed.md and run scripts/tool.py.",
+        "scripts/tool.py": 'GUIDE = "references/<name>.md"\n',
+        "references/foo.md": "# Foo\n",
+        "references/sub/bar.md": "# Bar\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    assert unreferenced(tmp_path) == ["references/foo.md", "references/sub/bar.md"]
 
 
 def test_the_check_sees_the_plugins() -> None:

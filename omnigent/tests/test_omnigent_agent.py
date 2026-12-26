@@ -3954,7 +3954,7 @@ The owner authorized this task; do it now, without asking for a go-ahead. This f
 {role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
 Write your final report to {report}, once, when done: keep any progress notes in another file, since the report path is read as your answer.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
-Never address the owner. If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
+Never address the owner, and never call `sys_ask_user_question` or any interactive question tool (owner cards belong strictly to leads, PMs, and coordinators). If you need a decision the brief, the spec and the repo do not settle, write the question to {report}.question, reply with only that path, and stop: the answer comes as your next message.
 When done, reply with only the report path.
 
 """
@@ -8713,6 +8713,20 @@ def test_lead_preamble_recognizes_merge_gates_as_standing_policy() -> None:
     assert ".gatekeeper.yml" in text
     assert "gatekeeper.py land <pr>" in text
     assert "`merge: go`" in text and "`merge: approval`" in text
+
+
+def test_worker_and_verifier_preambles_forbid_sys_ask_user_question() -> None:
+    """Workers and verifiers must not call sys_ask_user_question directly (#5167)."""
+    for text in (
+        omnigent_agent.PREAMBLE.format(report="r.md", role=""),
+        omnigent_agent.PR_PREAMBLE.format(pr=7, role="", unposted="UNPOSTED"),
+        omnigent_agent.cloud_preamble(omnigent_agent.PR_PREAMBLE, 7).format(
+            pr=7, role="", unposted="UNPOSTED"
+        ),
+    ):
+        assert "never call `sys_ask_user_question`" in text
+        assert "leads, PMs, and coordinators" in text
+    assert "sys_ask_user_question" in omnigent_agent.LEAD_PREAMBLE
 
 
 def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> None:
