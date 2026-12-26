@@ -111,7 +111,7 @@ detached run's wrapper tells the session that started it (e.g. ``LOOP_NOTIFY="py
 <this script> relay --from gate <session>"``) and that session can end its turn instead of waiting. ``run`` and ``wait`` fail, naming
 the paths, when a host child reports with a tracked change in its workspace that ``run`` did not see
 at the start (a standalone ``wait``: any). ``status`` prints one line per session:
-its state, queued inputs and last assistant message (``(none)`` before its first).
+its state and queued inputs, then the time of its latest item and its last assistant message (``(none)`` before its first).
 ``report`` prints a file through the session's file API, from any host: an absolute ``<path>`` is
 read on the session's host, a relative one in its workspace.
 A directory prints its entries one per line; exit 4 for a missing file, 1 for any other failure.
@@ -2084,6 +2084,13 @@ CLOUD_LEAD_VERIFIER = (
     " ends reach you by `sys_session_subscribe`, a PR's checks, labels and merge by `sys_session_link_pr` and `sys_pr_watch`; nothing else"
     " wakes you, so end no turn on a wait you subscribed to nothing for.\n"
 )
+# A cloud session's preamble without --pr (with it, PR_PREAMBLE's UNPOSTED reply is the same way out): a VM can lose
+# GitHub's API while git still pushes, and one that stops there stalls its parent, which can post the text (#957).
+CLOUD_NO_GITHUB = (
+    "If GitHub's API stops answering (`gh` and `curl` fail, `git push` still works), never stop on that alone: push"
+    " your branch, then end the turn giving the branch, its head SHA and the full issue, PR or comment text you could"
+    " not post, for whoever started this session to post.\n"
+)
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
 # cloud session logs its own gh calls with gh-quota's shim and posts the tally, which no host can read in the VM.
 CLOUD_GH_QUOTA = (
@@ -2376,7 +2383,7 @@ def cloud_preamble(
 ) -> str:
     """``preamble`` for an ``acp:claude-cloud`` session: its detach sentence replaced by
     ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
-    ``pack_line(brief)`` (with ``CLOUD_LEAD_VERIFIER`` before ``CLOUD_NO_PUSH`` for a ``lead``) before its closing blank line, and without ``pr`` each report-file line in its ``CLOUD_REPLIES`` form."""
+    ``pack_line(brief)`` (with ``CLOUD_LEAD_VERIFIER`` before ``CLOUD_NO_PUSH`` for a ``lead``) before its closing blank line, and without ``pr`` ``CLOUD_NO_GITHUB`` and each report-file line in its ``CLOUD_REPLIES`` form."""
     if not pr:
         for old, new in CLOUD_REPLIES.items():
             preamble = preamble.replace(old, new)
@@ -2384,6 +2391,7 @@ def cloud_preamble(
     return (
         preamble.removesuffix("\n")
         + CLOUD_NOTE
+        + ("" if pr else CLOUD_NO_GITHUB)
         + CLOUD_HELPER
         + CLOUD_BRANCHES
         + (CLOUD_LEAD_VERIFIER if lead else "")
@@ -10893,6 +10901,16 @@ def stuck_minutes(info: dict, items: list[dict]) -> int | None:
     return int(quiet // 60) if quiet > STUCK_SECONDS else None
 
 
+def latest_item(items: list[dict]) -> str:
+    """The line saying when the newest dated item of a history arrived, so an old last message beside a running turn
+    doesn't read as its state (#953); ``""`` when none has a date."""
+    dated = [float(i["created_at"]) for i in items if i.get("created_at")]
+    if not dated:
+        return ""
+    at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(max(dated)))
+    return f"\nlatest item: {at}"
+
+
 def observe(
     og: Omnigent, sid: str, idle_since: dict[str, tuple], baseline: bool = False
 ) -> tuple[tuple, str]:
@@ -10911,7 +10929,7 @@ def observe(
     head = f"{sid} {info.get('title') or ''}".rstrip()
     if queued := len(info.get("pending_inputs") or []):
         head += f" ({queued} queued input{'s' if queued > 1 else ''})"
-    tail = f"\nlast message: {last_said(items)}"
+    tail = f"{latest_item(items)}\nlast message: {last_said(items)}"
     lid = last.get("id") if last else None
     if info.get("archived"):
         return ("archived",), f"{head}: archived{tail}"
@@ -11730,7 +11748,8 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--author",
             choices=AGENTS,
-            help="model family that wrote the diff; a verifier of the same family needs --same-family",
+            help="model family that wrote the diff; a verifier of the same family needs --same-family; without --role"
+            " the child takes the verifier role",
         )
         p.add_argument(
             "--author-model",
@@ -12439,6 +12458,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             ok, line = capacity(cpu=not args.cloud)
             print(line)
             return 0 if ok else 1
+        if args.cmd in ("run", "start") and args.author and args.role is None:
+            # only a verifier has an author to name; without the role its report has no format the gate reads (#948)
+            args.role = resolve_role("verifier")
+            print(f"--author without --role: a verifier, role file {args.role}", file=sys.stderr)
         if args.cmd in ("run", "start", "brief") and args.role is not None:
             args.role = resolve_role(args.role)
             if not declares(role_fields(args.role), "label-only"):

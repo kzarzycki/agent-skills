@@ -1262,7 +1262,9 @@ def test_a_lock_another_land_took_meanwhile_stays_theirs(
     monkeypatch.setattr(approvals, "merges", broken_and_taken)
     _, lines = lands["land"]("7")
     assert lands["lock"]() == theirs[0]
-    assert lines[-1].startswith(f"the landing lock {NAME} was not released: ")
+    assert lines[-1] == (
+        f"the landing lock {NAME} was already taken by another land: nothing to release"
+    )
 
 
 def test_breaking_a_stale_lock_leaves_one_another_land_took_first(
