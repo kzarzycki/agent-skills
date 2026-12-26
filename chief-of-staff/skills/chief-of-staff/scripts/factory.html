@@ -333,6 +333,16 @@ function render() {
   ops += '</section>';
 
   h += ops;
+  const repoIdeas = repos.flatMap(r => (r.ideas || []).concat((r.issues || []).filter(isIdea)).map(i => ({...i, repo: i.repo || r.repo})));
+  const allIdeas = d.ideas != null ? d.ideas : repoIdeas;
+  if (allIdeas.length) {
+    const ideaRow = i => R('<span class="chip">idea</span>'+(i.repo ? '<span class="chip">'+esc(i.repo)+'</span>' : ''),
+      a(i.url, "#"+i.number+" "+esc(i.title)), '<span>'+ago(i.updated)+'</span>');
+    h += '<section class="zone" id="ideas-zone"><div class="zone-body">'
+      + '<details class="fold" id="ideas"'+(isOpen("ideas", false)?" open":"")+'><summary>Ideas ('+allIdeas.length+')</summary>'
+      + rows(allIdeas, ideaRow)
+      + '</details></div></section>';
+  }
   $("#app").className = ""; $("#app").innerHTML = h;
 }
 
@@ -426,26 +436,29 @@ const readyGroup = g => '<div class="sub" id="'+(g.id == null ? "standalone-read
   + readySort(g.items).map(i => R('<span class="chip">'+esc(i.repo)+'</span>'+(i.bug ? '<span class="tag approval">bug</span>' : ''), ik(i)+a(i.url, "#"+i.number+" "+esc(i.title)),
     i.approved_at ? '<span title="approved '+day(i.approved_at)+'">waiting '+ago(i.approved_at).replace(" ago", "")+'</span>' : "approval time unknown")).join("");
 
+const isIdea = i => (i.labels || []).some(l => String(l).toLowerCase() === "idea");
+
 function repoBlock(r) {
-  const flight = r.prs || [], fail = flight.filter(p => p.ci === "fail").length, own = (r.issues||[]).filter(i => i.needs_owner).length;
+  const activeIssues = (r.issues||[]).filter(i => !isIdea(i));
+  const flight = r.prs || [], fail = flight.filter(p => p.ci === "fail").length, own = activeIssues.filter(i => i.needs_owner).length;
   const count = s => flight.filter(p => p.stage === s).length;
   const facts = [["Building","Verifying","Queued"].filter(count).map(s => count(s)+" "+s.toLowerCase()).join(", ") || "no open PRs",
     fail ? fail+" failing CI" : "", own ? own+" need you" : "", (r.merged||[]).length ? r.merged.length+" merged 48h" : ""].filter(Boolean).join(" · ");
-  const byNum = Object.fromEntries((r.issues||[]).map(i => [i.number, i])), prBy = Object.fromEntries(flight.map(p => [p.number, p]));
+  const byNum = Object.fromEntries(activeIssues.map(i => [i.number, i])), prBy = Object.fromEntries(flight.map(p => [p.number, p]));
   const prRow = p => R(stage(p.stage), kind(p.draft ? "draft" : "pr")+a(p.url, "#"+p.number+" "+esc(p.title)),
     ci(p.ci) + (p.hold ? '<span class="chip st-warn">⏸ hold</span>' : '') + claimChip(p) + (p.cost ? '<span class="chip" title="cost of its sessions, 7 days">'+usd(p.cost)+'</span>' : '') + sessLinks(p.sessions) + '<span>'+ago(p.updated)+'</span>');
   const nest = i => (i.prs||[]).filter(n => prBy[n]).map(n => '<div class="nest">'+prRow(prBy[n])+'</div>').join("");
   const issRow = i => R(istage(i), ik(i)+a(i.url, "#"+i.number+" "+esc(i.title)), (i.epic ? "" : claimChip(i)) + sessLinks(i.sessions) + '<span>'+ago(i.updated)+'</span>') + nest(i);
-  const nested = new Set((r.issues||[]).flatMap(i => i.prs || []));
+  const nested = new Set(activeIssues.flatMap(i => i.prs || []));
   const alone = flight.filter(p => !nested.has(p.number));
-  const epics = (r.issues||[]).filter(i => i.epic);
+  const epics = activeIssues.filter(i => i.epic);
   let b = "";
   if (epics.length) b += '<div class="sub">Epics ('+epics.length+')</div>' + epics.sort(byStage).map(e => sub("e-"+r.repo+"-"+e.number,
       epicStage(e)+' '+kind("epic")+esc(e.title)+' <span class="sm">'+e.progress[0]+'/'+e.progress[1]+' stories done'+(e.next ? ' · next: '+esc(e.next) : e.progress[1] && e.progress[0] === e.progress[1] && !(e.prs||[]).length ? ' · next: close the epic' : '')+'</span>'+sessLinks(e.sessions)+' '+a(e.url, "#"+e.number),
       nest(e) + rows((e.children||[]).map(n => byNum[n]).filter(Boolean).sort(byStage), issRow, "No open stories."))).join("");
   const order = ["Queued","Verifying","Building"];
   b += sub("prs-"+r.repo, "Pull requests with no listed issue ("+alone.length+" of "+flight.length+")", rows(alone.sort((x,y) => order.indexOf(x.stage)-order.indexOf(y.stage) || (y.ci==="fail")-(x.ci==="fail")), prRow, flight.length ? "Every open PR sits under its issue." : "No open PRs."), true);
-  const loose = (r.issues||[]).filter(i => !i.epic && !(i.parent in byNum));
+  const loose = activeIssues.filter(i => !i.epic && !(i.parent in byNum));
   const ideas = loose.filter(i => i.stage === "Idea"), specd = loose.filter(i => i.stage !== "Idea");
   if (specd.length) b += sub("iss-"+r.repo, "Issues past idea ("+specd.length+")", rows(specd.sort(byStage), issRow));
   b += sub("ideas-"+r.repo, "Ideas and open questions ("+ideas.length+(r.issues_capped ? ", newest 1,000 open issues only" : "")+")", rows(ideas, issRow));

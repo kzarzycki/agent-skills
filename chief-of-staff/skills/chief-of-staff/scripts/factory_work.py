@@ -200,7 +200,12 @@ class Work:
     def __init__(self, repos: list[dict], sessions: list[dict], aliases: dict) -> None:
         self.aliases = aliases
         self.repos = {r["full"]: r for r in repos}
-        self.issues = {(r["full"], i["number"]): i for r in repos for i in r.get("issues") or []}
+        self.issues = {
+            (r["full"], i["number"]): i
+            for r in repos
+            for i in r.get("issues") or []
+            if not any(str(label).lower() == "idea" for label in (i.get("labels") or []))
+        }
         self.prs = {(r["full"], p["number"]): p for r in repos for p in r.get("prs") or []}
         self.sessions = {s["id"]: s for s in sessions if not is_coordinator(s)}
         self.started: dict[
