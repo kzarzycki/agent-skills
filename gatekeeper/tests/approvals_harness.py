@@ -204,8 +204,10 @@ def refs(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         held: str,
         command: str,
         env: dict[str, str],
-        _why: list[str] | None = None,
+        why: list[str] | None = None,
         inputs: str | None = None,
+        direct_only: bool = False,
+        where: str | None = None,
     ) -> dict[str, Any] | None:
         found = pushed.get(approvals.record_name(held, command))
         if found is None or (found["tree"], found["command"], found["env"]) != (held, command, env):
@@ -213,7 +215,25 @@ def refs(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         if inputs is not None and found.get("inputs") != inputs:
             return None
         ref = approvals.RECORD_REF.format(approvals.record_name(held, command))
-        return {**found, "exit": 0, "published": True, "ref": ref}
+        record = {**found, "exit": 0, "published": True, "ref": ref}
+        if direct_only and record.get("reused_from"):
+            if why is not None:
+                why.append(
+                    f"origin holds the record branch {ref}, but it was reused from"
+                    f" {record['reused_from']}, not run directly on tree {held}"
+                )
+            return None
+        if where is not None and not approvals.runner_satisfies(record, where):
+            if why is not None:
+                who = record.get("runner") or (
+                    "cloud fallback" if where == "host" else "an unknown runner"
+                )
+                why.append(
+                    f"origin holds the record branch {ref}, but it ran on"
+                    f" {who}, which does not satisfy `where: {where}`"
+                )
+            return None
+        return record
 
     monkeypatch.setattr(approvals, "record_ref", read)
     monkeypatch.setattr(approvals, "push_record", push)
