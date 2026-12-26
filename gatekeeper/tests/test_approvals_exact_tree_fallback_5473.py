@@ -556,3 +556,352 @@ def test_drop_records_enforces_age_at_prune_time_and_preserves_open_pr_exact_tre
     monkeypatch.setattr(approvals, "open_heads", list)
     approvals.drop_records([])
     assert loop_gate_branches(origin) == set()
+
+
+def test_narrowed_gate_record_enforces_unkeyed_and_where_host(
+    origin_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F9: `gate-record` resolves the narrowed step plan for both implicit and explicit narrowed commands so
+    `select.unkeyed` and `where` are enforced."""
+    base_head = origin_repo["head"]
+    pr_head, pr_tree = origin_repo["commit"]({"app.py": "value = 2\n"})
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+
+    host_narrowed_policy = gatekeeper_md(
+        "checks:\n"
+        "  changed: true narrowed\n"
+        "  steps:\n"
+        "    - name: tests\n"
+        "      command: true full\n"
+        "      where: host\n"
+    )
+    monkeypatch.setattr(
+        approvals, "project", lambda: (None, approvals.Policy(host_narrowed_policy))
+    )
+
+    words = approvals.tests_record_words(base_head, pr_head)
+    assert words is not None and words[-1] == approvals.NARROWED.strip()
+    with approvals.narrowed_to(base_head, pr_head):
+        narrowed = approvals.narrowed_gate()
+    assert narrowed is not None
+    narrowed_cmd, _, narrowed_env = narrowed
+
+    # Cloud record on a `where: host` narrowed step must be rejected for BOTH implicit and explicit gate-record
+    cloud_ref = approvals.push_record(
+        {
+            "head": pr_head,
+            "tree": pr_tree,
+            "command": narrowed_cmd,
+            "env": narrowed_env,
+            "time": _iso(int(time.time())),
+            "runner": "cloud/linux",
+        }
+    )
+    capsys.readouterr()
+    assert approvals.main(["gate-record", pr_head]) == 1
+    assert "where: host" in capsys.readouterr().out
+    assert approvals.main(["gate-record", pr_head, "--", *words]) == 1
+    assert "where: host" in capsys.readouterr().out
+
+    # Replacing with a host record makes BOTH implicit and explicit gate-record pass
+    git_in(origin_repo["work"], "push", "-q", "origin", f":{cloud_ref}")
+    approvals.push_record(
+        {
+            "head": pr_head,
+            "tree": pr_tree,
+            "command": narrowed_cmd,
+            "env": narrowed_env,
+            "time": _iso(int(time.time())),
+            "runner": "host/linux",
+        }
+    )
+    assert approvals.main(["gate-record", pr_head]) == 0
+    assert approvals.main(["gate-record", pr_head, "--", *words]) == 0
+
+    # Adding `select.unkeyed` rejects even the sound host narrowed record for BOTH implicit and explicit gate-record
+    unkeyed_narrowed_policy = gatekeeper_md(
+        "checks:\n"
+        "  changed: true narrowed\n"
+        "  steps:\n"
+        "    - name: tests\n"
+        "      command: true full\n"
+        "      where: host\n"
+        "select:\n"
+        "  unkeyed: [tests]\n"
+    )
+    monkeypatch.setattr(
+        approvals, "project", lambda: (None, approvals.Policy(unkeyed_narrowed_policy))
+    )
+    capsys.readouterr()
+    assert approvals.main(["gate-record", pr_head]) == 1
+    assert "select.unkeyed" in capsys.readouterr().out
+    assert approvals.main(["gate-record", pr_head, "--", *words]) == 1
+    assert "select.unkeyed" in capsys.readouterr().out
+
+
+def test_legacy_record_without_runner_rejected_for_where_linux_but_accepted_for_host_and_any(
+    origin_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F10: a legacy record without `Runner:` must NOT satisfy `where: linux` across `gate-record`, local reuse
+    (`ran_pass`), origin lookup (`origin_pass`), and `pending_gate`, while still satisfying `where: host` and
+    `where: any`."""
+    head, tree, command = origin_repo["head"], origin_repo["tree"], origin_repo["command"]
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+
+    # Push a legacy record (no `Runner:` line) to origin on a normal host ref
+    legacy_commit = approvals.record_commit(
+        {
+            "head": head,
+            "tree": tree,
+            "command": command,
+            "env": {},
+            "time": _iso(int(time.time())),
+            "inputs": LEGACY_INPUTS,
+        }
+    )
+    host_ref = approvals.RECORD_REF.format(approvals.record_name(tree, command))
+    git_in(origin_repo["work"], "push", "-q", "origin", f"{legacy_commit}:{host_ref}")
+
+    # Also store a local legacy record (no `runner` key) to exercise local reuse in `ran_pass`
+    approvals.stored(
+        {
+            "head": head,
+            "tree": tree,
+            "command": command,
+            "exit": 0,
+            "env": {},
+            "time": _iso(int(time.time())),
+            "step": "lint",
+            "inputs": LEGACY_INPUTS,
+        }
+    )
+
+    def _policy_for(where: str) -> dict[str, Any]:
+        text = gatekeeper_md(
+            "checks:\n  steps:\n"
+            f"    - name: lint\n      command: {command}\n      where: {where}\n      paths: [app.py]\n"
+        )
+        monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(text)))
+        return approvals.gate_plan()[0]
+
+    posted: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(approvals, "stated", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        approvals, "post_status", lambda h, ctx, desc, *_a: posted.append((h, ctx, desc))
+    )
+
+    # 1. Under `where: linux`, legacy record is rejected everywhere (local AND origin)
+    linux_step = _policy_for("linux")
+    assert approvals.ran_pass(head, tree, linux_step, show=False) is None
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+    assert approvals.ran_pass(head, tree, linux_step, show=False) is None
+    assert approvals.origin_pass(tree, linux_step) is None
+    assert approvals.pending_gate(7, head) is False
+    assert posted == []
+    capsys.readouterr()
+    assert approvals.main(["gate-record", head]) == 1
+    assert "where: linux" in capsys.readouterr().out
+
+    # 2. Under `where: host` and `where: any`, the same legacy record is still accepted
+    for allowed_where in ("host", "any"):
+        allowed_step = _policy_for(allowed_where)
+        posted.clear()
+        assert approvals.origin_pass(tree, allowed_step) is not None
+        assert approvals.ran_pass(head, tree, allowed_step, show=False) is not None
+        assert approvals.pending_gate(7, head) is True
+        assert len(posted) == 1
+        assert approvals.main(["gate-record", head]) == 0
+
+    # 3. Explicit `Runner: cloud/linux` and `Runner: host/linux` records satisfy `where: linux`
+    linux_step = _policy_for("linux")
+    for explicit_runner in ("cloud/linux", "host/linux"):
+        git_in(origin_repo["work"], "push", "-q", "origin", f":{host_ref}")
+        approvals.push_record(
+            {
+                "head": head,
+                "tree": tree,
+                "command": command,
+                "env": {},
+                "time": _iso(int(time.time())),
+                "inputs": LEGACY_INPUTS,
+                "runner": explicit_runner,
+            }
+        )
+        posted.clear()
+        assert approvals.origin_pass(tree, linux_step) is not None
+        assert approvals.ran_pass(head, tree, linux_step, show=False) is not None
+        assert approvals.pending_gate(7, head) is True
+        assert len(posted) == 1
+        assert approvals.main(["gate-record", head]) == 0
+
+
+def test_production_writers_emit_runner_and_runner_boundaries(
+    origin_repo: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F11: real `run_steps()` and `sharded()` write `Runner:` into published records, `record_held()` checks
+    `Runner:`, legacy cloud-tailed refs (`-<inputs12>`) are rejected for `where: host`, and `host/non-linux`
+    records are rejected for `where: linux`."""
+    head, tree, command = origin_repo["head"], origin_repo["tree"], origin_repo["command"]
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+    expected_runner = approvals.current_runner()
+
+    # 1. Real `run_steps()` writes `runner` into its record and published commit message
+    done = approvals.run_steps(head, tree, lambda: "")
+    assert done["code"] == 0 and len(done["records"]) == 1
+    ran_rec = done["records"][0]
+    assert ran_rec.get("runner") == expected_runner
+    pushed_ref = approvals.push_record(ran_rec)
+    read_back = approvals.record_ref(tree, command, {})
+    assert read_back is not None and read_back.get("runner") == expected_runner
+
+    # 2. `record_held()` accepts identical runner (even with a newer timestamp) and rejects runner mismatch/absence
+    assert approvals.record_held(pushed_ref, {**ran_rec, "time": "2026-02-02T00:00:00Z"}) is True
+    other_runner = "cloud/linux" if not expected_runner.startswith("cloud/") else "host/linux"
+    assert approvals.record_held(pushed_ref, {**ran_rec, "runner": other_runner}) is False
+    assert (
+        approvals.record_held(pushed_ref, {k: v for k, v in ran_rec.items() if k != "runner"})
+        is False
+    )
+
+    # 3. Real `sharded()` (`shards --record`) writes `Runner:` into the published shard record
+    suite_file = tmp_path / "suite.txt"
+    suite_file.write_text("item_a\n")
+    assert (
+        approvals.main(
+            [
+                "shards",
+                "--suite",
+                str(suite_file),
+                "--command",
+                "true",
+                "--record",
+                head,
+                "--shard",
+                "1",
+            ]
+        )
+        == 0
+    )
+    keyed = approvals.shard_command("true", 1, 1, ["item_a"])
+    shard_cmd, _, shard_env = approvals.command_line(keyed, "shards --command")
+    shard_rec = approvals.record_ref(tree, shard_cmd, shard_env)
+    assert shard_rec is not None and shard_rec.get("runner") == expected_runner
+
+    # 4. Legacy cloud-tailed ref (`-<inputs12>`, no `Runner:`) is rejected for `where: host`, accepted for `where: any`
+    c_head, c_tree = origin_repo["commit"]({"docs/readme.md": "# cloud tail\n"})
+    tail_commit = approvals.record_commit(
+        {
+            "head": c_head,
+            "tree": c_tree,
+            "command": command,
+            "env": {},
+            "time": _iso(int(time.time())),
+            "inputs": LEGACY_INPUTS,
+        }
+    )
+    tail_ref = approvals.RECORD_BRANCH.format(
+        f"{approvals.record_name(c_tree, command)}-{LEGACY_INPUTS[:12]}"
+    )
+    git_in(origin_repo["work"], "push", "-q", "origin", f"{tail_commit}:{tail_ref}")
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+
+    host_policy = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: host\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(host_policy)))
+    host_step = approvals.gate_plan()[0]
+    assert approvals.origin_pass(c_tree, host_step) is None
+    capsys.readouterr()
+    assert approvals.main(["gate-record", c_head]) == 1
+    assert "where: host" in capsys.readouterr().out
+
+    any_policy = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: any\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(any_policy)))
+    assert approvals.origin_pass(c_tree, approvals.gate_plan()[0]) is not None
+
+    # 5. `host/non-linux` record is rejected for `where: linux`, accepted for `where: host`
+    d_head, d_tree = origin_repo["commit"]({"docs/readme.md": "# non linux\n"})
+    approvals.push_record(
+        {
+            "head": d_head,
+            "tree": d_tree,
+            "command": command,
+            "env": {},
+            "time": _iso(int(time.time())),
+            "inputs": LEGACY_INPUTS,
+            "runner": "host/non-linux",
+        }
+    )
+    linux_policy = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: linux\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(linux_policy)))
+    assert approvals.origin_pass(d_tree, approvals.gate_plan()[0]) is None
+    capsys.readouterr()
+    assert approvals.main(["gate-record", d_head]) == 1
+    assert "where: linux" in capsys.readouterr().out
+
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(host_policy)))
+    assert approvals.origin_pass(d_tree, approvals.gate_plan()[0]) is not None
+    assert approvals.main(["gate-record", d_head]) == 0
+
+
+def test_local_rehomed_record_is_rejected_by_ran_pass_when_paths_expand(
+    origin_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12: a LOCAL copied record (not cleared before lookup) carrying `reused_from` with mismatched inputs is
+    rejected by `ran_pass()` when `paths` expands, while a direct local record without `reused_from` is accepted."""
+    a_head, a_tree, command, step = (
+        origin_repo["head"],
+        origin_repo["tree"],
+        origin_repo["command"],
+        origin_repo["step"],
+    )
+    b_head, b_tree = origin_repo["commit"]({"docs/readme.md": "# docs changed locally\n"})
+    old_key = approvals.inputs_key(a_tree, step)
+    assert old_key == approvals.inputs_key(b_tree, step)
+
+    # Expand `paths` to include `docs/readme.md` so `b_tree`'s inputs_key no longer matches `old_key`
+    expanded_policy = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: any\n"
+        "      paths: [app.py, docs/readme.md]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(expanded_policy)))
+    expanded_step = approvals.gate_plan()[0]
+    assert approvals.inputs_key(b_tree, expanded_step) != old_key
+
+    # Store ONLY a local copied record (with `reused_from`) and do NOT clear local records before lookup
+    shutil.rmtree(approvals.local_ci_dir(), ignore_errors=True)
+    local_rec: dict[str, Any] = {
+        "head": b_head,
+        "tree": b_tree,
+        "command": command,
+        "exit": 0,
+        "env": {},
+        "time": _iso(int(time.time())),
+        "step": "lint",
+        "inputs": old_key,
+        "reused_from": f"tree {a_tree} on {a_head}",
+    }
+    approvals.stored(local_rec)
+    assert approvals.ran_pass(b_head, b_tree, expanded_step, show=False) is None
+    assert approvals.step_pass(b_head, b_tree, expanded_step, show=False) is None
+    assert approvals.reusable(b_head) is None
+
+    # Control: removing `reused_from` turns it into a direct local exact-tree record, which `ran_pass()` accepts
+    approvals.stored({k: v for k, v in local_rec.items() if k != "reused_from"})
+    found = approvals.ran_pass(b_head, b_tree, expanded_step, show=False)
+    assert found is not None and found["tree"] == b_tree

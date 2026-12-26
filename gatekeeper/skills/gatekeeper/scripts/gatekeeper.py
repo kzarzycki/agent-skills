@@ -14248,7 +14248,7 @@ def gate_plan(
                 "legacy": True,
                 "paths": None,
                 "setting": None,
-                "unkeyed": bool({command, loop.get("gate")} & unkeyed),
+                "unkeyed": bool({command, loop.get("gate"), narrowing()} & unkeyed),
                 "on_demand": False,
                 "select": None,
             }
@@ -17378,6 +17378,9 @@ def gate_record(head: str, words: list[str]) -> int:
     for command in commands:
         why: list[str] = []
         step = steps.get(command)
+        if step is None and (point := narrowed_base(command)) is not None:
+            with narrowed_to(point, head):
+                step = {s["command"]: s for s in gate_plan(every=True)}.get(command)
         if step is not None and step.get("unkeyed"):
             missing += 1
             print(
@@ -17905,8 +17908,8 @@ def runner_satisfies(record: dict[str, Any], where: str) -> bool:
     - `host`: requires a non-cloud run. Records with `Runner:` starting with `cloud` (or legacy records pushed
       under a cloud-only inputs-tailed fallback ref `<tree>-<key>-<inputs12>`) are rejected; legacy records
       without `Runner:` on a normal host ref still satisfy `where: host`.
-    - `linux`: requires Linux when `Runner:` is present (`*/linux` or `linux`); legacy records without `Runner:`
-      still satisfy `where: linux`."""
+    - `linux`: requires explicit Linux (`Runner:` ending in `/linux`, e.g. `cloud/linux` or `host/linux`);
+      legacy records without `Runner:` do not satisfy `where: linux`."""
     if where == "any":
         return True
     runner = record.get("runner")
@@ -17922,9 +17925,8 @@ def runner_satisfies(record: dict[str, Any], where: str) -> bool:
         ref = record.get("ref") or ""
         tail = ref.rsplit("/", 1)[-1]
         name = record_name(record["tree"], record["command"])
-        if tail.startswith(name) and INPUTS_TAIL.fullmatch(tail[len(name) :]):
-            return False
-    return True
+        return not (tail.startswith(name) and INPUTS_TAIL.fullmatch(tail[len(name) :]))
+    return False
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -18003,9 +18005,12 @@ def record_ref(
                 f" {record['reused_from']}, not run directly on tree {held}"
             )
         elif record is not None and where is not None and not runner_satisfies(record, where):
+            who = record.get("runner") or (
+                "cloud fallback" if where == "host" else "an unknown runner"
+            )
             rejected.append(
                 f"origin holds the record branch {ref}, but it ran on"
-                f" {record.get('runner') or 'cloud fallback'}, which does not satisfy `where: {where}`"
+                f" {who}, which does not satisfy `where: {where}`"
             )
         elif record is not None:
             found.append(record)

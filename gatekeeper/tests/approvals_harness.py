@@ -225,10 +225,12 @@ def refs(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
             return None
         if where is not None and not approvals.runner_satisfies(record, where):
             if why is not None:
+                who = record.get("runner") or (
+                    "cloud fallback" if where == "host" else "an unknown runner"
+                )
                 why.append(
                     f"origin holds the record branch {ref}, but it ran on"
-                    f" {record.get('runner') or 'cloud fallback'}, which does not satisfy"
-                    f" `where: {where}`"
+                    f" {who}, which does not satisfy `where: {where}`"
                 )
             return None
         return record
