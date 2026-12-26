@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.202 - 2026-12-26
+
+- gatekeeper: `precommit_hook_line()` now honors `default_install_hook_types` in `.pre-commit-config.yaml`, checking every configured hook under `git rev-parse --git-path hooks/<type>` and running plain `pre-commit install` when any is missing while preserving the `PRECOMMIT_INSTALL` fallback when the key is absent or invalid (#5471).
+- gatekeeper: `gate-record`, `origin_pass` (`write-pending`), and `ran_pass`/`step_pass` (`reusable`) now fall back to an exact-tree pass record on `held` for steps with `paths` when no record matches the current `inputs_key()`, so upgrading the `inputs_key()` formula no longer invalidates sound exact-tree records on open PRs while `inputs_key()` continues to govern cross-tree reuse; `drop_records` also preserves any open PR's exact-tree record even if its `Inputs:` key is legacy or another PR with the same tree lands (#5473).
+
 ## 0.37.201 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
