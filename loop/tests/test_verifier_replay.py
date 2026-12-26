@@ -408,7 +408,9 @@ def test_cases_that_cannot_be_scored_are_named_left_out_and_exit_1(world) -> Non
     assert told["totals"]["unscored"] == 2 and told["totals"]["bad"] == 0
     assert "unfinished" in told["cases"][0]["error"]
     assert told["cases"][1]["error"] == f"the report is of {world['bad']}"
-    text = score(world).stdout
+    told_plainly = score(world)
+    text = told_plainly.stdout
+    assert told_plainly.returncode == 1
     assert "PR 7001 bad: not scored" in text and "not scored: 2 of 2 cases" in text
 
 
