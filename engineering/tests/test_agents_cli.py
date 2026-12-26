@@ -259,6 +259,27 @@ def test_an_own_agy_is_a_native_subagent_and_another_ones_agy_is_not_offered(
     assert "native subagent" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("role", ["worker", "helper", "lead"])
+def test_a_committed_cloud_pool_does_not_stop_a_lead_without_omnigent(
+    world: World, capsys, role: str
+) -> None:
+    world.config("harnesses: [claude, agy]\ncloud: {pools: {agy-cloud: {soft_cap: 2}}}\n")
+    assert world.start(role=role) == 0, capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "harness claude (from default)" in out and "native subagent" in out
+
+
+def test_a_start_says_which_flags_a_fallback_left_behind(world: World, capsys) -> None:
+    (world.tmp / "bin/codex").unlink()
+    world.config(
+        "harnesses: [claude, codex]\nagents:\n  worker: {harness: codex, fallback: [{harness: claude}]}\n"
+    )
+    assert world.start("--model", CODEX_M, role="worker") == 0
+    out = capsys.readouterr().out
+    assert f"\ndropped --model {CODEX_M}, given for codex\n" in out
+    assert "\nmodel the harness default\n" in out
+
+
 # --- a colleague without the omnigent package (acceptance 3) ---
 
 

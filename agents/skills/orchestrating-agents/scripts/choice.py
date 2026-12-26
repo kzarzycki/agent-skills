@@ -1368,8 +1368,7 @@ def choose(
     usable = [
         pool
         for pool in pools
-        if pool.enabled
-        and (not pool.roles or not role or role in pool.roles)
+        if (not pool.roles or not role or role in pool.roles)
         and not refused(pool.name)
         and (sessions or not probe(pool.name))
     ]

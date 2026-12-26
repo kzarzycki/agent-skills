@@ -105,6 +105,21 @@ def test_an_auto_workers_fallback_runs_its_own_model(og) -> None:
     assert og.made == ["claude"] and list(og.overrides.values()) == ["claude-opus-5-5"]
 
 
+def test_an_auto_workers_model_flag_stays_behind_with_the_harness_it_was_given_for(
+    og, capsys
+) -> None:
+    config(
+        "harnesses: [claude]\nagents:\n  worker:\n    harness: codex\n"
+        "    fallback: [{harness: claude, model: claude-opus-5-5}]\n"
+    )
+    argv = ["start", "auto", "child", "b.md", str(Path.cwd() / "r.md"), "--role", "worker"]
+    assert omnigent_agent.main([*argv, "--model", "gpt-6.1-sol"]) == 0
+    assert og.made == ["claude"] and list(og.overrides.values()) == ["claude-opus-5-5"]
+    assert "dropped --model gpt-6.1-sol, given for codex\nagent: claude (harness" in (
+        capsys.readouterr().err
+    )
+
+
 def test_an_auto_workers_candidate_must_satisfy_every_checkout_that_decides(
     og, monkeypatch
 ) -> None:

@@ -279,6 +279,11 @@ agents:
     got = choose(text, "worker", flags=flags)  # its own harness runs it
     assert (got.name, got.model, got.effort, got.note) == ("codex", "m-codex-2", "high", "")
     assert choose(text, "worker", no_codex).note == ""
+    # a harness asked for by name is the one the flag was given for, and so is whichever one verifies
+    asked = {"harness": "claude", "model": "m-2"}
+    assert choose(text, "worker", flags=asked).model == "m-2"
+    verifies = text.replace("worker:", "verifier:")
+    assert choose(verifies, "verifier", no_codex, flags={"model": "m-2"}).model == "m-2"
     # the same vendor's next mode runs the same ids
     same = text.replace("harness: codex, model: m-codex", "harness: claude-cloud")
     no_cloud = lambda name: "no cloud" if "cloud" in name else ""
