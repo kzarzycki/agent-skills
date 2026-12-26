@@ -59,13 +59,13 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 | needs you | an open ask on it (**Whose ask it is**, below) |
 | parked | `loop:hold`, or paused in the manifest |
 | all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
-| moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
+| moving | a session runs now, a story closed or a PR merged within the window (`dashboard.*_moving_days`), or an open PR on it has a non-merge commit (parent count ≤ 1, timestamp `min(authoredDate, committedDate)`) in the last 24 h |
 | waiting | it would be stalled, but every open PR on it is stacked on another open PR of the same repo (its base is that PR's head branch), or its issue has an open `blocked_by` issue on GitHub (every issue, for a manifest entry of several) |
 | stalled | none of these |
 
 A waiting row reads `Waiting for <repo>#<n>`, linked, and names each such PR or issue. What it waits for keeps its own state. A row with one open PR idle on its own stays stalled, and so does one in a cycle, one that waits only for work inside itself, and one whose blocker closed or merged. A fork's branch is never a base here.
 
-Each row shows the date of its last real progress: running now, the last story closed or PR merged, or none yet.
+Each row shows the date of its last real progress: running now, the last story closed, PR merged, or non-merge commit on an open PR, or none yet.
 
 **Whose ask it is**, the first that holds:
 

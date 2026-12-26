@@ -673,6 +673,17 @@ def test_the_driver_takes_the_choice_as_given_a_model_left_out_included(
     assert list(omnigent.fake.efforts.values()) == [None]
 
 
+def test_an_author_never_makes_a_verifier_of_a_role_that_has_no_file(
+    omnigent: World, capsys, monkeypatch
+) -> None:
+    """Without the loop installed a role has no file, and the driver's own default for `--author` (#948) stays out."""
+    for module in (agents.choice, agents.driver()):
+        monkeypatch.setattr(module, "resolve_role", lambda role: role)
+    omnigent.config("backend: omnigent\nharnesses: [codex, claude]\n")
+    assert omnigent.start("--harness", "codex", "--author", "claude", role="worker") == 0
+    assert "a verifier, role file" not in capsys.readouterr().err and omnigent.fake.efforts
+
+
 def test_the_scripts_hold_no_model_id_and_no_way_past_an_approval() -> None:
     for name in ("agents.py", "choice.py", "local_backend.py"):
         source = (SKILL / "scripts" / name).read_text()

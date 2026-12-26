@@ -137,12 +137,20 @@ def test_the_verifiers_risk_line_sets_the_field(
     assert "board" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("old", "shows"), [("Medium", "which still shows `Medium`"), (None, "which stays unset")]
+)
 def test_a_low_pr_the_board_refuses_names_the_verifiers_line_not_the_label(
     gating: tuple[dict[str, Any], list[tuple[int, str]]],
     board_risks: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    old: str | None,
+    shows: str,
 ) -> None:
+    if old:
+        board_risks["values"][7] = old
+
     def refused(*_args: Any, **_kwargs: Any) -> None:
         raise approvals.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502\n")
 
@@ -152,7 +160,10 @@ def test_a_low_pr_the_board_refuses_names_the_verifiers_line_not_the_label(
     assert approvals.main(["check", "merge", "7"]) == 0
     out, err = capsys.readouterr()
     assert out == "PR #7: every proof holds\n"
-    assert "field to `Low` (HTTP 502); the verifier's `Risk:` line alone shows the risk" in err
+    assert (
+        f"field to `Low` (HTTP 502), {shows}; the verifier's `Risk:` line alone shows the risk"
+        in err
+    )
     assert "risk:high" not in out
 
 
