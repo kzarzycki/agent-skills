@@ -8727,6 +8727,7 @@ PRECOMMIT_HOOK_TYPES = frozenset(
         "pre-commit",
         "pre-merge-commit",
         "pre-push",
+        "pre-rebase",
         "prepare-commit-msg",
         "commit-msg",
         "post-commit",
