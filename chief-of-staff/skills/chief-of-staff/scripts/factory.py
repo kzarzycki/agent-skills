@@ -181,6 +181,11 @@ def issue_stage(issue, pr_stages):
     return "Spec approved" if {l["name"] for l in issue["labels"]["nodes"]} & SPEC_OK else "Idea"
 
 
+def is_idea(issue):
+    """Whether an issue carries the `idea` label (case-insensitive)."""
+    return any(str(label).lower() == "idea" for label in (issue.get("labels") or []))
+
+
 def approved_at(issue):
     """When the issue's spec was approved: the last time `approved:spec` was added, else the last approval label it
     carries. None when it carries none, or GitHub's answer has no such event."""
@@ -463,12 +468,22 @@ def shape_repo(full, r, sessions_by_pr, now):
                 "claim": claim(sess),
             }
         )
-    issues = {}
+    issues, ideas = {}, {}
     searched = [t for key in ("tracked", "held") for t in (r.get(key) or {}).get("nodes", []) if t]
     for i in r["issues"]["nodes"] + searched:
-        if i["number"] in issues:
+        if i["number"] in issues or i["number"] in ideas:
             continue
         labels = [l["name"] for l in i["labels"]["nodes"]]
+        if is_idea({"labels": labels}):
+            ideas[i["number"]] = {
+                "number": i["number"],
+                "title": red(i["title"]),
+                "url": i["url"],
+                "labels": labels,
+                "created": i.get("createdAt"),
+                "updated": i["updatedAt"],
+            }
+            continue
         # numbers repeat across repos: another repo's PR says itself what it closes
         here = [p for p in i["closedByPullRequestsReferences"]["nodes"] if in_repo(p, full) == full]
         i = {**i, "closedByPullRequestsReferences": {"nodes": here}}
@@ -598,6 +613,7 @@ def shape_repo(full, r, sessions_by_pr, now):
         "full": full,
         "prs": prs,
         "issues": list(issues.values()),
+        "ideas": list(ideas.values()),
         "merged": merged,
         "completed": completed,
         "closed_numbers": closed_numbers,
@@ -1056,7 +1072,11 @@ def owner_backlog(repos):
     out = []
     for r in repos:
         rname = r.get("repo") or r["full"]
-        held = [("issue", i) for i in r.get("issues") or [] if "loop:hold" in i.get("labels", [])]
+        held = [
+            ("issue", i)
+            for i in r.get("issues") or []
+            if "loop:hold" in i.get("labels", []) and not is_idea(i)
+        ]
         held += [
             ("pr", p)
             for p in r.get("prs") or []
@@ -1351,6 +1371,15 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         "digest_available": resolve_digest_path("morning-digest.html") is not None,
         **guard,
         "repos": repos,
+        "ideas": sorted(
+            [
+                {**i, "repo": r.get("repo") or r["full"]}
+                for r in repos
+                for i in r.get("ideas") or []
+            ],
+            key=lambda x: x.get("updated") or "",
+            reverse=True,
+        ),
         "errors": errors,
     }
 
