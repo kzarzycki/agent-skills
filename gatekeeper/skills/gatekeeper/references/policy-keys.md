@@ -10,6 +10,8 @@ mise. Run with a bare `python3` that lacks PyYAML, a script exits with one line 
 run it with `uv run`. They need Python 3.9 or later, except `check setup`, which needs 3.11 (it reads mise's TOML). Every key is optional:
 
 ```yaml
+# min_pack: 0.38.0   # the oldest gatekeeper that may judge by this file; an older one, or one that names no version, refuses
+
 spec:
   # specs approved by policy, with no owner record; any other waits for the owner, but a migration
   # row its approved parent story covers, whatever this says (SKILL.md, Specs).
@@ -108,6 +110,7 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 
 | Section | Key | Value | Without it |
 |---|---|---|---|
+| `min_pack` | (no section: a top-level key) | a release, `0.38.0` or `v0.38.0` (a `-dev` tag's suffix is ignored): an older gatekeeper, or a copy that names no version, exits 1 and judges and records nothing (policy.md, A policy newer than the gatekeeper; #5246) | any gatekeeper that knows the file's gate keys reads it |
 | `spec` | `auto` | a list of `bug`, `follow-up`, `sub-issue` and `paths` terms, or `true` for every spec (Approvals and proof) | every spec waits for the owner |
 | | `required` | `false` lets a PR into the base merge with no approved spec and no issue to hold one (#4240): `check build` and `check merge` ask for no `Approved: spec` record or `approved:spec` label and skip the spec's `issue_lint`, while every other gate holds the PR as it holds a loop PR (the verifier's pass, the gate record and CI, `## Evidence`, resolved threads, the risk rating and its go, sign-off); a linked issue's own state (`needs-owner`, labels) still holds it. Unlike `land.require_trail: false` the PR stays in the loop: `land` merges it. Most useful in a `branches:` entry (Per-target-branch policy) | `true` |
 | `checks` | `full` | the merge check `local-ci` runs: a command, with any variables it sets in front (Adopting the loop) | `mise run check:all` |

@@ -949,6 +949,8 @@ def base_copy(text: str | None) -> str | None:
     if text is None:
         return None
     parsed = block(text)
+    # before any key is read: a newer policy may spell one otherwise
+    pack_floor(parsed, str(POLICY))
     if not old_spelling(parsed, str(POLICY)) and not any(
         old_risk_keys(scope) for _, scope in policy_scopes(parsed)
     ):
@@ -958,8 +960,11 @@ def base_copy(text: str | None) -> str | None:
 
 
 def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
-    """The policy file's block (block), refused where it sets an old key (old_spelling)."""
+    """The policy file's block (block) without its `min_pack`, refused where this gatekeeper is older than that
+    (pack_floor) or where it sets an old key (old_spelling)."""
     parsed = block(text, file)
+    pack_floor(parsed, file)
+    parsed.pop(MIN_PACK, None)  # the one top-level key that is no section
     if said := old_spelling(parsed, file):
         raise Refused(said)
     return parsed
@@ -983,7 +988,14 @@ def sections(data: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
         if value is None:
             data[name] = {}
         elif not isinstance(value, dict) and (name, value) != ("tracker", "local"):
-            raise Refused(f"{file} has a setting `{name}` outside a section")
+            raise Refused(
+                f"{file} has a setting `{name}` outside a section"
+                + (
+                    ""
+                    if name in (*SCHEMA, "tracker", "branches")
+                    else f"; if a newer pack reads it, {UPDATE_PACK}"
+                )
+            )
     return data
 
 
@@ -1006,11 +1018,66 @@ def pack_version() -> str:
     return "unversioned"
 
 
-def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") -> None:
+# what a policy this gatekeeper is too old for asks of the caller, whether the branch rebases or merges (#3737)
+UPDATE_PACK = "update the pack"
+# the policy's optional floor, `min_pack: 0.38.0` at the top level: the oldest gatekeeper that may judge by it (#5246)
+MIN_PACK = "min_pack"
+RELEASE = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?")
+# the sections whose keys decide a merge or its checks: one this gatekeeper doesn't know there, or a whole section it
+# doesn't know, may be a merge rule, so dropping it could let through what the policy holds (#5246)
+GATE_SECTIONS = ("risk", "land", "checks")
+# set by `hold` alone, which stops work and judges nothing: a policy too new for this gatekeeper only warns there, so an
+# old pack can still place or lift a hold
+WARN_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("WARN_ONLY", default=False)
+
+
+def release_order(text: str) -> tuple[int, int, int, bool] | None:
+    """A release (`0.38.0`, `v0.38.0`) as a value that sorts by age, None when it is none. `-dev` and `-next` name the
+    channel a release was tagged on, so they are that release; any other suffix (`-alpha.2`) is older than it."""
+    if not (found := RELEASE.fullmatch(text)):
+        return None
+    major, minor, patch, suffix = found.groups()
+    return int(major), int(minor), int(patch), suffix in (None, "dev", "next")
+
+
+def too_new(text: str, marker: str, refuse: bool) -> None:
+    """Say `text`, that the policy is newer than this gatekeeper: refused with `refuse`, except under `hold`
+    (WARN_ONLY), else one stderr line per run and `marker`."""
+    if refuse and not WARN_ONLY.get():
+        raise Refused(text)
+    if marker not in DEPRECATED:
+        DEPRECATED.add(marker)
+        print(text, file=sys.stderr)
+
+
+def pack_floor(parsed: dict[str, Any], file: str) -> None:
+    """Refuse a policy whose `min_pack` is newer than this gatekeeper, or that sets one where this copy names no version
+    (pack_version), since it can't show it is new enough (#5246)."""
+    if MIN_PACK not in parsed:
+        return
+    floor = parsed[MIN_PACK]
+    wanted = release_order(str(floor))
+    if wanted is None:
+        raise Refused(f"{file}'s `{MIN_PACK}` must be a release such as `0.38.0`, not {floor!r}")
+    running_pack = pack_version()
+    have = release_order(running_pack)
+    if have is None or have < wanted:
+        too_new(
+            f"{file} needs gatekeeper v{floor.removeprefix('v')} or newer (`{MIN_PACK}`), and this one is"
+            f" {running_pack}: {UPDATE_PACK}",
+            MIN_PACK,
+            refuse=True,
+        )
+
+
+def unknown(
+    file: str, where: str, key: str, known: Any, kind: str = "setting", *, gate: bool = False
+) -> None:
     """An unknown setting or section: refused when it is a near match to a key `known` holds in the same place (a
-    typo, naming the key it probably meant), else said once per run on stderr and left to the caller to drop, so the
-    run goes on as if it were absent (#2475): a repo's main may set a key only a newer pack knows, and every branch
-    still on an older one would otherwise refuse every command until it merged main."""
+    typo, naming the key it probably meant). Else it may be a newer pack's: refused with `gate`, for a top-level
+    section or a key under GATE_SECTIONS, since a merge judged without it could pass what the policy holds (#5246);
+    elsewhere said once per run on stderr and left to the caller to drop, so the run goes on as if it were absent
+    (#2475)."""
     near = difflib.get_close_matches(key, [k for k in known if isinstance(k, str)], n=1, cutoff=0.8)
     if near:
         raise Refused(
@@ -1018,13 +1085,12 @@ def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") 
             if kind == "setting"
             else f"{file} has an unknown settings section `{key}`: did you mean `{near[0]}`?"
         )
-    if where not in DEPRECATED:
-        DEPRECATED.add(where)
-        print(
-            f"{file} sets {where}, which this gatekeeper ({pack_version()}) doesn't know: this repo's policy needs a"
-            " newer pack; merge main",
-            file=sys.stderr,
-        )
+    too_new(
+        f"{file} sets {where}, which this gatekeeper ({pack_version()}) doesn't know: this repo's policy needs a"
+        f" newer pack; {UPDATE_PACK}",
+        where,
+        refuse=gate,
+    )
 
 
 def typed(
@@ -1045,7 +1111,7 @@ def typed(
             raise Refused(f"{file}'s {where} is no name: quote it")
         kind = schema.get(key) if isinstance(schema, dict) else schema
         if kind is None:
-            unknown(file, where, key, schema)
+            unknown(file, where, key, schema, gate=name.partition(".")[0] in GATE_SECTIONS)
             del section[key]  # as if it were absent
             continue
         if isinstance(kind, Rows):  # a list of sections, such as `loop.gate_steps`
@@ -1311,7 +1377,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 if adapter not in ADAPTERS:
                     raise Refused(unknown_adapter(file, port_name, adapter))
         else:
-            unknown(file, f"`{name}`", name, SCHEMA, "section")
+            unknown(file, f"`{name}`", name, SCHEMA, "section", gate=True)
     return data
 
 
@@ -1347,7 +1413,7 @@ def cross_family_limit(verifier: dict[str, Any]) -> str | None:
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
     """`branches:` (#4240; was `targets:`) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
     TARGET_SECTIONS names, each read as the top-level section is (read_sections, its messages naming the entry). A
-    section a target may not set, a nested `branches:` among them, is refused, never dropped as an unknown key is,
+    section a target may not set, a nested `branches:` among them, is refused, never dropped,
     since an entry that silently lost one would judge a PR by a rule nobody wrote. The entries, each {} for none."""
     found: dict[str, dict[str, Any]] = {}
     for pattern, entry in section.items():
@@ -6363,6 +6429,7 @@ def go(
     they waive on it (waived_angles), and `question_id` the card they gave it on (provenance). Whether the go counts is
     decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
+    readable_policy(pull["baseRefName"])
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
     if pull["headRefOid"].lower() != head.lower():
@@ -6498,6 +6565,7 @@ def proof_hash(note: dict[str, Any]) -> str:
 def breakglass_post(number: int, head: str) -> dict[str, Any]:
     """PR #number as the break-glass verbs may act on it: open, at `head`, which is then the full SHA."""
     pull = pull_request(number)
+    readable_policy(pull["baseRefName"])
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
     if pull["headRefOid"].lower() != head.lower():
@@ -7628,6 +7696,14 @@ def project(*, base: str | None = None) -> tuple[str | None, str | None]:
     root, base = toplevel(), base or POLICY_BASE.get()
     text = policy_file(root, POLICY, base)
     return split_policy(targeted(text, lambda: base or default_base(str(root))))
+
+
+def readable_policy(base: str | None = None) -> None:
+    """Refuse, before a proof is written, a policy this gatekeeper can't read whole (project()): of `base`, the branch
+    the PR merges onto, else the default branch's. A record written by a gatekeeper too old for the policy would be read
+    as a proof under rules it never saw (#5246)."""
+    with policy_from(base):
+        project()
 
 
 def split_policy(text: str | None) -> tuple[str | None, str | None]:
@@ -13752,6 +13828,7 @@ def verdict(pr: int, report: Path, force: bool = False, angle: str | None = None
     angle = report_angle(report, angle)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
+    readable_policy(pull["baseRefName"])
     family, number = PASS.fullmatch(heading)[1], int(PASS.fullmatch(heading)[2])  # type: ignore[index]
     seen = for_angle(pull, angle)
     titled = heading if angle == FUNCTIONAL else f"Angle: {angle} · {heading}"
@@ -18846,7 +18923,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             return check(args.point, args.pr, args.issue)  # inside check_json's boundary
         return check(args.point, args.pr, args.issue)
     if args.command == "hold":
-        return hold_verb(args.number, args.release, args.why)
+        token = WARN_ONLY.set(True)
+        try:
+            return hold_verb(args.number, args.release, args.why)
+        finally:
+            WARN_ONLY.reset(token)
+    if args.command in ("approve", "verdict"):
+        readable_policy()
     if args.command == "breakglass-proof":
         return breakglass_proof(
             args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
