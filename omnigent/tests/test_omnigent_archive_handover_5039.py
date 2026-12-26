@@ -153,7 +153,7 @@ def test_more_comments_than_can_be_read_keep_a_lead(hub: Hub, monkeypatch) -> No
     assert "too many comments" in reap(Fleet(**{"omni.role": "lead"}))
 
 
-@pytest.mark.parametrize("role", omnigent_agent.TWIN_ROLES)
+@pytest.mark.parametrize("role", omnigent_agent.roles_with("one-per-pr"))
 def test_a_worker_or_verifier_costs_no_read(hub: Hub, role: str) -> None:
     assert reap(Fleet(**{"omni.role": role})).endswith("archived (idle)")
     assert hub.calls == []

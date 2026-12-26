@@ -115,7 +115,16 @@ AUTOUSE = (
     "merging",
     "reran",
     "green_base",
+    "no_asks",
+    "recorded_alone",
 )
+
+
+@pytest.fixture
+def no_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No ask store to read or close in, which would be a process of its own; the ask tests say otherwise."""
+    monkeypatch.setattr(approvals, "ASKS", {})
+    monkeypatch.setattr(approvals, "ask_py", lambda *_args: None)
 
 
 @pytest.fixture(scope="session")
@@ -251,6 +260,13 @@ def green_base(monkeypatch: pytest.MonkeyPatch) -> None:
     """The base's latest push run is green, instead of read from the forge (red_base, #2565); test_approvals_red_base.py
     puts the real read back."""
     monkeypatch.setattr(approvals, "red_base", lambda _base, _loop=None: ([], []))
+
+
+@pytest.fixture
+def recorded_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recorded pass looks up no PR of the branch to refresh its statuses; test_approvals_refresh_own.py puts the real
+    call back."""
+    monkeypatch.setattr(approvals, "refresh_recorded", lambda _head: None)
 
 
 @pytest.fixture
@@ -393,6 +409,7 @@ __all__ = [
     "loop_md",
     "merge",
     "merging",
+    "no_asks",
     "node",
     "note",
     "others_open",
@@ -405,6 +422,7 @@ __all__ = [
     "put_policy",
     "put_tracker",
     "record",
+    "recorded_alone",
     "refs",
     "repo_template",
     "required",

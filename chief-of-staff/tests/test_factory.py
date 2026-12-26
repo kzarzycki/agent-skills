@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import json
 import os
 import subprocess
 import sys
@@ -596,36 +598,6 @@ def test_the_spend_section_shows_when_anything_fills_it(k: dict, shown: bool) ->
     assert ('id="spend"' in render(page_data(**k))) is shown
 
 
-def test_a_claim_gap_names_its_cost() -> None:
-    pr = {
-        "number": 5,
-        "title": "p",
-        "url": "https://github.com/o/r/pull/5",
-        "stage": "Building",
-        "ci": None,
-        "hold": False,
-        "draft": True,
-        "updated": None,
-        "issues": [],
-        "sessions": [],
-        "claim": "unclaimed",
-        "cost": 2.5,
-    }
-    repo = {
-        "repo": "r",
-        "full": "o/r",
-        "prs": [pr],
-        "issues": [],
-        "merged": [],
-        "completed": [],
-        "tags": [],
-        "issues_capped": False,
-    }
-    html = render(page_data(repos=[repo]))
-    gaps = html[html.index('id="gaps"') : html.index('id="backlog"')]
-    assert "unclaimed" in gaps and "$2.50" in gaps
-
-
 def test_a_group_chip_regroups_the_spend_table() -> None:
     row = {
         "harness": "acp",
@@ -667,8 +639,628 @@ def test_a_session_below_a_parent_loop_nests_under_it() -> None:
         "mine": False,
     }
     html = render(page_data(sessions=[s("c", "a"), s("a", "b"), s("b", "a")]))
-    tree = html[html.index('id="lineage"') :]
+    tree = html[html.index('id="tree"') :]
     assert tree.index("t-b") < tree.index("t-a") < tree.index("t-c") or tree.index(
         "t-a"
     ) < tree.index("t-c")
     assert "Older (0)" in tree
+
+
+def test_action_queue_counts_open_asks_only_and_flags_stale_board_items(
+    tmp_path: Path, factory
+) -> None:
+    (tmp_path / "board.md").write_text(
+        "## Needs the owner\n"
+        "- 🔴 Still open reminder on o/r#10\n"
+        "- Old PR o/r#99 already merged\n"
+        "- 🟡 Archived lead deadbeef needs follow-up\n"
+    )
+    (tmp_path / "projects/app").mkdir(parents=True)
+    (tmp_path / "projects/app/board.md").write_text(
+        "## Needs the owner\n- Manager ask for secretplan_v2\n"
+    )
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            "board: board.md\n"
+            "managers:\n  - scope: [r]\n    registry: r.registry\n    board: projects/app/board.md\n"
+            "dashboard:\n  repos: {o/r: r}\n  redact: [secretplan\\w*]\n",
+        )
+    )
+    now = 1_700_000_000.0
+    pm_id, brain_id, archived_id = "1" * 32, "2" * 32, "deadbeef" + "0" * 24
+    sessions = [
+        {
+            "id": pm_id,
+            "link": "https://a.invalid/c/" + pm_id,
+            "title": "App PM",
+            "repo": "r",
+            "role": "manager",
+            "status": "idle",
+            "parent": None,
+            "items": [],
+            "host": "h1",
+            "updated": now - 300,
+            "line": "",
+            "mine": False,
+            "keep": False,
+            "direct": False,
+            "initiative": None,
+            "progress_label": None,
+            "paused_ending": False,
+            "scheduled": False,
+            "cards": 1,
+        },
+        {
+            "id": brain_id,
+            "link": "https://a.invalid/c/" + brain_id,
+            "title": "Brainstorm: New UI",
+            "repo": "r",
+            "role": "direct",
+            "status": "idle",
+            "parent": pm_id,
+            "items": [],
+            "host": "h2",
+            "updated": now - 600,
+            "line": "",
+            "mine": False,
+            "keep": True,
+            "direct": True,
+            "initiative": None,
+            "progress_label": None,
+            "paused_ending": False,
+            "scheduled": False,
+            "cards": 2,
+        },
+    ]
+    raw_cards = [
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_merge1",
+                "created_at": now - 200,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Merge PR #10",
+                                "question": "Merge PR #10 (https://github.com/o/r/pull/10)?",
+                                "options": [{"label": "(Recommended) Merge now"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[0],
+            str,
+        ),
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_b1",
+                "created_at": now - 900,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Layout",
+                                "question": "Pick layout for secretplan_v2?",
+                                "options": [{"label": "(Recommended) 2-zone"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[1],
+            str,
+        ),
+        factory.extract_elicitation(
+            {
+                "elicitation_id": "question_b2",
+                "created_at": now - 500,
+                "params": {
+                    "policy_name": "ask_user_question",
+                    "ask_user_question": {
+                        "questions": [
+                            {
+                                "header": "Hygiene",
+                                "question": "Keep parked drawer?",
+                                "options": [{"label": "(Recommended) Yes"}],
+                            }
+                        ]
+                    },
+                },
+            },
+            sessions[1],
+            str,
+        ),
+    ]
+    repos = [
+        {
+            "repo": "r",
+            "full": "o/r",
+            "prs": [
+                {
+                    "number": 10,
+                    "title": "Covered by card",
+                    "url": "https://github.com/o/r/pull/10",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": True,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                },
+                {
+                    "number": 11,
+                    "title": "Risk high ready",
+                    "url": "https://github.com/o/r/pull/11",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": True,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                },
+            ],
+            "issues": [],
+            "merged": [],
+            "completed": [],
+            "closed_numbers": [99],
+            "tags": [],
+        }
+    ]
+    bullets = factory.board_items(repos, sessions, {archived_id})
+    asking, _ = factory.factory_asks.card_asks(raw_cards, None, now, False)
+    q = factory.build_action_queue(raw_cards, repos, asking, bullets, {})
+    # Three cards are three asks, the longest waiting first; neither risk:high PR is one by itself.
+    assert [a["id"] for a in q["asks"]] == ["question_b1", "question_b2", "question_merge1"]
+    assert {a["kind"] for a in q["asks"]} == {"decision"}
+    assert "[private]" in q["asks"][0]["question"]
+    assert q["asks"][0]["recommended"] == "(Recommended) 2-zone"
+    assert q["held_prompts"] == [] and q["backlog"] == []
+    # Closed PR #99 and archived session deadbeef move to parked.stale; manager board ask is redacted.
+    assert len(q["parked"]["active"]) == 2 and len(q["parked"]["stale"]) == 2
+    assert any("[private]" in b["ask"] and b["board"] == "app" for b in q["parked"]["active"])
+    assert {b["stale_reason"] for b in q["parked"]["stale"]} == {
+        "closed/merged: r#99",
+        "session deadbeef archived",
+    }
+
+
+def test_the_manifest_overlays_what_is_discovered(tmp_path: Path, factory) -> None:
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            "dashboard:\n  repos: {o/a: a, o/b: b}\n  redact: [secretplan\\w*]\n",
+        )
+    )
+    now = 1_700_000_000.0
+    pm_id, direct_id, stale_id, lbl_id = "1" * 32, "2" * 32, "3" * 32, "4" * 32
+    sess = lambda sid, **k: {
+        "id": sid,
+        "link": "https://a.invalid/c/" + sid,
+        "title": "s",
+        "repo": "a",
+        "role": "other",
+        "status": "idle",
+        "parent": None,
+        "items": [],
+        "host": "h1",
+        "updated": now - 60,
+        "line": "",
+        "mine": False,
+        "keep": False,
+        "direct": False,
+        "initiative": None,
+        "progress_label": None,
+        "paused_ending": False,
+        "scheduled": False,
+        "cards": 0,
+        **k,
+    }
+    sessions = [
+        sess(pm_id, title="Harness PM", role="manager"),
+        # CoS-launched --direct brainstorm: mine=False, keep=True, 1 card -> MUST NOT be dropped!
+        sess(
+            direct_id,
+            title="Brainstorm secretplan_v2",
+            parent=pm_id,
+            keep=True,
+            direct=True,
+            cards=1,
+        ),
+        # An idle session of the owner's own, with nothing done in the window -> stalled.
+        sess(stale_id, title="Quiet thread", mine=True, updated=now - 30 * 3600),
+        # Claimed by the manifest entry that names its label, with an explicit status.progress label.
+        sess(
+            lbl_id, title="Worker A", status="running", initiative="Speed Track", progress_label=70
+        ),
+    ]
+    asks = [
+        {
+            "id": "q",
+            "ref": "session",
+            "session": direct_id,
+            "urgency": "normal",
+            "created_at": now - 300,
+        }
+    ]
+    repos = [
+        {
+            "repo": "a",
+            "full": "o/a",
+            "prs": [
+                {
+                    "number": 5,
+                    "title": "Cross-repo part 1",
+                    "url": "https://github.com/o/a/pull/5",
+                    "stage": "Verifying",
+                    "ci": "pass",
+                    "hold": False,
+                    "draft": False,
+                    "risk_high": False,
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                }
+            ],
+            "issues": [],
+            "closed_numbers": [2],
+        },
+        {
+            "repo": "b",
+            "full": "o/b",
+            "prs": [],
+            "issues": [
+                {
+                    "number": 8,
+                    "title": "Cross-repo part 2",
+                    "url": "https://github.com/o/b/issues/8",
+                    "stage": "Spec approved",
+                    "epic": False,
+                    "progress": [0, 0],
+                    "prs": [],
+                    "children": [],
+                    "needs_owner": False,
+                    "updated": "2023-11-14T22:00:00Z",
+                    "sessions": [],
+                }
+            ],
+            "closed_numbers": [9],
+        },
+    ]
+    manifest = [
+        {
+            "id": "cross-pilot",
+            "title": "Cross-Repo Pilot",
+            "owner": "example-pm",
+            "summary": "a + b",
+            "label": None,
+            "epics": [],
+            "issues": ["o/b#8"],
+            "prs": ["o/a#5"],
+            "sessions": [],
+            "paused": None,
+            # Stale override (>48h old) must decay back to deterministic (75+25)/2 = 50%
+            "progress_override": {"pct": 95, "updated_at": "2020-01-01T00:00:00Z"},
+        },
+        {
+            "id": "paused-one",
+            "title": "Paused Track",
+            "owner": None,
+            "summary": None,
+            "label": "speed track",
+            "epics": [],
+            "issues": [],
+            "prs": [],
+            "sessions": [],
+            "paused": "waiting on example",
+            "progress_override": None,
+        },
+        {
+            "id": "finished-one",
+            "title": "Done Track",
+            "owner": None,
+            "summary": None,
+            "label": None,
+            "epics": [],
+            "issues": ["o/a#2", "o/b#9"],
+            "prs": [],
+            "sessions": [],
+            "paused": None,
+            "progress_override": None,
+        },
+    ]
+    work, _ = factory.partition_work(manifest, repos, sessions, asks, now)
+    by_id = {i["id"]: i for i in [*work["main"], *work["parked"]]}
+    # The coordinator PM is NOT listed.
+    assert not any(i["title"] == "Harness PM" for i in by_id.values())
+    # The direct brainstorm is present, redacted, needs_you, 15% (Brainstorm with an open ask).
+    d_init = by_id[f"sess-{direct_id[:12]}"]
+    assert (
+        d_init["state"] == "needs_you" and d_init["stage"] == "Brainstorm" and d_init["pct"] == 15
+    )
+    assert "[private]" in d_init["title"]
+    # Manifest cross-repo combines repos a + b, decays stale override back to 50%.
+    c_init = by_id["cross-pilot"]
+    assert (
+        c_init["repos"] == ["a", "b"] and c_init["pct"] == 50 and c_init["override_stale"] is True
+    )
+    # A paused entry is parked, even with a running session, whose status.progress it shows.
+    paused = by_id["paused-one"]
+    assert (paused["state"], paused["paused"]) == ("parked", "waiting on example")
+    assert (paused["pct"], paused["pct_source"]) == (70, "label")
+    assert by_id[f"sess-{stale_id[:12]}"]["state"] == "stalled"
+    # All of a finished entry's work is closed: it asks for a last check, and `prune` may remove it.
+    done = by_id["finished-one"]
+    assert (done["state"], done["pct"], done["finished"]) == ("all_stories_done", 100, True)
+
+
+def test_page_renders_executive_top_fold_filters_and_ops_tabs() -> None:
+    bad = "<script>alert(1)</script>"
+    data = page_data(
+        action_queue={
+            "asks": [
+                {
+                    "id": "q1",
+                    "kind": "approval",
+                    "urgency": "urgent",
+                    "repo": "app",
+                    "title": "Merge PR #42 " + bad,
+                    "question": "Ready to merge?",
+                    "recommended": "(Recommended) Merge",
+                    "url": "https://github.com/o/app/pull/42",
+                    "session_link": "https://a.invalid/c/1",
+                    "created_at": 1,
+                }
+            ],
+            "backlog": [
+                {
+                    "kind": "issue",
+                    "repo": "app",
+                    "number": 8,
+                    "title": "Parked idea",
+                    "url": "https://github.com/o/app/issues/8",
+                    "updated": "2026-01-01T00:00:00Z",
+                }
+            ],
+            "parked": {
+                "active": [
+                    {"urgent": False, "board": "board", "ask": "Long term note", "stale_reason": ""}
+                ],
+                "stale": [
+                    {
+                        "urgent": False,
+                        "board": "board",
+                        "ask": "Old PR #1",
+                        "stale_reason": "closed/merged: app#1",
+                    }
+                ],
+            },
+        },
+        work={
+            "main": [
+                {
+                    "id": "init-a",
+                    "order": 0,
+                    "title": "Initiative Alpha " + bad,
+                    "source": "manifest",
+                    "state": "needs_you",
+                    "stage": "Verify",
+                    "pct": 65,
+                    "asks": 1,
+                },
+                {
+                    "id": "init-b",
+                    "order": 1,
+                    "title": "Quiet Thread",
+                    "source": "direct",
+                    "state": "stalled",
+                    "stage": "Brainstorm",
+                    "pct": 10,
+                },
+            ]
+        },
+    )
+    html = render(data)
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert "Needs You Now" in html and "★ Rec: Merge" in html
+    assert "1 ask<" in html and "urgent" in html
+    assert "Owner backlog (1)" in html and "Parked idea" in html
+    assert "1 resolved/stale hidden" in html
+    assert "65%" in html and "Initiative Alpha" in html and "Quiet Thread" in html
+
+    # A state chip shows only the work in that state.
+    click = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: s => s === '[data-filter]' ? {dataset: {filter: 'stalled'}} : null}}));"
+    filtered = render(data, click)
+    assert "Quiet Thread" in filtered and "Initiative Alpha" not in filtered
+
+
+NOW = 1_700_000_000.0
+
+
+def configured(tmp_path: Path, factory, extra: str = ""):
+    factory.configure(
+        values(
+            tmp_path,
+            "server: https://a.invalid\n"
+            + extra
+            + "dashboard:\n  repos: {o/a: a}\n  redact: [acme]\n",
+        )
+    )
+    return factory
+
+
+def session(sid: str, **k: object) -> dict:
+    return {
+        "id": sid,
+        "link": "https://a.invalid/c/" + sid,
+        "title": "s",
+        "repo": "a",
+        "role": "other",
+        "status": "idle",
+        "parent": None,
+        "items": [],
+        "host": "h1",
+        "updated": NOW - 60,
+        "initiative": None,
+        "progress_label": None,
+        "paused_ending": False,
+        **k,
+    }
+
+
+def entry(entry_id: str, **k: object) -> dict:
+    return {"id": entry_id, "title": entry_id, **k}
+
+
+def repo(**k: object) -> dict:
+    return {"repo": "a", "full": "o/a", "prs": [], "issues": [], "closed_numbers": [], **k}
+
+
+@pytest.mark.parametrize(
+    "refs, done",
+    [
+        ({"issues": ["o/untracked#1"]}, False),
+        ({"issues": ["o/a#404"]}, False),  # unknown number
+        ({"issues": ["o/a#2", "o/a#404"]}, False),
+        ({"issues": ["o/a#2"], "prs": ["o/a#3"]}, True),
+        ({"epics": ["o/a#2"]}, True),
+    ],
+)
+def test_a_manifest_initiative_is_done_only_when_all_its_work_is_closed(
+    tmp_path: Path, factory, refs: dict, done: bool
+) -> None:
+    configured(tmp_path, factory)
+    work, _ = factory.partition_work(
+        [entry("x", **refs)], [repo(closed_numbers=[2, 3])], [], [], NOW
+    )
+    [row] = work["main"]
+    assert (row["state"], row["finished"]) == (
+        "all_stories_done" if done else "stalled",
+        done,
+    )
+    assert (row["pct"] == 100) is done
+
+
+@pytest.mark.parametrize(
+    "title, coordinator",
+    [
+        ("PM", True),
+        (" CoS ", True),
+        ("Chief of Staff", True),
+        ("Project Manager", True),
+        ("PM dashboard export bug", False),
+        ("Fix cos() math rounding", False),
+        ("Add pm timestamps to the clock", False),
+    ],
+)
+def test_only_a_whole_coordinator_title_hides_a_session(
+    tmp_path: Path, factory, title: str, coordinator: bool
+) -> None:
+    configured(tmp_path, factory)
+    lead = session("1" * 32, title=title, role="lead", status="running")
+    work, _ = factory.partition_work([], [], [lead], [], NOW)
+    assert [i["title"] for i in work["main"]] == ([] if coordinator else [title])
+
+
+def test_a_harness_parked_question_blocks_and_a_card_does_not(factory) -> None:
+    params = {"policy_name": "ask_user_question"}
+    parked = {"elicitation_id": "elicit_question_1", "params": params}
+    assert factory.is_blocking_elicitation(parked)
+    assert not factory.is_blocking_elicitation({"elicitation_id": "question_1", "params": params})
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"initiatives:\n  - id: a\n    title: caf\x96\n",
+        b"initiatives:\n  - {id: a, title: t, 1: x, other: y}\n",
+        b"initiatives:\n  - id: a\n    title: 2024-13-45\n",
+    ],
+    ids=["bad-utf8", "non-string-key", "impossible-date"],
+)
+def test_a_bad_manifest_warns_and_the_pass_goes_on(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    configured(tmp_path, factory)
+    (tmp_path / "initiatives.yml").write_bytes(content)
+    assert factory.init_mod.load_manifest(tmp_path / "initiatives.yml")[1]  # warns, never raises
+    lead = session("1" * 32, title="Real work", role="lead")
+    monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([lead], [], {}, []))
+    monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory, "spend", lambda: None)
+    data = factory.collect(None, None, {"at": NOW}, NOW)
+    assert data["errors"]["initiatives"]
+    assert [i["title"] for i in data["work"]["main"]] == ["Real work"]
+
+
+def test_manifest_ids_and_board_names_are_redacted(tmp_path: Path, factory) -> None:
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme/board.md").write_text("## Needs the owner\n- An ask\n")
+    configured(
+        tmp_path,
+        factory,
+        "managers:\n  - scope: [a]\n    registry: a.registry\n    board: acme/board.md\n",
+    )
+    lead = session("1" * 32)
+    work, ref_to_init = factory.partition_work(
+        [entry("acme-launch", sessions=[lead["id"]])], [], [lead], [], NOW
+    )
+    bullets = factory.board_items([], [], set())
+    assert [b["board"] for b in bullets] == ["[private]"]
+    assert "acme" not in json.dumps([work, ref_to_init, bullets])
+
+
+@pytest.mark.parametrize("hours, pct", [(47, 95), (49, 10)])
+def test_a_manual_progress_override_expires_after_48_hours(factory, hours: int, pct: int) -> None:
+    at = dt.datetime.fromtimestamp(NOW - hours * 3600, dt.UTC).isoformat()
+    got = factory.compute_progress([], 0, False, None, {"pct": 95, "updated_at": at}, 0.0, NOW)
+    assert got[0] == pct and got[4] is (pct != 95)
+
+
+def test_a_pass_survives_a_manifest_loader_that_raises(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(path: Path) -> None:
+        raise TypeError("unforeseen")
+
+    configured(tmp_path, factory)
+    monkeypatch.setattr(factory.init_mod, "load_manifest", boom)
+    monkeypatch.setattr(factory, "collect_omnigent", lambda *a: ([], [], {}, []))
+    monkeypatch.setattr(factory, "limits", lambda *a: {})
+    monkeypatch.setattr(factory, "spend", lambda: None)
+    assert "unforeseen" in factory.collect(None, None, {"at": NOW}, NOW)["errors"]["initiatives"]
+
+
+@pytest.mark.parametrize(
+    ("labels", "keep", "reason"),
+    [
+        ({"omnigent.keep": " updater binary stale "}, True, "updater binary stale"),
+        ({"omnigent.keep": ""}, False, None),
+        ({"omnigent.keep": "  \n "}, False, None),
+        ({}, False, None),
+        ({"omni.keep": "true"}, True, None),
+        ({"omnigent.keep": "secretplan_v2 broke"}, True, "[private] broke"),
+    ],
+)
+def test_a_session_is_kept_for_its_omnigent_keep_reason(
+    tmp_path: Path, factory, labels: dict, keep: bool, reason: str | None
+) -> None:
+    factory.configure(values(tmp_path, "dashboard:\n  redact: [secretplan\\w*]\n"))
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            if path.startswith("/v1/sessions"):
+                return {"data": [{"id": "s1", "status": "idle", "labels": labels}]}
+            return {"hosts": []}
+
+    (row,), *_ = factory.collect_omnigent(Og(), str, 0)
+    assert (row["keep"], row["keep_reason"]) == (keep, reason)

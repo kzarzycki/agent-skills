@@ -35,7 +35,13 @@ heavy = load("heavy")
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup or meminfo of the host's."""
+    """A home of its own with an empty ~/.agents, a cache of its own and no cgroup, meminfo or memory pressure of the
+    host's: macOS's `sysctl` reads as normal pressure, so a loaded Mac doesn't change what a run waits for."""
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    (probes / "sysctl").write_text("#!/bin/sh\necho 1\n")
+    (probes / "sysctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{probes}{os.pathsep}{os.environ['PATH']}")
     (tmp_path / ".agents").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))

@@ -1,10 +1,12 @@
-"""Weekly audit & planning ritual is codified concisely in chief-of-staff SKILL.md (#4151)."""
+"""Weekly audit & planning ritual is codified concisely in the chief-of-staff skill (#4151)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "SKILL.md"
+SKILL = (
+    Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "references" / "handover.md"
+)
 
 
 def _section(text: str, heading: str) -> str:

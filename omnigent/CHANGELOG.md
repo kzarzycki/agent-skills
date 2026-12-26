@@ -5,6 +5,242 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- `loop_config.py check` accepts `.gatekeeper.yml`'s top-level `min_pack` and refuses a value that is no release (#5246).
+
+## 0.37.195 - 2026-12-26
+
+- A cloud session's brief has its VM clone the pack release the starting driver was installed from, not the newest tag, so the scripts match the role text it carries; a `Pack:` line also takes a `-dev` tag (#5283).
+- A cloud session's preamble and nudge tell it to add `--stall 0` when waiting on a `cloud_verifier.py verify` run (#5301).
+
+## 0.37.194 - 2026-12-25
+
+- `omnigent-agents`: a cloud start or wait that fails on a vendor's spent daily quota cools that cloud pool down, so
+  later pool starts fail over to another vendor; with every pool cooling down the start fails listing each expiry.
+  `omnigent_agent.py pool-cooldown show|clear [pool]` lists and lifts the cooldowns (#5379).
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- `loop_config.py`'s `GATEKEEPER_SCHEMA` accepts `incubating.stale_days` (integer) to match `gatekeeper.py`'s `SCHEMA` (#1331).
+- omnigent-agents: `wait-for --log --pid` ends only on a `loop-exit <pid> <n>` line matching that run's pid while the process is alive, so a command whose output contains a bare `exit 0` line no longer ends the wait early; once the pid is gone, a final bare `exit <n>` line still counts for logs written by the old recipe (#1607).
+- `loop_config.py` and `omnigent_agent.py` add vendor-generic `cloud.pools.<name>` multi-cloud load balancing across lead, worker, and verifier starts, selecting the least-loaded eligible pool under its `soft_cap` while respecting `priority`, `weight`, `roles`, `enabled`, `harnesses:`, and `verifier.cross_family` (`preferred` / `required`), with explicit `--harness` overrides and automatic spillover for positional cloud agents (#5357).
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- `loop_config.py` reports a config file that isn't UTF-8 as a config error naming it, not a traceback (#5010).
+
+## 0.37.189 - 2026-12-25
+
+- `omnigent_agent.py start` and `run` refuse a verifier for a PR without `--pr`, so its session always records the PR as `omni.pr`; `send --pr` adds the PR to a worker or verifier started before it existed, a start keeps the PRs a session already lists, and the readers of `omni.pr` (`replaced`, the activity telemetry's `--pr`) take several PRs. A cloud session's brief says to link the PR it opens with `sys_session_link_pr` (#5343).
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- `ask_store_adapter.py card <id>` reads a question card's status and `session` says whether an Omnigent session runs the process, which the gatekeeper's `approve` asks for (#5304).
+- `loop_config.py check` accepts `land.head_proof.test_paths` and `land.head_proof.exempt_paths`, lists of globs (#5306).
+
+## 0.37.185 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.184 - 2026-12-25
+
+- **Omnigent ask store.** `ask_store_adapter.py` makes `ask.py` hold asks as question cards where `backend: omnigent`; `watch` flags a turn that ends `USER NEEDED` with nothing open (#5285).
+
+## 0.37.183 - 2026-12-25
+
+- **`loop_config.py check` accepts `tracker: local`** in `.gatekeeper.yml`, the gatekeeper's local-ticket setup (#5284).
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- `agy-cloud` is a verifier harness: a Claude author's PR can be verified on `agy-cloud` and an agy author's on `claude-cloud`, with host harnesses as the fallback. An `agy-cloud` verifier needs a model above the light tiers, and an agy author now counts as the Gemini family (#5219).
+- A cloud environment no longer carries a copy of the host's `~/.agents/loop.yml`: `claude-cloud-env` and `claude_cloud.py setup` remove the retired variable and `loop_config.py export` is gone. In a cloud VM the allowed harnesses are `claude` plus those whose login was seeded. `claude-cloud-run` with no model configured passes none and says the harness default is used (#5258).
+
+## 0.37.180 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- `claude-cloud-run` sends its brief without the `[Message from session …]` line, so the cloud session takes the
+  command as its own task; the brief still counts as agent-posted, never as the owner's words (#5234).
+
+## 0.37.174 - 2026-12-24
+
+- omnigent-agents: a worktree launch dir's HEAD carries the remote branch's own name instead of a local `launch/<folder>` branch the cloud can't clone, and a cloud start whose branch or upstream the forge remote lacks is refused at once, naming it (#3713).
+
+## 0.37.173 - 2026-12-23
+
+- omnigent: `workflow.stage_skills` accepts `spec_challenge`, the skill that challenges a larger enhancement's spec once, or `none` (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- `omnigent-agents`: `loop_config.py check` accepts `verifier.angles` in a repo's committed `.agents/loop.yml` and refuses it in any other file, and accepts `angles` on a `.gatekeeper.yml` `risk.levels` row (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- `omnigent-agents`: a Claude session `start` or `run` creates with a role (a top-level lead included) gets `OMNIGENT_ROLE` and `AGENT_ROLE`, through its `--settings`; other harnesses get neither. Only `worker` and `verifier` sessions launch lean and are finished by `reap --merged`, whatever another role's `tools:` frontmatter says (#5196).
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- `omnigent-agents`: `SKILL.md` is a short index; its text moved verbatim to `references/`, loaded on demand (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- `omnigent-agents`: `agy` is recognised as an invoking harness (`$ANTIGRAVITY_AGENT`), so with no `harnesses:` list an
+  agy session may start agy agents, and a refusal of another harness names the list to add. A `claude-cloud` verifier
+  with no resolvable effort is now refused before its session is created, not after (#5170).
+
+## 0.37.162 - 2026-12-23
+
+- `omnigent_agent.py start` and `run` subscribe the calling session to the child they start, so a sub-agent that
+  starts one hears its turn ends and prompts; `--no-subscribe` opts out, and a failed subscribe only warns. A caller
+  that is already the child's parent is not subscribed again (#5158).
+
+## 0.37.161 - 2026-12-23
+
+- `test_no_session_is_created_outside_the_resolved_list` fits the 30s test budget under the nightly Hypothesis profile
+  with coverage: it builds the driver's command line and reads the role files once, not per example, with the same
+  strategies and example count (#5156).
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- `operating-omnigent` runs a bounded privileged command with `osudo` (`omnigent-sudo-gate`, one tap, no password) where it is installed and allowlisted, and falls back to a session terminal only where it is not or the step needs prompts, a TUI or 2FA (#5144).
+
+## 0.37.158 - 2026-12-23
+
+- omnigent-agents: `start`/`run claude-cloud --cloud-env` passes over a host that doesn't have the workspace instead of
+  placing the session there, and an explicit `--host` without it is refused before any session exists (#5089).
+
+## 0.37.157 - 2026-12-23
+
+- **Breaking:** `omnigent_agent.py` starts a session only on a harness `harnesses:` allows (`claude`, `codex`, `agy`;
+  `loop.local.yml` or `~/.agents/loop.yml`, never the committed file), else only on the invoking harness. A verifier
+  with none configured takes the list in its order, not `codex`, `agy`, `claude`. `loop_config.py harnesses` prints the
+  list. See MIGRATING.md (#5009).
+- A cloud VM's `$AGENTS_LOOP_YML` is written to `~/.agents/loop.yml` by `loop_config.py show`, `harnesses` and `export` too, not only by a
+  `cloud_verifier.py` pass, so a cloud lead sees the developer's list (#5009).
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- omnigent: `workflow.stage_skills` accepts `split`, naming the skill that splits an epic (#617).
+- `claude-cloud-run` no longer asks its session to check the repo's policy against the newest pack release, so a
+  command runs on a repo whose policy that release can't read. Building sessions still check. (#5085)
+
+## 0.37.154 - 2026-12-22
+
+- A verifier start with `--harness` of the family `--author` names is refused unless `--same-family` is given, as
+  `--harness claude` for Claude-written code was marked same-family silently. A start with no `--harness` still falls
+  back to the author's family where the loop config's candidates do (#1070).
+- A start says how much memory it needs on its host and is admitted when that much is free: 250 MB for a cloud
+  start (was 1200), 1536 MB for a local agent. `--needs-mb N` on `start`, `run` and `claude-cloud-run` replaces it.
+  On macOS, memory pressure warn now refuses only a start that needs more than 512 MB. A `claude-cloud-run` refused
+  for capacity says to retry it and offers no host fallback. (#4985)
+
+## 0.37.153 - 2026-12-22
+
+- `omnigent-agents` holds no role list of its own: a role is a skill folder's `<role>.md` whose frontmatter says
+  `role: <role>`, and its `tools`, `phase`, `one-per-pr`, `reviews` and `label-only` keys are what the driver does
+  with it. The layer exceptions from `omnigent-agents` to `engineering-loop`, `demo` and `pr` are gone (#1069, #631).
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- **A revive waits out a transient 503 (#5052).** `send` and `relay` to a reaped session, and `wait` resuming a crashed child, retry the revive after 15 s and 30 s when the server answers HTTP 503 (a cold-starting runner not yet initialized), and stop early once the runner is online. Any other error still fails at once.
+
+## 0.37.147 - 2026-12-22
+
+- `operating-omnigent`: a `sudo`, login or 2FA prompt goes to a session terminal where the owner types
+  only the secret, instead of a command handed over to copy-paste (#5060).
+
+## 0.37.146 - 2026-12-22
+
+- **A lead starts and is heard with no supervisor (#4290).** `omnigent_agent.py` no longer holds the polling supervisor: `supervise`, `wait-on`, `end-on`, `handback` and `direct`, the `--registry`, `--after`, `--leads <file>` and `--no-heartbeat-check` flags, `OMNIGENT_SUPERVISE_REGISTRY` and the brief's `OMNIGENT_SESSION_LINK=` line are gone. `start --top-level` always subscribes the root of the caller's session tree on Omnigent's server, `--direct` (a lead the owner drives) subscribes nobody, and SKILL.md's *Waiting on a PR or a time* names `sys_pr_watch` and `sys_reminder_set`. `broadcast --leads` reaches the live sessions labelled `omni.role=lead`, `report` takes its path, and an archived session is resumed with `send --unarchive`. The silent-stall watch #5039 added to `supervise --console` ends with it; its archive guard stays.
+- **Adopt:** needs an Omnigent server with `sys_session_subscribe` on cloud sessions, `sys_pr_watch` and `required_capabilities` on `sys_session_create`. Before you update a host that runs the supervisor as a service, stop and remove it with the version you have (`supervise --registry <file> --uninstall`): the new script has no such command, so a unit left behind restarts and fails (agent-hygiene names it; `systemctl --user disable --now 'omnigent-supervise-*'` ends it). Leads that already run were subscribed by nobody: subscribe to each once.
+
 ## 0.37.145 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

@@ -17,6 +17,15 @@ Run one command in a Claude cloud session and get its exit code back. It needs t
 | `python3 scripts/claude_cloud.py setup [--secret-as-variable] [--no-proof]` | makes or updates the project's cloud environment from the committed `.claude/claude-cloud-environment.json`, pins the checkout to it (the untracked `.claude/settings.local.json`) and proves it with one run |
 | `python3 scripts/claude_cloud.py start <task file> [--branch <b>]` | starts a cloud session on a task with no terminal; its results come back through the branch and its PR |
 
+`start`, `run` and `setup` send the checkout to Claude, so where the omnigent-agents skill is installed they refuse before
+anything is launched or changed when its `harnesses:` list, read for that checkout, leaves `claude` out, or with no list
+when another harness invokes them, or a config doesn't parse; `check` reports the same. A refused `run` exits 125 and names
+the host fallback with its `LOOP_HOST_RUN=` prefix, which the hook below lets through. Without that skill the list has no
+reader, since this package depends on nothing: they refuse where a `loop.yml` or `loop.local.yml` of the checkout, its main
+checkout or `~/.agents/`, or a `setup:` file one names, may set the list, naming the file and the skill to install. Outside
+whole-line comments, a mention of `harnesses`, an escape that could spell it, bytes that aren't UTF-8 and a `setup` that isn't
+a plain `setup: <file>` line all count; otherwise they go on.
+
 `start`, `run` and `check` find the environment in this order: the checkout's pin, its main checkout's pin (a new worktree
 has none of its own), then the account's environment with the `name` in the committed definition, or the repository's name
 when it gives none. `start` and `run` write the pin they found; the account's `Default` is never used.
@@ -26,8 +35,10 @@ account (`setup` makes it; an unpinned `claude --cloud` would start in another p
 then run again. In a repository Claude Code does not trust (each new clone), `start` and `run` stop `claude` at its trust
 dialog and exit 125 naming the repository: the person runs `claude` there once and answers it, since the script writes no
 trust setting. A `claude --cloud` still running after 5 minutes is stopped with what it started, its last lines printed, and
-the run exits 125. On a 125 run the command on this host and say why; `--timeout` stops only the local wait, so the session can
-still push its handoff branch later (`claude-cloud-run/<user>/...`, safe to delete).
+the run exits 125. `run` waits up to 3 hours for the result (`--timeout S`) and prints the result branch's name first,
+so a caller whose tool stops a command sooner (a 10-minute limit, say) runs it in the background. On a 125 run the
+command on this host and say why; `--timeout` stops only the local wait, so the session can still push its handoff branch later (`claude-cloud-run/<user>/...`): the message names the command that reads it, and
+the branch is safe to delete.
 
 ## The hook
 

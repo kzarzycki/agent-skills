@@ -6,6 +6,8 @@ The reach is the project's own `select` cut (`selected`, the one `affected-tests
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -208,11 +210,44 @@ def test_the_adapter_reads_flaky_issue_ids_from_the_titles_of_open_issues(
 
     def gh(*args: str, **_: Any) -> str:
         seen.append(args)
-        return "Flaky: tests/a.py::t1\nFlaky:  tests/b.py::t2 \nFlaky:\nFlaky-ish thing\n"
+        titles = ["Flaky: tests/a.py::t1", "Flaky:  tests/b.py::t2 ", "Flaky:", "Flaky-ish thing"]
+        return "".join(json.dumps({"title": title}) + "\n" for title in titles)
 
     monkeypatch.setattr(approvals.github, "gh", gh)
     assert approvals.github.flaky_issue_ids() == {"tests/a.py::t1", "tests/b.py::t2"}
-    assert seen[0][:3] == ("issue", "list", "--state")
+    assert seen[0][:2] == ("api", "--paginate")
+    assert "issues?state=open&per_page=100" in seen[0][2]
+    assert "select(.pull_request | not)" in seen[0][-1]  # a PR is no record of a flake
+
+
+ADAPTER_FLAKY_IDS = approvals.github.flaky_issue_ids  # before any fixture fakes the forge
+
+
+def many_flaky_issues(monkeypatch: pytest.MonkeyPatch, last: str) -> None:
+    """The real adapter over 250 open `Flaky:` issues, `last` the oldest: without `--paginate`, gh gives one page."""
+    titles = [f"Flaky: tests/n.py::t{i}" for i in range(249)] + [f"Flaky: {last}"]
+
+    other = approvals.github.gh
+
+    def gh(*args: str, **kwargs: Any) -> str:
+        if not any("issues?state=open" in arg for arg in args):
+            return other(*args, **kwargs)
+        page = titles if "--paginate" in args else titles[:100]
+        return "".join(json.dumps({"title": title}) + "\n" for title in page)
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    monkeypatch.setattr(approvals, "flaky_issue_ids", ADAPTER_FLAKY_IDS)
+
+
+def test_a_repeat_flake_past_200_open_flaky_issues_is_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        approvals, "commit_checks", lambda ref: {"qualify": {"conclusion": "FAILURE", "id": 1}}
+    )
+    monkeypatch.setattr(approvals, "job_log", lambda job: "FAILED tests/a.py::t1 - x")
+    many_flaky_issues(monkeypatch, "tests/a.py::t1")
+    assert approvals.known_flaky("g", {"qualify"})
 
 
 MERGIFY_COMMENT = (
@@ -239,11 +274,14 @@ def mergify_flake(
     failed: list[str],
     left: str = "2099-01-01T00:00:00+00:00",
     answered_at: str | None = None,
+    flaky: Callable[[], None] | None = None,
 ) -> tuple[int, list[str]]:
     head = mergify["opened"](7)
     assert mergify["land"]("7")[0] == 0
     cut(monkeypatch, ["src/app.py"], [])
     monkeypatch.setattr(approvals, "flaky_issue_ids", lambda: {"tests/a.py::t1"})
+    if flaky:
+        flaky()
     # only the last attempt's job is read
     logs = {
         111: "FAILED tests/other.py::x",
@@ -268,6 +306,19 @@ def test_a_mergify_dequeue_whose_failed_tests_all_have_flaky_issues_is_queued_ag
     code, lines = mergify_flake(mergify, monkeypatch, ["tests/a.py::t1"])
     assert code == 0, lines
     assert any("every test that failed has an open `Flaky:` issue" in line for line in lines)
+    assert not mergify["pulls"][7]["isDraft"]
+
+
+def test_a_mergify_repeat_flake_past_200_open_flaky_issues_is_queued_again(
+    mergify: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, lines = mergify_flake(
+        mergify,
+        monkeypatch,
+        ["tests/a.py::t1"],
+        flaky=lambda: many_flaky_issues(monkeypatch, "tests/a.py::t1"),
+    )
+    assert code == 0, lines
     assert not mergify["pulls"][7]["isDraft"]
 
 

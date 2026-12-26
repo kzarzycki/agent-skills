@@ -97,6 +97,18 @@ def harness_config_home(
 
 
 @pytest.fixture(autouse=True)
+def harness_list(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start is refused on a harness `harnesses:` leaves out (#5009), and with no list on any but the invoking one,
+    which a test run may have none of. The driver's tests start all three, so their developer lists all three, in the
+    lowest layer, which any file a test writes beats. A module that tests the list sets `READS_HARNESSES = True`."""
+    agent = sys.modules.get("omnigent_agent")
+    if agent is not None and not getattr(request.module, "READS_HARNESSES", False):
+        monkeypatch.setattr(
+            agent.LOOP_CONFIG, "DEFAULTS", {"harnesses": ["codex", "agy", "claude"]}
+        )
+
+
+@pytest.fixture(autouse=True)
 def fresh_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with no bucket known empty, since it is module state kept for the process: one test's empty
     bucket would hold another's reads."""

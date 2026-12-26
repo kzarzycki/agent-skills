@@ -40,11 +40,13 @@ PACKAGES = (
     "omnigent",
     "resources",
     "cloud-run",
+    "vendoring",
 )
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
     "chief-of-staff/skills/chief-of-staff/scripts/_installed.py",
+    "cloud-run/skills/cloud-run/scripts/_installed.py",
     "engineering/skills/chief-of-staff/scripts/_installed.py",
     "engineering/skills/engineering-loop/scripts/_installed.py",
     "engineering/skills/omnigent-telemetry/scripts/_installed.py",

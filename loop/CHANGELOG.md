@@ -5,6 +5,218 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.195 - 2026-12-26
+
+- A cloud VM's verifier pass is waited on with `wait-for --stall 0`, since `claude -p` prints nothing until it ends and
+  the 300 s default killed it; a verifier brief with no `verify` skill to name says how to get one (#5301).
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- `references/incubating.md` documents `incubating.stale_days` (default `30`) in place of the former `STALE_DAYS` constant (#1331).
+
+## 0.37.191 - 2026-12-25
+
+- `loop.py brief` now points the verifier at the `verify` skill's `SKILL.md` file path in the checkout and instructs reading it as a file rather than invoking it with the Skill tool (which refuses skills with `disable-model-invocation: true`), and `verifier.md` states the same rule (#5259).
+
+## 0.37.190 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.189 - 2026-12-25
+
+- cloud-lead.md: a worker or verifier a cloud lead creates carries `omni.pr` beside `omni.role` (#5343).
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- The lead records an approval given on its question card with `approve --question-id <id>` (#5304).
+- The verifier checks that the head proof ran the PR's end-to-end test and that the test fails without the change, and writes
+  `Behaviour change: no (<test>)` on a refactor, where `land.head_proof.test_paths` is set (#5306).
+
+## 0.37.185 - 2026-12-25
+
+- **`adopting.md` names the triggers the approvals workflow needs** to run again when a proof is recorded (#2163).
+- The role files ask the owner through `ask.py` and park an issue with `loop:hold`; nobody sets `needs-owner` by hand, and a board move approves nothing (#5286).
+
+## 0.37.184 - 2026-12-25
+
+- `loop.py ask-guard` flags a turn that ends `USER NEEDED` with no open ask (#5285).
+
+## 0.37.183 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- The verifier docs describe cloud-first cross-family verification (`claude-cloud` and `agy-cloud`) and keep production data out of its VMs (#5219).
+- `cloud_verifier.py verify` with no model configured no longer refuses: it passes none, says the harness default is used, and the report names the model the CLI says ran. `seed` stops copying the host's `loop.yml` into the environment and removes an old copy (#5258).
+
+## 0.37.180 - 2026-12-24
+
+- `approvals-and-merge.md`: a `verifier: required` bot lane follows its risk level's `reviewed_by` (#5252).
+
+## 0.37.179 - 2026-12-24
+
+- engineering-loop: a cloud lead's `claude-cloud` children take its permission mode, repository and cloud environment, with the PR branch as the ref, in place of `permission_mode: auto` and the agent's defaults, so a lead that skips approval starts no worker that stops on a prompt (#5250).
+
+## 0.37.178 - 2026-12-24
+
+- **loop:** references show how to declare a `ux` verifier angle, and when a lead may challenge a smaller user-facing spec and takes a UX regression to the owner (#5249).
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- engineering-loop: the lead pushes back on a narrow, misplaced or reinvented enhancement of size M or up and checks open-source prior art before speccing it; `loop.py spec-challenge <issue>` names the skill that challenges its spec once before the approval ask, from `.agents/loop.yml`'s `workflow.stage_skills.spec_challenge` (default `spec-challenger`, `none` turns it off) (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- `engineering-loop`: a repo can declare extra, independent verifier passes in `.agents/loop.yml`'s `verifier.angles.<name>`: a skill, and the paths, diff patterns, labels or risk levels that trigger it. `loop.py angles-due <pr>` says which are due, read from the PR's base branch with no model call, and `loop.py brief` and `loop.py stamp` take `--angle <name>`. Every angle is off by default, so nothing changes until a repo turns one on (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- `engineering-loop`: `loop.py brief` no longer counts a pass whose head only takes the base in since the pass before it (a rebase with every commit unchanged, or a clean merge of the base) toward `workflow.max_passes`; that head still needs its verdict (#5173).
+
+## 0.37.170 - 2026-12-23
+
+- `engineering-loop`: `lead.md` declares `tools:` frontmatter. A lead keeps every tool and MCP server only with an `omnigent-agents` from this release; an older one launches it lean and lets `reap --merged` archive it (#5196).
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- `approvals-and-merge.md` documents the `patch-id` verdict carry-over and `record verdict --force` (#5198).
+
+## 0.37.167 - 2026-12-23
+
+- `engineering-loop`: citations point at the moved gatekeeper and omnigent-agents files (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- engineering-loop: a worker self-checks (affected tests, lint, acceptance) before the first verifier pass, hands multi-file reads to subagents and condenses long output (#5183).
+
+## 0.37.164 - 2026-12-23
+
+- The pass budget skips same-family passes that `verifier.cross_family: preferred` holds (#5171).
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- **Breaking:** `cloud_verifier.py` refuses a harness outside `harnesses:` (with no list, any but the invoking one)
+  before it launches anything. See MIGRATING.md (#5009).
+- A cloud lead starts its verifier only on a harness `loop_config.py harnesses` prints (#5009).
+
+## 0.37.156 - 2026-12-23
+
+- `loop.py claim` and `claim --pr` no longer refuse the claiming session as another one (#5118): a claim is the run's when any of `LOOP_SESSION_URL`, `OMNIGENT_SESSION_URL` or `OMNIGENT_SESSION_LINK` holds its link, not only the first that is set, and a trailing slash on the recorded link is ignored. A link no variable holds is refused as before.
+
+## 0.37.155 - 2026-12-23
+
+- loop: splitting an epic is a stage: the Practice table gains `split` (default `to-tickets`), whose output is a split manifest the lead applies as sub-issues (#617).
+
+## 0.37.154 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.153 - 2026-12-22
+
+- The `lead`, `worker`, `verifier` and `land` role files carry the frontmatter the Omnigent driver reads for a
+  session's tools, phase label and one-per-PR rule; `land.md` is new and only labels a session (#1069).
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- The verifier role lists a check its host cannot run, and the PR's gate or posted proof already covers, under `Out of scope:` instead of `Not run:`, so it no longer turns a clean pass into `SATISFIED: no` (#5076).
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- **A lead arms its own wake (#4290).** `lead.md` and `cloud-lead.md` replace the `Waits:`, `Handback:` and `READY FOR VERIFIER:` lines, which only a supervisor daemon read, with `sys_session_subscribe` (or `subscribe: true` at the create), `sys_pr_watch` (checks, reviews, merge, and `loop:dequeued`) and `sys_reminder_set`. A cloud lead starts its own verifier with `sys_session_create(required_capabilities=...)` from two lines of its brief, `Verifier workspace:` and `Verifier needs:`, else in its worker's VM. The claim reads the session link from the runner's `OMNIGENT_SESSION_URL`, so no command carries an `OMNIGENT_SESSION_LINK=` prefix. After the merge the lead runs `reap --merged --pr <n>` itself, and nothing watches a `Waiting on:` record's deadline but the lead that wrote it.
+
 ## 0.37.145 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

@@ -227,7 +227,7 @@ def test_a_red_with_no_test_id_reruns_the_whole_selection(
 def test_a_fix_that_misses_one_of_two_failed_tests_reruns_the_whole_selection(
     worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    red = red_head(worker)
+    red = red_with_map(worker, {"app.py": "app.py"})
     failed = ["app.py::test_value", "other.py::test_other"]
     Path(worker["failed"]).write_text(json.dumps({"failed": failed, "selected": []}))
     worker["commit"](
@@ -421,3 +421,85 @@ def test_a_fix_rerun_that_collected_zero_tests_did_not_run(
     code, err = rerun(worker, red, capsys)
     assert code == approvals.DID_NOT_RUN
     assert "so those and what it reaches run" in err and "zero tests collected" in err
+
+
+# a `checks.changed_map`: prints the tests the source file it is given reaches, from the table beside it
+MAPPER = """import json, pathlib, sys
+table = json.loads(pathlib.Path(__file__).with_suffix(".json").read_text())
+print(table.get(sys.argv[-1], ""))
+"""
+
+
+def red_with_map(worker: dict[str, Any], table: dict[str, str]) -> str:
+    """A red head whose `checks.changed_map` answers from `table`, and whose failed test is tests/test_app.py's."""
+    mapper = worker["repo"].parent / "tools" / "mapper.py"
+    mapper.write_text(MAPPER)
+    mapper.with_suffix(".json").write_text(json.dumps(table))
+    red = red_with_loop(
+        worker,
+        f"checks:\n  changed: {worker['selector']}\n  changed_map: {sys.executable} {mapper}\n",
+    )
+    red_ran(worker, ["tests/test_app.py::test_value"], [])
+    return red
+
+
+@pytest.mark.parametrize(
+    "target", ["tests/test_app.py", "tests/test_app.py::test_value", "tests", "tests/"]
+)
+def test_a_source_file_the_map_sends_to_the_failed_test_is_no_flake(
+    worker: dict[str, Any], capsys: pytest.CaptureFixture[str], target: str
+) -> None:
+    red = red_with_map(worker, {"app.py": target})
+    worker["commit"]("app.py", "value = 3\n")
+    code, err = rerun(worker, red, capsys)
+    assert code == 0 and "flake candidate:" not in err
+    assert "so those and what it reaches run" in err and worker["ran"]() == ["selected app.py"]
+
+
+@pytest.mark.parametrize("path", ["other.py", "notes.md", None])
+def test_a_change_the_map_keeps_off_the_failed_test_keeps_the_candidate(
+    worker: dict[str, Any], capsys: pytest.CaptureFixture[str], path: str | None
+) -> None:
+    """An unrelated source file, a docs file, or nothing changed since the red: a real flake is still named."""
+    red = red_with_map(worker, {"other.py": "tests/test_other.py"})
+    if path:
+        worker["commit"](path, "changed = 3\n")
+    code, err = rerun(worker, red, capsys)
+    assert code == 0 and "flake candidate: tests/test_app.py::test_value" in err
+
+
+def test_a_source_file_the_map_names_no_test_for_leaves_no_candidate(
+    worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One file mapped elsewhere and one unknown: the unknown one may reach the failed test."""
+    red = red_with_map(worker, {"other.py": "tests/test_other.py"})
+    worker["commit"]("other.py", "other = 3\n")
+    worker["commit"]("app.py", "value = 3\n")
+    code, err = rerun(worker, red, capsys)
+    assert code == 0 and "flake candidate:" not in err and "can't tell" in err
+    assert worker["ran"]() == ["selected app.py other.py"]
+
+
+@pytest.mark.parametrize("line", ["", "  changed_map: 'false'\n"])
+def test_without_a_working_map_a_changed_source_file_leaves_no_candidate(
+    worker: dict[str, Any], capsys: pytest.CaptureFixture[str], line: str
+) -> None:
+    loop = f"checks:\n  changed: {worker['selector']}\n{line}"
+    red = red_with_loop(worker, loop) if line else red_head(worker)
+    red_ran(worker, ["tests/test_app.py::test_value"], [])
+    worker["commit"]("app.py", "value = 3\n")
+    code, err = rerun(worker, red, capsys)
+    assert code == 0 and "can't tell" in err
+    assert "flake candidate:" not in err and "Flaky" not in err
+    assert worker["ran"]() == ["selected app.py other.py"]
+
+
+def test_a_source_file_moved_to_prose_is_still_a_changed_source_file(
+    worker: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    red = red_head(worker)
+    red_ran(worker, ["tests/test_app.py::test_value"], [])
+    git_in(worker["repo"], "mv", "app.py", "notes.md")
+    git_in(worker["repo"], "commit", "-qm", "move")
+    _, err = rerun(worker, red, capsys)
+    assert "flake candidate:" not in err and "can't tell" in err

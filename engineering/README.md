@@ -12,7 +12,7 @@ APM is the project installer. Add one dependency to the consuming repository:
 dependencies:
   apm:
     - git: kzarzycki/agent-skills/engineering
-      ref: ^0.37.145
+      ref: ^0.37.196
 ```
 
 Then run:
@@ -67,6 +67,10 @@ otherwise the PR body says `verifier: same family`.
 A chief of staff is an optional session you talk to while leads do the work.
 Without one, every session you start is a lead, as before.
 
+`engineering` does not install it: add the `chief-of-staff` package to your
+project's `apm.yml` ([MIGRATING.md](../MIGRATING.md) has the snippet), or in
+Claude Code run `/plugin install chief-of-staff@kzarzycki-agent-skills`.
+
 - One per project, or one across projects from a home repo of its own. It runs
   in the directory its project's instructions name, by default the project's
   main checkout. Its state is the handover file and the memory bank those
@@ -116,7 +120,7 @@ Take the first rung that holds:
 
 A bump can break every loop step while the repo's own `mise run check` stays green, because the loop's scripts read the repo's `.gatekeeper.yml` and its mise tasks and workflows. Before a bump to 0.29 or later, land one migration PR on the base, then the bump:
 
-- **Policy in `.gatekeeper.yml`.** The gatekeeper reads its policy only from `.gatekeeper.yml` at the repo root, pure YAML (the gatekeeper skill's policy.md has every key): what an older pack read from `docs/agents/gatekeeper.md`'s block, issue-tracker.md's settings (now `tracker:`) and loop.md's check lines (now `checks:`). The loop's operational lines go to `.agents/loop.yml` (omnigent-agents' SKILL.md, Model and effort) and loop.md's prose to `.agents/loop.md`. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: land `.gatekeeper.yml` first, which an older pack ignores, then the bump, which deletes the old files.
+- **Policy in `.gatekeeper.yml`.** The gatekeeper reads its policy only from `.gatekeeper.yml` at the repo root, pure YAML (the gatekeeper skill's policy.md has every key): what an older pack read from `docs/agents/gatekeeper.md`'s block, issue-tracker.md's settings (now `tracker:`) and loop.md's check lines (now `checks:`). The loop's operational lines go to `.agents/loop.yml` (omnigent-agents' references/loop-config.md, Model and effort) and loop.md's prose to `.agents/loop.md`. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: land `.gatekeeper.yml` first, which an older pack ignores, then the bump, which deletes the old files.
 - **`uv run` for the scripts.** From 0.29.0, `approvals.py` and `labels.py` are `uv run --script` scripts that import PyYAML. Call them with `uv run <script>` (never `python3 <script>`), and let the approvals workflow install uv: `install_args: uv` on `jdx/mise-action`, not `install: false`.
 - **The bump branch.** Push a bump to `claude/ready-pack-bump-<tag>` (a cloud session may push only `claude/ready-*` branches), and name that prefix in the policy's `bot_lanes.pack-bump` section: `branch: claude/ready-pack-bump-`, with `paths` for `apm.yml`, the lock and the generated agent files. The gatekeeper then needs no verifier review and no spec approval for a bump whose `apm.yml` changes only `ref:` lines of its `kzarzycki/agent-skills/<pack>` dependencies (one or several), each to a release of its own pack (a version, a range of one, or that pack's own `<pack>-v<ver>` tag including `-dev` and legacy `-next`, never a branch, a commit, or another pack's tag), whoever's cloud worker committed it. The policy change lands on the base before the bump, as the policy migration above does.
 - **The gate step.** `uv run --python '>=3.11' .agents/skills/engineering-loop/scripts/approvals.py check setup` (no PR, no GitHub) reads the policy as the loop does and scans the repo's mise config and workflows for the two mistakes above. Put it in the repo's `check` task, so the next bump fails its own gate, not every loop step.
@@ -154,7 +158,8 @@ Three kinds of source ship under `engineering/skills/`:
 
 - Owned skills, edited in place: `audit-third-party-software`,
   `chief-of-staff`, `context-extractor`, `demo`, `engineering-loop`, `omnigent-telemetry`,
-  `operating-omnigent`, `orchestrating-agents`, `property-testing`.
+  `operating-omnigent`, `orchestrating-agents`, `property-testing`, `security-review`,
+  `spec-challenger`, `ux-review`.
 - Owned overlays under `overlays/skills/<name>/`, reproduced into
   `skills/<name>/`: every imported skill tuned for current models (listed
   under `owned_overlays` in `upstream.yml`).
@@ -209,7 +214,7 @@ mise run test-engineering-package
 ## Maintenance routine
 
 [ROUTINE.md](ROUTINE.md) keeps the package current when an agent host runs it on a
-schedule. Each run:
+schedule: the `vendoring` skill's routine with this repository's values. Each run:
 
 - It pulls upstream `main`, ports or declines each change to a tuned skill, and
   tunes any new upstream skill.

@@ -1,7 +1,13 @@
+---
+role: worker
+phase: build
+tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
+one-per-pr: true
+---
 # Worker
 
 Build a spec item or a list of findings on your own branch. First read the notes, the spec, [coding-standards.md](coding-standards.md) and the project's `docs/coding-standards.md`.
-<!-- rule: spec-comments --> Read the spec's comments too, since one can narrow it. Run every command in your worktree, your runs where SKILL.md, Where work runs says. `scripts/` is this skill's, `<gatekeeper>` and `<browsing>` those skills' folders.
+<!-- rule: spec-comments --> Read the spec's comments too, since one can narrow it. Run every command in your worktree, your runs where SKILL.md, Where work runs says. `scripts/` is this skill's, `<gatekeeper>`, `<guards>` and `<browsing>` those skills' folders.
 
 1. **Build**, with the Build and Test skills where loop.yml's `workflow.stage_skills` names them (`test` may list several). With no PR yet, build only once `uv run <gatekeeper>/scripts/approvals.py check build --issue <n>` exits 0. Stop once the brief's criteria pass.
    - <!-- rule: how-not-whether --> A simplification (YAGNI, `ponytail:`) changes how a spec item is built, never whether: to narrow or drop one, ask in `<report>.question` and stop that item, since only the owner changes an approved spec.
@@ -20,6 +26,8 @@ Build a spec item or a list of findings on your own branch. First read the notes
    - The lead merges your branch and opens the PR (asked for one: push, report the branch). Put a spec or plan you write in `tmp/loop/` and report its path. Your job ends at the push, not at CI; a handed-on branch is frozen, a follow-up a new PR. Given a failing check log: fix, run the affected tests, push.
    - <!-- ref-rule: job-helper --> <!-- ref-rule: one-wake-wait --> A run that may outlast a tool call starts detached, `job.py start --record <rec> --log <log> --pid-file <pid> -- <cmd>`, stopped by `job.py stop --record <rec>`, never `setsid`, `nohup` or a background shell (verifier.md, A long or locked run is detached). On a host, one wake: a background `omnigent_agent.py wait-for --log <log> --pid <pid> --budget <its length>`.
    Never a short `wait-for`, `until grep` or `sleep` loop. A `stalled:` exit is a hang: report its log tail, never rerun it unchanged. Any other condition: `omnigent_agent.py wait-until --every <s> --limit <s> -- <check>`.
+   - **Self-check before review.** On the final head, and before the first verifier pass, have the affected tests, lint and the acceptance command (`uv run <gatekeeper>/scripts/acceptance.py <issue>` without `checks.acceptance.tests`) green, since a defect the verifier finds costs another pass. A run Gates or Report already made on that head counts.
+   - Keep your context small: give a read across many files to a native subagent, and pipe long output through `set -o pipefail; <cmd> 2>&1 | python3 <guards>/scripts/condense_output.py`.
 3. **Trail.** Each review fix is its own commit; after the push, reply on its thread with the SHA and resolve it `ADDRESSED`. Don't fix a finding you can disprove; tell the lead. Resolve only threads you fixed: deferring or rejecting is the lead's triage.
 4. **Report.**
    - <!-- rule: proof-log-head --> Every proof log's line 1 is the bare 40-character SHA from `git rev-parse HEAD` and nothing else, and line 2 its command; rerun a proof whose code a fix changed.

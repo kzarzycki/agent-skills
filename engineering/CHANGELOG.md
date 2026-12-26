@@ -5,6 +5,219 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.195 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- `agent-hygiene` finds a checkout's `agent-sync` or `agent:sync` task through mise, so an included or file task counts, but only one the checkout itself defines, and runs `apm` through mise when mise manages it. A checkout where `mise tasks ls` fails (an untrusted or unreadable config) is now reported to its manager, not installed with plain `apm` (#5365).
+- The real-mise test of agent-hygiene clears `CI`, `GITHUB_ACTIONS` and `MISE_YES`, so its untrusted-config case passes in GitHub Actions too (#5385).
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- The `demo` skill says `check merge` accepts the demo posted from a cloud session (#1620).
+- `orchestrating-agents` has a local backend (`local_backend.py`): without Omnigent, `claude` or `codex` runs as a tracked process with a brief file in and a report file out, only where `harnesses:` allows it, sandboxed and with no approval skipped (#5010).
+- The local backend's `close` refuses, keeping the agent and its claim on the report, where the job record can't be read, and `start` refuses while any agent's record can't be read, and looks for an old report under the same lock as the claim; its printed `claude` mode says the developer's own `sandbox.excludedCommands` run outside the sandbox (#5010).
+- **Breaking:** `engineering` no longer depends on `chief-of-staff`, so installing it brings no chief-of-staff file; a project that uses the skill declares the package itself (MIGRATING.md, #5307).
+
+### Adopt in projects
+
+- `apm.yml` of a project that uses `chief-of-staff`: add it under `dependencies.apm`, beside `engineering`:
+  `- {git: kzarzycki/agent-skills/chief-of-staff, ref: chief-of-staff-vX.Y.Z, skills: [chief-of-staff]}`
+
+## 0.37.189 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.188 - 2026-12-25
+
+- `agent-hygiene` no longer fails its round on a system daemon's folder in macOS's per-user `$TMPDIR` that macOS refuses to remove (`EPERM`) and that carries no `restricted` flag: it is kept and named as `skip tmp`. Any other failed remove, or one of a test run's own scratch, still fails the round (#5340).
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.185 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.184 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.183 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.180 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- **engineering:** new `ux-review` skill for a repo's `verifier.angles.ux`, and `spec-challenger` now walks the flows a spec touches for UX friction and regressions, at no extra model call. Both skills treat waiting time and human-response windows as UX: a faster design first, an estimate at spec time, measured numbers at PR review (#5249).
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- New skill `spec-challenger`: one read-only pass with web search over a drafted spec, returning 3 to 5 bullets on blind spots, prior art, boundary and YAGNI; `to-spec` pushes back on a larger enhancement's literal ask and gains a `## Framing` section (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- New skill `security-review`: Anthropic's MIT `/security-review` method restated for any coding agent, with no API key and nothing to install. It is the default skill of the loop's `security` verifier angle (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- README: a citation points at the moved omnigent-agents loop-config reference (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- engineering!: `to-tickets` writes a split manifest (`.scratch/<feature-slug>/split-manifest.json`: titles, specs, `blocked_by` titles) and no longer publishes to the tracker or writes local ticket files; apply the manifest with `github-tracker`'s `issue_batch.py` (#617).
+
+## 0.37.154 - 2026-12-22
+
+- engineering: the capability-pack tool that `mise run vendor-engineering` runs and the maintenance routine's method move to the `vendoring` package; `engineering/ROUTINE.md` stays as this repository's values for that routine, so a scheduled run's prompt is unchanged. `upstream.yml` gains `skills_path: skills/engineering`, which the tool used to hard-code (#616).
+
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- `orchestrating-agents` maps Omnigent's `await`, `watch` and `place` to the server's own subscriptions, PR watches, reminders and capability placement; no supervisor service is part of any backend (#4290).
+
 ## 0.37.145 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

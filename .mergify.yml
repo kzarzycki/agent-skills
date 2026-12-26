@@ -69,7 +69,7 @@ queue_rules:
   - name: default
     merge_method: squash
     batch_size: 3
-    batch_max_wait_time: 5 minutes
+    batch_max_wait_time: 30 seconds
     # the branch every batch's draft PR is pushed from, the prefix the CI's test step matches: named here, not left to
     # the default, so the two can't drift apart
     queue_branch_prefix: mergify/merge-queue/

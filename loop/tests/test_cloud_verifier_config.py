@@ -1,12 +1,12 @@
 """scripts/cloud_verifier.py and the loop config (#4037): a pass in a cloud VM takes its model from the loop config
-(`loop_config.py`, the setup's file `seed` put in the VM), fails closed (exit 2) when none resolves or the config does
-not validate, and never falls back to the CLI's own default model. `gh` and `codex` are the checkout fixture's
+(`loop_config.py`), passes none where none resolves (#5258), and fails closed (exit 2) when the config does not
+validate. `gh` and `codex` are the checkout fixture's
 stand-ins, as in test_cloud_verifier.py."""
 
 from __future__ import annotations
 
-import base64
 import inspect
+import json
 from pathlib import Path
 
 import pytest
@@ -17,11 +17,10 @@ REPORT = "# Report\n\nHead: x\nVERDICT: 0 blocker\nSATISFIED: yes\nRisk: low\n"
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home of the VM's own, with no loop.yml until a test writes one, and nothing seeded."""
+    """A home of the VM's own, with no loop.yml until a test writes one."""
     home = tmp_path / "vm-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv(cv.SNAPSHOT_VAR, raising=False)
     monkeypatch.setattr(cv, "can_write", lambda login: login == "writer")
     monkeypatch.setattr(cv, "pass_logins", lambda pr: {"author", "runner"})
     monkeypatch.setattr(cv, "pr_risk", lambda pr: None)
@@ -37,14 +36,39 @@ def verify(brief: Path, *flags: str) -> int:
     return cv.command(["verify", "--pr", "7", "--brief", str(brief), *flags])
 
 
-def test_a_pass_with_no_model_resolved_fails_closed_before_codex_runs(checkout, capsys) -> None:  # noqa: F811
+def test_a_pass_with_no_home_loop_yml_passes_no_model_and_says_so(checkout, capsys) -> None:  # noqa: F811
     _, _, brief, posted, seen = checkout
-    assert verify(brief) == 2
-    assert "cmd" not in seen and posted == []  # no CLI run on its own default, no comment
-    err = capsys.readouterr().err
-    assert (
-        "no model resolves for codex" in err and "agents.verifier.model" in err and "--model" in err
+    seen["report"] = REPORT
+    assert verify(brief) == 0
+    assert "-m" not in seen["cmd"] and len(posted) == 1
+    assert "model: the harness default" in capsys.readouterr().err
+
+
+def test_the_report_names_the_model_codex_says_ran(checkout, monkeypatch) -> None:  # noqa: F811
+    _, _, brief, posted, seen = checkout
+    seen["report"] = "Verifier: codex/?/?, pass 1\n\n" + REPORT
+    seen["do"] = lambda: cv.RAN.__setitem__(0, "gpt-6.1-sol")
+    assert verify(brief) == 0
+    assert "Verifier: codex/sol-6.1/?, pass 1" in posted[0]
+
+
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        ("Verifier: cc/?/?, pass 2\nbody", "Verifier: cc/opus-9.1/?, pass 2\nbody"),
+        ("# Report", "# Report\n\nModel: claude-opus-9-1 (the harness default)\n"),
+    ],
+)
+def test_the_model_that_ran_is_named_in_the_report(body: str, named: str) -> None:
+    assert cv.named_model(body, "claude-opus-9-1", None, "claude") == named
+
+
+def test_a_claude_json_result_names_the_model_that_wrote_the_answer() -> None:
+    raw = json.dumps(
+        {"modelUsage": {"m-side": {"outputTokens": 3}, "m-main": {"outputTokens": 90}}}
     )
+    assert cv.json_model(raw) == "m-main"
+    assert cv.json_model('{"model": "m"}') == "m" and cv.json_model("plain text") == ""
 
 
 @pytest.mark.parametrize(
@@ -69,44 +93,11 @@ def test_a_malformed_config_fails_closed_naming_the_problem(
     assert "loop config:" in capsys.readouterr().err
 
 
-def test_the_snapshot_seed_stored_is_written_to_the_vms_loop_yml_and_supplies_the_model(
-    checkout,  # noqa: F811
-    home,
-    monkeypatch,
-) -> None:
-    _, _, brief, _, seen = checkout
-    seen["report"] = REPORT
-    snapshot = (
-        "# loop_config.py export of a setup\nagents:\n  verifier: {model: m-snap, effort: low}\n"
-    )
-    monkeypatch.setenv(cv.SNAPSHOT_VAR, base64.b64encode(snapshot.encode()).decode())
-    assert verify(brief) == 0
-    assert (home / ".agents" / "loop.yml").read_text() == snapshot
-    assert seen["cmd"][-5:] == ["-m", "m-snap", "-c", "model_reasoning_effort=low", "-"]
-
-
 def test_a_flag_supplies_the_model_when_the_config_names_none(checkout) -> None:  # noqa: F811
     _, _, brief, _, seen = checkout
     seen["report"] = REPORT
     assert verify(brief, "--model", "m-flag") == 0
     assert seen["cmd"][seen["cmd"].index("-m") + 1] == "m-flag"
-
-
-def test_a_machines_own_loop_yml_is_never_overwritten_by_the_snapshot(
-    checkout,  # noqa: F811
-    home,
-    monkeypatch,
-) -> None:
-    _, _, brief, _, seen = checkout
-    seen["report"] = REPORT
-    setup(home, "agents:\n  verifier: {model: m-own}\n")
-    monkeypatch.setenv(
-        cv.SNAPSHOT_VAR,
-        base64.b64encode(b"# loop_config.py export\nagents: {model: m-snap}\n").decode(),
-    )
-    assert verify(brief) == 0
-    assert seen["cmd"][seen["cmd"].index("-m") + 1] == "m-own"
-    assert "m-own" in (home / ".agents" / "loop.yml").read_text()
 
 
 def test_the_pass_takes_the_fallback_entry_on_its_own_harness_and_by_risk_by_the_prs_rating(
@@ -132,45 +123,25 @@ def test_the_pass_takes_the_fallback_entry_on_its_own_harness_and_by_risk_by_the
     )  # the claude CLI takes no effort flag
 
 
-def test_seed_puts_the_setups_secret_free_export_in_the_environment(
-    home, monkeypatch, tmp_path
-) -> None:
-    token = "ghp_" + "z" * 36
-    setup(home, f"agents:\n  verifier: {{model: m-v, session: {token}}}\n")
-    (home / ".agents" / "loop.local.yml").write_text(
-        "agents:\n  model: m-this-machine\nhost: {name: this-host}\n"
-    )
-    monkeypatch.chdir(tmp_path)
-    text = cv.snapshot_text()
-    assert text.startswith(cv.SNAPSHOT_HEAD) and "m-v" in text
-    for absent in (token, "this-host", "m-this-machine"):
-        assert absent not in text
+def test_store_removes_the_retired_loop_yml_copy_from_the_environment(monkeypatch) -> None:
+    retired = cv.environments_client().RETIRED_VARIABLE
     calls: list[tuple] = []
-    current = {"name": "env", "config": {"environment": {"OTHER": "kept"}}}
+    current = {"name": "env", "config": {"environment": {"OTHER": "kept", retired: "old"}}}
     monkeypatch.setattr(
         cv, "post_json", lambda url, body, headers: calls.append((url, body)) or current
     )
     monkeypatch.setattr(
         cv,
         "environments_client",
-        lambda: type("C", (), {"base": staticmethod(lambda: "https://x")}),
+        lambda: type(
+            "C", (), {"base": staticmethod(lambda: "https://x"), "RETIRED_VARIABLE": retired}
+        ),
     )
     auth = {"tokens": {"access_token": "a.eyJleHAiOjk5OTk5OTk5OTl9.s"}}
     monkeypatch.setattr(cv, "reader_copy", lambda auth: auth)
     monkeypatch.setattr(cv, "days_left", lambda auth: 9.0)
-    cv.store("env_1", auth, {}, base64.b64encode(text.encode()).decode())
-    sent = calls[-1][1]["config"]["environment"]
-    assert sent["OTHER"] == "kept" and base64.b64decode(sent[cv.SNAPSHOT_VAR]).decode() == text
-    assert cv.SNAPSHOT_VAR == cv.loop_config().SNAPSHOT_VAR  # the one name both ends use
-
-
-def test_seed_refuses_a_malformed_setup_before_storing_anything(
-    home, monkeypatch, tmp_path
-) -> None:
-    setup(home, "agents:\n  model: [m]\n")
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(cv.Refused, match="agents.model: must be a non-empty string"):
-        cv.snapshot_text()
+    cv.store("env_1", auth, {})
+    assert set(calls[-1][1]["config"]["environment"]) == {"OTHER", cv.VAR}
 
 
 def test_the_config_is_read_through_loop_config_with_no_silent_fallback() -> None:

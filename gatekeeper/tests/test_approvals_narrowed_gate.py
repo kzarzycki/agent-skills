@@ -394,7 +394,7 @@ sys.exit(4)
 def test_a_selector_without_state_gets_only_the_base_and_its_own_result_stands(
     repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`affected-tests` hands the command a clean checkout and the base variable (beside job.py's job id),
+    """`affected-tests` hands the command a clean checkout and the base variable (beside job.py's job ids),
     nothing else the pack provides: a selector with no state selects everything and its exit passes through."""
     import json
 
@@ -402,7 +402,7 @@ def test_a_selector_without_state_gets_only_the_base_and_its_own_result_stands(
     script.write_text(NO_STATE)
     repo["loop"](f"checks:\n  changed: {sys.executable} {script} {log}\n")
     monkeypatch.setenv("CALLER_ENV", json.dumps(sorted(os.environ) + ["CALLER_ENV"]))
-    pack_only = {"GATE_BASE", "AGENT_JOB_ID"}
+    pack_only = {"GATE_BASE", "AGENT_JOB_ID", "AGENT_JOB_ANCESTORS"}
     merge_base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()
     assert approvals.main(["affected-tests"]) == 4
     seen = json.loads(log.read_text())

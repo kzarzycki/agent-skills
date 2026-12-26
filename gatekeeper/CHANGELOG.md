@@ -5,6 +5,263 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- The gatekeeper fails closed on a policy newer than itself (#5246). An unknown top-level section, or an unknown key
+  under `risk`, `land` or `checks`, used to be dropped with a warning, so an older pack could judge a high-risk change
+  as low; now `check build`, `check merge`, `land` and `record`, and every other verb that reads the policy but `hold`,
+  exit 1 and judge and record nothing. An unknown key in any other section still warns.
+- `.gatekeeper.yml` takes an optional top-level `min_pack: <version>`, the oldest gatekeeper that may judge by it. A copy
+  that names no version (one installed without `.claude-plugin/plugin.json`, as under `.agents/skills`) is refused too.
+- The line for an unknown key says "update the pack" where it said "merge main", which a repo that rebases never does
+  (#3737).
+- `check build`, `check merge`, `land`, `auto-land`, `record` and `affected-tests --record` refuse (exit 1), judging and
+  recording nothing, when the pack's installed skill files are not the ones the checked-out `apm.lock.yaml` names
+  (#5281). Installed skills are usually git-ignored, so a checkout that switched branches kept gating with the other
+  branch's gatekeeper. The refusal names the files; `apm install`, or the repo's agent sync, clears it. A repo with no
+  `apm.lock.yaml`, a checkout with no pack installed and this repo itself are unchanged.
+
+## 0.37.195 - 2026-12-26
+
+- A cancelled or skipped check on the default branch's tip no longer reads as a red base in `check merge` and
+  `land`: only `FAILURE`, `TIMED_OUT`, `STARTUP_FAILURE` or `ERROR` does, so `ACTION_REQUIRED` and `STALE` no longer
+  count either (#5153).
+- `job.py` lists a process's threads again, a limited number of times, when one ended during the scan, or the list
+  came back short, and no other answered, so a detached process that has just replaced its last thread is still
+  matched to its job (#5336).
+- `select_affected.py` takes an optional file-to-tests map (`file_tests_command`, `file_tests_max_age`): a changed
+  file the map lists runs only its listed tests, and a missing, invalid or stale map, or a file it can't answer for,
+  selects as before (#5401).
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- `incubating.stale_days` (whole number, 1 or more; default `30`) is now in `SCHEMA` and documented in the policy settings tables, and `.github/workflows/incubating-nightly.yml` reads it from `.gatekeeper.yml` instead of the hardcoded `STALE_DAYS` constant (#1331).
+- `job.py` writes `loop-exit <pid> <n>` (matching its `run <pid>` marker) instead of a bare `exit <n>` line at the end of a detached job's log, so a command printing `exit 0` cannot end `wait-for --log --pid` early (#1607).
+- `select_affected.py` in the gatekeeper skill selects the tests a change affects in a repo of any language, from targets, dependencies and naming rules declared in `.agents/affected-tests.yml`, and answers `full` whenever it can't tell (#5374).
+- `select_affected.py` also takes per-target `template`s, a `max_suites` cap, `--platform` splits, a `graph_command` for generated targets, skip lists, a known-suites check and `--extra-suite` (#5377).
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- `check build` and `check merge` accept the demo `demo.sh` posts from a cloud session: a `blob/<commit sha>/<file>?raw=true` GIF, PNG or JPG link to the PR's own repo. The Claude Code footer a cloud session's proxy appends is no longer read as a linked demo, nor as `## Evidence` content (#1620).
+- `job.py status` and `stop` exit 2 and keep the record where the processes can't be listed (`ps` can't run), instead of reading the failure as "no process left" (#5010).
+- `job.py`: a job started inside a job, a gatekeeper check included, carries the outer ids in `AGENT_JOB_ANCESTORS`, so stopping the outer job stops it on macOS too; the record holds the command's exit code as soon as it ends (#5010).
+- `job.py`: stopping a job never signals a group it couldn't establish as the job's, nor says nothing is left after a failed listing; on macOS a job's id counts only as a whole environment entry, read by sysctl, so a process that only mentions it in an argument or another variable is no longer taken for the job's (#5010).
+- `job.py` no longer takes a job's group number for the job's after it has observed the group empty (neither a listing nor the kernel shows a member), and lists again where only the listing shows none; a gate step refuses, instead of waiting without end, where what it killed does not end (#5010).
+- On Linux, a process whose main thread ended while others run is no longer taken for a zombie: `job.py` lists, waits for and stops it, and a detached `local-ci` run of that shape reads as living (#5010).
+
+## 0.37.189 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- An approval's record says how it was given: a `Given:` line on `spec`, `plan`, `merge` and `breakglass` (a question card, `verified` or `unverified`; an agent session with no card; a person's terminal or label), and on `spec` and `plan` a sentence that says the same. `approve --question-id <id>` names the card and refuses one the ask store reads as anything but `answered`. The gate now finds a `merge` or `breakglass` record under any one plain sentence, not only `Approved by the owner.`, which those two keep until every repo's gatekeeper is this one (#5304).
+- **A product change can be made to need an end-to-end test.** With `land.head_proof.test_paths` set, `check merge` and `land`
+  refuse a PR that changes files outside `test_paths` and `exempt_paths` unless it adds or edits an end-to-end test and the
+  head's `head_proof.status` names it; a `default` status no longer counts. A refactor lands on the verifier's
+  `Behaviour change: no (<test>)` naming the covering test that ran. Without `test_paths` nothing changes (#5306, #3410).
+
+## 0.37.185 - 2026-12-25
+
+- **A proof recorded after a push no longer leaves `loop:approvals` stale.** `record approval merge`, `record verdict`,
+  `record checks` and `affected-tests --record` post `check merge`'s new answer on the head as `loop:approvals` and `gatekeeper`,
+  and `land` makes the ones the base requires green before GitHub's and Mergify's queues too, not only its own (#2163).
+- **`land` waits for a stale `loop:approvals` it may not write**, up to 2 minutes, then refuses naming the status (#2238).
+- **`check merge`'s first stdout line is always its reason**: the note that a plan enforces no rules goes to stderr, and
+  a red base comes before any advice (#2238).
+- `check build`, `check merge` and `land` refuse an item an open ask names, `approve` closes the asks it answers, and `ask.py` gains `close --approval`, `list --adapter` and `open --repo` (#5286).
+
+## 0.37.184 - 2026-12-25
+
+- `ask.py list|check --repo <owner/name>` reads one repo's GitHub store with no checkout of it (#5285).
+
+## 0.37.183 - 2026-12-25
+
+- **`ask.py`: one record of work blocked on the owner.** `open`, `close`, `list` and `check`, stored as a comment with
+  `needs-owner` on the GitHub issue or PR, as an `asks:` block in a local ticket file (`tracker: local`, now accepted in
+  `.gatekeeper.yml`), or by a runner's own
+  adapter when an installed one claims the checkout (#5284).
+- **The known-flake check reads every open `Flaky:` issue** (#5288). It stopped at 200 without a word, so a repeat flake past them counted against the PR as a new red.
+- **A source-only fix is no longer reported as a flake** (#5290). `rerun-tests` asked only whether the failed test's own file changed. It now also asks the new `checks.changed_map` command which tests each changed source file reaches, and with no map, or a file it names no test for, a changed source file means it can't tell: no `flake candidate:` line.
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- A verdict's `Harnesses:` record may name `agy-cloud` (#5219).
+
+## 0.37.180 - 2026-12-24
+
+- Docs: a `bot_lanes.<name>.verifier: required` lane follows its risk level's `reviewed_by`; it does not by itself ask for a
+  verifier verdict (#5252).
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.177 - 2026-12-24
+
+- A gate step's inputs key now holds only how that step runs (its command, the variables it sets, its `where`) and the files its `paths` match, not the whole `checks.steps` list or the glob text, so editing one step, or adding a glob that matches the same files, no longer voids the other recorded passes. Records keyed the old way are not reused: each keyed step runs once more (#5244).
+
+## 0.37.176 - 2026-12-24
+
+- `check merge`'s first stdout line is its result: the first refusal, what it waits for, or the pass line
+  (`PR #<n>: every proof holds`, or the go's line). What the gate does on the way, such as recording an approver's
+  `approved:spec` label or failing to set the board's `Risk` field, goes to stderr, so a CI status description names
+  the failure (#4962).
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- `lint-issue`, `issue.py` and the `issue_lint` gate hold the spec of a `kind:enhancement` of `size:M` or up to a `## Framing` section naming its Prior Art / Adopt-vs-Build, Generalization & Boundary and YAGNI (FRM-001, #5218); a `kind:bug`, `size:XS`, `size:S` and every other kind are exempt. Under `issue_lint.mode: enforce` it also holds a spec approved earlier: set `issue_lint.since` to let older issues through.
+
+## 0.37.172 - 2026-12-23
+
+- `gatekeeper`: `record verdict` and `report` take `--angle <name>`, or read the report's `Angle:` line, and keep each verifier angle's verdict apart from the functional one. A `risk.levels` row may list `angles`, whose satisfied verdict on the head `check merge` then needs; `approve merge --waive-angle <name>` waives one on that head. A policy that lists none behaves as before (#5217).
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- The `gatekeeper` and `engineering-loop` references document `record verdict --force` and the `patch-id` verdict carry-over (`same_patch`) (#5198).
+
+## 0.37.167 - 2026-12-23
+
+- `verbs.md` and `policy.md` are short indexes; their text moved verbatim to `references/`, loaded on demand (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- gatekeeper: `record verdict` refuses another pass of one verifier family on a head that family already reviewed (`--force` posts it anyway); a verdict with no blocker or major carries to a head whose diff against the base has the same `git patch-id` while the required checks are green; this repo's Mergify batch waits 30 seconds (#5181).
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- `verifier.cross_family: preferred` in `.gatekeeper.yml` holds a same-family verdict at merge again, unless its `Harnesses:` record shows every other family unavailable at verifier start or an approver's go is on the head; `off` is accepted and asks nothing, and the legacy `same_family: when_unavailable` reads as `preferred` (#5171).
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the gatekeeper sends OTLP/HTTP trace spans (`gatekeeper_otel.py`, stdlib
+  only): `gatekeeper.command` for `check`, `land` and `record`, and `gatekeeper.step` for each check it runs, with the
+  command, step, exit code and outcome, never a command line or its output. `OTEL_EXPORTER_OTLP_HEADERS` is sent with
+  them. A collector that is down changes no result and prints nothing. (#5154)
+
+## 0.37.160 - 2026-12-23
+
+- `land` moves each issue a merged PR links with `Implements #n` to the board's `Sign-off` column; where no board can take it, `land` says so and still succeeds (#5139).
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- `check build` is unchanged by #5118: it has read no claim since #4679. The refusal of the claiming session was fixed in engineering-loop's `loop.py claim`.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- A base `.gatekeeper.yml` that still holds the risk keys `risk.levels` replaced (`levels`, `risk.paths`,
+  `risk.critical_paths`, `risk.verifier`, ...) is read as those rows, so the PR that bumps the pack and converts them
+  passes its own gate; the working tree's copy stays refused. A project's CI that asks the pack whether
+  the base narrows reads it the same way, old `bot` included (#5005).
+
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- `land` reads the run of a check that started last on a head, not the oldest: an older red run no longer refuses a green head, and an older green one no longer hides a newer red one (#4994).
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- `report` and `record verdict` warn on stderr when a verifier report has `SATISFIED: no` with 0 blocker and 0 major, naming its `Not run:` lines; exit codes and `Not run:` blocking are unchanged (#5076).
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.145 - 2026-12-22
 
 - `check merge` and `land` list the base tip's Actions runs once, and only when one of its checks is red, instead of

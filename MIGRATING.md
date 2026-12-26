@@ -1,5 +1,32 @@
 # Migrating
 
+## Moved and removed plugins and skills (#616)
+
+| Before | Now |
+|---|---|
+| the `playwright` plugin | removed; uninstall it (`/plugin uninstall playwright@kzarzycki-agent-skills`) and configure `@playwright/mcp` yourself if you used its servers |
+| `github-project-board-setup` in `utilities` | in `github` |
+| `update-delta-audit` in `experimental` | in `vendoring` |
+| `tools/capability_pack/`, `python -m tools.capability_pack.<module>` | `vendoring/skills/vendoring/scripts/capability_pack/`, run with that `scripts/` folder on `PYTHONPATH`; `python -m tools.capability_pack.cli` alone still works, for `bump-pack.yml` |
+
+## `engineering` no longer installs `chief-of-staff` (#5307)
+
+A project that got the `chief-of-staff` skill only through `engineering` loses its files at the next `apm install` on
+the release with this change. A project that uses it declares it beside `engineering` in `apm.yml`, at the same
+release's `X.Y.Z`, before it upgrades:
+
+```yaml
+dependencies:
+  apm:
+  - git: kzarzycki/agent-skills/engineering
+    ref: engineering-vX.Y.Z
+  - git: kzarzycki/agent-skills/chief-of-staff
+    ref: chief-of-staff-vX.Y.Z
+    skills: [chief-of-staff]
+```
+
+A Claude Code plugin install does the same with `/plugin install chief-of-staff@kzarzycki-agent-skills`.
+
 ## `.gatekeeper.yml`
 
 A key the gatekeeper no longer reads is refused, with one line naming the key that replaces it, and no alias keeps it
@@ -54,6 +81,10 @@ risk:
 A `when` or `label` on the first level, one label on two levels and an empty list are refused. A `targets.<branch>`
 entry's `levels` goes in its `risk.levels` the same way. This repository's own `.gatekeeper.yml` is the converted
 example; no template in this repository sets these keys.
+
+The base branch's copy is read with the refused keys as the rows above (an `ignored:` line each), so the PR that bumps
+the pack and converts them passes its own gate. The working tree's copy is refused until it is converted. A base that
+sets both a refused key and `risk.levels` is refused.
 
 ### Keys named by concern; the loop's workflow keys move to `.agents/loop.yml` (#4755, Part D of #611)
 
@@ -214,3 +245,13 @@ is the same route without Omnigent: it refuses a dirty or unpushed checkout inst
 
 A session started before the upgrade keeps its old entries, which still run, until it restarts; from then on a guard's
 update acts without a restart.
+
+## Agents start only on the harnesses you allow (#5009)
+
+A session is started only on a harness `harnesses:` lists, or with no list only on the invoking one. `codex`, `agy`,
+then `claude` is no longer tried for a verifier with none configured: the candidates are your list, in its order.
+Without Omnigent the native backend is unchanged, but a `cloud_verifier.py` pass is checked there too.
+
+| Since | Was | Is now | What to change |
+|---|---|---|---|
+| #5009 | an Omnigent start, a verifier's included, or a `cloud_verifier.py` pass on any harness, listed or not | refused outside `harnesses:`; with no list, on any harness but the one you are using | If you rely on Codex or agy, add `harnesses: [claude, codex, agy]` (only those you use) to the project's `.agents/loop.local.yml`: pack versions before #4792 stop on the new key in `~/.agents/` and later ones before this one skip it with a warning, so it goes in `~/.agents/loop.local.yml` only once every project on the machine is updated. A start from a plain shell or a scheduler names no invoking harness, so it needs the list too. Run `cloud_verifier.py seed` and `claude-cloud-env` again so a cloud VM gets it. |

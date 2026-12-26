@@ -134,13 +134,10 @@ PLUGIN_PLANE = {
     "research": "craft",
     "content": "craft",
     "utilities": "craft",
-    "playwright": "craft",
     "experimental": "craft",
 }
 SKILL_PLANE = {
     "overnight-run": "supervision",  # the chief of staff's procedure, shipped in experimental
-    "update-delta-audit": "tooling",  # the vendoring tool's audit, shipped in experimental
-    "github-project-board-setup": "adapters",  # tracker and forge ports, shipped in utilities
 }
 
 
@@ -183,6 +180,11 @@ def undocumented(root: Path, note: str) -> list[str]:
 FILE = re.compile(r"(?<![\w./-])([\w-]+\.md)\b")
 
 
+# a file named after the skill the script resolves at run time (`{LOOP}'s verifier.md`, `@LOOP@` in a template), which
+# a script that may not spell that skill's name writes
+COMPUTED = re.compile(r"(?:\{LOOP\}|@LOOP@)'s [\w-]+\.md")
+
+
 def unnamed(root: Path) -> list[str]:
     """A script's mention of a file another skill ships, without that skill's name, since a bare
     `verifier.md` reads as the script's own and leads nowhere once the packages install apart."""
@@ -195,6 +197,7 @@ def unnamed(root: Path) -> list[str]:
     for skill, folder in found.items():
         for script in sorted(folder.glob("scripts/**/*.py")):
             text = script.read_text(errors="ignore")
+            text = COMPUTED.sub("", text)
             for name in sorted(set(FILE.findall(text))):
                 others = owners.get(name, set()) - {skill}
                 if skill in owners.get(name, set()) or not others:
@@ -261,6 +264,11 @@ def test_a_bare_file_of_another_skill_is_flagged(tmp_path: Path) -> None:
         "p/skills/gate/scripts/gate.py: verifier.md names no skill (loop ships it)"
     ]
     tree(tmp_path, {"p/skills/gate/scripts/gate.py": "# `loop`'s verifier.md, loop's verifier.md"})
+    assert unnamed(tmp_path) == []
+    tree(
+        tmp_path,
+        {"p/skills/gate/scripts/gate.py": 'f"{LOOP}\'s verifier.md"; "@LOOP@\'s verifier.md"'},
+    )
     assert unnamed(tmp_path) == []
 
 
@@ -597,6 +605,18 @@ def test_the_changelog_and_other_packages_may_name_the_runner(tmp_path: Path) ->
 # the checkout's own layer over it too; a bare `loop.local.yml` is also the machine layer's name, whose `host:` map is a
 # host's config the gatekeeper reads for `land.needs` (~/.agents/loop.local.yml), not the loop's workflow
 LOOP_CONFIG_NAMES = frozenset({".agents/loop.yml", "loop.yml", ".agents/loop.local.yml"})
+CLAUDE_CLOUD = "cloud-run/skills/cloud-run/scripts/claude_cloud.py"
+
+
+def refusal_look() -> set[str]:
+    """The one allowed read: `loop.yml` named inside `claude_cloud.py`'s `list_file`."""
+    import ast
+
+    tree = ast.parse((REPOSITORY / CLAUDE_CLOUD).read_text())
+    [look] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "list_file"]
+    return {
+        f"{CLAUDE_CLOUD}:{line}: 'loop.yml'" for line in range(look.lineno, look.end_lineno + 1)
+    }
 
 
 def loop_config_reads(path: Path) -> list[str]:
@@ -628,7 +648,9 @@ def test_neither_the_gatekeeper_nor_a_guard_reads_the_loop_config() -> None:
     ]
     assert len(scripts) > 5  # the folders are where this test looks
     reads = [read for path in scripts for read in loop_config_reads(path)]
-    assert reads == []
+    # #5010: without omnigent-agents' reader, cloud-run looks for the `harnesses:` key in the text of the files that
+    # reader would read, only to refuse; it takes no setting from them
+    assert sorted(set(reads) - refusal_look()) == []
 
 
 def test_the_loop_config_scan_finds_a_read() -> None:

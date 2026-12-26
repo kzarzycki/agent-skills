@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -357,7 +358,27 @@ def run_check(repo: Path, home: Path) -> subprocess.CompletedProcess[str]:
 def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_config(
     tmp_path: Path,
 ) -> None:
-    done = run_check(ROOT, tmp_path)
+    # a copy of the tracked files `check` reads: a subprocess on ROOT would read the developer's untracked ones (#5010)
+    listed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "ls-files",
+            "-z",
+            ".gatekeeper.yml",
+            ".agents",
+            ".github/workflows",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    for name in filter(None, listed.split("\0")):
+        if (ROOT / name).is_file():
+            (tmp_path / "repo" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, tmp_path / "repo" / name)
+    done = run_check(tmp_path / "repo", tmp_path)
     assert done.returncode == 0, done.stderr
     assert ".gatekeeper.yml" in done.stdout and ".agents/loop.yml" in done.stdout
 
@@ -510,6 +531,26 @@ def test_the_two_schemas_name_the_same_keys() -> None:
             assert set(ours[name]) == set(section), name
 
 
+@pytest.mark.parametrize("floor", ["0.0.1", "v0.0.1-dev", "0.38", "latest", "''", ""])
+def test_min_pack_is_a_release_to_the_gatekeeper_and_to_the_pre_commit_check(floor: str) -> None:
+    """#5246: what commits is what the gatekeeper reads."""
+    text = f"min_pack: {floor}\n" + STRICT
+    said = []
+    for read in (
+        lambda: gk.settings(gk.Policy(text)),
+        lambda: loop_config.validate_gatekeeper(loop_config.parse(text, "p"), "p"),
+    ):
+        try:
+            read()
+        except (gk.Refused, loop_config.ConfigError) as refused:
+            assert "must be a release such as `0.38.0`" in str(refused)
+            said.append("refused")
+        else:
+            said.append("read")
+    assert said == ["read" if floor.count(".") == 2 else "refused"] * 2
+    assert loop_config.RELEASE.pattern == gk.RELEASE.pattern
+
+
 # --- #4755: every old key is refused, by the gatekeeper and by the pre-commit check, naming its replacement ---
 
 OLD_KEYS = [
@@ -590,3 +631,13 @@ def test_issue_forms_match_policy() -> None:
     """This repo's own Issue Forms list the components and categories of its `.gatekeeper.yml`, so a PR that adds a
     component without running `issue_forms.py --sync` fails here (#4891)."""
     assert issue_forms.run(Path(__file__).resolve().parent.parent, sync=False) == 0
+
+
+def test_both_readers_accept_a_local_tracker() -> None:
+    """#5284: `tracker: local`, tickets as files, in place of the tracker section; any other scalar stays refused."""
+    assert gk.settings(gk.Policy("tracker: local\n"))["tracker"] == {}
+    loop_config.validate_gatekeeper({"tracker": "local"}, ".gatekeeper.yml")
+    with pytest.raises(gk.Refused, match="outside a section"):
+        gk.settings(gk.Policy("tracker: api\n"))
+    with pytest.raises(loop_config.ConfigError, match="tracker"):
+        loop_config.validate_gatekeeper({"tracker": "api"}, ".gatekeeper.yml")

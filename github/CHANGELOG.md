@@ -5,6 +5,211 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.195 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- `gh-quota` no longer loops forever with a `gh` launcher script that looks `gh` up on `PATH` again: the shim runs a script `gh` with shim folders off its `PATH`, counts a call that comes back once and sends it to the next `gh`, and refuses a chain more than 8 deep; `rate` runs such a script the same way (#5373).
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- Add `ci_duration.py` under `gh-quota` to monitor GitHub Actions job queue wait vs execution durations, runner minutes (GitHub-hosted vs self-hosted), YAML budget breaches with slowest-step breakdowns, and `> 2x` trailing-baseline regressions in Markdown, JSON, and Prometheus formats (#5354).
+
+## 0.37.189 - 2026-12-25
+
+- gh-quota's shim records a PR created with `gh pr create` (or a `gh api` POST to a repository's pulls) inside an Omnigent session on that session's `omni.pr` label, leaving gh's stdout and exit code alone; outside a session it does nothing (#5343).
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.185 - 2026-12-25
+
+- `board.py` refuses a move to `Ready` while the issue's spec is not approved, and shows a `loop:hold` issue as `Needs owner` (#5286).
+
+## 0.37.184 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.183 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.180 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.172 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- github: github.md's issue-batch protocol takes a split manifest as its input, and `scripts/issue_batch.py` validates it and prints the canonical batch (`batch_sha256`, markers), labelling every issue `ready-for-agent` unless the caller names labels (#617).
+- github: `issue_batch.py local` and `local.md` turn a manifest into numbered local ticket files, refusing, with nothing written, when files of an earlier apply would be renumbered, dropped or changed (#617).
+
+## 0.37.154 - 2026-12-22
+
+- github: `github-project-board-setup` joins the package from `utilities`, beside `github-tracker` (#616).
+
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.145 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

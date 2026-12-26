@@ -131,7 +131,7 @@ def test_a_pr_into_a_feature_branch_is_gated_by_that_branchs_policy(
     command with no PR reads the default branch's."""
     seen: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        approvals, "checked", lambda *_a: seen.append(("check", approvals.gate()[0])) or 0
+        approvals, "checked", lambda *_a, **_k: seen.append(("check", approvals.gate()[0])) or 0
     )
     monkeypatch.setattr(
         approvals, "pr_local_ci", lambda *_a: seen.append(("local-ci", approvals.gate()[0])) or 0

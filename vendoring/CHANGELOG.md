@@ -1,0 +1,178 @@
+# Changelog
+
+## Unreleased
+
+New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
+them here.
+
+## 0.37.196 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.195 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.192 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.189 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.186 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.185 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.184 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.183 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.182 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.181 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.180 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.172 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- vendoring: the first release. The `vendoring` skill holds the capability-pack tool (`scripts/capability_pack/`, formerly `tools/capability_pack/`) and the method of the maintenance routine (`ROUTINE.md`); `update-delta-audit` joins it from `experimental`. The tool holds a pack to the upstream its `upstream.yml` declares, not to one built-in repository, and reads the upstream skills folder from its `skills_path`, so a fork can vendor a package from this repository by lock and keep its own overlays; `scripts/vendor.py` runs the tool with its own Python and PyYAML through `uv run`, so an installed copy needs no Python project around it (#616).

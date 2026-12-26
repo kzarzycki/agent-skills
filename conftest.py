@@ -15,7 +15,10 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 import pytest
 
-from tools import test_env
+from tools import local_files, test_env
+
+# the developer's own `.agents/*.local.*` read as absent, before anything can read one (#5010)
+local_files.hide(Path(__file__).resolve().parent)
 
 # A git hook's repository variables (#4355): dropped on import, before any fixture or collection runs `git`, so no test
 # reaches the pushing repo (a session fixture runs before the per-test clearing of test_env.RUNNER below).
@@ -46,8 +49,10 @@ from approvals_harness import (  # noqa: F401
     green_base,
     hub,
     merging,
+    no_asks,
     others_open,
     pushed,
+    recorded_alone,
     refs,
     repo_template,
     required,

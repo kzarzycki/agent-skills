@@ -44,7 +44,7 @@ exception does: a port in `enforcement` is already named outright.
 The test flags, in any file of a skill folder, a mention of a skill the rule forbids. A
 hyphenated name counts as a whole word, which also catches a relative path into that skill
 (`../engineering-loop/scripts`). A one-word name is often a plain word (`pr`, `implement`,
-`playwright` the Python package), so it counts only as a reference to the skill: in
+`research`), so it counts only as a reference to the skill: in
 backticks (`retro`, or invoked as `/retro`), followed by `skill`, or as a path segment
 (`skills/retro/`).
 
@@ -89,11 +89,14 @@ skills:
   prototype: {plane: craft}
   research: {plane: craft}
   retro: {plane: craft}
+  security-review: {plane: craft}   # the default skill of the loop's `security` verifier angle (#5217)
+  spec-challenger: {plane: craft}
   tdd: {plane: craft}
   teach: {plane: craft}
   to-spec: {plane: craft}
   to-tickets: {plane: craft}
   triage: {plane: craft}
+  ux-review: {plane: craft}   # for the loop's `ux` verifier angle (#5249)
   wait-what: {plane: craft}
   wayfinder: {plane: craft}
   wizard: {plane: craft}
@@ -107,7 +110,6 @@ skills:
   communicating-in-mdx: {plane: craft}
   drawio-live: {plane: craft}
   find-conversation: {plane: craft}
-  playwright: {plane: craft}
   github-project-board-setup: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports
   github-tracker: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports; evidence is the gatekeeper's, which an adapter names outright
   omnigent-agents: {plane: adapters, implements: [orchestrating-agents]}   # runner port
@@ -118,16 +120,15 @@ skills:
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
+  vendoring: {plane: tooling}
 
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
-  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
+  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines, and its local backend reads `harnesses:` with that skill's loop_config.py until the reader moves (#5011)", removed_by: "#3910"}
+  orchestrating-agents -> gatekeeper: {reason: "its local backend tracks the CLI's process with the gatekeeper skill's job.py until that script moves", removed_by: "#5011"}
   orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
-  omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
-  omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
-  omnigent-agents -> engineering-loop: {reason: "the runner starts the loop's roles and reads its deny list and gate-slot directory", removed_by: "#631"}
 ```
 
 ## Package map
@@ -143,10 +144,10 @@ exceptions:
 | `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `cloud-run-hooks` | `adapters` | no skill: the Claude Code hook of `cloud-run` (`cloud_run_guard`, sending a heavy test run to a cloud session); an APM-only package (`target: claude`) depending on `cloud-run` and `guards` (#4758) |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
-| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
+| `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`; `local.md` and `issue_batch.py` apply a split manifest to GitHub or to local ticket files), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` |
 | `resources` | `adapters` | `agent-limits` (the OS-level resource cap launcher, `oom-rerun` and the optional host queue `heavy`; each opt-in per machine) |
-| `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |
-| `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`, `github-project-board-setup` `adapters`, `update-delta-audit` `tooling`) | unchanged |
+| `vendoring` | `tooling` | `vendoring` (the capability-pack tool and `ROUTINE.md`), `update-delta-audit` |
+| `research`, `utilities`, `content`, `experimental` | `craft` (`overnight-run` `supervision`) | unchanged |
 
 A package that ships no `SKILL.md` (a hooks package, a mod such as `cos-console`) has no
 entry in the plane map, which lists skills only, so the table above is where its plane is
@@ -168,8 +169,7 @@ A merge gate runs each check behind the caller's `GATEKEEPER_RUN_PREFIX`; it nev
 host schedules it, and holds no slot, memory or host-settings code (#4757). The
 `gatekeeper -> engineering-loop` exception below is land's env-sync call alone (#4259).
 
-The `playwright` plugin is removed in #616. A package declares the packages it uses, and
-installing it installs them:
+A package declares the packages it uses, and installing it installs them:
 
 - Claude Code: `plugin.json` `dependencies` lists each by plugin name, which resolves in
   this marketplace.
@@ -301,3 +301,22 @@ A split stage turns one spec into child items. Its manifest lists each child ite
 - a title;
 - its spec;
 - what blocks it (the other items it waits for).
+
+The manifest is a JSON file, by default `.scratch/<feature-slug>/split-manifest.json`. Titles are
+the items' identities, so `blocked_by` names titles, and a title is unique within the manifest.
+The manifest holds no labels, parent or tracker state: whoever applies it adds those.
+
+```json
+{
+  "version": 1,
+  "items": [
+    {"title": "Expose account status", "spec": "Return the current account status from the API.", "blocked_by": []},
+    {"title": "Render account status", "spec": "Show the account status in the dashboard.", "blocked_by": ["Expose account status"]}
+  ]
+}
+```
+
+The skill that splits only writes this file, so the same file works under the lead, which applies it
+through the tracker (github-tracker's github.md, Publish an issue batch), and under a flow engine,
+which applies it with its own ceiling and cycle checks. A practice skill decides how to split; it
+never writes tracker state, since two writers of one state drift apart.

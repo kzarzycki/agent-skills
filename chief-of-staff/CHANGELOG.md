@@ -5,6 +5,223 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.195 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.194 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.193 - 2026-12-25
+
+- chief-of-staff: the dashboard reads every open issue and open PR of a repo, 50 a page, instead of the newest 100 and 60; the cap note shows only past 1,000 (#5389).
+
+## 0.37.192 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.191 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.190 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.189 - 2026-12-25
+
+- The factory dashboard reads every PR of a session's `omni.pr` label, not only a label holding one (#5343).
+
+## 0.37.188 - 2026-12-25
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.187 - 2026-12-25
+
+- Factory Dashboard, Active Initiatives (#5337): a chat of the owner's that nobody used for `dashboard.standalone_moving_days` (5), nor any session under it, folds into Other work as `Your idle chats`, oldest first, and returns when used; one that runs or has an open question stays. A project manager's card marks the initiative of the item it names (`blocked_ref`), or, naming none, the one initiative that holds every issue and PR its question links.
+
+## 0.37.186 - 2026-12-25
+
+- Factory Dashboard, Active Initiatives (#5331): a PR or session joins an issue only by a claim, a closing reference or a `Part of #N` line, so a coordinator's children, a plain `#N` and an equal number in another repo no longer merge unrelated work into one row. Alerts and one-off runs (`alert: …`, `job: …`) show in Other work, a plugin or system prompt is no row summary, and an ask that names no item marks the initiative of the session that asks. `migrate_needs_owner.py` counts such an ask as its session's items' own instead of opening a second one.
+
+## 0.37.185 - 2026-12-25
+
+- `migrate_needs_owner.py` moves `needs-owner` items to asks and `loop:hold`, writing nothing until `--apply` names an approved dry run; intake skips an item with an open ask (#5286).
+- **Factory Dashboard.** Active Initiatives lists started epics and standalone work only, with a state from real progress (needs you, moving, all stories done, stalled); parked and all other work is folded below with counts, every list sorts both ways, and a note names repos past the read cap. `dashboard.epic_moving_days` and `dashboard.standalone_moving_days` set the windows; `dashboard.stale_hours` is read by nothing (#5287).
+- **Factory Dashboard.** The Claim Gaps tab is gone: an untouched PR shows as stalled in Active Initiatives, or in Other work (#5296).
+- **Factory Dashboard.** The Backlog tab is now **Ready to build**: approved specs nobody works on, by epic, bugs first, sorted by the wait since approval. Its epic's row counts and links them instead of listing them (#5297).
+- **Factory Dashboard.** Sessions & Hosts keeps running and failed sessions and failing scheduled tasks expanded, and folds idle sessions, offline hosts and the session tree under headers with their counts (#5300).
+- **Factory Dashboard.** A project manager's session and cards show its own repo, from the `managers` entries of `cos.yml`, instead of the chief of staff's. A card's waiting time is the `created_at` the server gives it; a card with none shows `time unknown` and is listed last, instead of taking its session's last activity (#5322).
+
+## 0.37.184 - 2026-12-25
+
+- **Factory Dashboard.** Needs You Now counts open asks only, urgent first; parked `loop:hold` issues are listed as the Owner backlog outside the count; asks that are over close themselves (#5285).
+- Factory Dashboard: a session kept with `sys_session_keep` is read as kept, and its row carries the
+  redacted reason as `keep_reason` (#5302).
+
+## 0.37.183 - 2026-12-25
+
+- `notify-owner` (`scripts/notify_owner.py`, send and setup): a title-and-link push to the owner's phone through a mode-0600 Apprise config file, with or without Omnigent (#5294).
+
+## 0.37.182 - 2026-12-24
+
+- Factory Dashboard UX (#5272): **Needs You Now** splits quick approvals, grouped question cards and a
+  collapsed drawer of board reminders; **Active Initiatives** shows state and estimated `%` progress,
+  from auto-discovery plus an optional `initiatives.yml` managed by the new `scripts/initiatives.py`
+  (`dashboard.initiatives`, `dashboard.stale_hours`); the other views moved to tabs below.
+
+## 0.37.181 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.180 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.179 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.178 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.177 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.176 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.175 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.174 - 2026-12-24
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.173 - 2026-12-23
+
+- chief-of-staff: the chief of staff and the project manager act as assertive product owners on a feature ask (push back, prior art first, YAGNI), and pass a clear bug or a small fix on as asked (#5218).
+
+## 0.37.172 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.171 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.170 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.169 - 2026-12-23
+
+- `chief-of-staff`: `state_handoff.py` checks a `STATE.md` handoff (at most 8 KiB, three required sections) and whether a long-lived session may compact or rotate: a 150,000-token floor, post-compaction headroom and a cooldown (#5197).
+
+## 0.37.168 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.167 - 2026-12-23
+
+- `chief-of-staff`: `SKILL.md` is a short index; its text moved verbatim to `references/`, loaded on demand. `roles/pm.md` declares `tools:` (#5182).
+
+## 0.37.166 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.165 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.164 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.163 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.162 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.161 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.160 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.159 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.158 - 2026-12-23
+
+- `hygiene.py --wip` no longer reports a bot's draft PR (Renovate, Dependabot) as stalled with no active lead (#5138).
+
+## 0.37.157 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.156 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.155 - 2026-12-23
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.154 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.153 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.152 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.151 - 2026-12-22
+
+- The project manager role is now an agent file, `agents/pm.md`, so a session can start as one; its rules stay in the skill's `roles/pm.md` (#1068).
+
+## 0.37.150 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.149 - 2026-12-22
+
+- A project manager and a live lead no longer both post an owner card for one PR: `roles/pm.md` says the lead posts its own, and the manager only when it owns the step or the lead cannot post cards (#5071).
+
+## 0.37.148 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.147 - 2026-12-22
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.146 - 2026-12-22
+
+- **The chief of staff follows leads by subscription (#4290).** The supervisor left `omnigent_agent.py`, and with it the `Supervisor [act]` posts, the automatic nudges and revives and the repo-wide stall and nightly alarms. The skill now reads Omnigent's own notices (`quiet_seconds` keeps them few) and sends the one nudge or revive itself. `intake_dispatcher.py` still finds approved specs, bugs and dequeued or red PRs from GitHub.
+- **`portfolio.py`, optional.** It keeps the `<registry stem>.state.json` and `.events.jsonl` that the page, the cos-console mod and `cos_registry_list` read, and only reads sessions. The small-model triage and the standing-decision reader moved here from `omnigent_agent.py`.
+- **`queue_trends.py`** keeps the merge queue's flake and rejection trends, as a one-shot report for a daily scheduled task. `portfolio.py` flags a lead that sat idle 2 hours on one wait.
+- **Adopt:** run `portfolio.py --registry <file> --adopt` where `supervise --console` ran. `direct_idle_minutes` and `verifier_local_checkout` in `cos.yml` still load and are read by nothing.
+
 ## 0.37.145 - 2026-12-22
 
 - No changes in this package; bumped in lockstep.

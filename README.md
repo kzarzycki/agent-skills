@@ -15,12 +15,13 @@ and [Planes, packages and contracts](docs/layers.md).
 | Plugin | What it's for |
 |---|---|
 | **research** | Deep-research orchestration — parallel multi-source web search producing cited reports, plus delegation to hosted research assistants. |
-| **engineering** | The design, testing, review and browsing skills a coding agent uses, and how it starts and collects other agents. For one release line it also pulls in the five packages below. |
+| **engineering** | The design, testing, review and browsing skills a coding agent uses, and how it starts and collects other agents. For one release line it also pulls in `gatekeeper`, `loop`, `github` and `omnigent`. |
 | **gatekeeper** | May this change be built, enter a merge queue or merge: decided from proof on the forge and the team's policy. |
 | **loop** | The engineering loop: a lead, workers and an independent verifier take a change from intent to a landed PR. Pulls in `gatekeeper` and `github`. |
 | **github** | The GitHub tracker and forge conventions the loop and the gatekeeper run on, with label sync and board moves. Pulls in `gatekeeper`. |
-| **chief-of-staff** | One person's view over many leads and repos. Pulls in `loop` and `omnigent`. |
+| **chief-of-staff** | One person's view over many leads and repos. Pulls in `loop` and `omnigent`; no other package pulls it in. |
 | **omnigent** | Running agents through Omnigent: the backend, operating an install, and its telemetry. |
+| **vendoring** | Pulling skills from an upstream repo into a pack by a vendir lock, keeping your own overlays, and releasing it; plus a pre-install audit of a software update. |
 | **content** | Understanding and reproducing a person's writing voice for outreach, content, and proposals. |
 | **experimental** | Skills under active iteration. **Contract:** anything here may change, break, or be removed at any time — not held to the stability of the other plugins. |
 

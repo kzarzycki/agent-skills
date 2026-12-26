@@ -37,9 +37,9 @@ gives every step `paths` that leave `docs/**` out, and a change to `paths` is hi
 step that never ran on what it reads. A project whose check reads environment variables (a tier, a scope) names them in
 .gatekeeper.yml's `checks.env`, cleared for the run so a host's own setting never changes what a pass proves; the tier
 the merge needs goes in front of the command in `checks.full`. The step kinds (`any`, `host`, `linux`, `on_demand`)
-and `paths`: the gatekeeper skill's policy.md, `steps`. How a pass is keyed, published, reused and pruned, the
+and `paths`: the gatekeeper skill's policy-keys.md, `steps`. How a pass is keyed, published, reused and pruned, the
 prefix each step runs behind, the detached run and `local-ci --status <head>`, and what is refused: the gatekeeper skill's
-verbs.md, `check build`, `check merge`, `land` and the other verbs.
+verbs-records.md, `check build`, `check merge`, `land` and the other verbs.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in
 its PR, so a later change that breaks the example fails a run rather than a reader's memory.
@@ -86,8 +86,8 @@ the step runs, a clean checkout of the merge tree `land` will build (`git fetch 
 branch, then `git checkout --detach FETCH_HEAD`) and `approvals.py local-ci --record` there records and pushes the step's
 pass, so `land` reuses it by tree and command and runs no step again. `local-ci` plans from `origin/<base>`'s policy, the
 one `land` reads, never the checkout's own, so a PR cannot loosen its own gate: the plan holds the steps `land` will ask
-for, including one the PR moves or drops, and each pass is keyed on the base's `checks.steps` setting. A PR that changes
-`checks.steps` therefore gets passes under the old setting, and `land` finds them. To plan from the checkout's policy in a
+for, including one the PR moves or drops, and each pass is keyed on the step as the base writes it. A PR that changes
+`checks.steps` therefore gets passes under the old steps, and `land` finds them. To plan from the checkout's policy in a
 test or preview, set `GATEKEEPER_POLICY_FROM_WORKING_TREE=1`; a real run never does.
 
 ## Each rule by role

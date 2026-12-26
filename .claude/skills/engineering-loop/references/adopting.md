@@ -19,7 +19,8 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
 - `.github/workflows/`: CI, which runs every `check:` part on a head whose tree has no pass record, says which record it found on one that has, and still reports success (SKILL.md, A check runs only if it can fail because of the change, R1), and the `loop:approvals`
   workflow, which turns `mise run loop:approvals merge`'s exit into the `loop:approvals`
   commit status on the head (0 success, 1 failure, 3 pending, since a job's own result can't
-  hold a merge as pending), runs again when CI completes, and removes `approved:merge` on a
+  hold a merge as pending), runs again when CI completes and when a proof is recorded (the
+  gatekeeper's verbs-records.md, The gate's own statuses, has the triggers), and removes `approved:merge` on a
   push;
 - `.github/check-paths.yml`: each part's path filter;
 - the test runner's retry of a failed test, once (SKILL.md, Flaky tests);
@@ -42,7 +43,7 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
   (`rulesets.py snapshot` writes them from a repo set up by hand): GitHub sends no alert when
   a ruleset is deleted, disabled, narrowed or given a bypass actor, so a project runs the check
   on a schedule, for example from its hygiene job.
-  Which settings live on GitHub and which in `.gatekeeper.yml`, with what each does when off: the gatekeeper's policy.md, § Where each setting lives.
+  Which settings live on GitHub and which in `.gatekeeper.yml`, with what each does when off: the gatekeeper's policy-settings.md, § Where each setting lives.
 
 **Which token the agents use.** What the token can do bounds what a misbehaving agent can undo.
 

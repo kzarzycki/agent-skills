@@ -9,10 +9,12 @@ names and documentation usable by future coding-agent adapters.
 ## Source ownership
 
 - Owned skills, edited in place: `skills/audit-third-party-software/`, `skills/browsing/`,
-  `skills/context-extractor/`, `skills/demo/`, `skills/orchestrating-agents/`, `skills/property-testing/`. The loop, the
+  `skills/context-extractor/`, `skills/demo/`, `skills/orchestrating-agents/`, `skills/property-testing/`,
+  `skills/security-review/`, `skills/spec-challenger/`,
+  `skills/ux-review/`. The loop, the
   gatekeeper, the GitHub tracker, the chief of staff and the Omnigent skills are their own
-  packages (`../loop`, `../gatekeeper`, `../github`, `../chief-of-staff`, `../omnigent`), which
-  this package depends on for one release line.
+  packages (`../loop`, `../gatekeeper`, `../github`, `../chief-of-staff`, `../omnigent`). This
+  package depends on them for one release line, all but `../chief-of-staff`, which a project declares itself.
 - The pack's Claude Code hooks are `../guards-hooks`, an APM-only package with `target: claude` that depends on
   `../guards` (the push guards as a skill for every target, which git's pre-push hook runs, so a Codex-only project
   keeps them) and that this package and `../loop` depend on: apm 0.36+

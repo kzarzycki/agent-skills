@@ -166,6 +166,17 @@ def test_a_line_verifier_md_allows_between_scope_and_risk_keeps_scope_after_head
     assert loop.gatekeeper.report_facts(report)["scope"] == "full"
 
 
+def test_a_behaviour_change_line_written_above_risk_follows_head_and_is_posted(
+    tmp_path: Path,
+) -> None:
+    """#5306: `verdict` reads the line only after `Head:`."""
+    report = tmp_path / "report.md"
+    said = "Behaviour change: no (test_login)"
+    report.write_text(BODY.format(closing=f"{said}\n"))
+    assert loop.stamp(report, 1, "x/y/z") == 0
+    assert said in loop.gatekeeper.parse_report(report)[3]
+
+
 def test_a_finding_list_above_the_block_stays_above_head(tmp_path: Path) -> None:
     report = tmp_path / "report.md"
     closing = "- the last line of a finding's list\n\nScope: full\n"

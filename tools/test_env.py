@@ -56,6 +56,11 @@ RUNNER = (
     "RESOURCES_MEMINFO",
     "RESOURCES_SELF_CGROUP",
     "RESOURCES_CGROUP_ROOT",
+    # a host's collector and the trace it runs in: gatekeeper_otel.py sends spans when the endpoint is set (#5154)
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "TRACEPARENT",
 )
 RUNNER += GIT_REPO
 
@@ -63,6 +68,15 @@ RUNNER += GIT_REPO
 SESSION = (
     "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "OMNIGENT_SESSION_ID",
+    "OMNIGENT_SESSION_URL",
+    "LOOP_SESSION_URL",
+    # the harnesses' own marks, by which `approve` says an agent session recorded it (#5304)
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_CI",
+    "AGENT_SESSION_ID",
+    "CURSOR_AGENT",
+    "ANTIGRAVITY_SESSION_ID",
     "OMNIGENT_SESSION_LINK",  # engineering-loop's loop.session_link() reads it, through a constant (#3879, #4679)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
@@ -74,9 +88,8 @@ SESSION = (
     "LOOP_CLOUD_KIND",
     "OMNIGENT_AGY_PANE_CMD",  # a shell command omnigent_agent.py runs to read an agy pane; a test that needs it sets it (#3020)
     "OMNIGENT_MCP_REGISTRY_SERVICES",  # services omnigent_agent.py start attaches to every session; a test that needs it sets it (#3203)
-    # the setup's loop.yml a cloud environment carries (base64), which cloud_verifier.py verify writes to the VM's
-    # ~/.agents/loop.yml; a test run in such a VM must not see it (#4037)
-    "AGENTS_LOOP_YML",
+    "NOTIFY_OWNER_CONFIG",  # notify_owner.py's config file: a test must not reach the host's real one (#5294)
+    "CODEX_AUTH_JSON",  # a cloud VM's seeded Codex login, which allows the codex harness there (#5258)
     # the Omnigent host rows the gatekeeper matches `land.needs` against: a supplied file, else the server (#4040)
     "LOOP_HOSTS_JSON",
     "OMNIGENT_SERVER",

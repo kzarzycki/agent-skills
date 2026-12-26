@@ -1,6 +1,5 @@
 """gatekeeper.py: `bot_lanes.<login>.verifier` decouples a bot lane's `waive` from its verifier exemption (#4459). `exempt`,
-the default, keeps today's lane; `required` waives the lane's body checks and still needs a satisfied verdict on the
-head, with a high-risk PR still waiting for the owner's go (#4434); `tag-pin` skips the review only for a pin to a
+the default, keeps today's lane; `required` waives the lane's body checks and follows the level's `reviewed_by`, with a high-risk PR still waiting for the owner's go (#4434); `tag-pin` skips the review only for a pin to a
 released tag byte for byte (pin_target), never on the commit-author check alone; any other value is refused."""
 
 from __future__ import annotations
@@ -206,6 +205,20 @@ def test_a_required_lanes_pr_needs_no_closing_keyword() -> None:
     assert approvals.closes_nothing(renovate(body="Part of #99"), [issue], loop) == []
     unmatched = renovate("uv.lock", "src/app.py", body="Part of #99")
     assert approvals.closes_nothing(unmatched, [issue], loop) != []
+
+
+@pytest.mark.parametrize("reviewed_by", ["either", "verifier"])
+def test_a_required_lane_follows_its_levels_reviewed_by(
+    monkeypatch: pytest.MonkeyPatch, reviewed_by: str
+) -> None:
+    """An approving review with no verdict passes under `either` and is held under `verifier`; with neither it is held
+    under both (#5252)."""
+    monkeypatch.setattr(approvals, "writer", lambda _login: True)
+    loop = lane("required", extra=risk_rows(low=f"reviewed_by: {reviewed_by}"))
+    approval = {"author": {"login": "teammate"}, "state": "APPROVED", "commit": {"oid": HEAD}}
+    held = [] if reviewed_by == "either" else [NO_REVIEW]
+    assert approvals.gated("merge", renovate(reviews=(approval,)), None, loop)[0] == held
+    assert approvals.gated("merge", renovate(), None, loop)[0] == [NO_REVIEW]
 
 
 # --- `verifier: tag-pin` ---------------------------------------------------------------------------------------------

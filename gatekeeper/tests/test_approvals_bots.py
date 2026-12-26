@@ -77,7 +77,7 @@ def test_a_label_a_person_added_after_the_last_edit_is_their_approval(
     for login in ("octocat", "someone-else"):  # no list names who: whoever GitHub let label
         spec = labelled({"__typename": "User", "login": login})
         assert adopt(spec, monkeypatch) == [
-            f"Approved: spec\nBy: owner\nSpec: {approvals.texted(spec)}\n"
+            f"Approved: spec\nBy: owner\nSpec: {approvals.texted(spec)}\nGiven: label ({login})\n"
         ]
 
 
