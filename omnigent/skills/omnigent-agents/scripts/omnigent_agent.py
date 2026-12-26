@@ -3055,11 +3055,15 @@ def chosen_agent(og: Omnigent, args: argparse.Namespace) -> str:
     if choice.pool and (args.harness or not choice.own_entry):
         args.model, args.effort = choice.model, choice.effort
     elif not choice.own_entry:  # a fallback's own model and effort, never the first entry's
+        if choice.note:  # its flags were given for another vendor's harness
+            args.model = args.effort = None
         args.verifier_pick = (choice.model, choice.effort, choice.source)
     if keep and choice.name == keep:
         return agent
-    said = f"agent: {agent} ({'pool' if choice.note else 'harness'} {choice.name}, from {choice.source})"
-    print((f"cloud pool: {choice.note}\n" if choice.note else "") + said, file=sys.stderr)
+    kind = "pool" if choice.pool and choice.note else "harness"
+    said = f"agent: {agent} ({kind} {choice.name}, from {choice.source})"
+    note = f"cloud pool: {choice.note}" if kind == "pool" else choice.note
+    print((f"{note}\n" if note else "") + said, file=sys.stderr)
     return agent
 
 

@@ -50,6 +50,7 @@ class Local:
     """This machine, with no server: a native subagent of the harness in use, else a vendor's CLI as a process."""
 
     name = "local"
+    sessions = False  # no server, so no cloud session
 
     def __init__(self, own: str) -> None:
         self.own = own
@@ -109,6 +110,7 @@ class OmnigentSessions:
     """Sessions of an Omnigent server, through the `omnigent-agents` skill's driver, which chooses nothing here."""
 
     name = "omnigent"
+    sessions = True
 
     def __init__(self) -> None:
         self.driver = driver()
@@ -244,11 +246,13 @@ def start(args: argparse.Namespace) -> int:
         author=args.author,
         policy=choice.policy_of(root),
         counts=backend.counts,
+        sessions=backend.sessions,
     )
     print(
         f"backend {backend.name}\nharness {picked.harness}{' cloud' if picked.mode else ''} (from {picked.source}),"
         f" model {picked.model or 'the harness default'}, effort {picked.effort or 'the harness default'}"
         + ("; same family as the author" if picked.same_family else "")
+        + (f"\n{picked.note}" if picked.note else "")
         + (f"\n{picked.record}" if picked.record else "")
     )
     brief = write_brief(role, text, report)

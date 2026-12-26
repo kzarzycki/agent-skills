@@ -229,6 +229,62 @@ def test_a_pool_a_flag_names_runs_whatever_its_load_unless_the_cloud_is_off() ->
         choose(off, "worker")
 
 
+CODEX = {"CODEX_THREAD_ID": "1"}
+
+
+@pytest.mark.parametrize("role", ["lead", "worker", "helper", "verifier"])
+@pytest.mark.parametrize(
+    ("pool", "env", "more"),
+    [
+        ("claude-cloud: {soft_cap: 2}", CODEX, {}),  # a login the developer didn't allow
+        ("claude-cloud: {soft_cap: 2, enabled: false}", CLAUDE, {}),
+        ("claude-cloud: {soft_cap: 2, roles: [nobody]}", CLAUDE, {}),
+        ("agy-cloud: {soft_cap: 2}", CLAUDE, {"sessions": False}),  # no cloud here, nor its CLI
+    ],
+)
+def test_a_pool_that_can_never_run_leaves_the_harness_in_use(role, pool, env, more) -> None:
+    """A team commits a cloud pool; a colleague on another harness, or without a server, still starts an agent."""
+    other = "worker" if role == "lead" else "lead"
+    text = f"cloud: {{pools: {{{pool.replace('nobody', other)}}}}}\n"
+    listed = "harnesses: [claude, agy]\n" if "agy" in pool else ""
+    probe = lambda name: "" if name in ("claude", "codex") else "not on this machine"
+    got = choose(listed + text, role, probe, env=env, **more)
+    assert (got.name, got.pool) == ("codex" if env is CODEX else "claude", None)
+
+
+@pytest.mark.parametrize("role", ["lead", "worker"])
+def test_a_pool_that_is_only_busy_or_down_is_never_swapped_for_the_harness_in_use(role) -> None:
+    text = "cloud: {pools: {claude-cloud: {soft_cap: 2}}}\n"
+    with pytest.raises(choice.Fail, match="no eligible cloud pool is available: claude-cloud"):
+        choose(text, role, lambda name: "no online host" if "cloud" in name else "")
+
+
+def test_a_pool_a_flag_names_is_held_to_the_list() -> None:
+    text = "harnesses: [codex]\ncloud: {pools: {claude-cloud: {soft_cap: 2}}}\n"
+    with pytest.raises(choice.Fail, match="is not allowed: .* lists codex"):
+        choose(text, "worker", flags={"harness": "claude-cloud"})
+
+
+def test_a_models_flag_stays_behind_when_the_start_falls_back_to_another_vendor() -> None:
+    text = """
+harnesses: [claude, codex]
+agents:
+  worker: {harness: codex, model: m-codex, fallback: [{harness: claude, model: m-claude, effort: low}]}
+"""
+    flags = {"model": "m-codex-2", "effort": "high"}
+    no_codex = lambda name: "no codex CLI" if name == "codex" else ""
+    got = choose(text, "worker", no_codex, flags=flags)
+    assert (got.name, got.model, got.effort) == ("claude", "m-claude", "low")
+    assert got.note == "dropped --model m-codex-2, --effort high, given for codex"
+    got = choose(text, "worker", flags=flags)  # its own harness runs it
+    assert (got.name, got.model, got.effort, got.note) == ("codex", "m-codex-2", "high", "")
+    assert choose(text, "worker", no_codex).note == ""
+    # the same vendor's next mode runs the same ids
+    same = text.replace("harness: codex, model: m-codex", "harness: claude-cloud")
+    no_cloud = lambda name: "no cloud" if "cloud" in name else ""
+    assert choose(same, "worker", no_cloud, flags={"model": "m-2"}).model == "m-2"
+
+
 def test_an_entry_for_a_jobs_risk_is_asked_for_only_where_one_is_set() -> None:
     text = "harnesses: [claude]\nagents: {worker: {model: m-1, by_risk: {high: {model: m-2}}}}\n"
     assert choose(text, "worker", job=lambda: {"risk": "high"}).model == "m-2"

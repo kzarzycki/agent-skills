@@ -1265,7 +1265,7 @@ class Choice(NamedTuple):
     record: str = ""  # a verifier's `Harnesses:` line
     same_family: bool = False  # it is of the author's own model family
     pool: CloudPool | None = None
-    note: str = ""  # why this cloud pool, and the flags its own settings replaced
+    note: str = ""  # why this cloud pool, and the flags left behind with another harness
     own_entry: bool = True  # the role's own entry, not a fallback, another pool or a flag's harness
 
 
@@ -1296,6 +1296,7 @@ def choose(
     allowed: list[str] | None = None,
     counts: Callable[[Sequence[CloudPool]], Mapping[str, int]] = lambda pools: {},
     keep: str = "",
+    sessions: bool = True,
     env: Mapping[str, str] | None = None,
 ) -> Choice:
     """The harness, model and effort ``role`` starts on, the one choice for every role and backend.
@@ -1304,7 +1305,8 @@ def choose(
     matches (job_attributes). ``probe``: why the backend can't run a candidate here, else ''; ``counts``: the sessions
     each cloud pool runs now. ``author``: the signature of who wrote what a verifier reads, and ``policy`` the repo's
     policy, which may ask for another family. ``refusal``: `harnesses:`' answer on a harness id, and ``allowed``: its
-    list, each the config's own unless a start must satisfy another checkout's too. ``keep``: the cloud pool a named agent is, kept while it is under its cap. ``env``
+    list, each the config's own unless a start must satisfy another checkout's too. ``keep``: the cloud pool a named agent is, kept while it is under its cap. ``sessions``: the
+    backend can start cloud sessions, so a pool it can't run now is busy or down; without them it never can. ``env``
     names the invoking harness (from_env.py). Nothing left to run is a ``Fail`` with every candidate's reason."""
     pools = configured_cloud_pools(config)
     by_name = {pool.name: pool for pool in pools}
@@ -1362,11 +1364,20 @@ def choose(
             raise Fail(host_kept(pool.name))
         own = pool.name == configured
         return made(pool.name, model or pool.model, effort or pool.effort, "flag", own_entry=own)
+    # a pool this developer or this backend can never use is no reason to refuse the harness in use (#5011)
+    usable = [
+        pool
+        for pool in pools
+        if pool.enabled
+        and (not pool.roles or not role or role in pool.roles)
+        and not refused(pool.name)
+        and (sessions or not probe(pool.name))
+    ]
     if (
         role != "verifier"
         and not asked
         and pools
-        and (keep or not configured or configured in by_name)
+        and (keep or usable and (not configured or configured in by_name))
     ):
         preferred = keep or configured
 
@@ -1435,6 +1446,12 @@ def choose(
     name = pick["harness"]
     if host_only and cloudy(name):  # a requested harness skips `can_run`
         raise Fail(host_kept(name))
+    note = ""
+    if role != "verifier" and not asked and login_of(name) != login_of(candidates[0]["harness"]):
+        # the flags were given for the first harness: another vendor's CLI doesn't run its ids
+        given = [f"--{key} {flags[key]}" for key in ("model", "effort") if flags.get(key)]
+        note = f"dropped {', '.join(given)}, given for {candidates[0]['harness']}" if given else ""
+        model = effort = None
     runs = model or pick["model"]
     return made(
         name,
@@ -1443,6 +1460,7 @@ def choose(
         "flag" if asked else pick["source"],
         record=harness_record(states, runs) if role == "verifier" else "",
         own_entry=bool(candidates) and pick["harness"] == candidates[0]["harness"],
+        note=note,
     )
 
 
