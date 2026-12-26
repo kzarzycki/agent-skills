@@ -1550,6 +1550,98 @@ def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
     return mapped if root is not None or mapped.is_file() else path
 
 
+def _is_git_commit(top: Path, rev: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "-C", str(top), "cat-file", "-e", f"{rev}^{{commit}}"],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _tracked_in_rev(top: Path, rel: Path, head: str | None, has_head: bool) -> bool:
+    if has_head and head is not None:
+        return (
+            subprocess.run(
+                ["git", "-C", str(top), "cat-file", "-e", f"{head}:{rel.as_posix()}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+    return (
+        subprocess.run(
+            ["git", "-C", str(top), "ls-files", "--error-unmatch", "--", rel.as_posix()],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _tracked_plugin_verify_skills(top: Path, head: str | None, has_head: bool) -> list[Path]:
+    if has_head and head is not None:
+        listed = subprocess.run(
+            ["git", "-C", str(top), "ls-tree", "-r", "--name-only", head, "--", ".agents/plugins"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return []
+        return sorted(
+            Path(line)
+            for line in listed.stdout.splitlines()
+            if re.fullmatch(r"\.agents/plugins/[^/]+/skills/verify/SKILL\.md", line)
+        )
+    return [
+        rel
+        for candidate in sorted(top.glob(".agents/plugins/*/skills/verify/SKILL.md"))
+        if _tracked_in_rev(top, rel := candidate.relative_to(top), None, False)
+    ]
+
+
+def verify_skill_path(top: Path, root: Path | None = None, head: str | None = None) -> Path | None:
+    """The `verify` skill's `SKILL.md` in the reviewed checkout (or `root` for a `--far` worktree): the checkout's own
+    copy at the running script's relative path, else under its `SKILL_HOMES` or `.agents/plugins/*/skills/` (when the
+    script runs from a separate pack clone against a consuming repo). For a local run (`root is None`), falls back to
+    the running script's sibling copy when the checkout has none; for `--far` (`root` given), only paths tracked at
+    `head` (or in `top`'s index when `head` is not a local commit) are mapped into `root`, returning `None` otherwise so
+    the brief never names a file absent from the verifier's worktree (#5259)."""
+    sibling = Path(__file__).resolve().parents[2] / "verify" / "SKILL.md"
+    if root is not None:
+        has_head = head is not None and _is_git_commit(top, head)
+        mapped_in_top = reviewed_path(sibling, top, top)
+        rel: Path | None = None
+        if mapped_in_top.is_relative_to(top):
+            rel = mapped_in_top.relative_to(top)
+        elif mapped_in_top.resolve().is_relative_to(top.resolve()):
+            rel = mapped_in_top.resolve().relative_to(top.resolve())
+        if rel is not None and _tracked_in_rev(top, rel, head, has_head):
+            return root / rel
+        for candidate_rel in (
+            *(Path(home) / "verify" / "SKILL.md" for home in SKILL_HOMES),
+            *_tracked_plugin_verify_skills(top, head, has_head),
+        ):
+            if _tracked_in_rev(top, candidate_rel, head, has_head):
+                return root / candidate_rel
+        return None
+    in_top = reviewed_path(sibling, top)
+    if in_top.is_file() and (
+        in_top.is_relative_to(top) or in_top.resolve().is_relative_to(top.resolve())
+    ):
+        return in_top
+    for candidate in (
+        *(top / home / "verify" / "SKILL.md" for home in SKILL_HOMES),
+        *sorted(top.glob(".agents/plugins/*/skills/verify/SKILL.md")),
+    ):
+        if candidate.is_file():
+            return candidate
+    return sibling
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -1642,13 +1734,26 @@ def brief(
         if not far.is_absolute():
             raise gatekeeper.Refused(f"--far {far}: an absolute path on the verifier's host")
         role = reviewed_path(role, top, tree)  # the worktree's own copy
+        protocol = verify_skill_path(top, tree, head)
         runner = reviewed_path(runner, top, tree)
     else:
         role = reviewed_path(role, top)
+        protocol = verify_skill_path(top)
         runner = reviewed_path(runner, top)
+    protocol_line = (
+        f"- Protocol: the `verify` skill — read `{os.path.relpath(protocol) if not far else protocol}`"
+        " as a file, not through the Skill tool (it sets `disable-model-invocation: true`);"
+        " the parameters below are its run parameters"
+        if protocol is not None
+        else "- Protocol: the `verify` skill — read your installed `verify/SKILL.md` as a file"
+        " (for example under `~/.agents/skills/verify/SKILL.md`, `~/.claude/skills/verify/SKILL.md`,"
+        " or your pack clone's `loop/skills/verify/SKILL.md`; with no copy, as in a fresh cloud VM, first run"
+        ' `git clone -q --depth 1 https://github.com/kzarzycki/agent-skills "$HOME/pack"`), not through the Skill tool'
+        " (it sets `disable-model-invocation: true`); the parameters below are its run parameters"
+    )
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
-        "- Protocol: the `verify` skill; the parameters below are its run parameters",
+        protocol_line,
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",

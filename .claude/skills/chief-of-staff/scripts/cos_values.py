@@ -272,6 +272,13 @@ def _keys() -> dict[str, Key]:
             "Repos (owner/name) `intake_dispatcher.py` watches: unclaimed bugs and approved specs, dequeued or red PRs with no live lead. beside those of `hygiene.repos`",
             (),
         ),
+        Key(
+            "digest.forks",
+            "forks",
+            [],
+            "Optional forks to compare against upstream in the morning digest (each has repo, branch, upstream, upstream_branch; optional target_lag_days)",
+            (),
+        ),
     ]
     return {x.name: x for x in k}
 
@@ -285,6 +292,9 @@ _REMOVED_GROUPS = {
 _MANAGER_FIELDS = {"scope": "strs", "registry": "str", "board": "str"}
 _MANAGER_OPTIONAL = {"session": "str"}
 _MANAGER_ALL = {**_MANAGER_FIELDS, **_MANAGER_OPTIONAL}
+_FORK_FIELDS = {"repo": "str", "branch": "str", "upstream": "str", "upstream_branch": "str"}
+_FORK_OPTIONAL = {"target_lag_days": "num"}
+_FORK_ALL = {**_FORK_FIELDS, **_FORK_OPTIONAL}
 
 
 class _Loader(yaml.SafeLoader):
@@ -368,6 +378,33 @@ def _check_key(key: Key, v: Any, errors: list[tuple[str, str]]) -> None:
                     bad(f"{at}.{f}", why)
             for f, kind in _MANAGER_OPTIONAL.items():
                 if f in m and (why := _check_kind(kind, m[f])) is not None:
+                    bad(f"{at}.{f}", why)
+        return
+    if key.kind == "forks":
+        if not isinstance(v, list):
+            return bad(
+                key.name, "a list of mappings with repo, branch, upstream and upstream_branch"
+            )
+        for i, fk in enumerate(v):
+            at = f"{key.name}[{i}]"
+            if not isinstance(fk, dict):
+                bad(at, "a mapping with repo, branch, upstream and upstream_branch")
+                continue
+            for f in fk:
+                if f not in _FORK_ALL:
+                    errors.append(
+                        (
+                            f"{at}.{f}",
+                            f"{at}.{f}: unknown key; a fork entry has {', '.join(_FORK_ALL)}",
+                        )
+                    )
+            for f, kind in _FORK_FIELDS.items():
+                if f not in fk:
+                    errors.append((f"{at}.{f}", f"{at}.{f}: missing"))
+                elif (why := _check_kind(kind, fk[f])) is not None:
+                    bad(f"{at}.{f}", why)
+            for f, kind in _FORK_OPTIONAL.items():
+                if f in fk and (why := _check_kind(kind, fk[f])) is not None:
                     bad(f"{at}.{f}", why)
         return
     if (why := _check_kind(key.kind, v)) is not None:

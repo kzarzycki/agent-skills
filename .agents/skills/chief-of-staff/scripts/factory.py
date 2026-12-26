@@ -44,6 +44,7 @@ from factory_work import compute_progress, ts
 
 # Set from the setup's values by configure(); the pack holds no repo, project or private word of its own.
 SERVER, LINK, PROM, BOARD = "", "/c/", None, Path("board.md")
+REPORTS_DIR = Path("tmp/loop")
 INIT_FILE, MANAGER_BOARDS = Path("initiatives.yml"), []
 COORDINATORS = set()  # the configured session ids of the chief of staff and the managers
 MANAGER_REPOS = {}  # a manager's session id and its folder -> its repo
@@ -62,15 +63,17 @@ WAKE = (
 )  # a view of stale GitHub data wakes the collector instead of waiting for its next pass
 # Token-looking strings never reach the page.
 SECRET = re.compile(r"\b(gh[pousr]_|github_pat_|sk-|xox[bpa]-|eyJ|AKIA)[A-Za-z0-9_\-.]{8,}")
+DIGEST_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.html$")
 
 
 def configure(values):
     """Read the setup's `server`, `board` and `dashboard.*` values (cos.yml) into the module."""
-    global SERVER, LINK, PROM, BOARD, INIT_FILE, EPIC_DAYS, STANDALONE_DAYS, MANAGER_BOARDS, HOME
-    global REPOS, PROJECTS, ALIASES, PRIVATE, MANAGER_REPOS, COORDINATORS
+    global SERVER, LINK, PROM, BOARD, REPORTS_DIR, INIT_FILE, EPIC_DAYS, STANDALONE_DAYS
+    global MANAGER_BOARDS, HOME, REPOS, PROJECTS, ALIASES, PRIVATE, MANAGER_REPOS, COORDINATORS
     SERVER = (values.get("server") or os.environ.get("RUNNER_SERVER_URL") or "").rstrip("/")
     PROM = (values.get("dashboard.prometheus") or "").rstrip("/") or None
     LINK, BOARD = SERVER + "/c/", values.path("board")
+    REPORTS_DIR = values.path("reports_dir")
     HOME = Path(values.home)
     INIT_FILE = values.path("dashboard.initiatives")
     EPIC_DAYS = values.get("dashboard.epic_moving_days")
@@ -227,57 +230,157 @@ RECENT = 2 * 86400  # "recently completed": the last 48 h
 
 
 # ---- GitHub ------------------------------------------------------------------------------------------------
-# The newest 100 open issues, plus every open epic and approved spec however old (`tracked`): a repo with
-# hundreds of open ideas would otherwise push a quiet epic or a backlog item off the page.
-ISSUE_CAP, PR_CAP = (
-    100,
-    60,
-)  # the newest open ones read per repo; the page says when a repo reaches one
-ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}}"
-GQL = (
-    """query($o:String!,$n:String!,$q:String!,$h:String!){
- tracked: search(type:ISSUE, query:$q, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
- held: search(type:ISSUE, query:$h, first:100){ nodes{ ... on Issue{ @ISSUE@ } } }
+# Every open issue and open PR, read in pages small enough for GitHub's resource limits. MAX_PAGES bounds a runaway
+# repo, and the page names a repo that hits it. Epics and approved specs (`tracked`) are searched for as well, so
+# they stay on the page even then.
+PAGE_SIZE, MAX_PAGES = 50, 20
+COMMIT_PAGE_SIZE, COMMIT_BACKFILL_SIZE, MAX_COMMIT_PAGES = 10, 25, 10
+ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}} blockedBy(first:50){nodes{number state repository{nameWithOwner}}}"
+GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String,$first:Boolean=true){
+ tracked: search(type:ISSUE, query:$q, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
+ held: search(type:ISSUE, query:$h, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
  repository(owner:$o,name:$n){
- issues(states:OPEN, first:@ISSUES@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ @ISSUE@ } }
- open: pullRequests(states:OPEN, first:@PRS@, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
+ issues(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ @ISSUE@ } }
+}}""".replace("@ISSUE@", ISSUE).replace("@PAGE@", str(PAGE_SIZE))
+GQL_OPEN_PRS = """query($o:String!,$n:String!,$cursor:String){
+ repository(owner:$o,name:$n){
+ open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName baseRefName isCrossRepository author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} recentCommits: commits(last:@COMMITS@){pageInfo{hasPreviousPage startCursor} nodes{commit{authoredDate committedDate parents{totalCount}}}} } }
+}}""".replace("@PAGE@", str(PAGE_SIZE)).replace("@COMMITS@", str(COMMIT_PAGE_SIZE))
+GQL_PR_COMMITS = """query($o:String!,$n:String!,$pr:Int!,$before:String){
+ repository(owner:$o,name:$n){
+ pullRequest(number:$pr){ commits(last:@COMMITS@, before:$before){ pageInfo{hasPreviousPage startCursor} nodes{ commit{ authoredDate committedDate parents{totalCount} } } } }
+}}""".replace("@COMMITS@", str(COMMIT_BACKFILL_SIZE))
+GQL_HISTORY = """query($o:String!,$n:String!){
+ repository(owner:$o,name:$n){
  done: issues(states:CLOSED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url closedAt stateReason labels(first:20){nodes{name}} subIssuesSummary{total} } }
  merged: pullRequests(states:MERGED, first:100, orderBy:{field:UPDATED_AT,direction:DESC}){ nodes{ number title url body mergedAt labels(first:5){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} } }
  refs(refPrefix:"refs/tags/", first:10, orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){ nodes{ name target{ ... on Tag{tagger{date}} ... on Commit{committedDate} } } }
-}}""".replace("@ISSUE@", ISSUE)
-    .replace("@ISSUES@", str(ISSUE_CAP))
-    .replace("@PRS@", str(PR_CAP))
-)
+}}"""
+GQL_QUERIES = (GQL_ISSUES, GQL_OPEN_PRS, GQL_HISTORY)
+GQL = "\n".join(GQL_QUERIES)
 
 
-def gh_repo(full):
-    o, n = full.split("/")
-    q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
+def _gh_graphql(query, variables):
+    cmd = ["gh", "api", "graphql", "-f", "query=" + query]
+    for flag, k, v in variables:
+        cmd.extend([flag, f"{k}={v}"])
     out = subprocess.run(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "-f",
-            "query=" + GQL,
-            "-F",
-            f"o={o}",
-            "-F",
-            f"n={n}",
-            "-f",
-            f"q={q}",
-            "-f",
-            f'h=repo:{full} is:issue is:open label:"loop:hold"',
-        ],
+        cmd,
         capture_output=True,
         text=True,
         check=False,
         timeout=120,
     )
     if out.returncode:
-        raise RuntimeError(out.stderr.strip()[:200])
-    data = json.loads(out.stdout)["data"]
-    return {**data["repository"], "tracked": data["tracked"], "held": data["held"]}
+        raise RuntimeError((out.stderr.strip() or out.stdout.strip())[:200])
+    payload = json.loads(out.stdout)
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("repository") is None:
+        errs = payload.get("errors") or []
+        msg = "; ".join(
+            e.get("message", "") for e in errs if isinstance(e, dict) and e.get("message")
+        )
+        raise RuntimeError((msg or out.stdout.strip())[:200])
+    return data
+
+
+def _gh_pages(query, variables, key, later=()):
+    """The first response of `query`, its `key` connection holding the nodes of every page, newest update first; `later`
+    are the variables pages after the first add. Pages are read by creation time, which never changes, so an item
+    updated mid-read can't jump behind the cursor. `capped` on the connection says MAX_PAGES ran out with pages left."""
+    first = data = _gh_graphql(query, variables)
+    nodes, pages = {}, 1
+    while True:
+        page = data["repository"][key]
+        # by number: an item opened between two pages pushes another onto the next page
+        nodes.update((n["number"], n) for n in page["nodes"])
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage") or pages >= MAX_PAGES:
+            break
+        data = _gh_graphql(query, [*variables, *later, ("-f", "cursor", info["endCursor"])])
+        pages += 1
+    first["repository"][key] = {
+        "nodes": sorted(nodes.values(), key=lambda n: n.get("updatedAt", ""), reverse=True),
+        "capped": bool(info.get("hasNextPage")),
+    }
+    return first
+
+
+def commit_at(commit):
+    """Effective ISO timestamp of a non-merge commit (`min(authoredDate, committedDate)`), or None for merge commits
+    (parent count > 1) or missing data."""
+    if not isinstance(commit, dict):
+        return None
+    parents = (commit.get("parents") or {}).get("totalCount")
+    if parents is None or parents > 1:
+        return None
+    dates = [commit[k] for k in ("authoredDate", "committedDate") if commit.get(k)]
+    return min(dates, key=ts) if dates else None
+
+
+def latest_non_merge_commit(pr):
+    """ISO timestamp of the latest non-merge commit on `pr`, else None."""
+    nodes = ((pr.get("recentCommits") or pr.get("commits") or {}).get("nodes")) or []
+    dates = [at for n in nodes if (at := commit_at((n or {}).get("commit")))]
+    return max(dates, key=ts) if dates else None
+
+
+def _backfill_pr_commits(repo_vars, pr, cutoff):
+    """When the fetched tail of `pr`'s commits are all merge commits and a non-merge commit after `cutoff` cannot be
+    ruled out, read earlier pages until a non-merge commit is found, history passes `cutoff`, or history ends."""
+    rc = pr.get("recentCommits")
+    if not isinstance(rc, dict) or latest_non_merge_commit(pr) is not None:
+        return
+    nodes = list(rc.get("nodes") or [])
+    info = rc.get("pageInfo") or {}
+    pages = 0
+    while info.get("hasPreviousPage") and info.get("startCursor") and pages < MAX_COMMIT_PAGES:
+        committed = [
+            ts(c["committedDate"])
+            for n in nodes
+            if isinstance(c := (n or {}).get("commit"), dict) and c.get("committedDate")
+        ]
+        if committed and min(committed) <= cutoff:
+            break
+        data = _gh_graphql(
+            GQL_PR_COMMITS,
+            [*repo_vars, ("-F", "pr", str(pr["number"])), ("-f", "before", info["startCursor"])],
+        )
+        page = ((data["repository"].get("pullRequest") or {}).get("commits")) or {}
+        older = page.get("nodes") or []
+        if not older:
+            break
+        nodes = [*older, *nodes]
+        pr["recentCommits"] = {"nodes": nodes, "pageInfo": page.get("pageInfo") or {}}
+        if latest_non_merge_commit(pr) is not None:
+            break
+        info = page.get("pageInfo") or {}
+        pages += 1
+
+
+def gh_repo(full, now=None):
+    o, n = full.split("/")
+    q = f"repo:{full} is:issue is:open label:{','.join(sorted(SPEC_OK))},epic"
+    h = f'repo:{full} is:issue is:open label:"loop:hold"'
+    repo_vars = [("-F", "o", o), ("-F", "n", n)]
+    issues = _gh_pages(
+        GQL_ISSUES,
+        [*repo_vars, ("-f", "q", q), ("-f", "h", h)],
+        "issues",
+        later=[("-F", "first", "false")],
+    )
+    open_prs = _gh_pages(GQL_OPEN_PRS, repo_vars, "open")
+    cutoff = (time.time() if now is None else now) - factory_work.COMMIT_WINDOW
+    for pr in open_prs["repository"]["open"]["nodes"]:
+        _backfill_pr_commits(repo_vars, pr, cutoff)
+    history = _gh_graphql(GQL_HISTORY, repo_vars)
+    return {
+        **issues["repository"],
+        **open_prs["repository"],
+        **history["repository"],
+        "tracked": issues["tracked"],
+        "held": issues["held"],
+    }
 
 
 SESSION_ID = re.compile(r"/c/([0-9a-f]{32})\b")
@@ -348,8 +451,12 @@ def shape_repo(full, r, sessions_by_pr, now):
                 "dependency": factory_work.is_dependency(
                     (p.get("author") or {}).get("login"), p.get("headRefName"), pr_labels
                 ),
+                # a fork's branch is no base here, though it may share a name (`main`) with one that is
+                "head": None if p.get("isCrossRepository") else p.get("headRefName"),
+                "base": p.get("baseRefName"),
                 "created": p["createdAt"],
                 "updated": p["updatedAt"],
+                "last_commit_at": latest_non_merge_commit(p),
                 **works_on(p, full),
                 "lead": owner,
                 "sessions": sess,
@@ -396,6 +503,11 @@ def shape_repo(full, r, sessions_by_pr, now):
                 for p in (i.get("landed") or {}).get("nodes", [])
                 if p["mergedAt"]
             ],
+            "blocked_by": [
+                f"{in_repo(b, full)}#{b['number']}"
+                for b in (i.get("blockedBy") or {}).get("nodes", [])
+                if b and b["state"] == "OPEN"
+            ],
             "created": i.get("createdAt"),
             "approved_at": approved_at(i),
             "updated": i["updatedAt"],
@@ -435,7 +547,7 @@ def shape_repo(full, r, sessions_by_pr, now):
             i["status"] = epic_status([own, *kids], i["progress"][0])
         elif i[
             "epic"
-        ]:  # every story closed, or its open ones past the newest 100: shipped ones still count
+        ]:  # every story closed, or its open ones past the page bound: shipped ones still count
             i["status"] = epic_status([own], i["progress"][0])
         return i
 
@@ -499,8 +611,8 @@ def shape_repo(full, r, sessions_by_pr, now):
             for p in r["merged"]["nodes"]
         ],
         "tags": tags,
-        "issues_capped": len(r["issues"]["nodes"]) >= ISSUE_CAP,
-        "prs_capped": len(r["open"]["nodes"]) >= PR_CAP,
+        "issues_capped": bool(r["issues"].get("capped")),
+        "prs_capped": bool(r["open"].get("capped")),
     }
 
 
@@ -1236,6 +1348,7 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         "failing_tasks": failing,
         "spend": money,
         "prometheus": bool(PROM),  # unset: the page shows no Prometheus panels at all
+        "digest_available": resolve_digest_path("morning-digest.html") is not None,
         **guard,
         "repos": repos,
         "errors": errors,
@@ -1261,9 +1374,59 @@ def loop(interval=60):
         WAKE.clear()
 
 
+def scrub_html(text: str) -> str:
+    """Scrub served HTML content with SECRET and dashboard.redact regexes without altering markup layout."""
+    t = SECRET.sub("[redacted]", text or "")
+    return PRIVATE.sub("[private]", t) if PRIVATE else t
+
+
+def resolve_digest_path(name, reports_dir=None):
+    """Resolve a validated digest HTML filename inside reports_dir; None if invalid, escaped, or missing."""
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or not DIGEST_NAME_RE.fullmatch(name)
+    ):
+        return None
+    base = (reports_dir if reports_dir is not None else REPORTS_DIR).resolve()
+    target = (base / name).resolve()
+    if target.parent != base or not target.is_relative_to(base):
+        return None
+    return target if target.is_file() else None
+
+
+def _valid_digest_segment(segment):
+    unquoted = urllib.parse.unquote(segment)
+    if (
+        segment == unquoted
+        and "/" not in unquoted
+        and "\\" not in unquoted
+        and ".." not in unquoted
+        and DIGEST_NAME_RE.fullmatch(unquoted)
+    ):
+        return unquoted
+    return None
+
+
 def route(raw):
-    """What a request path serves: "data", "page" or None (404); GET and HEAD share it."""
-    path = urllib.parse.urlsplit(raw).path.rstrip("/") or "/"
+    """What a request path serves: "data", "page", ("digest", filename), or None (404); GET and HEAD share it."""
+    url_path = urllib.parse.urlsplit(raw).path
+    if url_path in ("/digest", "/digest/"):
+        return ("digest", "morning-digest.html")
+    if url_path.startswith("/digest/"):
+        name = _valid_digest_segment(url_path[len("/digest/") :])
+        return ("digest", name) if name else None
+    parts = [p for p in url_path.split("/") if p]
+    if len(parts) >= 2 and parts[1] == "digest" and ".." not in parts:
+        if len(parts) == 2:
+            return ("digest", "morning-digest.html")
+        if len(parts) == 3:
+            name = _valid_digest_segment(parts[2])
+            return ("digest", name) if name else None
+        return None
+    path = url_path.rstrip("/") or "/"
     last = path.rsplit("/", 1)[-1]
     return (
         "data"
@@ -1275,8 +1438,28 @@ def route(raw):
 
 
 class Page(BaseHTTPRequestHandler):
+    def _serve_digest(self, filename: str, *, send_body: bool) -> None:
+        target = resolve_digest_path(filename)
+        if target is None:
+            if send_body:
+                self.send_error(404)
+            else:
+                self.send_response(404)
+                self.end_headers()
+            return
+        body = scrub_html(target.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+
     def do_GET(self):
         what = route(self.path)
+        if isinstance(what, tuple) and what[0] == "digest":
+            return self._serve_digest(what[1], send_body=True)
         if what == "data":
             now = LAST_VIEW[0] = time.time()
             with LOCK:
@@ -1297,7 +1480,10 @@ class Page(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_HEAD(self):
-        self.send_response(404 if route(self.path) is None else 200)
+        what = route(self.path)
+        if isinstance(what, tuple) and what[0] == "digest":
+            return self._serve_digest(what[1], send_body=False)
+        self.send_response(404 if what is None else 200)
         self.end_headers()
 
     def log_message(self, *a):
@@ -1308,6 +1494,12 @@ def check():
     assert (
         "search(type:ISSUE," in GQL and GQL.count("closedByPullRequestsReferences") == 6
     )  # every issue list asks the issue fields
+    assert (
+        len(GQL_QUERIES) == 3
+        and "pullRequests(states:OPEN" not in GQL_ISSUES
+        and "search(type:ISSUE," not in GQL_OPEN_PRS
+        and "pullRequests(states:OPEN" not in GQL_HISTORY
+    )  # split into independent queries to stay under GitHub's GraphQL resource limits
     configure(
         cos_values.Values(
             {
@@ -1475,7 +1667,7 @@ def check():
         "refs": {"nodes": []},
         "issues": {"nodes": [i(1)]},
         "tracked": {"nodes": [i(1), i(2, labels={"nodes": [{"name": "epic"}]}), {}]},
-    }  # an old epic the newest 100 missed
+    }  # an old epic the open list missed
     shaped = shape_repo("owner-a/infra", r, {}, 0)["issues"]
     assert [(x["number"], x["epic"]) for x in shaped] == [(1, False), (2, True)]
     lead, worker = "a" * 32, "b" * 32
@@ -1764,6 +1956,27 @@ def check():
     stale_ov = {"pct": 42, "updated_at": "1970-01-01T00:00:00Z"}
     assert compute_progress(["Build"], 0, False, None, stale_ov, 1000, 200000)[4] is True
     assert parse_progress_label("45%") == 45 and parse_progress_label("105") is None
+    assert "recentCommits: commits(last:" in GQL_OPEN_PRS
+    assert (
+        commit_at(
+            {
+                "authoredDate": "2026-01-01T00:00:00Z",
+                "committedDate": "2026-01-05T00:00:00Z",
+                "parents": {"totalCount": 1},
+            }
+        )
+        == "2026-01-01T00:00:00Z"
+    )
+    assert (
+        commit_at(
+            {
+                "authoredDate": "2026-01-05T00:00:00Z",
+                "committedDate": "2026-01-05T00:00:00Z",
+                "parents": {"totalCount": 2},
+            }
+        )
+        is None
+    )
     print("ok")
 
 
