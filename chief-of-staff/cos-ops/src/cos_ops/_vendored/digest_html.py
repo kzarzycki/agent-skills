@@ -98,7 +98,10 @@ def fetch_fork_compare(fork_cfg: dict[str, Any]) -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError) as exc:
         return {"_error": f"gh api failed: {exc}"}
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[0]
+        raw_err = (
+            (proc.stderr or "").strip() or (proc.stdout or "").strip() or f"exit {proc.returncode}"
+        )
+        err = raw_err.splitlines()[0]
         return {"_error": f"GitHub compare failed: {err[:160]}"}
     try:
         data = json.loads(proc.stdout)
@@ -170,7 +173,9 @@ def classify_fork_health(
     commits_ahead = int(data.get("behind_by", 0) or 0)
 
     mb = data.get("merge_base_commit") or {}
-    mb_commit = mb.get("commit") if isinstance(mb, dict) else {}
+    mb_commit = (mb.get("commit") if isinstance(mb, dict) else None) or {}
+    if not isinstance(mb_commit, dict):
+        mb_commit = {}
     mb_date = (
         ((mb_commit.get("committer") or {}).get("date"))
         or ((mb_commit.get("author") or {}).get("date"))

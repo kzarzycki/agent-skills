@@ -434,3 +434,46 @@ def test_decisions_digest_as_html_includes_forks_section(tmp_path):
     assert "alice/amber-fork" in html_out and "p-warn" in html_out
     assert "alice/red-fork" in html_out and "p-bad" in html_out
     assert "https://github.com/org/amber/compare/alice:mine...main" in html_out
+
+
+def test_classify_fork_health_missing_merge_base_commit_no_crash():
+    now = datetime(2026, 5, 10, 12, 0, tzinfo=UTC)
+    cfg = {
+        "repo": "alice/fork",
+        "branch": "mine",
+        "upstream": "org/up",
+        "upstream_branch": "main",
+        "target_lag_days": 3,
+    }
+    h1 = digest_html.classify_fork_health(cfg, {"ahead_by": 2, "behind_by": 0}, now=now)
+    assert h1.status == "warning"
+    h2 = digest_html.classify_fork_health(
+        cfg, {"ahead_by": 1, "behind_by": 5, "merge_base_commit": {}}, now=now
+    )
+    assert h2.status == "warning"
+    assert "merge-base date unknown" in h2.reason
+    h3 = digest_html.classify_fork_health(
+        cfg,
+        {
+            "ahead_by": 1,
+            "behind_by": 5,
+            "merge_base_commit": {"commit": None},
+            "merge_base_date": "2026-05-01T00:00:00Z",
+        },
+        now=now,
+    )
+    assert h3.status == "unhealthy"
+    assert h3.lag_days == 9.5
+
+
+def test_fetch_fork_compare_whitespace_only_stderr(monkeypatch):
+    class _Proc:
+        returncode = 1
+        stderr = "   \n  "
+        stdout = ""
+
+    monkeypatch.setattr(digest_html.subprocess, "run", lambda *a, **k: _Proc())
+    res = digest_html.fetch_fork_compare(
+        {"repo": "a/b", "branch": "mine", "upstream": "u/b", "upstream_branch": "main"}
+    )
+    assert "exit 1" in res.get("_error", "")
