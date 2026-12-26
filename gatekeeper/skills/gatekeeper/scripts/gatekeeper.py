@@ -8045,12 +8045,17 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
 
 
 def gated(
-    point: str, pull: dict[str, Any], tracker: str | None, loop: str | None
+    point: str,
+    pull: dict[str, Any],
+    tracker: str | None,
+    loop: str | None,
+    *,
+    record: bool = True,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Every missing proof at `point`, and the issues the PR names (none for an exact revert, which needs no spec: risk()
     reads its issues from `named` and the reverted PR's risk from `reverted` instead). At merge, a PR that itself carries
     `needs-owner` waits for the owner, and one that carries `loop:hold` is held by its lead or another coordinator, so no
-    batch takes either."""
+    batch takes either. Without `record`, `adopting` writes nothing (for a judge-only `check merge --no-write`)."""
     held = (
         [f"#{pull['number']} waits for the owner ({NEEDS_OWNER})"]
         if point == "merge" and NEEDS_OWNER in names(pull)
@@ -8068,7 +8073,7 @@ def gated(
     if revert:
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
-    issues = adopted(closing_issues(pull), loop)
+    issues = adopting(closing_issues(pull), loop, record=record)
     found += asked([issue["number"] for issue in issues], repo)
     # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from;
     # nor does a PR into a base that requires none (spec_exempt)
@@ -8541,9 +8546,10 @@ def setup() -> int:
     return 1 if problems else 0
 
 
-def check(point: str, pr: int | None, issue: int | None = None) -> int:
+def check(point: str, pr: int | None, issue: int | None = None, *, write: bool = True) -> int:
     """`check <point>`: with a PR, under the policy of the base it merges onto (policy_from), else the default
-    branch's."""
+    branch's. Without `write`, `check merge` judges read-only and writes no approval record, label, comment or board
+    field."""
     toplevel()  # outside a checkout, refused before GitHub is asked
     if point == "stalled":
         return stalled()
@@ -8579,7 +8585,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
             )  # a number no PR has is the issue's, as `--issue` reads it
         raise
     with policy_from(pull["baseRefName"]):
-        return checked(point, pull, command=True)
+        return checked(point, pull, command=True, write=write)
 
 
 JSON_POINTS = ("build", "merge")
@@ -8688,17 +8694,18 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
+def checked(point: str, pull: dict[str, Any], command: bool = False, *, write: bool = True) -> int:
     """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
-    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes."""
+    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes.
+    `write`: when False, judge read-only (no approval record, label, comment or board field)."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
     if (
         point == "ready"
     ):  # the PR body alone: the author's step before the verifier, when no verdict or gate exists yet
-        waived = incubation(pull, adopted(closing_issues(pull), loop), loop)[0] | bot_waives(
-            pull, loop
-        )
+        waived = incubation(pull, adopting(closing_issues(pull), loop, record=write), loop)[
+            0
+        ] | bot_waives(pull, loop)
         found = [] if "evidence" in waived else no_evidence(pull) + demo_form(pull)
         print(
             "\n".join(found)
@@ -8722,7 +8729,7 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
     with on_the_way:
         if point == "merge":
             judge_with_base(pull["baseRefName"], fetch=True)
-        found, issues = gated(point, pull, tracker, loop)
+        found, issues = gated(point, pull, tracker, loop, record=write)
         if (
             point == "merge" and not found
         ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
@@ -8730,7 +8737,7 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
         if point == "build":
             found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
         # flag() first, since a `risk:high` it takes off no longer holds the merge
-        after = flag(pull, issues, loop) if point == "merge" else []
+        after = flag(pull, issues, loop) if point == "merge" and write else []
         covered = (
             breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
         )
@@ -18958,6 +18965,11 @@ def main(argv: list[str]) -> int:
         help="build and merge only: print one JSON document instead of the lines, with the same exit code",
     )
     checking.add_argument(
+        "--no-write",
+        action="store_true",
+        help="merge only: judge read-only, writing no approval record, label, comment or board field",
+    )
+    checking.add_argument(
         "--stalled-after-hours",
         type=int,
         metavar="HOURS",
@@ -19326,11 +19338,15 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             STALLED_GIVEN.append(args.stalled_after_hours)
         if args.issue is not None and (args.point != "build" or args.pr is not None):
             raise Refused("--issue goes with check build and no PR number")
+        if args.no_write and args.point != "merge":
+            raise Refused("--no-write goes with check merge")
         if args.json:
             if args.point not in JSON_POINTS:
                 raise Refused("check --json goes with the build and merge points")
-            return check(args.point, args.pr, args.issue)  # inside check_json's boundary
-        return check(args.point, args.pr, args.issue)
+            return check(
+                args.point, args.pr, args.issue, write=not args.no_write
+            )  # inside check_json's boundary
+        return check(args.point, args.pr, args.issue, write=not args.no_write)
     if args.command == "hold":
         token = WARN_ONLY.set(True)
         try:

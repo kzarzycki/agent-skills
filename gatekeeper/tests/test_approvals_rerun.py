@@ -760,3 +760,47 @@ def test_every_level_defaults_to_no_rerun() -> None:
             "critical": False,
         }
     assert approvals.levels(loop_md(ON))["high"]["rerun"] is True
+
+
+def test_check_merge_no_write_records_no_approval_or_flag_and_has_empty_errors(
+    gating: Gate,
+    forge: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#5114: under a read-only token, `check merge --no-write --json` on a PR whose issue carries a person's
+    `approved:spec` label writes no approval record, runs no `flag()` write, and returns empty `errors`."""
+    state, comments = gating
+    policy(GATES)
+    tried: list[tuple[str, tuple[Any, ...]]] = []
+
+    def refused(name: str):
+        def _refuse(*args: Any, **_kw: Any) -> Any:
+            tried.append((name, args))
+            raise subprocess.CalledProcessError(
+                1, "gh", stderr="Resource not accessible by integration (HTTP 403)"
+            )
+
+        return _refuse
+
+    monkeypatch.setattr(approvals, "approve", refused("approve"))
+    monkeypatch.setattr(approvals, "flag", refused("flag"))
+    spec = owners_label_after_the_edit()
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: spec)
+    pr = judged_pr(judging("low — fine"), labels=("risk:high",))
+    pr["closingIssuesReferences"] = {"nodes": [spec]}
+    state["pull"] = pr
+
+    code = approvals.main(["check", "merge", "7", "--no-write", "--json"])
+    document = json.loads(capsys.readouterr().out)
+    assert document["errors"] == []
+    assert document["point"] == "merge"
+    assert document["exit"] == code
+    assert (tried, comments) == ([], [])
+
+
+def test_check_no_write_refuses_non_merge_points(
+    gating: Gate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert approvals.main(["check", "build", "7", "--no-write"]) == 1
+    assert "--no-write goes with check merge" in capsys.readouterr().out

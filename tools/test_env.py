@@ -9,14 +9,23 @@ fails.
 """
 
 # git's repository variables: a git hook (pre-push in a linked worktree) exports them, and a test that runs `git` in its
-# own temp repo would act on the pushing repo instead (#4355). The root conftest drops them when it is imported, since a
-# session or module fixture runs before the per-test clearing.
+# own temp repo would act on the pushing repo instead (#4355, #5110). Matches `git rev-parse --local-env-vars`. The root
+# conftest drops them when it is imported, since a session or module fixture runs before the per-test clearing.
 GIT_REPO = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
     "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
     "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
     "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
     "GIT_WORK_TREE",
 )
 
@@ -47,9 +56,6 @@ RUNNER = (
     "PRE_COMMIT_TO_REF",
     "PRE_COMMIT_REMOTE_NAME",  # the remote the push goes to, read as the destination of every pushed ref (#4238)
     "PRE_COMMIT_REMOTE_URL",  # its push URL, which names the repo the guards ask about (#4238)
-    # command-level git `-c` env exports captured before clear_git_env() pops them during pre-commit recovery (#4238)
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
     # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
     "GH_REPO",
     # the resources queue's test seams (heavy.py): another /proc/meminfo, /proc/self/cgroup and cgroup root (#4757)
