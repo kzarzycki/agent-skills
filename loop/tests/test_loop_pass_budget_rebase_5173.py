@@ -77,10 +77,11 @@ def merged_and_edited(repo: dict[str, str]) -> str:
     return git("rev-parse", "HEAD")
 
 
-def over(repo: dict[str, str], commits: list[str], head: str) -> str | None:
+def over(repo: dict[str, str], commits: list[str], head: str, satisfied: str = "yes") -> str | None:
     """over_budget's answer for the pass after those on `commits`, with the PR at `head`."""
     reviews = tuple(
-        verdict_on(sha, heading=f"Verifier (codex), pass {n}") for n, sha in enumerate(commits, 1)
+        verdict_on(sha, satisfied=satisfied, heading=f"Verifier (codex), pass {n}")
+        for n, sha in enumerate(commits, 1)
     )
     pr = pull(body="", reviews=reviews) | {
         "headRefOid": head,
@@ -99,7 +100,7 @@ def test_a_base_only_delta_pass_starts_past_a_spent_budget(repo, move) -> None:
 @pytest.mark.parametrize("move", [fixed, merged_and_edited])
 def test_a_code_change_delta_pass_counts_and_is_refused(repo, move) -> None:
     spent = [repo["reviewed"]] * LIMIT
-    assert "past `workflow.max_passes`" in (over(repo, spent, move(repo)) or "")
+    assert "past `workflow.max_passes`" in (over(repo, spent, move(repo), satisfied="no") or "")
 
 
 @pytest.mark.parametrize(
@@ -112,4 +113,24 @@ def test_a_posted_pass_counts_only_when_it_reviewed_a_change(repo, move, refused
     commits = [repo["reviewed"]] + [head] * LIMIT
     if move in (merged, merged_and_edited):  # the head still contains `reviewed`, so it counts too
         commits = commits[:-1]
-    assert bool(over(repo, commits, head)) is refused
+    assert bool(over(repo, commits, head, satisfied="no")) is refused
+
+
+# --- merge of base after a satisfied pass (#5116)
+
+
+def test_over_budget_satisfied_then_base_merge_is_allowed(repo) -> None:
+    spent = [repo["reviewed"]] * LIMIT
+    assert over(repo, spent, merged_and_edited(repo), satisfied="yes") is None
+
+
+def test_over_budget_satisfied_then_ordinary_commit_is_refused(repo) -> None:
+    spent = [repo["reviewed"]] * LIMIT
+    assert "past `workflow.max_passes`" in (over(repo, spent, fixed(repo), satisfied="yes") or "")
+
+
+def test_over_budget_unsatisfied_then_base_merge_is_refused(repo) -> None:
+    spent = [repo["reviewed"]] * LIMIT
+    assert "past `workflow.max_passes`" in (
+        over(repo, spent, merged_and_edited(repo), satisfied="no") or ""
+    )
