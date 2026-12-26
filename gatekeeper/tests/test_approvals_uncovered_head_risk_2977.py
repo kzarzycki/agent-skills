@@ -92,3 +92,11 @@ def test_a_low_pass_over_the_whole_change_on_the_head_takes_the_label_off(
     pr = flagged_pr(*reviews)
     assert approvals.unflag(pr, issues(pr), VERIFIED) == [REMOVED]
     assert added == [(7, "risk:high", False)]
+
+
+def test_reviews_past_the_page_the_gate_reads_hold_an_uncovered_head_high() -> None:
+    pr = judged_pr(judging("low — a flag", commit=OLD_HEAD))
+    pr["reviews"]["totalCount"] = 101
+    assert approvals.judged(pr, VERIFIED) == (
+        "the gate can't read the verifier's `Risk:` line: PR #7 has more than 1 reviews: the gate reads one page"
+    )
