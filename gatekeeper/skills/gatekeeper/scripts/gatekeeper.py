@@ -10035,6 +10035,16 @@ RUNNING = tuple(dict.fromkeys((__file__, str(Path(__file__).with_name("gatekeepe
 PACK_LOCK = ("apm.lock.yaml", "apm.yml")  # what decides an ignored APM install's code
 
 
+# a deployed skill's file, by its skills folder: the first `skills/`, whatever folders the skill itself holds
+SKILL_FILE = re.compile(r"((?:.*?/)?skills)/[^/]+/.")
+# one an install puts in a harness's own folder, unlike a clone of the pack kept in some other ignored folder
+AGENT_SKILL = re.compile(r"\.(?:agents|claude|codex)/(?:plugins/[^/]+/)?skills/")
+RESYNC = (
+    "Nothing was judged or recorded: run `apm install` (or the repo's own agent sync, such as `mise run agent:sync`)"
+    " in this checkout, then run this again"
+)
+
+
 def ignored_install(root: Path, path: Path) -> bool:
     """Whether the checkout git-ignores `path` (check-ignore says no of a tracked file, so a copy a PR adds is not one)."""
     return (
@@ -10103,6 +10113,102 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
         if ours != shown_at(root, ref, Path(lock)):
             differ.append(lock)
     return differ
+
+
+def deployed_digest(path: Path) -> str:
+    """A file's hash as APM writes it to `deployed_file_hashes`: UTF-8 text with no NUL byte is hashed with CRLF as LF,
+    so a checkout's line endings are no difference; anything else is hashed as it is."""
+    data = path.read_bytes()
+    try:
+        data.decode()
+    except UnicodeDecodeError:
+        pass
+    else:
+        if b"\0" not in data:
+            data = data.replace(b"\r\n", b"\n")
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def locked_skills(text: bytes) -> dict[str, dict[str, str]]:
+    """The pack's skill files an apm.lock.yaml's text names, `{skills folder: {path: hash}}` (a hash is empty where the
+    lock has none). The pack's packages are PACK_REPO's and, for a mirror or a fork, those of whichever repository
+    deploys the `gatekeeper` skill. Another package's skills and the pack's hooks decide no gate, so they are left out."""
+    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if data is None:  # an empty lock pins nothing, as pinned_pack reads it
+        return {}
+    if not isinstance(data, dict):
+        raise TypeError("it is not a mapping")
+    deps = []
+    for dep in data.get("dependencies") or []:
+        paths, hashes = dep.get("deployed_files") or [], dep.get("deployed_file_hashes") or {}
+        # a skill's folder is listed beside its files, with no hash: SKILL_FILE passes it over
+        files = {path: hashes.get(path) or "" for path in sorted({*paths, *hashes})}
+        deps.append((dep.get("repo_url"), files))
+    ours = {PACK_REPO} | {
+        repo for repo, files in deps if any("/skills/gatekeeper/" in path for path in files)
+    }
+    found: dict[str, dict[str, str]] = {}
+    for repo, files in deps:
+        for path, digest in files.items():
+            if repo in ours and (skill := SKILL_FILE.match(path)):
+                found.setdefault(skill[1], {})[path] = digest
+    return found
+
+
+def judges_by_pack(args: argparse.Namespace) -> bool:
+    """Whether the verb judges a change or records a proof of one, so it must not run on another branch's pack."""
+    if args.command == "check":
+        return args.point in ("build", "merge")
+    if args.command == "affected-tests":
+        return bool(args.record)
+    return args.command in ("land", "auto-land", *RECORDS.values())
+
+
+def match_lock() -> None:
+    """Refuse when the pack's skill files installed in this checkout are not the ones its apm.lock.yaml names (#5281). An
+    install is usually git-ignored, so switching branches changes the lock and leaves the other branch's files behind,
+    and base_drift, which compares the lock with the base's, sees nothing wrong. Compared by the hash the lock records
+    for each file, never by a version marker, which an install can leave behind.
+
+    Nothing to compare, so no refusal: no apm.lock.yaml, the pack's own repo (its skills are the source, whatever its
+    lock pins), and a skills folder holding none of the lock's files, which is not installed here (a fresh worktree or
+    a CI checkout that runs the gatekeeper from elsewhere). The one exception is the running script itself: a
+    git-ignored copy in this checkout's agent folder that the lock doesn't name is another branch's install."""
+    root = toplevel()
+    lock = root / PACK_LOCK[0]
+    if (root / GATEKEEPER_COPIES[0]).is_file() or not lock.exists():
+        return
+    try:
+        folders = locked_skills(lock.read_bytes())
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        raise Refused(
+            f"{lock.name} can't be read ({' '.join(str(exc).split())}), so the installed packs can't be matched"
+            f" with it: {RESYNC}"
+        ) from exc
+    wrong = []
+    for _, files in sorted(folders.items()):
+        present = {path for path in files if (root / path).is_file()}
+        for path, digest in files.items() if present else ():
+            if path not in present:
+                wrong.append(f"{path} (missing)")
+            elif not digest:
+                wrong.append(f"{path} (the lock records no hash of it)")
+            elif deployed_digest(root / path) != digest:
+                wrong.append(path)
+    named = {path for files in folders.values() for path in files}
+    for path in judge_paths(root):
+        if (
+            path.as_posix() not in named
+            and AGENT_SKILL.match(path.as_posix())
+            and ignored_install(root, path)
+        ):
+            wrong.append(f"{path.as_posix()} (not in the lock)")
+    if wrong:
+        more = f" and {len(wrong) - 3} more" if len(wrong) > 3 else ""
+        raise Refused(
+            f"the packs installed here are not the ones {lock.name} pins, as after a branch switch with no re-sync:"
+            f" {', '.join(wrong[:3])}{more}. {RESYNC}"
+        )
 
 
 def judge_with_base(base: str, fetch: bool = False, rules: bool = True) -> None:
@@ -18858,6 +18964,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         print(stale, file=sys.stderr)
         if refuses_stale():
             return 1
+    if judges_by_pack(args):
+        match_lock()
     if args.command == "report":  # reads a local file only, so no remote needs choosing
         if args.json:
             return report_json(args.report, args.angle)
