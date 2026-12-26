@@ -9,7 +9,7 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/agents
-    ref: agents-v0.37.197-dev
+    ref: agents-v0.37.199-dev
     skills: [orchestrating-agents]
   - git: kzarzycki/agent-skills/gatekeeper
     ref: gatekeeper-v0.37.199-dev
