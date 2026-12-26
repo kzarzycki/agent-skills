@@ -250,7 +250,7 @@ def test_a_lock_with_no_hashes_can_not_show_a_match(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["<<<<<<< HEAD\na: [\n", "- a\n", "", "dependencies: [x]\n", "dependencies: 3\n"]
+    "text", ["<<<<<<< HEAD\na: [\n", "- a\n", "dependencies: [x]\n", "dependencies: 3\n"]
 )
 def test_a_lock_that_can_not_be_read_is_refused(repo: Path, text: str) -> None:
     (repo / "apm.lock.yaml").write_text(text)
@@ -258,8 +258,9 @@ def test_a_lock_that_can_not_be_read_is_refused(repo: Path, text: str) -> None:
     assert said and said.startswith("apm.lock.yaml can't be read (") and "`apm install`" in said
 
 
-def test_a_checkout_with_no_dependencies_locked_has_nothing_to_match(repo: Path) -> None:
-    (repo / "apm.lock.yaml").write_text("lockfile_version: '4'\ndependencies: []\n")
+@pytest.mark.parametrize("text", ["lockfile_version: '4'\ndependencies: []\n", "# none\n", ""])
+def test_a_lock_that_pins_nothing_has_nothing_to_match(repo: Path, text: str) -> None:
+    (repo / "apm.lock.yaml").write_text(text)
     assert refusal() is None
 
 

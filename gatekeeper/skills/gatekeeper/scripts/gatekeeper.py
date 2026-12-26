@@ -10134,6 +10134,8 @@ def locked_skills(text: bytes) -> dict[str, dict[str, str]]:
     lock has none). The pack's packages are PACK_REPO's and, for a mirror or a fork, those of whichever repository
     deploys the `gatekeeper` skill. Another package's skills and the pack's hooks decide no gate, so they are left out."""
     data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if data is None:  # an empty lock pins nothing, as pinned_pack reads it
+        return {}
     if not isinstance(data, dict):
         raise TypeError("it is not a mapping")
     deps = []
