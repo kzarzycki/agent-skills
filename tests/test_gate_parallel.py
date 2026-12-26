@@ -109,12 +109,14 @@ def test_a_bare_pytest_is_parallel_by_default() -> None:
 
 
 def test_free_cores_are_the_cores_less_the_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
     monkeypatch.setattr(os, "getloadavg", lambda: (2.7, 0.0, 0.0))
     assert gate_workers.free_cores() == 6
 
 
 def test_free_cores_are_at_least_one_on_a_loaded_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 4)
     monkeypatch.setattr(os, "getloadavg", lambda: (9.0, 0.0, 0.0))
     assert gate_workers.free_cores() == 1
@@ -126,9 +128,20 @@ def test_free_cores_are_every_core_where_the_host_hides_its_load(
     def hidden() -> tuple[float, float, float]:
         raise OSError("no load average")
 
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 4)
     monkeypatch.setattr(os, "getloadavg", hidden)
     assert gate_workers.free_cores() == 4
+
+
+@pytest.mark.parametrize(("remote", "workers"), [("true", 4), ("", 1), ("false", 1)])
+def test_a_cloud_session_counts_every_core_whatever_its_load(
+    monkeypatch: pytest.MonkeyPatch, remote: str, workers: int
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", remote)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 4)
+    monkeypatch.setattr(os, "getloadavg", lambda: (4.0, 0.0, 0.0))
+    assert gate_workers.free_cores() == workers
 
 
 @pytest.mark.parametrize("jobs, workers", [("3", 3), ("", 5), ("0", 5), ("x", 5)])

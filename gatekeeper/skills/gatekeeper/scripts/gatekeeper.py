@@ -2958,11 +2958,14 @@ def boarded(
             return []
         except (ValueError, LookupError, TypeError, OSError, subprocess.CalledProcessError) as exc:
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
-    # a Low PR has no label, so the verifier's line is what still shows its risk
+    # a Low PR has no label, so the verifier's line is what still shows its risk, beside the field's old value (#1079)
+    old = ""
+    if option != "High" and repo is not None:
+        old = f", which still shows `{said}`" if said else ", which stays unset"
     shows = f"`{flagged_label(loop)}` label" if option == "High" else "verifier's `Risk:` line"
     return [
         (
-            f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}); the"
+            f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}){old}; the"
             f" {shows} alone shows the risk"
         )
     ]
@@ -10011,9 +10014,15 @@ def landing_here(
         if held and taken is not False:
             released = unlock(base, held[-1])
             if released.returncode and taken:
-                print(
-                    f"the landing lock {lock_name(base)} was not released: {' '.join(released.stderr.split())}"
-                )
+                # another land may take a lock whose PR merged, or a stale one, so its tip there is no fault (#1080)
+                if (tip := lock_tip(base)) and tip not in held:
+                    print(
+                        f"the landing lock {lock_name(base)} was already taken by another land: nothing to release"
+                    )
+                else:
+                    print(
+                        f"the landing lock {lock_name(base)} was not released: {' '.join(released.stderr.split())}"
+                    )
         for sig, handler in previous.items():
             if handler is not None:  # None: a handler set outside Python, which can't be put back
                 signal.signal(sig, handler)
@@ -10428,9 +10437,11 @@ def lock_commit(title: str, parent: str | None, pr: int | None = None) -> str:
 def leased(base: str, ours: str, tip: str | None, **kw: Any) -> subprocess.CompletedProcess[str]:
     """Push `ours`, a child of `tip` (None: the branch is missing), to the base's lock branch, leased on `tip`, so of
     two lands pushing from one tip one wins and nothing is ever rewritten. --no-verify, since a lock commit holds the
-    empty tree and a project's pre-push checks have nothing of it to check."""
+    empty tree and a project's pre-push checks have nothing of it to check. A push reported as refused whose commit is
+    origin's tip did land, and is success: a cloud session's proxy can answer `Cannot update this protected ref` to a
+    push that went through (#950)."""
     ref = LOCK.format(base)
-    return subprocess.run(
+    pushed = subprocess.run(
         [
             "git",
             "push",
@@ -10445,6 +10456,9 @@ def leased(base: str, ours: str, tip: str | None, **kw: Any) -> subprocess.Compl
         check=False,
         **kw,
     )
+    if pushed.returncode and lock_tip(base) == ours:
+        pushed.returncode = 0
+    return pushed
 
 
 def heartbeat(base: str, held: list[str], stop: threading.Event) -> None:
