@@ -827,7 +827,8 @@ def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
             raise Refused(f"{file}'s `{name}` must be a section")
         return value
 
-    rows = {row["name"]: dict(row) for row in DEFAULT_LEVELS}
+    # before risk.levels (#4754), only a verifier pass counted as review on every level, never a person's approval
+    rows = {row["name"]: {**row, "reviewed_by": "verifier"} for row in DEFAULT_LEVELS}
     _, high, critical = rows
     risk = section(scope.get("risk"), "risk")
     old = {key: value for key, value in risk.items() if key in OLD_RISK_KEYS}

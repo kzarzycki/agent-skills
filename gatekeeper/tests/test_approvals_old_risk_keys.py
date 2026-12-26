@@ -34,18 +34,20 @@ targets:
 HAND = """spec: {auto: true}
 risk:
   levels:
-    - name: low
-    - {name: high, label: "risk:high", spec: approval, merge: gates, rerun: true,
+    - {name: low, reviewed_by: verifier}
+    - {name: high, label: "risk:high", spec: approval, merge: gates, rerun: true, reviewed_by: verifier,
        when: {verifier: true, paths: [.github/**]}}
-    - {name: critical, label: "risk:critical", merge: approval, when: {paths: [src/orders/**]}}
+    - {name: critical, label: "risk:critical", merge: approval, reviewed_by: verifier,
+       when: {paths: [src/orders/**]}}
 branches:
   dev:
     risk:
       levels:
-        - name: low
-        - {name: high, label: "risk:high", spec: approval, merge: gates, rerun: true,
+        - {name: low, reviewed_by: verifier}
+        - {name: high, label: "risk:high", spec: approval, merge: gates, rerun: true, reviewed_by: verifier,
            when: {verifier: true, paths: [infra/**]}}
-        - {name: critical, label: "risk:critical", merge: approval, when: {paths: [src/orders/**]}}
+        - {name: critical, label: "risk:critical", merge: approval, reviewed_by: verifier,
+           when: {paths: [src/orders/**]}}
 """
 NEW = 'checks:\n  full: "true"\n'
 
@@ -94,8 +96,22 @@ def test_old_risk_keys_still_ask_an_approval_for_a_critical_path() -> None:
     assert (rated.level, rated.merge) == ("critical", "approval")
 
 
-HIGH = '- {name: high, label: "risk:high", merge: go'
-CRITICAL = '- {name: critical, label: "risk:critical", merge: approval'
+def test_old_risk_keys_keep_reviewed_by_verifier_on_critical_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy = converted("risk:\n  critical_paths: [src/orders/**]\n")
+    table = approvals.levels(policy)
+    assert all(row["reviewed_by"] == "verifier" for row in table.values())
+    assert table["critical"]["reviewed_by"] == "verifier"
+    change = pull(files=("src/orders/a.py",))
+    monkeypatch.setattr(approvals, "person_approval", lambda _pull: "colleague")
+    monkeypatch.setattr(approvals, "carried_go", lambda *_a: None)
+    assert approvals.review_rule(change, [], policy) == "verifier"
+    assert approvals.go_waits(change, [], policy) != []
+
+
+HIGH = '- {name: high, label: "risk:high", merge: go, reviewed_by: verifier'
+CRITICAL = '- {name: critical, label: "risk:critical", merge: approval, reviewed_by: verifier'
 
 
 @pytest.mark.parametrize(
@@ -110,7 +126,10 @@ CRITICAL = '- {name: critical, label: "risk:critical", merge: approval'
     ],
 )
 def test_old_risk_keys_keep_the_default_levels(old: str, high: str, critical: str) -> None:
-    rows = f"risk:\n  levels:\n    - name: low\n    {HIGH}{high}}}\n    {CRITICAL}{critical}}}\n"
+    rows = (
+        "risk:\n  levels:\n    - {name: low, reviewed_by: verifier}\n"
+        f"    {HIGH}{high}}}\n    {CRITICAL}{critical}}}\n"
+    )
     assert approvals.levels(converted(old)) == approvals.levels(approvals.Policy(rows))
 
 

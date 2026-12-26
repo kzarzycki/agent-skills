@@ -8302,7 +8302,17 @@ def test_the_upgrade_sweep_moves_old_branches_and_deletes_only_finished_claude_b
     assert asked == [] and "refs/heads/claude/merged" in git_ref_names(origin, "refs/heads/")
 
 
+@pytest.mark.parametrize(
+    ("notes", "expected"),
+    [
+        (True, ["a note printed on the way", "a line flag returns"]),
+        (False, []),
+    ],
+    ids=["with-notes", "silent"],
+)
 def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
+    notes: bool,
+    expected: list[str],
     gating: tuple[dict[str, Any], list[tuple[int, str]]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -8317,16 +8327,16 @@ def test_the_hand_over_after_a_go_or_verdict_prints_no_pass_line(
     }
     monkeypatch.setattr(approvals, "mergify", lambda _loop: True)
     monkeypatch.setattr(approvals, "landing", lambda *_a, **_k: ([], []))
-    adopted = approvals.adopted
+    if notes:
+        adopted = approvals.adopted
 
-    def noting(*args: Any) -> list[dict[str, Any]]:
-        print("a note printed on the way")
-        return adopted(*args)
+        def noting(*args: Any) -> list[dict[str, Any]]:
+            print("a note printed on the way")
+            return adopted(*args)
 
-    monkeypatch.setattr(approvals, "adopted", noting)
-    monkeypatch.setattr(approvals, "flag", lambda *_a: ["a line flag returns"])
+        monkeypatch.setattr(approvals, "adopted", noting)
+        monkeypatch.setattr(approvals, "flag", lambda *_a: ["a line flag returns"])
+    else:
+        monkeypatch.setattr(approvals, "flag", lambda *_a: [])
     approvals.hand_over(7)
-    assert capsys.readouterr().out.splitlines() == [
-        "a note printed on the way",
-        "a line flag returns",
-    ]
+    assert capsys.readouterr().out.splitlines() == expected
