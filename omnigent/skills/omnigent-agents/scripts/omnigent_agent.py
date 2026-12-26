@@ -424,6 +424,7 @@ TRANSIENT = (
     ssl.SSLEOFError,
     socket.gaierror,  # name resolution on an overloaded host
 )
+NO_ROUTE = (404, 405)  # a server whose release lacks the route
 TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right now
 # A 503 revive waits these out: a cold-starting runner answers it until its session is initialized (#5052)
 REVIVE_BACKOFF = (15.0, 30.0)
@@ -2740,33 +2741,6 @@ def mcp_registry_services_for(services: Iterable[str] | None = None) -> list[str
     return list(dict.fromkeys(s for s in (x.strip() for x in raw) if s))
 
 
-def executor_permission_mode(text: str) -> str:
-    """``executor.config.permission_mode`` in a ``config.yaml``, or ``""``. Read by key path, so a
-    line of the same name elsewhere (in ``instructions``, say) doesn't count."""
-    stack: list[tuple[int, str]] = []
-    for line in text.splitlines():
-        row = re.match(r"( *)['\"]?([\w.-]+)['\"]?[ \t]*:(?:[ \t]+(.*))?$", line)
-        if not row:
-            continue
-        indent, key, value = len(row[1]), row[2], (row[3] or "").strip()
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        stack.append((indent, key))
-        path = [k for _, k in stack]
-        if path == ["executor", "config", "permission_mode"]:
-            found = value
-        elif value.startswith("{") and path in (["executor"], ["executor", "config"]):
-            inline = re.search(r"[{,][ \t]*['\"]?permission_mode['\"]?[ \t]*:([^,}]*)", value)
-            if not inline:
-                continue
-            found = inline[1]
-        else:
-            continue
-        found = re.sub(r"(^|\s)#.*", "", found).strip().strip("'\"")
-        return "" if found in ("null", "Null", "NULL", "~") else found
-    return ""
-
-
 class Omnigent:
     def __init__(self, named: str = "") -> None:
         text = CONFIG.read_text()
@@ -2881,16 +2855,17 @@ class Omnigent:
         return str(self.record(name)["id"])
 
     def permission_mode_of(self, agent_id: str) -> str | None:
-        """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost ``config.yaml`` in
-        ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), or ``""``: neither the record nor
-        ``/config`` carries it, and the server refuses a ``--permission-mode`` the spec declares no
-        default for. None when the server has no download route (HTTP 404)."""
+        """The ``executor.config.permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost
+        ``config.yaml`` in ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), ``""`` when
+        it declares none, or None when the server has no such route (``NO_ROUTE``): neither the record nor ``/config``
+        carries the mode, and the server refuses a ``--permission-mode`` the spec declares no default for."""
         try:
             blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
         except Fail as e:
-            if getattr(e, "status", None) == 404:
+            if e.status in NO_ROUTE:
                 return None
             raise
+        where = f"agent {agent_id}'s downloaded spec"
         try:
             with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
                 configs = [
@@ -2901,10 +2876,20 @@ class Omnigent:
                 if not configs:
                     return ""
                 outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
-                text = (tar.extractfile(outermost) or io.BytesIO()).read()
+                text = (
+                    (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
+                )
         except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
-            raise Fail(f"agent {agent_id}: unreadable spec download ({e}): give the id") from e
-        return executor_permission_mode(text.decode("utf-8", "replace"))
+            raise Fail(
+                f"agent {agent_id}: unreadable spec download ({type(e).__name__}: {e})"
+            ) from e
+        try:
+            node = LOOP_CONFIG.parse(text, f"{where}, {outermost.name}")
+        except LOOP_CONFIG.ConfigError as e:
+            raise Fail(str(e)) from e
+        for key in ("executor", "config", "permission_mode"):
+            node = node.get(key) if isinstance(node, dict) else None
+        return "" if node is None else str(node)
 
     def harness(self, name: str) -> str:
         return str(self.record(name).get("harness") or "")
@@ -2956,7 +2941,8 @@ class Omnigent:
         can't be told
         apart: the name resolves to the highest ``version``, then the newest by ``created_at``
         (a re-registered older definition has the later ``created_at`` but not the higher version). The record carries policies,
-        skills and terminals, the config instructions and model, so both are compared. Agents
+        skills and terminals, the config instructions and model, the spec the permission mode, so all three are
+        compared; a server with no download route has the first two compared, and stderr says so. Agents
         that differ are refused, listing their ids, rather than picked by order, and so is a
         server agent sharing its name with a user agent, since only a user agent has a config
         (the server's answers 404)."""
