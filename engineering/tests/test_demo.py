@@ -36,6 +36,11 @@ case "$1" in
   worktree) for last; do :; done; mkdir -p "$last" ;;
   fetch) [ -n "$BRANCH_ON_ORIGIN" ] || exit 1; : > "$dir/FETCH_HEAD" ;;
   checkout) case "$*" in *FETCH_HEAD*) [ -e "$dir/FETCH_HEAD" ] || {{ echo "fatal: no FETCH_HEAD" >&2; exit 128; }} ;; esac ;;
+  commit)
+    if [ -n "$REQUIRE_PRE_COMMIT_ALLOW_NO_CONFIG" ] && [ "${{PRE_COMMIT_ALLOW_NO_CONFIG:-}}" != 1 ]; then
+      echo "pre-commit: no .pre-commit-config.yaml found" >&2
+      exit 1
+    fi ;;
   rev-parse) echo {HEAD} ;;
   status) printf '%s' "$STATUS" ;;
   config) exit 1 ;;
@@ -58,6 +63,7 @@ def run(
     graphql_refused: bool = False,
     ttyd: bool = True,
     branch_on_origin: bool = False,
+    require_pre_commit_allow_no_config: bool = False,
     command: tuple[str, ...] | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bin_dir = tmp_path / "bin"
@@ -79,6 +85,7 @@ def run(
         "GH_VERSION": gh_version,
         "GRAPHQL_REFUSED": "1" if graphql_refused else "",
         "BRANCH_ON_ORIGIN": "1" if branch_on_origin else "",
+        "REQUIRE_PRE_COMMIT_ALLOW_NO_CONFIG": "1" if require_pre_commit_allow_no_config else "",
     }
     if command:
         env["PATH"] += f":{Path(shutil.which('mise') or 'mise').parent}"
@@ -270,3 +277,20 @@ def test_an_mp4_is_attached_as_it_is_on_the_graphql_route(tmp_path: Path) -> Non
     result, calls = run(tmp_path, recording(tmp_path, "a.mp4"))
     assert result.returncode == 0, result.stderr
     assert not any(c.startswith("ffmpeg") for c in calls)
+
+
+def test_a_cloud_demo_commit_allows_no_pre_commit_config(tmp_path: Path) -> None:
+    """The orphan media-only branch has no .pre-commit-config.yaml, so commit must pass
+    PRE_COMMIT_ALLOW_NO_CONFIG=1 for repos with a pre-commit hook installed."""
+    rec = tmp_path / "a.png"
+    rec.write_text("x")
+    result, calls = run(
+        tmp_path,
+        "--pr",
+        "7",
+        str(rec),
+        graphql_refused=True,
+        require_pre_commit_allow_no_config=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert any("commit -q --allow-empty" in call for call in calls)
