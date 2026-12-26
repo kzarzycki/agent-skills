@@ -64,7 +64,7 @@ harness's model family and ignores `family:`; a third vendor's family is its mod
 allows one with any entry for that pool in a local file (`loop.local.yml` or `~/.agents/loop.yml`); an `agent` or
 `harness_id` other than the default must come from such a file too, never from the repo's.
 
-A pool that can never run for you (a login `harnesses:` leaves out, a role it doesn't take, or any pool this machine can't
+A pool that can never run for you (a login `harnesses:` leaves out, a role it doesn't take, any pool under `cloud.worker: none`, or any pool this machine can't
 run where there is no Omnigent) is passed over, so a role with no harness configured starts on the harness in use. A pool
 that is only full, down or cooling is not swapped for it.
 

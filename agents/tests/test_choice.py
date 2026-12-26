@@ -225,8 +225,9 @@ def test_a_pool_a_flag_names_runs_whatever_its_load_unless_the_cloud_is_off() ->
     off = POOLS.replace("cloud:\n", "cloud:\n  worker: none\n")
     with pytest.raises(choice.Fail, match="cloud.worker: none"):
         choose(off, "worker", **full)
-    with pytest.raises(choice.Fail, match="cloud.worker: none"):
-        choose(off, "worker")
+    # nobody named a pool, so there is nothing to refuse: the harness in use runs it, on this machine
+    got = choose(off, "worker")
+    assert (got.name, got.mode, got.pool) == ("claude", "", None)
 
 
 CODEX = {"CODEX_THREAD_ID": "1"}

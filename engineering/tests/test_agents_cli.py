@@ -269,6 +269,17 @@ def test_a_committed_cloud_pool_does_not_stop_a_lead_without_omnigent(
     assert "harness claude (from default)" in out and "native subagent" in out
 
 
+def test_on_omnigent_a_pool_that_is_down_is_refused_never_swapped_for_the_harness_in_use(
+    omnigent: World, capsys
+) -> None:
+    omnigent.config(
+        "backend: omnigent\nharnesses: [claude, agy]\ncloud: {pools: {agy-cloud: {soft_cap: 2}}}\n"
+    )
+    assert omnigent.start(role="worker") == 1  # the fake server has no such agent registered
+    assert "no eligible cloud pool is available: agy-cloud" in capsys.readouterr().err
+    assert not omnigent.fake.titles
+
+
 def test_a_start_says_which_flags_a_fallback_left_behind(world: World, capsys) -> None:
     (world.tmp / "bin/codex").unlink()
     world.config(
