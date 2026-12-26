@@ -16519,9 +16519,10 @@ def run_local_ci(
             else ""
         )
         if machine:
+            stale = format_stale_builds()
             raise Refused(
                 f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.not_ready_exit`): {nothing}; fix the machine,"
-                f" then run it again{told}"
+                f" then run it again{stale}{told}"
             )
         if code:
             raise Refused(f"{command} exited {code}: {nothing}{told}")
@@ -16536,6 +16537,224 @@ def run_local_ci(
     else:
         gate_event(branch, "ok", lambda: gate_url(result))
     return result | ({"left": done["left"]} if done["left"] else {})
+
+
+# Regenerable build/cache directory names and Cache Directory Tagging signature for low-disk hints (#952).
+BUILD_OUTPUT_DIRS = frozenset(
+    {
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        ".gradle",
+        ".kotlin",
+        ".cxx",
+        ".next",
+        ".turbo",
+        "target",
+        "DerivedData",
+        "coverage",
+        ".build",
+        ".terraform",
+        "test-results",
+        "playwright-report",
+        "snapshot_failures",
+        ".apm-local",
+    }
+)
+CACHE_DIR_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
+STALE_BUILD_AGE_SECONDS = 24 * 3600
+STALE_BUILD_MAX_DEPTH = 4
+STALE_BUILD_LIMIT = 5
+
+
+def _is_build_output_dir(path: Path) -> bool:
+    if path.name in BUILD_OUTPUT_DIRS or path.parts[-2:] == ("static", "web-ui"):
+        return True
+    tag = path / "CACHEDIR.TAG"
+    try:
+        if tag.is_file() and not tag.is_symlink():
+            with tag.open("rb") as fh:
+                return fh.read(len(CACHE_DIR_TAG)) == CACHE_DIR_TAG
+    except OSError:
+        return False
+    return False
+
+
+def _dir_size_and_mtime(path: Path, max_entries: int = 100_000) -> tuple[int, float]:
+    total = 0
+    try:
+        newest = path.lstat().st_mtime
+    except OSError:
+        return 0, 0.0
+    stack = [path]
+    seen = 0
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    newest = max(newest, info.st_mtime)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        total += info.st_size
+                    if seen >= max_entries:
+                        break
+        except OSError:
+            continue
+    return total, newest
+
+
+def _ignored_in_repo(repo: Path, paths: list[Path]) -> set[Path]:
+    rels: list[tuple[str, Path]] = []
+    for p in paths:
+        try:
+            rels.append((p.relative_to(repo).as_posix() + "/", p))
+        except ValueError:
+            continue
+    if not rels:
+        return set()
+    by_rel = dict(rels)
+    payload = ("\0".join(by_rel) + "\0").encode("utf-8", errors="surrogateescape")
+    try:
+        done = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), "check-ignore", "-z", "--stdin"],
+            input=payload,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, TypeError):
+        return set()
+    if done.returncode not in (0, 1):
+        return set()
+    ignored: set[Path] = set()
+    for raw in done.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if raw and (found := by_rel.get(raw) or by_rel.get(raw.rstrip("/") + "/")):
+            ignored.add(found)
+    return ignored
+
+
+def _stale_build_roots() -> list[Path]:
+    found: list[Path] = []
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                if line.startswith("worktree "):
+                    found.append(Path(line.removeprefix("worktree ")))
+    except (OSError, subprocess.SubprocessError, TypeError):
+        pass
+    dev = Path.home() / "dev"
+    if dev.is_dir():
+        found.append(dev)
+    unique: list[Path] = []
+    for candidate in sorted({p.resolve() for p in found if p.is_dir()}, key=lambda p: len(p.parts)):
+        if not any(candidate.is_relative_to(parent) for parent in unique):
+            unique.append(candidate)
+    return unique
+
+
+def stale_build_dirs(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> list[tuple[int, float, Path]]:
+    """Return up to ``limit`` largest stale ignored build/cache directories as ``(bytes, mtime, path)`` (#952)."""
+    now = time.time()
+    cutoff = now - min_age_seconds
+    by_repo: dict[Path, list[Path]] = {}
+    loose: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for root in _stale_build_roots() if roots is None else roots:
+        if not root.is_dir():
+            continue
+        root_resolved = root.resolve()
+        stack: list[tuple[Path, int, Path | None]] = [(root_resolved, 0, None)]
+        while stack:
+            cur, depth, repo = stack.pop()
+            if cur in seen_dirs:
+                continue
+            seen_dirs.add(cur)
+            if (cur / ".git").exists():
+                repo = cur
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
+                    continue
+                child = Path(entry.path)
+                if _is_build_output_dir(child):
+                    if repo is not None:
+                        by_repo.setdefault(repo, []).append(child)
+                    else:
+                        loose.append(child)
+                elif depth + 1 < STALE_BUILD_MAX_DEPTH:
+                    stack.append((child, depth + 1, repo))
+    candidates = list(loose)
+    for repo, paths in by_repo.items():
+        candidates.extend(_ignored_in_repo(repo, paths))
+    found: list[tuple[int, float, Path]] = []
+    for path in dict.fromkeys(candidates):
+        size, newest = _dir_size_and_mtime(path)
+        if size > 0 and newest <= cutoff:
+            found.append((size, newest, path))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found[:limit]
+
+
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1_000_000_000:
+        return f"{size_bytes / 1_000_000_000:.1f} GB"
+    if size_bytes >= 1_000_000:
+        return f"{size_bytes / 1_000_000:.1f} MB"
+    if size_bytes >= 1_000:
+        return f"{size_bytes / 1_000:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def format_stale_builds(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> str:
+    """Format the largest stale build directories for a machine-fault refusal (#952); ``""`` when none are found."""
+    try:
+        items = stale_build_dirs(roots=roots, min_age_seconds=min_age_seconds, limit=limit)
+    except OSError:
+        return ""
+    if not items:
+        return ""
+    now = time.time()
+    free_note = ""
+    try:
+        free_note = f" ({_format_size(shutil.disk_usage(Path.cwd()).free)} free)"
+    except OSError:
+        pass
+    lines = [f"stale build output{free_note}:"]
+    for size, newest, path in items:
+        days = max(0, int((now - newest) // 86400))
+        lines.append(f"  {_format_size(size)}  {path}  (idle {days}d)")
+    return "\n" + "\n".join(lines)
 
 
 def run_steps(
