@@ -447,15 +447,20 @@ DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
     {"name": "critical", "label": CRITICAL_LABEL, "spec": "policy", "merge": "approval"},
 )
 # the top-level `levels` section before the table
-OLD_LEVELS = "a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`"
+OLD_RISK_REVIEWED_BY = (
+    "; set `reviewed_by: verifier` on each row to keep verifier-only review (default: `either`)"
+)
+OLD_LEVELS = (
+    f"a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`{OLD_RISK_REVIEWED_BY}"
+)
 # the `risk` keys the settings before the table had, each refused with the key that replaces it (settings)
 OLD_RISK_KEYS = {
-    "paths": "write them as `when: {paths: [...]}` on the level they raise to in `risk.levels`",
-    "critical_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
-    "merge_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
-    "labels": "write them as `when: {labels: [...]}` on the level they raise to in `risk.levels`",
-    "verifier": "write it as `when: {verifier: true}` on the level it raises to in `risk.levels`",
-    "always": "write it as `when: {always: true}` on the level it raises to in `risk.levels`",
+    "paths": f"write them as `when: {{paths: [...]}}` on the level they raise to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "critical_paths": f"write them as `when: {{paths: [...]}}` on the top level in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "merge_paths": f"write them as `when: {{paths: [...]}}` on the top level in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "labels": f"write them as `when: {{labels: [...]}}` on the level they raise to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "verifier": f"write it as `when: {{verifier: true}}` on the level it raises to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "always": f"write it as `when: {{always: true}}` on the level it raises to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
 }
 # a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
 RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
@@ -882,7 +887,10 @@ def current_risk(parsed: dict[str, Any], file: str) -> dict[str, Any]:
         converted.append((pattern, data))
     for pattern, key in old:
         where = file if pattern is None else f"{file}'s `branches.{pattern}`"
-        base_said(f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`")
+        base_said(
+            f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`"
+            " (reviewed_by: verifier on the base; a hand-converted row defaults to either)"
+        )
     result = converted[0][1]
     if len(converted) > 1:
         result["branches"] = {**parsed["branches"], **dict(converted[1:])}
