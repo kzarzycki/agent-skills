@@ -7735,6 +7735,17 @@ def test_copies_that_differ_only_in_permission_mode_are_refused_naming_each_one_
     assert calls[-1][2]["agent_id"] == "c2"
 
 
+def test_copies_on_a_server_that_serves_no_spec_start_the_newest_and_say_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _agent_server(monkeypatch, _copies({}))
+    monkeypatch.setattr(omnigent_agent.Omnigent, "permission_mode_of", lambda *_: None)
+    omnigent_agent.Omnigent().create("claude-cloud", "t")
+    assert calls[-1][2]["agent_id"] == "c2"
+    said = capsys.readouterr().err
+    assert "c1 (version 1, permission mode unknown), c2 (version 2," in said
+
+
 def test_an_alias_takes_the_server_s_native_agent_and_other_shared_names_are_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

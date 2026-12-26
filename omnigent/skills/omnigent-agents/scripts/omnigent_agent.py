@@ -230,6 +230,7 @@ import sys
 import tarfile
 import threading
 import time
+import zlib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -2739,6 +2740,33 @@ def mcp_registry_services_for(services: Iterable[str] | None = None) -> list[str
     return list(dict.fromkeys(s for s in (x.strip() for x in raw) if s))
 
 
+def executor_permission_mode(text: str) -> str:
+    """``executor.config.permission_mode`` in a ``config.yaml``, or ``""``. Read by key path, so a
+    line of the same name elsewhere (in ``instructions``, say) doesn't count."""
+    stack: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        row = re.match(r"( *)['\"]?([\w.-]+)['\"]?[ \t]*:(?:[ \t]+(.*))?$", line)
+        if not row:
+            continue
+        indent, key, value = len(row[1]), row[2], (row[3] or "").strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        path = [k for _, k in stack]
+        if path == ["executor", "config", "permission_mode"]:
+            found = value
+        elif value.startswith("{") and path in (["executor"], ["executor", "config"]):
+            inline = re.search(r"[{,][ \t]*['\"]?permission_mode['\"]?[ \t]*:([^,}]*)", value)
+            if not inline:
+                continue
+            found = inline[1]
+        else:
+            continue
+        found = re.sub(r"(^|\s)#.*", "", found).strip().strip("'\"")
+        return "" if found in ("null", "Null", "NULL", "~") else found
+    return ""
+
+
 class Omnigent:
     def __init__(self, named: str = "") -> None:
         text = CONFIG.read_text()
@@ -2852,24 +2880,31 @@ class Omnigent:
     def agent_id(self, name: str) -> str:
         return str(self.record(name)["id"])
 
-    def permission_mode_of(self, agent_id: str) -> str:
+    def permission_mode_of(self, agent_id: str) -> str | None:
         """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost ``config.yaml`` in
         ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), or ``""``: neither the record nor
         ``/config`` carries it, and the server refuses a ``--permission-mode`` the spec declares no
-        default for."""
-        blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
-            configs = [
-                m
-                for m in tar.getmembers()
-                if m.isfile() and posixpath.basename(m.name) == "config.yaml"
-            ]
-            if not configs:
-                return ""
-            outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
-            text = (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
-        found = re.search(r"(?:^|[{,])[ \t]*permission_mode:[ \t]*([^\s,}#]+)", text, re.MULTILINE)
-        return found.group(1).strip("'\"") if found else ""
+        default for. None when the server has no download route (HTTP 404)."""
+        try:
+            blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
+        except Fail as e:
+            if getattr(e, "status", None) == 404:
+                return None
+            raise
+        try:
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+                configs = [
+                    m
+                    for m in tar.getmembers()
+                    if m.isfile() and posixpath.basename(m.name) == "config.yaml"
+                ]
+                if not configs:
+                    return ""
+                outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
+                text = (tar.extractfile(outermost) or io.BytesIO()).read()
+        except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
+            raise Fail(f"agent {agent_id}: unreadable spec download ({e}): give the id") from e
+        return executor_permission_mode(text.decode("utf-8", "replace"))
 
     def harness(self, name: str) -> str:
         return str(self.record(name).get("harness") or "")
@@ -2965,13 +3000,21 @@ class Omnigent:
                 ]
                 for i, a in named.items()
             ]
-            if any(spec != specs[0] for spec in specs):
+            unread = any(spec[-1] is None for spec in specs)
+            differ = any(spec != specs[0] for spec in specs)
+            if differ or unread:
                 modes = ", ".join(
                     f"{i} (version {a.get('version') or configs[i].get('version') or '?'},"
-                    f" permission mode {spec[-1] or 'none'})"
+                    f" permission mode {'unknown' if spec[-1] is None else spec[-1] or 'none'})"
                     for (i, a), spec in zip(named.items(), specs)
                 )
-                raise Fail(f"agents {modes} are all called {name}: give the agent's id")
+                if differ:
+                    raise Fail(f"agents {modes} are all called {name}: give the agent's id")
+                print(
+                    f"agents {modes} are all called {name} and this server serves no spec to"
+                    " compare permission modes: starting the newest; give an id to pick another",
+                    file=sys.stderr,
+                )
         return max(
             named.values(),
             key=lambda a: (a.get("version") or 0, a.get("created_at") or 0, str(a.get("id"))),

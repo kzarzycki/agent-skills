@@ -82,7 +82,7 @@ apart, and an agent record has no host (`--host` picks that per session), so an 
 config would only be wrong on another server. All three are compared since each holds fields the others
 lack: the record policies, skills and terminals, the config instructions and model, the spec the permission mode. When they
 differ, or a server agent shares the name (only a user agent has a config to compare), the name
-fails, listing their ids (and, for user agents, each one's version and permission mode): pass the id. A native harness (`*-native`) runs in a pane on this host, so it reads its brief
+fails, listing their ids (and, for user agents, each one's version and permission mode): pass the id. A server with no download route (omnigent 0.27.0 has none) leaves the modes unknown: the newest starts, and `start` says so on stderr. A native harness (`*-native`) runs in a pane on this host, so it reads its brief
 from a file as the aliases do; any other may run its tools on another machine, so its brief goes
 inline in the first message. Permission mode applies to the aliases only, except Antigravity: it asks for approval of every
 command, and its only other mode skips them all, so `start` refuses it a `--role` unless
