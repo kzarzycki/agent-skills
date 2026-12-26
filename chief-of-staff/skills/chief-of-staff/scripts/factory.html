@@ -236,7 +236,7 @@ function render() {
 
   const headR = $("#head-r");
   if (headR) {
-    let hr = "";
+    let hr = '<a class="pill-link" href="/digest">Morning Digest</a>';
     if (showSpend && (d.usage || d.breaker)) {
       const trips = (d.breaker && d.breaker.trips || []).length;
       hr += '<a class="pill-link" href="#ops" data-tab="spend">'+(d.usage ? '<b>'+usd(d.usage.cost_today, 0)+'</b> today' : 'Spend')

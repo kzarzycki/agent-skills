@@ -24,6 +24,11 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.initiatives` | optional structured initiatives manifest path (default `initiatives.yml`, beside home); missing file is ignored |
 | `dashboard.epic_moving_days`, `dashboard.standalone_moving_days` | days a closed story or merged PR keeps an epic (default `14`) or standalone work (default `5`) `moving`; the standalone one is also how long an unused chat of the owner's stays in the main list |
 | `dashboard.bind`, `dashboard.port` | where it serves, `127.0.0.1:8765` by default; a setup whose titles name private repos keeps 127.0.0.1 |
+| `digest.forks` | optional list of `{repo, branch, upstream, upstream_branch, target_lag_days}` compared against upstream in `decisions.py digest --html` |
+
+## Morning Digest (`/digest`)
+
+`factory.py` serves `<reports_dir>/morning-digest.html` on `GET`/`HEAD /digest` and `<reports_dir>/<name>.html` on `GET`/`HEAD /digest/<name>.html` (404 when missing, `Cache-Control: no-store`, strict `^[A-Za-z0-9._-]+\.html$` validation with no path traversal or symlink escape). Served HTML is scrubbed with `dashboard.redact` (`[private]`) and token-shaped `SECRET` patterns (`[redacted]`). Generate a self-contained zero-CDN interactive report with `uv run scripts/decisions.py --home <setup> digest --html`.
 
 ## Needs You Now
 
