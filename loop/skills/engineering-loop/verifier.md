@@ -2,6 +2,7 @@
 role: verifier
 phase: verify
 tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
+lean: true
 one-per-pr: true
 reviews: true
 ---

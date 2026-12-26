@@ -12,19 +12,31 @@ LEAN = "Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch"
 @pytest.mark.parametrize(
     ("role", "fields"),
     [
-        ("lead", {"role": "lead", "phase": "lead", "tools": LEAN}),
-        ("worker", {"role": "worker", "phase": "build", "tools": LEAN, "one-per-pr": "true"}),
+        ("lead", {"role": "lead", "phase": "lead", "tools": LEAN, "leads": "true"}),
+        (
+            "worker",
+            {
+                "role": "worker",
+                "phase": "build",
+                "tools": LEAN,
+                "lean": "true",
+                "one-per-pr": "true",
+            },
+        ),
         (
             "verifier",
             {
                 "role": "verifier",
                 "phase": "verify",
                 "tools": LEAN,
+                "lean": "true",
                 "one-per-pr": "true",
                 "reviews": "true",
             },
         ),
         ("land", {"role": "land", "label-only": "true"}),
+        ("cos", {"role": "cos", "label-only": "true", "manager": "true"}),
+        ("pm", {"role": "pm", "manager": "true", "tools": LEAN}),
     ],
 )
 def test_the_loops_role_files_declare_what_the_driver_hardcoded(role: str, fields: dict) -> None:

@@ -1,4 +1,6 @@
 ---
+role: pm
+manager: true
 tools: Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch
 ---
 # Project manager

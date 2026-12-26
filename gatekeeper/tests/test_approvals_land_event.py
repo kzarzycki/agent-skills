@@ -679,3 +679,46 @@ def test_v2_heartbeat_beat_in_flight_does_not_replace_ok(
     event = lands["event"]("pr7")
     assert code == 0 and lands["merged"]() == ["7"] and held["n"] >= 1
     assert event and event["state"] == "ok", event
+
+
+def test_plain_land_github_queue_enqueue_writes_waiting_event(
+    events_pushed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4821: a plain `land` (without `--wait`) that enqueues a PR in GitHub's merge queue writes `waiting`."""
+    lands = events_pushed
+    lands["open"](7, {"7.txt": "7\n"})
+    lands["pulls"][7].update(id="PR_7", url=PULL_URL.format(7))
+
+    class Rules(set):
+        queue = "SQUASH"
+
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: Rules())
+    monkeypatch.setattr(approvals, "settle_own", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "label", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "enqueue_pull", lambda *_a, **_k: 1)
+
+    code, lines = lands["land"]("7")
+    assert code == 0, lines
+    event = events_of(lands, 7)
+    assert event and (event["state"], event["url"]) == ("waiting", PULL_URL.format(7)), event
+
+
+def test_plain_land_mergify_enqueue_writes_waiting_event(
+    events_pushed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4821: a plain `land` (without `--wait`) that enqueues a PR for Mergify writes `waiting`."""
+    lands = events_pushed
+    lands["open"](7, {"7.txt": "7\n"})
+    lands["pulls"][7].update(id="PR_7", url=PULL_URL.format(7))
+
+    monkeypatch.setattr(approvals, "mergify", lambda _loop: True)
+    monkeypatch.setattr(approvals, "statuses", lambda _head: [])
+    monkeypatch.setattr(approvals, "settle_own", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "unwritten", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "label", lambda *_a, **_k: None)
+    monkeypatch.setattr(approvals, "requeue", lambda *_a, **_k: None)
+
+    code, lines = lands["land"]("7")
+    assert code == 0, lines
+    event = events_of(lands, 7)
+    assert event and (event["state"], event["url"]) == ("waiting", PULL_URL.format(7)), event

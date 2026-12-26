@@ -243,15 +243,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import tomllib
 
-# A role file is a `<role>.md` at the top of an installed skill folder whose frontmatter says `role: <role>`. Its
-# keys are all this backend knows of a role, so it names no skill that ships one:
+# A role file is a `<role>.md` at the top of an installed skill folder (or under its `roles/` folder) whose frontmatter
+# says `role: <role>`. Its keys are all this backend knows of a role, so it names no skill that ships one:
 #   phase       the `omni.phase` label of its sessions
-#   tools       the built-in tools the role calls. A lean role's (``LEAN_ROLES``) Claude session gets only these, with no
+#   tools       the built-in tools the role calls. A lean role's (``lean``) Claude session gets only these, with no
 #               user MCP servers, whose schemas and listings it would otherwise re-read every turn; Omnigent's own and
 #               plugins' servers stay. The loop config's `agents.<role>.tools` names more, or `full`. Any other role keeps
 #               every tool and server
-#   one-per-pr  one session of it runs per PR (#1806)
-#   reviews     it reviews a PR: `--pr` names that PR, not a report channel
+#   lean        a PR's throwaway child role: its Claude sessions launch lean (with ``tools``), and a merge or a taken
+#               result may finish them
+#   leads       a lead role: targeted by ``broadcast --leads``, checked for off-request warnings and STILL WORKING
+#   manager     a standing manager role: kept by ``sweep``, and allowed to start an agy session on an orchestration host
+#   one-per-pr  one session of it runs per PR (#1806), and a newer one on the same PR replaces an idle kept one
+#   reviews     it reviews a PR: `--pr` names that PR, not a report channel; stopped sessions release their workspace
 #   label-only  a `--role` name that only labels the session; the brief carries nothing of the file
 FRONTMATTER = re.compile(r"\A---\n(.*?)^---\n", re.DOTALL | re.MULTILINE)
 
@@ -297,9 +301,10 @@ def role_files() -> dict[str, Path]:
     """Each installed role's file by its name, the nearest one winning."""
     found: dict[str, Path] = {}
     for root in skill_roots():
-        for path in sorted(root.glob("*/*.md")):
-            if path.stem not in found and frontmatter(path).get("role") == path.stem:
-                found[path.stem] = path
+        for pattern in ("*/*.md", "*/roles/*.md"):
+            for path in sorted(root.glob(pattern)):
+                if path.stem not in found and frontmatter(path).get("role") == path.stem:
+                    found[path.stem] = path
     return found
 
 
@@ -325,14 +330,10 @@ def roles_with(key: str) -> tuple[str, ...]:
     return tuple(name for name, path in role_files().items() if declares(frontmatter(path), key))
 
 
-# the roles whose sessions are a PR's throwaway children: their Claude sessions launch lean, and a merge or a taken
-# result may finish them. A `tools` key alone makes no role one of them (a lead declares it and keeps everything)
-LEAN_ROLES = ("worker", "verifier")
-
-
 def lean(role: str | None) -> bool:
-    """Whether ``--role`` launches lean: a lean role whose frontmatter names its ``tools``."""
-    return bool(role) and Path(str(role)).stem in LEAN_ROLES and "tools" in role_fields(role)
+    """Whether ``--role`` launches lean: a role declaring ``lean`` whose frontmatter names its ``tools``."""
+    fields = role_fields(role)
+    return declares(fields, "lean") and "tools" in fields
 
 
 def loop_skill() -> str:
@@ -3478,7 +3479,7 @@ class Omnigent:
 
         def holds(s: dict) -> bool:
             role = (s.get("labels") or {}).get("omni.role")
-            return role != "verifier" or str(s.get("status")) in RUNNING
+            return role not in roles_with("reviews") or str(s.get("status")) in RUNNING
 
         return [s for s in live_sessions(self, host_id) if same(s.get("workspace")) and holds(s)]
 
@@ -5052,7 +5053,7 @@ def off_request(og: Omnigent, sid: str, text: str) -> str:
     if not ISSUE_REF.search(text):
         return ""  # names no issue: nothing to warn about, and no session read
     try:
-        if (og.info(sid).get("labels") or {}).get("omni.role") != "lead":
+        if not _is_lead(og.info(sid)):
             return ""
         brief = next((text_of(i) for i in og.first_items(sid, 5) if i.get("role") == "user"), "")
         repo = workspace_repo(og, sid)
@@ -5313,8 +5314,7 @@ def broadcast_targets(
         found = {
             str(s["id"]): s
             for s in page.get("data", [])
-            if float(s.get("updated_at") or 0) >= since
-            or (leads and (s.get("labels") or {}).get("omni.role") == "lead")
+            if float(s.get("updated_at") or 0) >= since or (leads and _is_lead(s))
         }
     for sid in include:
         if sid not in found:
@@ -10250,19 +10250,20 @@ def clear_closed_pr_events(repo: str, pr: int, workspace: object) -> None:
 
 
 def held_by(session: dict) -> str:
-    """The ``PR_LABEL`` that holds ``session`` until its PR closes: a worker's, never a verifier's, whose
+    """The ``PR_LABEL`` that holds ``session`` until its PR closes: never a reviewing role's, whose
     label only groups its spend by PR (#945) and which ends with its verdict."""
     labels = session.get("labels") or {}
-    return "" if labels.get("omni.role") == "verifier" else str(labels.get(PR_LABEL, ""))
+    return "" if labels.get("omni.role") in roles_with("reviews") else str(labels.get(PR_LABEL, ""))
 
 
 def replaced(og: Omnigent, sid: str, info: dict) -> bool:
-    """Whether ``sid``, a ``--pr`` worker, was replaced: live workers (``omni.role`` ``worker``, as ``sid`` is) made after
-    it hold every PR its ``PR_LABEL`` lists, which is how ``start --pr`` replaces one; a proof run on the PR is no
-    replacement. A session with no PR label, or whose lists can't be
-    read, is not known to be replaced."""
+    """Whether ``sid``, a ``--pr`` session of a non-reviewing ``one-per-pr`` role, was replaced: live sessions of the
+    same role made after it hold every PR its ``PR_LABEL`` lists, which is how ``start --pr`` replaces one; a proof run
+    on the PR is no replacement. A session with no PR label, or whose lists can't be read, is not known to be
+    replaced."""
     label, made = held_by(info), float(info.get("created_at") or 0)
-    if not label or not made or (info.get("labels") or {}).get("omni.role") != "worker":
+    role = (info.get("labels") or {}).get("omni.role")
+    if not label or not made or role not in roles_with("one-per-pr"):
         return False
     try:
         page = og.call("GET", "/v1/sessions?kind=any&limit=1000")
@@ -10273,7 +10274,7 @@ def replaced(og: Omnigent, sid: str, info: dict) -> bool:
         for s in page.get("data", [])
         if str(s.get("id")) != sid
         and not s.get("archived")
-        and (s.get("labels") or {}).get("omni.role") == "worker"
+        and (s.get("labels") or {}).get("omni.role") == role
         and float(s.get("created_at") or 0) > made
         for ref in label_refs(held_by(s))
     }
@@ -10333,7 +10334,7 @@ def earlier_verifier_session(
     found = [
         s
         for s in page.get("data", [])
-        if (labels := s.get("labels") or {}).get("omni.role") == "verifier"
+        if (labels := s.get("labels") or {}).get("omni.role") in roles_with("reviews")
         and label in label_refs(labels.get(PR_LABEL, ""))
         and labels.get(HEAD_LABEL) == head
         and str(s.get("status")) not in FAILED_STATUSES
@@ -10407,14 +10408,15 @@ def withdraw(og: Omnigent, sid: str, card: str = "") -> list[str]:
 def pr_workers(og: Omnigent, pr: int | None = None) -> list[str]:
     """The live sessions labelled with a PR (``PR_LABEL``), of PR number ``pr`` when given, that a merge may
     finish: never the caller (``own_id()``, the session that ran ``land``, which the detached reap inherits through
-    its environment) and never a session whose ``omni.role`` is outside the ``LEAN_ROLES`` (a lead, a manager),
+    its environment) and never a session whose ``omni.role`` is outside the ``lean`` roles (a lead, a manager),
     whatever its PR labels (#2794). A session with no role is a child and stays in."""
     page = og.call("GET", "/v1/sessions?kind=any&limit=1000")
     found = []
     caller = own_id()
+    lean_roles = roles_with("lean")
     for s in page.get("data", []):
         role = str((s.get("labels") or {}).get("omni.role") or "")
-        if str(s.get("id")) == caller or role not in ("", *LEAN_ROLES):
+        if str(s.get("id")) == caller or role not in ("", *lean_roles):
             continue
         labelled = pr_labels(held_by(s))
         named = getattr(pr, "repo", "")
@@ -10435,11 +10437,11 @@ KEEP_LABEL = "omni.keep"  # set by ``start --keep``: the session stays open once
 
 
 def cloud_child(og: Omnigent, info: dict) -> bool:
-    """Whether ``info`` is a cloud child whose VM ends with its result (#2052): an ``acp:claude-cloud`` worker or
-    verifier (``omni.role``), or a child session with no role (a ``claude-cloud-run`` gate). A lead, a manager (any
-    other role) and a top-level session with no role are none: they live past one result."""
+    """Whether ``info`` is a cloud child whose VM ends with its result (#2052): an ``acp:claude-cloud`` session of a
+    ``lean`` role (``omni.role``), or a child session with no role (a ``claude-cloud-run`` gate). Any other role and a
+    top-level session with no role are none: they live past one result."""
     role = str((info.get("labels") or {}).get("omni.role") or "")
-    if role not in ("", *LEAN_ROLES) or not (role or info.get("parent_session_id")):
+    if role not in ("", *roles_with("lean")) or not (role or info.get("parent_session_id")):
         return False
     return cloud_session(og, info)
 
@@ -10511,8 +10513,8 @@ def standing_claim(comments: list[dict]) -> str:
 
 
 def _is_lead(info: dict) -> bool:
-    """Whether a session is a lead: labelled ``omni.role=lead``."""
-    return (info.get("labels") or {}).get("omni.role") == "lead"
+    """Whether a session is a lead: its ``omni.role`` declares ``leads``."""
+    return (info.get("labels") or {}).get("omni.role") in roles_with("leads")
 
 
 def handed_over(repo: str, pr: int, sid: str) -> bool:
@@ -10769,10 +10771,6 @@ def finish_delivered(
 SWEEP_IDLE_SECONDS = (
     86400  # a session idle this long is swept: archived unless a keep rule holds it
 )
-MANAGER_ROLES = (
-    "cos",
-    "pm",
-)  # a standing manager (the chief of staff, a project's manager): told by the round, never swept
 
 
 def keep_list(path: Path | None) -> set[str]:
@@ -10891,7 +10889,7 @@ def sweep(
             continue
         if info.get("archived"):  # a parent's finish took it in this sweep
             continue
-        if (info.get("labels") or {}).get("omni.role") in MANAGER_ROLES:
+        if (info.get("labels") or {}).get("omni.role") in roles_with("manager"):
             lines.append(f"{name}: kept (a standing manager)")
             continue
         if why := hold_of(info):
@@ -11385,11 +11383,8 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
 
 
 def is_manager(role: str | None) -> bool:
-    """Whether a start is for a manager role: a role file whose stem is in `MANAGER_ROLES` or `manager`."""
-    if not role:
-        return False
-    stem = Path(str(role)).stem.lower()
-    return stem in MANAGER_ROLES or stem == "manager"
+    """Whether a start is for a manager role: its role file declares ``manager``."""
+    return declares(role_fields(role), "manager")
 
 
 def refuse_orchestration_host(

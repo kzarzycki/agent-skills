@@ -12469,6 +12469,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     f"{where}: Mergify dequeued it at {head} on a timeout ({timeout}): queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             if ours and unreachable_dequeue(pull):
                 comment(number, REQUEUE + "\n")
@@ -12491,6 +12492,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     + ": queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             stale = stale_dequeue(pull) if ours else ""
             if stale == "manual":
@@ -12506,6 +12508,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     f"{where}: Mergify's dequeue at {head} is older than land's hand-over: queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             if ours:
                 mergify_evict(pull, labels)
@@ -12547,6 +12550,8 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
         mark(pull, "refused", "github")
         return 1
     mark(pull, "queued")
+    if not queued:
+        land_event(pull, "waiting")
     print(
         f"{where} is queued for Mergify at {head}"
         if queued
@@ -13228,6 +13233,7 @@ def enqueue(pull: dict[str, Any], method: str) -> tuple[int, bool]:
         return 1, False
     print(f"{where} enqueued at {head}, position {position}")
     mark(pull, "queued")
+    land_event(pull, "waiting")
     return 0, True
 
 
