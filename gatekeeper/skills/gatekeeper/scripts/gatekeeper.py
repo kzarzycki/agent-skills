@@ -17250,12 +17250,15 @@ def gate_refused(why: str) -> bool:
 
 def origin_pass(held: str, step: dict[str, Any]) -> dict[str, Any] | None:
     """Gate step `step`'s pass on tree `held` as origin's record branch holds it, or None: never this clone's own record
-    (step_pass reads that first), since a status is written only for what origin proves."""
+    (step_pass reads that first), since a status is written only for what origin proves. For a step with `paths`
+    (inputs_key), an exact-tree pass on `held` counts even when its `Inputs:` line was written by an older formula;
+    `inputs_key` governs cross-tree reuse (#5473)."""
     if step.get("unkeyed"):
         return None
+    found = None
     if (key := inputs_key(held, step)) is not None:
         found = origin_input_pass(key, step)
-    else:
+    if found is None:
         found = record_ref(held, step["command"], step["sets"])
     return found | step_field(step) if found is not None else None
 
@@ -17363,22 +17366,29 @@ def gate_record(head: str, words: list[str]) -> int:
         step = steps.get(command)
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
-            if record is None and origin_skip(head, held, step):
-                continue
-            if record is None:
-                missing += 1
-                reason = (
-                    "; ".join(why)
-                    or f"origin holds no record branch of it with the inputs key {key}"
-                )
-                print(
-                    f"no record of `{command}` with inputs {key} on tree {held}: run it ({reason})"
-                )
-            else:
+            if record is not None:
                 print(
                     f"recorded by inputs: {described(record['tree'], record['head'], command)}, as {record['ref']}"
                     f" at {record['time']}, reused on tree {held}, inputs key {key}"
                 )
+                continue
+            exact_why: list[str] = []
+            exact = record_ref(held, command, step["sets"], exact_why)
+            if exact is not None:
+                print(
+                    f"recorded: {described(held, exact['head'], command)}, as {exact['ref']} at {exact['time']}"
+                )
+                continue
+            for line in exact_why:
+                if line not in why:
+                    why.append(line)
+            if origin_skip(head, held, step):
+                continue
+            missing += 1
+            reason = (
+                "; ".join(why) or f"origin holds no record branch of it with the inputs key {key}"
+            )
+            print(f"no record of `{command}` with inputs {key} on tree {held}: run it ({reason})")
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
         record = record_ref(held, command, command_line(written, "gate")[2], why)
@@ -17536,9 +17546,13 @@ def step_pass(
 def ran_pass(
     head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
 ) -> dict[str, Any] | None:
-    """step_pass's pass of a run of the step, never a skip record (skip_pass)."""
-    if (key := inputs_key(held, step)) is not None:
-        return input_pass(head, key, step, why, show)
+    """step_pass's pass of a run of the step, never a skip record (skip_pass). For a step with `paths` (inputs_key),
+    tries `input_pass` first and falls back to an exact-tree pass on `held`, so an exact-tree record counts even if
+    its `Inputs:` line was written by an older formula (#5473)."""
+    if (key := inputs_key(held, step)) is not None and (
+        found := input_pass(head, key, step, why, show)
+    ) is not None:
+        return found
     command, env = step["command"], step["sets"]
     try:
         record = json.loads(recorded(held, command).read_text())
@@ -17547,14 +17561,21 @@ def ran_pass(
     # the posting path reads the commit and time too: a record without them is a miss, not a crash
     if (
         isinstance(record, dict)
-        and all(isinstance(record.get(key), str) for key in ("head", "time"))
+        and all(isinstance(record.get(field), str) for field in ("head", "time"))
         and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
         == (held, command, 0, env)
     ):
         return record | step_field(step)
+    exact_why: list[str] | None = [] if why is not None else None
     found = (
-        published(head, held, command, env, why) if show else record_ref(held, command, env, why)
+        published(head, held, command, env, exact_why)
+        if show
+        else record_ref(held, command, env, exact_why)
     )
+    if found is None and why is not None and exact_why:
+        for line in exact_why:
+            if line not in why:
+                why.append(line)
     return found | step_field(step) if found is not None else None
 
 
@@ -18341,9 +18362,12 @@ def drop_records(heads: list[str]) -> None:
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
     RECORDS_DROPPED[0] = True
+    landed_heads = set(heads)
     landed = {held for head in heads if (held := tree_of(head))}
     try:
-        open_trees: set[str | None] | None = {tree_of(head) for head in open_heads()}
+        open_trees: set[str | None] | None = {
+            tree_of(head) for head in open_heads() if head not in landed_heads
+        }
     except (subprocess.CalledProcessError, OSError, ValueError):
         open_trees = None
     if open_trees is not None and None in open_trees:
@@ -18394,6 +18418,8 @@ def drop_records(heads: list[str]) -> None:
                 newest_by_key[slot] = candidate
         entries.append((mirror, target, held, step_key, when, is_rerun, rec_input, readable))
     for mirror, target, held, step_key, when, is_rerun, rec_input, readable in entries:
+        if open_trees is not None and held in open_trees:
+            continue
         stale = open_trees is not None and held not in open_trees and when < old
         if held not in landed and not stale:
             continue
