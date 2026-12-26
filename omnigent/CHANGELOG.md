@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.201 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.200 - 2026-12-26
 
 - omnigent-agents: cloud sessions state one PR per session in the preamble (`CLOUD_ONE_PR`); `start`/`run`/`send`/`wait` refuse a second `--pr`, `send --pr` refuses a different PR for a cloud session already labelled with one, a local `--pr` start from a working-tree checkout sends the PR's head branch as `cloud_ref`, and `wait`/`watch` refuse a `DONE:` or `READY` line whose SHA isn't the PR's open head, naming the branch holding it (#947).

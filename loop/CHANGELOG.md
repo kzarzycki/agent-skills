@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.201 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.200 - 2026-12-26
 
 - engineering-loop: replaced stale `levels` and `risk.critical_paths` prose in `SKILL.md` with `risk.levels` (#4815); restored the `scripts/job.py` Linux/macOS phrase in `verifier.md` within its size and line ceilings.
