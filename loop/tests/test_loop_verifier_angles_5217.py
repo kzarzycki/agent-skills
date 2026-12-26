@@ -476,7 +476,7 @@ def test_stamp_writes_the_angle_line_the_verdict_is_recorded_by(
 
 def test_no_angle_is_named_in_the_code() -> None:
     """An angle is config: the scripts that trigger, brief, record and gate one hold no angle's name."""
-    config = Path(__file__).resolve().parents[2] / "omnigent/skills/omnigent-agents/scripts"
+    config = Path(__file__).resolve().parents[2] / "agents/skills/orchestrating-agents/scripts"
     for path in (Path(loop.__file__), Path(gk.__file__), config / "loop_config.py"):
         for name in ("security", "migrations"):
             assert f'"{name}"' not in path.read_text(), f"{path.name} names {name}"

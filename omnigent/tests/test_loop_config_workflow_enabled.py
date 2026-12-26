@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 SCRIPT = (
-    Path(__file__).resolve().parents[1]
+    Path(__file__).resolve().parents[2]
+    / "agents"
     / "skills"
-    / "omnigent-agents"
+    / "orchestrating-agents"
     / "scripts"
     / "loop_config.py"
 )

@@ -6,7 +6,10 @@ description: The Omnigent backend of orchestrating-agents - start, message, wait
 # Orchestrating with Omnigent
 
 The Omnigent backend of the `orchestrating-agents` skill, whose rules hold here. A `scripts/`
-path is relative to this skill's folder; run it with `python3` (standard library only).
+path is relative to this skill's folder; run it with `python3` (standard library only). That skill's
+`scripts/agents.py` starts, waits for, messages and closes a session here with the same command as without Omnigent,
+and makes the same choice: `omnigent_agent.py` loads its `choice.py` for what a start runs on, and only says what this
+server's hosts can run. The commands below are for what that one leaves out: other hosts, leads in the cloud, watching.
 
 Start each worker or verifier with its own background command, whose exit wakes you; keep
 working meanwhile:
@@ -107,7 +110,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | File | Sections | Read when |
 |---|---|---|
 | [references/runs.md](references/runs.md) | A dead child is resumed, Follow-ups, Cold start, A child that leaves its tree dirty, A failed `run` or `wait`, what the script guards against, Children are your sub-agents, Finished sessions | a child died, a run or wait failed, a follow-up, or finishing sessions |
-| [references/loop-config.md](references/loop-config.md) | Model and effort, Allowed harnesses | before changing what a start runs |
+| orchestrating-agents' references/loop-config.md | Model and effort, Allowed harnesses | before changing what a start runs |
 | [references/start-options.md](references/start-options.md) | Permission mode, No prompts, Effort, MCP registry services, Lean children, Lead window, Other agents (verifier harnesses), Author family, Signature, Permission prompts | a start needs an option, or a child is prompted |
 | [references/cloud.md](references/cloud.md) | Cloud workers, `claude-cloud-run`, Cloud environments, agy proxy auth | a start with `--pr`, `claude-cloud-run`, or a cloud environment |
 | [references/hosts.md](references/hosts.md) | `gate-host`, `gate-run`, `match-hosts`, Usage, A queue failure on the PR, Host capacity | placing a gate, counting spend, a queue failure, a full host |

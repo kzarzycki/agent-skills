@@ -13,7 +13,7 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 remote=$(git remote get-url origin)
 mkdir -p "$(dirname "$log")"
 git rev-parse HEAD > "$log"
-named=$(uv run -q --with PyYAML==6.0.3 python - "$(dirname "$script")" "$here" <<'PY'
+named=$(uv run -q --with PyYAML==6.0.3 python - agents/skills/orchestrating-agents/scripts "$here" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import loop_config

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-FORWARDER = REPOSITORY / "engineering/skills/orchestrating-agents/scripts"
+FORWARDER = REPOSITORY / "agents/skills/orchestrating-agents/scripts"
 
 
 def place_forwarder(scripts: Path) -> Path:
@@ -52,7 +52,7 @@ def pack_checkout(tmp_path: Path) -> Path:
     (root / ".git").mkdir(parents=True)
     (root / ".claude-plugin").mkdir()
     (root / ".claude-plugin" / "marketplace.json").write_text("{}")
-    place_forwarder(root / "engineering/skills/orchestrating-agents/scripts")
+    place_forwarder(root / "agents/skills/orchestrating-agents/scripts")
     sibling = root / "omnigent/skills/omnigent-agents"
     (sibling / "scripts").mkdir(parents=True)
     (sibling / "SKILL.md").write_text("x")
@@ -90,7 +90,7 @@ def test_the_forwarder_in_a_pack_checkout_runs_its_sibling_script_with_no_env_va
     checkout's own omnigent-agents is in the forwarder's tree, so no special case finds it."""
     root = pack_checkout(tmp_path)
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "empty"), "PYTHONDONTWRITEBYTECODE": "1"}
-    forwarder = root / "engineering/skills/orchestrating-agents/scripts/omnigent_agent.py"
+    forwarder = root / "agents/skills/orchestrating-agents/scripts/omnigent_agent.py"
     done = subprocess.run(
         [sys.executable, str(forwarder)], env=env, capture_output=True, text=True, check=False
     )

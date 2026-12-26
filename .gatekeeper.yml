@@ -138,6 +138,7 @@ tracker:
     utilities: the utilities plugin, standalone skills (utilities/)
     loop: the loop plugin, the engineering-loop skill (loop/)
     gatekeeper: the gatekeeper plugin, the merge gate and its proofs (gatekeeper/)
+    agents: the agents plugin, one command that starts agents with or without Omnigent (agents/)
     cloud-run: the cloud-run plugin, running a command in a Claude cloud session, and its cloud-run-hooks hook (cloud-run/, cloud-run-hooks/)
     guards: the guards plugin, the push guards git's pre-push hook runs, and the guards-hooks Claude hooks (guards/, guards-hooks/)
     github: the github plugin, the GitHub tracker and forge conventions (github/)

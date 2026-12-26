@@ -49,7 +49,8 @@ def load(name: str, path: Path) -> ModuleType:
 
 def backend(repo: Path | None) -> str | None:
     """The `backend:` the loop config resolves to for the checkout at `repo`."""
-    config = load("loop_config", HERE / "loop_config.py")
+    folder = load("installed", HERE / "_installed.py").installed("orchestrating-agents")
+    config = load("loop_config", folder / "loop_config.py")
     return config.load_config(repo).value("backend")[0]
 
 

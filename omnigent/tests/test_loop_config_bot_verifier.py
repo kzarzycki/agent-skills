@@ -15,7 +15,7 @@ def test_the_commit_check_refuses_an_unknown_verifier_value_too() -> None:
     import importlib.util
 
     root = Path(__file__).resolve().parents[2]
-    path = root / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"
+    path = root / "agents" / "skills" / "orchestrating-agents" / "scripts" / "loop_config.py"
     spec = importlib.util.spec_from_file_location("bot_verifier_loop_config", path)
     assert spec is not None and spec.loader is not None
     loop_config = importlib.util.module_from_spec(spec)

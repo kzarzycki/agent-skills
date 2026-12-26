@@ -778,13 +778,13 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
 
 
 def stage_skills() -> dict[str, Any]:
-    """The checkout's `workflow.stage_skills`: as omnigent-agents' loop_config.py resolves the loop.yml layers, else,
+    """The checkout's `workflow.stage_skills`: as orchestrating-agents' loop_config.py resolves the loop.yml layers, else,
     without that skill, as the checkout's own files set it (workflow_files), per stage. A config that does not read is refused, so a
     plan that is due is never read as none."""
     root = gatekeeper.toplevel()
-    folder = found("omnigent-agents")
+    folder = found("orchestrating-agents")
     if folder is not None:
-        config = load("omnigent-agents", "loop_config", folder)
+        config = load("orchestrating-agents", "loop_config", folder)
         try:
             return config.stage_skills(config.load_config(root))
         except config.ConfigError as exc:

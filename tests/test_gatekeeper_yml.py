@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
 TRACKER_SCRIPTS = ROOT / "github" / "skills" / "github-tracker" / "scripts"
-LOOP_CONFIG = ROOT / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "loop_config.py"
+LOOP_CONFIG = ROOT / "agents" / "skills" / "orchestrating-agents" / "scripts" / "loop_config.py"
 
 
 def load(name: str, path: Path) -> Any:
@@ -491,7 +491,7 @@ def test_hook_and_check_pre_commit_runs_loop_config_check_on_both_files() -> Non
         assert not files.search(path), path
     tasks = tomllib.loads((ROOT / ".mise" / "conf.d" / "loop.toml").read_text())["tasks"]
     run = tasks["lint:loop-config"]["run"]
-    assert "omnigent/skills/omnigent-agents/scripts/loop_config.py check" in run
+    assert "agents/skills/orchestrating-agents/scripts/loop_config.py check" in run
 
 
 def test_load_gatekeeper_reads_origins_file_never_the_working_trees(clone: Path) -> None:

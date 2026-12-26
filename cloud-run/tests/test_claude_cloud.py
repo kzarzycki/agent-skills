@@ -832,167 +832,25 @@ def test_check_says_that_run_would_refuse_an_unlisted_claude(
     assert str(path) in capfd.readouterr().err
 
 
-def no_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cc.INSTALLED, "found", lambda _skill: None)
-
-
-def worktree(tmp_path: Path) -> tuple[Path, Path]:
-    main = make_repo(tmp_path)
-    tree = tmp_path / "tree"
-    git("worktree", "add", "-q", "-b", "side", str(tree), cwd=main)
-    return main, tree
-
-
-@pytest.mark.parametrize("name", ["loop.yml", "loop.local.yml"])
-@pytest.mark.parametrize("where", ["checkout", "main checkout", "home"])
-def test_without_the_reader_any_file_that_sets_the_list_refuses_naming_it(
-    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, where: str, name: str
-) -> None:
-    main, tree = worktree(tmp_path)
-    base = {"checkout": tree, "main checkout": main, "home": Path.home()}[where]
-    path = base / ".agents" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("cloud:\n  env: x\nharnesses: [claude, codex]\n")
-    no_reader(monkeypatch)
-    with pytest.raises(cc.NotAllowed) as refused:
-        cc.refuse_unlisted(tree)
-    assert str(path.resolve()) in str(refused.value)
-    assert "omnigent-agents skill" in str(refused.value)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "harnesses:\n- claude\n",
-        "{harnesses: [claude]}\n",
-        "{backend: native, harnesses: [codex]}\n",
-        "  harnesses: [codex]\n",
-        '"harn\\u0065sses": [codex]\n',
-        '"harn\\x65sses": [codex]\n',
-        '"harn\\U00000065sses": [codex]\n',
-        '{"harn\\\n  esses": [codex]}\n',
-        "? harnesses\n: [codex]\n",
-        "\ufeffharnesses: [claude]\r\n",
-        "# a note\u2028harnesses: [codex]\n",
-        "{setup: mine.yml}\n",
-        "  setup: mine.yml\n",
-        "? setup\n: mine.yml\n",
-        "setup: >-\n  mine.yml\n",
-        "setup: mine\n  .yml\n",
-        "setup: *file\n",
-        "setup: gone.yml\n",
-    ],
-)
-def test_without_the_reader_a_local_file_that_may_set_the_list_refuses(
-    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, text: str
-) -> None:
-    root = make_repo(tmp_path)
-    (root / "mine.yml").write_text("harnesses: [codex]\n")
-    (root / "mine").write_text("cloud:\n  env: x\n")
-    (root / ".agents/loop.local.yml").write_bytes(text.encode())
-    no_reader(monkeypatch)
-    with pytest.raises(cc.NotAllowed):
-        cc.refuse_unlisted(root)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "# harnesses: [claude]\n  # setup: {\ncloud:\n  env: x\n",
-        "cloud:\n  setup_script: .agents/scripts/cloud-setup.sh\n",
-        "setup: none.yml  # mine\ncloud:\n  env: x\n",
-        "\ufeff# harnesses: [claude]\ncloud:\n  env: x\n",
-    ],
-)
-def test_without_the_reader_a_local_file_that_cannot_set_the_list_goes_on(
-    tmp_path: Path, world: World, text: str
-) -> None:
-    root = make_repo(tmp_path)
-    (root / "none.yml").write_text("cloud:\n  env: y\n")
-    (root / ".agents/loop.local.yml").write_text(text)
-    assert cc.list_file(root) is None
-
-
-def test_without_the_reader_setup_is_judged_in_a_local_file_only_as_the_reader_reads_it(
-    tmp_path: Path, world: World
-) -> None:
-    root = make_repo(tmp_path)
-    (root / ".agents/loop.yml").write_text("cloud:\n  setup: true\n")
-    assert cc.list_file(root) is None
-
-
-def test_without_the_reader_the_packs_own_loop_file_goes_on(tmp_path: Path, world: World) -> None:
-    root = make_repo(tmp_path)
-    own = Path(__file__).resolve().parents[2] / ".agents/loop.yml"
-    (root / ".agents/loop.yml").write_bytes(own.read_bytes())
-    assert cc.list_file(root) is None
-
-
-def test_without_the_reader_a_dangling_link_is_no_file(tmp_path: Path, world: World) -> None:
-    root = make_repo(tmp_path)
-    (root / ".agents/loop.local.yml").symlink_to("missing")
-    assert cc.list_file(root) is None
-
-
-@pytest.mark.parametrize("named", ["mine.yml", "'mine.yml'  # my own"])
-def test_without_the_reader_the_setup_file_a_checkout_names_is_looked_at_too(
-    tmp_path: Path, world: World, named: str
-) -> None:
-    root = make_repo(tmp_path)
-    (root / ".agents/loop.local.yml").write_text(f"setup: {named}\n")
-    (root / "mine.yml").write_text("cloud:\n  env: x\n")
-    assert cc.list_file(root) is None
-    (root / "mine.yml").write_text("harnesses: [codex]\n")
-    assert cc.list_file(root) == root.resolve() / "mine.yml"
-
-
-def test_without_the_reader_a_file_that_is_not_utf8_refuses(tmp_path: Path, world: World) -> None:
-    root = make_repo(tmp_path)
-    (root / ".agents/loop.yml").write_bytes(b"cloud:\n  env: caf\xe9\n")
-    assert cc.list_file(root) == root.resolve() / ".agents/loop.yml"
-
-
-def test_without_the_reader_the_homes_setup_key_is_not_followed_as_the_reader_does_not(
-    tmp_path: Path, world: World
-) -> None:
-    root = make_repo(tmp_path)
-    (Path.home() / ".agents").mkdir(parents=True)
-    (Path.home() / ".agents/loop.local.yml").write_text("setup: other.yml\n")
-    (Path.home() / "other.yml").write_text("harnesses: [codex]\n")
-    assert cc.list_file(root) is None
-
-
-def test_without_the_reader_a_config_file_that_cannot_be_read_refuses(
-    tmp_path: Path, world: World
-) -> None:
-    root = make_repo(tmp_path)
-    (root / ".agents/loop.yml").mkdir()
-    assert cc.list_file(root) == root.resolve() / ".agents/loop.yml"
-
-
-@pytest.mark.skipif(shutil.which("script") is None, reason="needs util-linux or BSD script")
-def test_without_the_reader_and_with_no_list_start_goes_on_saying_nothing_of_it(
+def test_without_the_reader_nothing_is_launched_or_changed(
     tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    """A copy of this skill with its dependency left out can't read who may be sent the code, so it sends it nowhere;
+    `run` says so with its own 125, never a code the command could have given."""
     root, task = pinned_repo(tmp_path)
-    no_reader(monkeypatch)
-    assert cc.start(str(task), path=str(root)) == 0
-    assert "harnesses" not in capfd.readouterr().err
+    monkeypatch.setattr(cc.INSTALLED, "found", lambda _skill: None)
+    monkeypatch.chdir(root)
+    for argv, code in ((["start", str(task)], 1), (["run", "--", "true"], 125)):
+        assert cc.main(argv) == code
+        assert "install the orchestrating-agents skill" in capfd.readouterr().err
+    assert_nothing_launched(tmp_path, world)
 
 
-@pytest.mark.parametrize("reader", [True, False], ids=["reader", "no-reader"])
 def test_setup_changes_and_launches_nothing_where_claude_is_not_allowed(
-    tmp_path: Path,
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
-    reader: bool,
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
     root = make_repo(tmp_path)
     path = listed("harnesses: [codex]\n")
-    if not reader:
-        no_reader(monkeypatch)
     assert run_setup(root) == 1
     assert str(path) in capfd.readouterr().err
     assert world.requests == []

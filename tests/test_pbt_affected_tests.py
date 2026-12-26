@@ -128,7 +128,7 @@ def test_affected_tests_selects_pbt_file_for_covered_modules() -> None:
     with mock.patch.object(at, "load_map", return_value=None):
         sel_pbt_plugin = at.targets(["tools/pbt_plugin.py"], base=None, build_inputs="floor")
         sel_loop_cfg = at.targets(
-            ["omnigent/skills/omnigent-agents/scripts/loop_config.py"],
+            ["agents/skills/orchestrating-agents/scripts/loop_config.py"],
             base=None,
             build_inputs="floor",
         )

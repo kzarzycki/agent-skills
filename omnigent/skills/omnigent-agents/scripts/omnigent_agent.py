@@ -208,7 +208,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import fcntl
 import hashlib
 import http.client
@@ -233,97 +232,81 @@ import time
 import zlib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, NoReturn
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import tomllib
 
-# A role file is a `<role>.md` at the top of an installed skill folder whose frontmatter says `role: <role>`. Its
-# keys are all this backend knows of a role, so it names no skill that ships one:
-#   phase       the `omni.phase` label of its sessions
-#   tools       the built-in tools the role calls. A lean role's (``LEAN_ROLES``) Claude session gets only these, with no
-#               user MCP servers, whose schemas and listings it would otherwise re-read every turn; Omnigent's own and
-#               plugins' servers stay. The loop config's `agents.<role>.tools` names more, or `full`. Any other role keeps
-#               every tool and server
-#   one-per-pr  one session of it runs per PR (#1806)
-#   reviews     it reviews a PR: `--pr` names that PR, not a report channel
-#   label-only  a `--role` name that only labels the session; the brief carries nothing of the file
-FRONTMATTER = re.compile(r"\A---\n(.*?)^---\n", re.DOTALL | re.MULTILINE)
+
+def _resolver() -> Any:
+    """This folder's `_installed.py`, the one lookup of a skill another package ships, loaded by path under a name of
+    this module's: this script is imported from anywhere, and another skill's copy may already be loaded."""
+    name = f"{__name__}_installed"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().with_name("_installed.py")
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
 
 
-def frontmatter(path: Path) -> dict[str, str]:
-    """The flat ``key: value`` lines of ``path``'s frontmatter; `{}` when it has none or can't be read."""
-    try:
-        found = FRONTMATTER.match(path.read_text())
-    except (OSError, UnicodeDecodeError):
-        return {}
-    lines = found[1].splitlines() if found else []
-    pairs = (line.partition(":") for line in lines if line[:1].isalpha())
-    return {key.strip(): value.strip() for key, sep, value in pairs if sep}
+def installed(skill: str) -> Path | None:
+    """The scripts folder of `skill`, which another package ships, from the tree this script runs from, else from
+    Claude Code's cache when that tree holds none (`_installed.py`); None when neither holds it."""
+    return _resolver().found(skill)
 
 
-def modified(path: Path) -> float:
-    """``path``'s mtime, 0 when it has gone."""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
+def _load_choice() -> Any:
+    """orchestrating-agents' ``choice.py``, which chooses what every start runs on, loaded by path under a name of this
+    module's, as ``claude_environments.py`` is; agents.py's own where it runs this driver, so both raise one ``Fail``."""
+    path = _resolver().installed("orchestrating-agents") / "choice.py"
+    if (theirs := sys.modules.get("choice")) and getattr(theirs, "__file__", "") == str(path):
+        return theirs
+    spec = importlib.util.spec_from_file_location(f"{__name__}_choice", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def skill_roots() -> list[Path]:
-    """The skills directories role files are read from, nearest first: this skill's own, the plugins beside it (a
-    checkout of the pack), a Claude Code plugin cache's newest versions, then the project's."""
-    up = Path(__file__).resolve().parents
-    roots = [up[2]]
-    if len(up) > 4 and (up[4] / ".claude-plugin" / "marketplace.json").is_file():
-        roots += sorted(up[4].glob("[!.]*/skills"))
-    # a plugin version with no marketplace at its root is a cache entry, as `_installed.in_tree` tells it apart: a
-    # checkout's plugin has a plugin.json too, and the folder above a checkout holds other repositories
-    elif len(up) > 5 and (up[3] / ".claude-plugin" / "plugin.json").is_file():
-        cached = up[5].glob("[!.]*/[!.]*/skills")
-        live = [path for path in cached if not (path.parent / ".orphaned_at").exists()]
-        roots += sorted(live, key=modified, reverse=True)
-    with contextlib.suppress(FileNotFoundError):  # a removed working directory has no skills
-        roots.append(Path.cwd() / ".claude" / "skills")
-    return roots
-
-
-def role_files() -> dict[str, Path]:
-    """Each installed role's file by its name, the nearest one winning."""
-    found: dict[str, Path] = {}
-    for root in skill_roots():
-        for path in sorted(root.glob("*/*.md")):
-            if path.stem not in found and frontmatter(path).get("role") == path.stem:
-                found[path.stem] = path
-    return found
-
-
-def role_fields(role: str | None) -> dict[str, str]:
-    """``--role``'s frontmatter: the file's own, else (a project's own copy with none) the installed role's of the
-    same name; `{}` with no role."""
-    if not role:
-        return {}
-    path = Path(role)
-    if (own := frontmatter(path)).get("role"):
-        return own
-    installed_file = role_files().get(path.stem)
-    return frontmatter(installed_file) if installed_file else {}
-
-
-def declares(fields: Mapping[str, str], key: str) -> bool:
-    """Whether a role's frontmatter sets ``key`` to anything but ``false``."""
-    return fields.get(key, "false").lower() != "false"
-
-
-def roles_with(key: str) -> tuple[str, ...]:
-    """The installed roles whose frontmatter sets ``key``: what a live session's ``omni.role`` label is matched on."""
-    return tuple(name for name, path in role_files().items() if declares(frontmatter(path), key))
-
+CHOICE = _load_choice()
+LOOP_CONFIG = CHOICE.LOOP_CONFIG
+# choice.py's own, under the names this driver calls them by: this file only says what can run here, and runs it
+Fail = CHOICE.Fail
+FRONTMATTER = CHOICE.FRONTMATTER
+LOOP = CHOICE.LOOP
+CloudPool = CHOICE.CloudPool
+AGY_ERROR_ID = CHOICE.AGY_ERROR_ID
+AGY_QUOTA = CHOICE.AGY_QUOTA
+agy_quota_group = CHOICE.agy_quota_group
+agy_quota_reset = CHOICE.agy_quota_reset
+agy_quota_show = CHOICE.agy_quota_show
+agy_quota_state = CHOICE.agy_quota_state
+checkout_root = CHOICE.checkout_root
+classify_harness_failure = CHOICE.classify_harness_failure
+clear_agy_quota = CHOICE.clear_agy_quota
+clear_harness_unavailable = CHOICE.clear_harness_unavailable
+configured_cloud_pools = CHOICE.configured_cloud_pools
+cooldown_report = CHOICE.cooldown_report
+declares = CHOICE.declares
+format_unavailable = CHOICE.format_unavailable
+harness_availability_state = CHOICE.harness_availability_state
+harness_for = CHOICE.harness_for
+pool_cooldown = CHOICE.pool_cooldown
+record_agy_quota = CHOICE.record_agy_quota
+record_harness_unavailable = CHOICE.record_harness_unavailable
+record_pool_cooldown = CHOICE.record_pool_cooldown
+resolve_role = CHOICE.resolve_role
+role_fields = CHOICE.role_fields
+roles_with = CHOICE.roles_with
+text_or_file = CHOICE.text_or_file
 
 # the roles whose sessions are a PR's throwaway children: their Claude sessions launch lean, and a merge or a taken
 # result may finish them. A `tools` key alone makes no role one of them (a lead declares it and keeps everything)
@@ -335,14 +318,6 @@ def lean(role: str | None) -> bool:
     return bool(role) and Path(str(role)).stem in LEAN_ROLES and "tools" in role_fields(role)
 
 
-def loop_skill() -> str:
-    """The name of the skill that ships the reviewing role, which briefs cite for its rules and whose cache folder
-    this driver shares; this skill's own name where none is installed."""
-    reviewer = next((p for p in role_files().values() if declares(frontmatter(p), "reviews")), None)
-    return reviewer.parent.name if reviewer else "omnigent-agents"
-
-
-LOOP = loop_skill()
 # Claude Code's own setting: a check that would open a permission dialog denies the call instead, with the reason the
 # agent reads. Nobody sits at a started session's terminal, so its dialog reaches the owner's UI instead (#3358).
 # Claude Code reads it from flag, user and policy settings, never a repo's; Omnigent's bridge merges it into its own.
@@ -546,148 +521,6 @@ CONTINUE_SECONDS = 120.0
 # brief files and the report. Like the resume line, no instruction; found by this fixed start.
 REVIVED = "Your session was restarted and may have lost its context."
 
-# A failure whose text matches one of these is a usage limit: the account behind every session
-# ran out, so every session fails alike until it resets (at the time the text may print) or the
-# owner resets it early. Each is transient too, but parked with the others rather than revived on
-# its own: one probe revive at a time, all revived once it succeeds, and one report for them all.
-USAGE_LIMIT_ERRORS = (
-    r"\bhit your\b.{0,40}?\blimit",  # "You've hit your weekly limit · resets Nov 16, 6am (UTC)"
-    r"\busage limit",
-)
-
-RESETS = re.compile(
-    r"\bresets\s+(?:(?P<month>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?\s*(?P<half>[ap]m)\s*\((?P<zone>[^)]+)\)",
-    re.IGNORECASE,
-)
-# Codex's refusal: "try again at Dec 19th, 2026 2:26 PM": an ordinal day, an optional year and no zone (the host's own)
-TRY_AGAIN_AT = re.compile(
-    r"\btry\s+again\s+at\s+(?P<month>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
-    r"(?:,?\s+(?P<year>\d{4}))?,?\s+(?P<hour>\d{1,2}):(?P<minute>\d\d)\s*(?P<half>[ap]m)\b",
-    re.IGNORECASE,
-)
-MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-
-
-# Antigravity's out-of-quota banner: "Individual quota reached. Please upgrade ... Resets in 129h5m17s." The agent prints it
-# and then sits idle, so a turn that ended on it is a failure, and the reset time it names holds every later gemini
-# start (#2919). Both parts must be there, so a Claude or Codex turn that says "quota reached" is never one.
-AGY_QUOTA = re.compile(r"\bIndividual quota reached\b", re.IGNORECASE)
-AGY_RESETS_IN = re.compile(r"\bresets?\s+in\s+((?:\d+\s*[dhms]\s*)+)", re.IGNORECASE)
-
-
-def agy_quota_reset(text: str, now: float) -> tuple[float, str] | None:
-    """The instant (epoch seconds) and the printed duration of an Antigravity quota banner in ``text``, else None:
-    text with no ``Individual quota reached`` and a ``Resets in`` time is no banner."""
-    if not AGY_QUOTA.search(text) or not (match := AGY_RESETS_IN.search(text)):
-        return None
-    seconds = sum(
-        int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u.lower()]
-        for n, u in re.findall(r"(\d+)\s*([dhms])", match[1], re.IGNORECASE)
-    )
-    return now + seconds, match[1].strip()
-
-
-def agy_quota_path() -> Path:
-    """Where the last Antigravity quota-out is recorded, one file per host account."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
-    return cache / "agy-quota.json"
-
-
-AGY_ERROR_ID = re.compile(r"\bError ID:\s*([0-9a-f][0-9a-f-]{7,})", re.IGNORECASE)
-
-
-def agy_quota_state() -> dict:
-    """The recorded quota-out: ``until`` (its latest reset) and ``seen`` (each banner's Error ID with its reset)."""
-    try:
-        state = json.loads(agy_quota_path().read_text())
-    except (OSError, ValueError):
-        return {}
-    return state if isinstance(state, dict) else {}
-
-
-# agy's two quota buckets run out separately: its Gemini models and the partner models it also serves (#3038).
-AGY_GROUPS = ("gemini", "partner")
-AGY_QUOTA_MODEL = re.compile(
-    r"\bIndividual quota reached for\s+([A-Za-z0-9][\w.\-/]*)", re.IGNORECASE
-)
-
-
-def agy_quota_group(text: str) -> str:
-    """The model group an Antigravity quota banner is for: ``partner`` when it names a model that is not a Gemini
-    one, else ``gemini`` (a banner naming no model is the Gemini bucket's, the one a verifier start spends)."""
-    named = AGY_QUOTA_MODEL.search(text)
-    return "partner" if named and not named[1].lower().startswith("gemini") else "gemini"
-
-
-def agy_quota_untils(state: dict) -> dict[str, float]:
-    """The reset of each model group in a recorded ``state``; a record from before the groups, one ``until``
-    number, is the Gemini group's."""
-    until = state.get("until")
-    if isinstance(until, dict):
-        found: dict[str, float] = {}
-        for group, value in until.items():
-            try:
-                found[str(group)] = float(value)
-            except (TypeError, ValueError):
-                continue
-        return found
-    try:
-        return {"gemini": float(until)} if until else {}
-    except (TypeError, ValueError):
-        return {}
-
-
-def write_agy_quota(untils: dict[str, float], seen: dict) -> None:
-    path = agy_quota_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"until": untils, "seen": seen}))
-    except OSError:
-        pass  # the failed turn still names the reset; only the start's refusal is lost
-
-
-def record_agy_quota(reset: float, key: str | None = None, group: str = "gemini") -> None:
-    """Record that Antigravity's quota of model ``group`` is out until ``reset``, never lowering an earlier, later
-    reset, and the banner's Error ID ``key`` as seen, so the same banner left in a pane later is no new quota-out."""
-    state = agy_quota_state()
-    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
-    if key:
-        seen[key] = reset
-    untils = agy_quota_untils(state)
-    untils[group] = max(untils.get(group, 0.0), reset)
-    write_agy_quota(untils, seen)
-
-
-def clear_agy_quota() -> None:
-    """Set every group's reset to 0 and keep ``seen``, so a banner still on an open pane is not counted again."""
-    state = agy_quota_state()
-    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
-    write_agy_quota({group: 0.0 for group in {*AGY_GROUPS, *agy_quota_untils(state)}}, seen)
-
-
-def agy_quota_until(now: float, group: str = "gemini") -> float | None:
-    """The reset instant of a recorded quota-out of model ``group`` still in force at ``now``, else None: a Gemini
-    start reads the Gemini group only."""
-    until = agy_quota_untils(agy_quota_state()).get(group, 0.0)
-    return until if until > now else None
-
-
-def agy_quota_show() -> str:
-    """One line per model group with a recorded reset: the group and its ``until`` (UTC), or ``none``."""
-    untils = agy_quota_untils(agy_quota_state())
-    now = time.time()
-    lines = []
-    for group in sorted({*AGY_GROUPS, *untils}):
-        until = untils.get(group, 0.0)
-        shown = (
-            f"{datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ}"
-            if until > now
-            else "none"
-        )
-        lines.append(f"{group}: until {shown}")
-    return "\n".join(lines)
-
 
 def agy_banner(
     text: str, now: float, need_id: bool = False, baseline: frozenset[str] | set[str] = frozenset()
@@ -841,342 +674,6 @@ def agy_silent_banner(
     return agy_banner(agy_pane(sid), time.time(), need_id=True, baseline=baseline or set())
 
 
-def reset_time(text: str, now: float) -> float | None:
-    """The instant (epoch seconds) a usage limit's ``resets Nov 16, 6am (UTC)`` names: the first
-    one after ``now``, so a date with no year rolls into the next year, and a time with no date
-    (``resets 6:30pm (Europe/Warsaw)``) into the next day. ``None`` when ``text`` names none, or
-    names a zone or date that does not exist."""
-    match = RESETS.search(text)
-    if not match:
-        return None
-    try:
-        zone = ZoneInfo(match["zone"].strip())
-    except (ValueError, ZoneInfoNotFoundError):
-        return None
-    hour = int(match["hour"]) % 12 + 12 * (match["half"].lower() == "pm")
-    minute = int(match["minute"] or 0)
-    today = datetime.fromtimestamp(now, zone)
-    if match["month"]:
-        if match["month"].lower() not in MONTHS:
-            return None
-        month, day = MONTHS.index(match["month"].lower()) + 1, int(match["day"])
-        days = [(year, month, day) for year in (today.year, today.year + 1)]
-    else:
-        days = [(d.year, d.month, d.day) for d in (today, today + timedelta(days=1))]
-    for year, month, day in days:
-        try:
-            at = datetime(year, month, day, hour, minute, tzinfo=zone).timestamp()
-        except ValueError:  # Feb 30, or Feb 29 in a year without one
-            continue
-        if at > now:
-            return at
-    return None
-
-
-# Default cooldown when a verifier harness refuses a start for a usage limit or login problem without naming a reset
-# time (#3132).
-HARNESS_UNAVAILABLE_DEFAULT_SECONDS = 3600.0
-HARNESS_USAGE_LIMIT = re.compile(
-    "|".join(
-        (
-            *USAGE_LIMIT_ERRORS,
-            r"\bIndividual quota reached\b",
-            r"\bquota\s+(?:exceeded|reached|exhausted|is out)\b",
-            r"\binsufficient_quota\b",
-            r"\brate[ _]limit",
-        )
-    ),
-    re.IGNORECASE,
-)
-HARNESS_LOGIN_PATTERNS = (
-    r"\bnot logged in\b",
-    r"\bplease log ?in\b",
-    r"\blogin required\b",
-    r"\bneeds? login\b",
-    r"\bno login\b",
-    r"\bauth(?:entication)?[ _](?:failed|required|expired|error)\b",
-    r"\bunauthenticated\b",
-    r"\bunauthorized\b",
-    r"\btoken expired\b",
-    r"\bexpired token\b",
-    r"\binvalid[ _]api[ _]key\b",
-    r"\brefresh token\b.{0,40}?\b(?:invalid|expired|revoked)\b",
-    r"\bsign in\b.{0,40}?\b(?:required|again|expired)\b",
-)
-HARNESS_LOGIN_ERRORS = re.compile("|".join(HARNESS_LOGIN_PATTERNS), re.IGNORECASE)
-RELATIVE_RESET = re.compile(
-    r"\b(?:resets?|try again)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*,?\s*)+)",
-    re.IGNORECASE,
-)
-ISO_RESET = re.compile(
-    r"\b(?:resets?(?:\s+at)?|until)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2}))",
-    re.IGNORECASE,
-)
-_UNIT_SECONDS = {
-    "d": 86400,
-    "day": 86400,
-    "days": 86400,
-    "h": 3600,
-    "hr": 3600,
-    "hrs": 3600,
-    "hour": 3600,
-    "hours": 3600,
-    "m": 60,
-    "min": 60,
-    "mins": 60,
-    "minute": 60,
-    "minutes": 60,
-    "s": 1,
-    "sec": 1,
-    "secs": 1,
-    "second": 1,
-    "seconds": 1,
-}
-
-
-# A cloud vendor's daily allowance is spent (#5379): the record that cools its pool down, in the same file as the
-# harness records. It needs the vendor's refusal of "today's allowance", or both a daily allowance, quota or limit
-# and a word saying it ran out, so prose that only names a daily limit records nothing.
-DAILY_QUOTA_REASON = "daily quota"
-DAILY_QUOTA = re.compile(
-    r"\bdaily(?![a-z])[\w\s()-]{0,60}?(?<![a-z])(?:allowance|quota|limit)(?![a-z])",
-    re.IGNORECASE,
-)
-QUOTA_SPENT = re.compile(
-    r"\b429\b|\bexhaust|\bexceeded\b|\breached\b|\bused up\b|\brun out\b|\bresource_exhausted\b"
-    r"|\btoo many requests\b",
-    re.IGNORECASE,
-)
-
-
-# claude.ai's refusal of a new cloud environment: "You've used today's allowance of remote agent environment time,
-# so a new environment can't start right now."
-TODAY_SPENT = re.compile(r"\bused(?: up)? today['\u2019]s allowance\b", re.IGNORECASE)
-
-
-def daily_quota_reset(text: str, now: float) -> float | None:
-    """When the daily-quota exhaustion in `text` ends, else None for text that reports none: the reset it names, or
-    the next 00:00 UTC."""
-    if not (TODAY_SPENT.search(text) or (DAILY_QUOTA.search(text) and QUOTA_SPENT.search(text))):
-        return None
-    # ponytail: a vendor that resets later is picked once more, fails and is recorded again; a per-pool reset
-    # hour in the loop config if that costs too many starts
-    return harness_reset_time(text, now) or (now // 86400 + 1) * 86400
-
-
-def harness_availability_path() -> Path:
-    """Where verifier harnesses found unavailable (a usage limit, a login refusal) are recorded, one file per host
-    account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`) or cloud pool name."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / LOOP
-    return cache / "verifier-harnesses.json"
-
-
-def harness_availability_state() -> dict[str, Any]:
-    """The recorded unavailable harnesses by name, or `{}` when absent or unreadable."""
-    try:
-        state = json.loads(harness_availability_path().read_text())
-    except (OSError, ValueError):
-        return {}
-    return state if isinstance(state, dict) else {}
-
-
-def write_harness_availability(state: dict[str, Any]) -> None:
-    """Replace the record file in one step, so a concurrent start never reads half of it. A write that fails is
-    dropped: the next failed start records again."""
-    path = harness_availability_path()
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(state))
-        os.replace(tmp, path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-
-
-def record_harness_unavailable(
-    harness: str,
-    reason: str,
-    reset: float | None = None,
-    detail: str = "",
-    now: float | None = None,
-) -> float:
-    """Record verifier `harness` as unavailable until `reset` (when given and in the future, else a default cooldown),
-    never shortening an existing later hold. Returns the recorded `until` epoch."""
-    now = time.time() if now is None else now
-    has_reset = reset is not None and reset > now
-    until = (
-        float(reset)
-        if has_reset and reset is not None
-        else now + HARNESS_UNAVAILABLE_DEFAULT_SECONDS
-    )
-    state = harness_availability_state()
-    prev = state.get(harness)
-    if isinstance(prev, dict):
-        try:
-            prev_until = float(prev.get("until", 0.0))
-        except (TypeError, ValueError):
-            prev_until = 0.0
-        # a live daily-quota cooldown stays one whatever is recorded over it, so its pool still fails over
-        if prev_until > now and prev.get("reason") == DAILY_QUOTA_REASON:
-            reason = DAILY_QUOTA_REASON
-        if prev_until > until:
-            until = prev_until
-            has_reset = bool(prev.get("has_reset")) or has_reset
-    state[harness] = {
-        "reason": reason,
-        "until": until,
-        "has_reset": has_reset,
-        "recorded_at": now,
-        "detail": detail[:240],
-    }
-    write_harness_availability(state)
-    return until
-
-
-def clear_harness_unavailable(harness: str) -> None:
-    """Drop any recorded unavailability for `harness` when the file exists and holds it."""
-    state = harness_availability_state()
-    if harness not in state:
-        return
-    del state[harness]
-    write_harness_availability(state)
-
-
-def agy_model_group(model: str | None) -> str:
-    """The agy quota bucket (`AGY_GROUPS`) a start on `model` spends: `partner` for a model agy serves that is not a
-    Gemini one, else `gemini` (agy's own default model is a Gemini one)."""
-    return "partner" if model and not model.lower().startswith("gemini") else "gemini"
-
-
-def harness_unavailable(
-    harness: str, model: str | None = None, now: float | None = None
-) -> dict[str, Any] | None:
-    """The active unavailability record for `harness` at `now`, else None. For `agy`, also honours `agy-quota.json`'s
-    bucket for `model` (agy_model_group)."""
-    now = time.time() if now is None else now
-    found: dict[str, Any] | None = None
-    entry = harness_availability_state().get(harness)
-    if isinstance(entry, dict):
-        try:
-            until = float(entry.get("until", 0.0))
-        except (TypeError, ValueError):
-            until = 0.0
-        if until > now:
-            found = {
-                "reason": str(entry.get("reason") or "unavailable"),
-                "until": until,
-                "has_reset": bool(entry.get("has_reset")),
-            }
-    if (
-        harness in ("agy", "agy-cloud")
-        and (agy_until := agy_quota_until(now, agy_model_group(model))) is not None
-        and (found is None or agy_until > float(found["until"]))
-    ):
-        found = {"reason": "usage limit", "until": agy_until, "has_reset": True}
-    return found
-
-
-def utc_minute(at: float) -> str:
-    """Epoch seconds as `2026-01-31 14:05Z`."""
-    return f"{datetime.fromtimestamp(at, timezone.utc):%Y-%m-%d %H:%MZ}"
-
-
-def format_unavailable(entry: dict[str, Any]) -> str:
-    """Short human-readable reason for an unavailability record (written into `Harnesses:` and stderr)."""
-    reason = str(entry.get("reason") or "unavailable")
-    until = entry.get("until")
-    if isinstance(until, (int, float)) and until > 0:
-        stamp = utc_minute(float(until))
-        word = "resets" if entry.get("has_reset") else "until"
-        return f"{reason}, {word} {stamp}"
-    return reason
-
-
-def try_again_at(text: str, now: float) -> float | None:
-    """The instant (epoch seconds) of Codex's ``try again at Dec 19th, 2026 2:26 PM``, read in the host's local
-    zone since the message names none; a missing year takes the first one that puts it after ``now``. ``None``
-    when ``text`` has no such time, or it is not after ``now`` or not a real date."""
-    match = TRY_AGAIN_AT.search(text)
-    if not match or match["month"].lower() not in MONTHS:
-        return None
-    month, day = MONTHS.index(match["month"].lower()) + 1, int(match["day"])
-    hour = int(match["hour"]) % 12 + 12 * (match["half"].lower() == "pm")
-    if not 1 <= int(match["hour"]) <= 12:
-        return None
-    this_year = datetime.fromtimestamp(now).year  # noqa: DTZ006
-    years = [int(match["year"])] if match["year"] else [this_year, this_year + 1]
-    for year in years:
-        try:
-            # naive on purpose: the host's zone rules at the target date (a DST change between now and then) apply
-            at = datetime(year, month, day, hour, int(match["minute"])).timestamp()  # noqa: DTZ001
-        except ValueError:
-            continue
-        if at > now:
-            return at
-    return None
-
-
-def harness_reset_time(text: str, now: float) -> float | None:
-    """The provider reset instant (epoch seconds) named in `text`, else None."""
-    if (at := reset_time(text, now)) is not None:
-        return at
-    if (at := try_again_at(text, now)) is not None:
-        return at
-    if (agy := agy_quota_reset(text, now)) is not None:
-        return agy[0]
-    if rel := RELATIVE_RESET.search(text):
-        seconds = sum(
-            int(n) * _UNIT_SECONDS[u.lower()]
-            for n, u in re.findall(
-                r"(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)",
-                rel[1],
-                re.IGNORECASE,
-            )
-        )
-        if seconds > 0:
-            return now + seconds
-    if iso := ISO_RESET.search(text):
-        try:
-            at = datetime.fromisoformat(iso[1].replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
-        if at > now:
-            return at
-    return None
-
-
-def classify_harness_failure(
-    text: str, now: float | None = None
-) -> tuple[str, float | None] | None:
-    """If `text` is a usage-limit or login refusal, return `(reason, reset_epoch_or_None)`, else None."""
-    if not text:
-        return None
-    now = time.time() if now is None else now
-    if HARNESS_USAGE_LIMIT.search(text):
-        return "usage limit", harness_reset_time(text, now)
-    if HARNESS_LOGIN_ERRORS.search(text):
-        return "login", harness_reset_time(text, now)
-    return None
-
-
-def harness_for(name: str | None) -> str:
-    """The loop config's harness (`claude`, `claude-cloud`, `codex`, `agy`, `agy-cloud`) an agent, Omnigent harness
-    or signature word names, else '' (a model family word such as `gemini` names no harness)."""
-    if not name:
-        return ""
-    word = re.match(r"[^/,\s]*", name.strip())[0].lower()  # type: ignore[index]
-    if (cloud := word.removeprefix("acp:")) in ("claude-cloud", "agy-cloud"):
-        return cloud
-    if word in ("cc", "claude", "claude-native", "claude-native-ui") or word.startswith("claude-"):
-        return "claude"
-    if word == "codex" or "codex" in word:
-        return "codex"
-    if word == "agy" or word.startswith("agy-") or "antigravity" in word:
-        return "agy"
-    return ""
-
-
 def harness_of_session(info: dict[str, Any]) -> str:
     """The loop config's harness of a session record, from its harness or agent name, else ''."""
     if "agy-cloud" in (harness_for(str(info.get(f) or "")) for f in ("harness", "agent_name")):
@@ -1187,87 +684,6 @@ def harness_of_session(info: dict[str, Any]) -> str:
         if found := harness_for(str(info.get(field) or "")):
             return found
     return ""
-
-
-def harness_family(harness: str, model: str | None = None) -> str:
-    """The model family a verifier on `harness` running `model` belongs to: Claude Code's `claude`, Codex's `codex`,
-    and agy's its model's (`gemini` for a `gemini-*` model or none, agy's default; else the model's own word)."""
-    if harness in ("claude", "claude-cloud"):
-        return "claude"
-    if harness == "codex":
-        return "codex"
-    if agy_model_group(model) == "gemini":
-        return "gemini"
-    word = (model or "").lower()
-    if word.startswith(("claude", "opus", "sonnet", "haiku")):
-        return "claude"
-    if word.startswith(("gpt", "codex")):
-        return "codex"
-    return "unknown"
-
-
-def author_family(author: str | None) -> str:
-    """The model family of an ``--author`` harness or signature (`agy/<model>/<effort>`), '' when it names no
-    harness."""
-    harness = harness_for(author)
-    if not harness:
-        return ""
-    parts = str(author).strip().split("/")
-    model = parts[1] if len(parts) > 1 and parts[1] != "?" else None
-    return harness_family(harness, model)
-
-
-class CloudPool(NamedTuple):
-    """A vendor-generic cloud harness pool from `loop.yml`'s `cloud.pools.<name>`."""
-
-    name: str
-    agent: str
-    harness_id: str
-    soft_cap: int
-    priority: int = 100
-    weight: float = 1.0
-    enabled: bool = True
-    family: str = ""
-    login: str = ""
-    roles: tuple[str, ...] = ()
-    model: str | None = None
-    effort: str | None = None
-    source: str = ""
-
-
-class PoolSelection(NamedTuple):
-    """The pool `select_cloud_pool` chose, its active session count, reason, all pool counts, and skipped reasons."""
-
-    pool: CloudPool
-    active: int
-    reason: str
-    counts: dict[str, int]
-    skipped: dict[str, str]
-
-
-def configured_cloud_pools(config: Any) -> list[CloudPool]:
-    """Configured cloud pools from `loop_config.cloud_pools(config)`, in layer-merged config order."""
-    if config is None:
-        return []
-    raw = LOOP_CONFIG.cloud_pools(config)
-    return [
-        CloudPool(
-            name=p["name"],
-            agent=p["agent"],
-            harness_id=p["harness_id"],
-            soft_cap=p["soft_cap"],
-            priority=p["priority"],
-            weight=p["weight"],
-            enabled=p["enabled"],
-            family=p["family"],
-            login=p["login"],
-            roles=tuple(p["roles"]),
-            model=p["model"],
-            effort=p["effort"],
-            source=p["source"],
-        )
-        for p in raw.values()
-    ]
 
 
 def _known_cloud_pools(workspace: str | None = None) -> tuple[CloudPool, ...]:
@@ -1295,43 +711,9 @@ def is_cloud_harness(harness: str, pools: Sequence[CloudPool] = ()) -> bool:
     return any(harness == p.harness_id for p in pools)
 
 
-def pool_family(pool: CloudPool, model: str | None = None) -> str:
-    """Model family of `pool` running `model` (else its own), `'unknown'` where nothing says. A pool that runs a
-    built-in harness takes that harness's family, so `family:` never relabels it (`'unknown'` where its name, agent
-    and `harness_id` disagree). A third vendor's is its model's where the model names one, else its `family:`."""
-    model = model or pool.model
-    idents = (pool.harness_id.removeprefix("acp:"), pool.agent, pool.name)
-    builtin = {
-        harness_family(key, model)
-        for key, ids in LOOP_CONFIG.HARNESS_IDS.items()
-        if any(ident in ids for ident in idents)
-    }
-    if builtin:
-        return builtin.pop() if len(builtin) == 1 else "unknown"
-    named = harness_family("", model) if model else "unknown"
-    return named if named != "unknown" else pool.family.strip().lower() or "unknown"
-
-
-def normalize_cross_family(cross_family: str | bool | None) -> str:
-    """Normalize a cross-family constraint to `'off'`, `'preferred'`, or `'required'`."""
-    if isinstance(cross_family, bool):
-        return "preferred" if cross_family else "off"
-    word = str(cross_family or "off").strip().lower()
-    return word if word in ("off", "preferred", "required") else "off"
-
-
-def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
-    """Vendor-generic check for why no online host can run `pool`: empty string when runnable, else reason."""
-    wanted = pool.harness_id
-    try:
-        registered = og.harness(pool.agent)
-        if registered and registered != wanted:
-            return f"no {pool.agent} agent on {wanted} is registered"
-        if not registered:
-            return f"no {pool.agent} agent on {wanted} is registered"
-        rows = og.call("GET", "/v1/hosts").get("hosts") or []
-    except Fail as e:
-        return f"no {pool.name} cloud route: {e}"
+def offers_gap(rows: list[dict], wanted: str) -> str:
+    """Why no online host of ``rows`` can run the cloud harness ``wanted``, else ''; a row that lists no harnesses
+    leaves it to the start."""
     for row in (r for r in rows if r.get("status") == "online"):
         found = row.get("configured_harnesses")
         if configures_cloud(row, wanted) is None:
@@ -1340,6 +722,18 @@ def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
         if state is not False and state not in UNREADY_HARNESS:
             return ""
     return f"no online host offers {wanted}" if rows else ""
+
+
+def cloud_pool_gap(og: Omnigent, pool: CloudPool) -> str:
+    """Vendor-generic check for why no online host can run `pool`: empty string when runnable, else reason."""
+    wanted = pool.harness_id
+    try:
+        if og.harness(pool.agent) != wanted:
+            return f"no {pool.agent} agent on {wanted} is registered"
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+    except Fail as e:
+        return f"no {pool.name} cloud route: {e}"
+    return offers_gap(rows, wanted)
 
 
 def active_cloud_counts(og: Omnigent, pools: Sequence[CloudPool]) -> dict[str, int]:
@@ -1387,35 +781,6 @@ def active_cloud_counts(og: Omnigent, pools: Sequence[CloudPool]) -> dict[str, i
     return counts
 
 
-def pool_cooldown(name: str, now: float | None = None) -> float | None:
-    """When cloud pool `name`'s daily-quota cooldown ends, else None."""
-    entry = harness_unavailable(name, now=now)
-    if entry is None or entry["reason"] != DAILY_QUOTA_REASON:
-        return None
-    return float(entry["until"])
-
-
-def record_pool_cooldown(
-    pools: Sequence[CloudPool], names: Iterable[str], texts: Iterable[str]
-) -> str:
-    """Cool down the pool that one of `names` (an agent, harness or pool name) belongs to when one of `texts`
-    reports its daily quota spent; returns the line saying so, '' when nothing was recorded."""
-    words = {n for n in names if n}
-    pool = next((p for p in pools if words & {p.name, p.agent, p.harness_id}), None)
-    if pool is None:
-        return ""
-    now = time.time()
-    for text in texts:
-        if (reset := daily_quota_reset(text, now)) is not None:
-            until = record_harness_unavailable(
-                pool.name, DAILY_QUOTA_REASON, reset=reset, detail=text, now=now
-            )
-            return (
-                f"cloud pool {pool.name!r} is cooling down until {utc_minute(until)} (daily quota)"
-            )
-    return ""
-
-
 def record_session_cooldown(info: dict, items: list[dict]) -> str:
     """``record_pool_cooldown`` for a failed session: its ``last_task_error`` and what the harness reported since
     the last user message, never the assistant's own words, which may only quote a refusal."""
@@ -1430,409 +795,6 @@ def record_session_cooldown(info: dict, items: list[dict]) -> str:
         (str(info.get("harness") or ""), str(info.get("agent_name") or "")),
         texts,
     )
-
-
-def cooldown_report() -> str:
-    """Each live daily-quota cooldown, one per line."""
-    found = [
-        f"{name}: cooling down until {utc_minute(until)}"
-        for name in sorted(harness_availability_state())
-        if (until := pool_cooldown(name)) is not None
-    ]
-    return "\n".join(found) or "no cloud pool is cooling down"
-
-
-def select_cloud_pool(
-    pools: Sequence[CloudPool],
-    counts: Mapping[str, int],
-    *,
-    role: str = "",
-    preferred: str | None = None,
-    explicit: str | None = None,
-    spillover_only: bool = False,
-    author: str | None = None,
-    cross_family: str | bool = "off",
-    refusal: Callable[[CloudPool], str] | None = None,
-    can_run: Callable[[CloudPool], str] | None = None,
-    model: str | None = None,
-    cooling: Callable[[CloudPool], float | None] = lambda pool: pool_cooldown(pool.name),
-) -> PoolSelection:
-    """Select an eligible cloud pool using vendor-generic load balancing.
-
-    - `explicit`: strict override naming a pool (`name` or `agent`); validates enabled/refusal/required-cross-family
-      and never spills over.
-    - `spillover_only=True` with `preferred`: keeps `preferred` while it is eligible and strictly under `soft_cap`
-      (`active < soft_cap`); spills over to the least-loaded eligible under-cap pool once `preferred` hits `soft_cap`.
-    - Otherwise (automatic balancing): selects the least-loaded eligible pool under `soft_cap`, ranking by
-      `(same_family_penalty, over_cap, active / (soft_cap * weight), priority, active, index)`.
-    - A pool `cooling` returns a time for (its daily quota is spent) is skipped, a `preferred` one too, so the
-      start fails over; with no pool left, the `Fail` lists each cooldown's end. `explicit` ignores cooldowns.
-    - `cross_family`:
-      - `'required'`: excludes pools whose model family matches `author` (or is unknown); fails if none remain.
-      - `'preferred'`: ranks cross-family pools ahead of same-family pools, falling back only if none is eligible.
-      - `'off'`: no family constraint."""
-    mode = normalize_cross_family(cross_family)
-    author_fam = author_family(author) if author else ""
-    all_counts = {p.name: max(0, int(counts.get(p.name, 0))) for p in pools}
-
-    if explicit:
-        found = next((p for p in pools if explicit in (p.name, p.agent, p.harness_id)), None)
-        if found is None:
-            raise Fail(f"unknown cloud pool {explicit!r}")
-        if not found.enabled:
-            raise Fail(f"cloud pool {found.name!r} is disabled (`enabled: false`)")
-        if refusal is not None and (why := refusal(found)):
-            raise Fail(why)
-        if mode == "required" and author_fam:
-            fam = pool_family(found, model)
-            if fam in ("", "unknown", author_fam):
-                raise Fail(
-                    f"cloud pool {found.name!r} ({fam or 'unknown'}) cannot satisfy cross_family: required"
-                    f" against {author} ({author_fam})"
-                )
-        return PoolSelection(
-            found, all_counts.get(found.name, 0), "explicit override", all_counts, {}
-        )
-
-    eligible: list[tuple[int, CloudPool]] = []
-    skipped: dict[str, str] = {}
-    cooled: dict[str, str] = {}
-    for idx, pool in enumerate(pools):
-        if not pool.enabled:
-            skipped[pool.name] = "disabled"
-            continue
-        if role and pool.roles and role not in pool.roles:
-            skipped[pool.name] = f"role {role} not allowed"
-            continue
-        if refusal is not None and (why := refusal(pool)):
-            skipped[pool.name] = why
-            continue
-        if (until := cooling(pool)) is not None:
-            cooled[pool.name] = utc_minute(until)
-            skipped[pool.name] = f"cooling down until {cooled[pool.name]}"
-            continue
-        if can_run is not None and (why := can_run(pool)):
-            skipped[pool.name] = why
-            continue
-        if mode == "required" and author_fam:
-            fam = pool_family(pool, model)
-            if fam in ("", "unknown"):
-                skipped[pool.name] = "unknown model family (cross_family: required)"
-                continue
-            if fam == author_fam:
-                skipped[pool.name] = f"same family as author ({author_fam})"
-                continue
-        eligible.append((idx, pool))
-
-    if spillover_only and preferred:
-        pref_pool_cfg = next(
-            (p for p in pools if preferred in (p.name, p.agent, p.harness_id)),
-            None,
-        )
-        if (
-            pref_pool_cfg is not None
-            and pref_pool_cfg.name in skipped
-            and pref_pool_cfg.name not in cooled
-        ):
-            why = skipped[pref_pool_cfg.name]
-            if why == "disabled":
-                where = f" in {pref_pool_cfg.source}" if pref_pool_cfg.source else ""
-                raise Fail(
-                    f"cloud pool {pref_pool_cfg.name!r} is disabled (`enabled: false`{where})"
-                )
-            raise Fail(f"cloud pool {pref_pool_cfg.name!r} cannot run: {why}")
-
-    if not eligible and cooled:
-        ends = ", ".join(f"{name} until {at}" for name, at in cooled.items())
-        others = ", ".join(f"{n} ({why})" for n, why in skipped.items() if n not in cooled)
-        raise Fail(
-            f"every usable cloud pool is cooling down on its daily quota: {ends}"
-            + (f"; also skipped: {others}" if others else "")
-            + ". Retry after the earliest, or clear with `omnigent_agent.py pool-cooldown clear [pool]`"
-        )
-    if not eligible:
-        details = ", ".join(f"{name} ({why})" for name, why in skipped.items()) or "none configured"
-        raise Fail(f"no eligible cloud pool is available: {details}")
-
-    if spillover_only and preferred:
-        pref_match = next(
-            ((idx, p) for idx, p in eligible if preferred in (p.name, p.agent, p.harness_id)),
-            None,
-        )
-        if pref_match is not None:
-            _, pref_pool = pref_match
-            pref_active = all_counts[pref_pool.name]
-            pref_same_fam = (
-                mode == "preferred"
-                and bool(author_fam)
-                and pool_family(pref_pool, model) in ("", "unknown", author_fam)
-            )
-            has_cross = any(
-                pool_family(p, model) not in ("", "unknown", author_fam) for _, p in eligible
-            )
-            if pref_active < pref_pool.soft_cap and not (pref_same_fam and has_cross):
-                return PoolSelection(
-                    pref_pool,
-                    pref_active,
-                    f"selected {pref_pool.name} ({pref_active}/{pref_pool.soft_cap})",
-                    all_counts,
-                    skipped,
-                )
-
-    def rank_key(item: tuple[int, CloudPool]) -> tuple[bool, bool, float, int, int, int]:
-        idx, p = item
-        active = all_counts[p.name]
-        over_cap = active >= p.soft_cap
-        load_ratio = active / (p.soft_cap * p.weight)
-        same_fam = (
-            mode == "preferred"
-            and bool(author_fam)
-            and pool_family(p, model) in ("", "unknown", author_fam)
-        )
-        return (same_fam, over_cap, load_ratio, p.priority, active, idx)
-
-    _, chosen = min(eligible, key=rank_key)
-    chosen_active = all_counts[chosen.name]
-    pref_pool = next(
-        (p for p in pools if preferred and preferred in (p.name, p.agent, p.harness_id)), None
-    )
-    if pref_pool is not None and pref_pool.name in cooled:
-        why = (
-            f"failover from {pref_pool.name} (cooling down until {cooled[pref_pool.name]})"
-            f" -> {chosen.name} ({chosen_active}/{chosen.soft_cap})"
-        )
-    elif pref_pool is not None and chosen.name != pref_pool.name:
-        pref_active = all_counts[pref_pool.name]
-        if pref_active >= pref_pool.soft_cap:
-            why = (
-                f"spillover from {pref_pool.name} ({pref_active}/{pref_pool.soft_cap})"
-                f" -> {chosen.name} ({chosen_active}/{chosen.soft_cap})"
-            )
-        else:
-            why = (
-                f"balanced from {pref_pool.name} ({pref_active}/{pref_pool.soft_cap})"
-                f" -> {chosen.name} ({chosen_active}/{chosen.soft_cap})"
-            )
-    else:
-        why = f"selected {chosen.name} ({chosen_active}/{chosen.soft_cap})"
-    return PoolSelection(chosen, chosen_active, why, all_counts, skipped)
-
-
-def verifier_candidates(
-    resolved: dict[str, tuple[Any, str]], allowed: list[str] | None = None
-) -> list[dict[str, Any]]:
-    """The loop config's verifier candidates in order, each `{harness, model, effort, source}`: `agents.verifier`'s
-    harness with its model and effort, then each `fallback` entry with its own, so a model only ever runs on the
-    harness its entry names. With no harness set, the `allowed` harnesses (`loop_config.allowed_harnesses`) in order,
-    the first taking any model and effort the config sets and the others their harness's own."""
-    harness, source = resolved["harness"]
-    model, effort = resolved["model"][0], resolved["effort"][0]
-    found: list[dict[str, Any]] = []
-    if harness:
-        found.append({"harness": harness, "model": model, "effort": effort, "source": source})
-        for entry in resolved["fallback"][0] or []:
-            if isinstance(entry, dict) and entry.get("harness"):
-                found.append(
-                    {
-                        "harness": entry["harness"],
-                        "model": entry.get("model"),
-                        "effort": entry.get("effort"),
-                        "source": f"{resolved['fallback'][1]} fallback",
-                    }
-                )
-    else:
-        for n, name in enumerate(allowed or []):
-            first = n == 0
-            found.append(
-                {
-                    "harness": name,
-                    "model": model if first else None,
-                    "effort": effort if first else None,
-                    "source": resolved["model"][1] if first and model else "default",
-                }
-            )
-    return found
-
-
-def candidate_name(candidate: dict[str, Any]) -> str:
-    """A candidate as the `Harnesses:` record names it: `<harness>`, or `<harness>/<model>` where a model is set."""
-    model = candidate.get("model")
-    return f"{candidate['harness']}/{model}" if model else str(candidate["harness"])
-
-
-def select_verifier_harness(
-    candidates: list[dict[str, Any]],
-    requested: str | None = None,
-    author: str | None = None,
-    now: float | None = None,
-    can_run: Callable[[str], str] | None = None,
-    model: str | None = None,
-    cross_family: bool | str = False,
-    refusal: Callable[[str], str] | None = None,
-    cloud_pools: Sequence[CloudPool] = (),
-    pool_counts: Mapping[str, int] | None = None,
-) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
-    """Pick the verifier candidate for this start, and each candidate's state at it.
-
-    Returns `(chosen, states)`, `states` holding `(candidate, state, reason)` for every candidate in order, state
-    `selected`, `available` or `unavailable`:
-    - `requested` (a `--harness` flag, or the positional agent's harness where not Codex's) is the one candidate run:
-      its own entry, else the first fallback entry on that harness, else that harness on its own model (added to the
-      record), on `model` (a `--model` flag) where given, so its availability is the model's that runs (agy's quota
-      bucket); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
-      still sees an other-family candidate that was available.
-    - Otherwise walks `candidates` in order (with `cross_family`, `preferred` tries other-family ones before the
-      `author`'s own family, and `required` excludes same-family ones), skipping one recorded unavailable at `now`
-      (a usage limit, a login refusal, agy's quota bucket for its model), or that `can_run(harness)` says can't run
-      here (e.g. no agy on this host: recorded `available (skipped: <why>)`, since another host could run it, so the
-      gate's `when_unavailable` is never weakened). When `cloud_pools` and `pool_counts` are provided, eligible cloud
-      pool candidates are load-balanced by `(over_cap, active / (soft_cap * weight), priority, active)` and enabled
-      verifier pools not yet listed in `candidates` are appended as spillover candidates. None left is a `Fail` naming
-      every candidate's reason.
-    A candidate `refusal(harness)` names a reason against (outside `harnesses:`) is skipped with one line, and a
-    `requested` one refused with that reason.
-    A candidate's model is only ever its own entry's: never another harness's."""
-    now = time.time() if now is None else now
-    cf_mode = normalize_cross_family(cross_family)
-    pool_by_name = {p.name: p for p in cloud_pools}
-    if not requested and cloud_pools and pool_counts is not None:
-        listed = {c["harness"] for c in candidates}
-        extras = [
-            {
-                "harness": p.name,
-                "model": p.model,
-                "effort": p.effort,
-                "source": p.source or "cloud.pools",
-            }
-            for p in cloud_pools
-            if p.enabled and (not p.roles or "verifier" in p.roles) and p.name not in listed
-        ]
-        if extras:
-            candidates = [*candidates, *extras]
-    asked: int | None = None
-    if requested:
-        asked = next((i for i, c in enumerate(candidates) if c["harness"] == requested), None)
-        if asked is None:
-            pool_meta = pool_by_name.get(requested)
-            candidates = [
-                *candidates,
-                {
-                    "harness": requested,
-                    "model": pool_meta.model if pool_meta else None,
-                    "effort": pool_meta.effort if pool_meta else None,
-                    "source": "flag",
-                },
-            ]
-            asked = len(candidates) - 1
-        if model:
-            candidates = [*candidates]
-            candidates[asked] = {**candidates[asked], "model": model}
-    if requested and refusal is not None and (why := refusal(requested)):
-        raise Fail(why)
-    states: list[tuple[dict[str, Any], str, str]] = []
-    for c in candidates:
-        pool_meta = pool_by_name.get(c["harness"])
-        if pool_meta is not None and not pool_meta.enabled:
-            states.append((c, "unavailable", "pool disabled"))
-        elif pool_meta is not None and pool_meta.roles and "verifier" not in pool_meta.roles:
-            states.append((c, "unavailable", "role verifier not allowed"))
-        elif refusal is not None and refusal(c["harness"]):
-            print(f"verifier harness {c['harness']} skipped: not in `harnesses:`", file=sys.stderr)
-            states.append((c, "unavailable", "not in harnesses"))
-        elif (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
-            states.append((c, "unavailable", format_unavailable(unavail)))
-        else:
-            states.append((c, "available", ""))
-    if asked is not None:
-        c, state, reason = states[asked]
-        if state == "unavailable":
-            if requested in ("agy", "agy-cloud") and (
-                agy_until := agy_quota_until(now, agy_model_group(c["model"]))
-            ):
-                raise Fail(
-                    f"--harness {requested}: Antigravity's quota is out until"
-                    f" {datetime.fromtimestamp(agy_until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner);"
-                    " start the verifier on Codex (--harness codex) until then"
-                )
-            raise Fail(f"verifier harness {requested!r} is unavailable ({reason})")
-        states[asked] = (c, "selected", "")
-        return c, states
-    own_family = author_family(author)
-
-    def candidate_family(c: dict[str, Any]) -> str:
-        pool_meta = pool_by_name.get(c["harness"])
-        if pool_meta is not None:
-            return pool_family(pool_meta, c.get("model"))
-        return harness_family(c["harness"], c.get("model"))
-
-    first_cloud = next(
-        (idx for idx, (c, _, _) in enumerate(states) if c["harness"] in pool_by_name), len(states)
-    )
-
-    def candidate_rank(i: int) -> tuple[bool, int, bool, float, int, int, int]:
-        c = states[i][0]
-        fam = candidate_family(c)
-        same_fam = (
-            cf_mode == "preferred" and bool(own_family) and fam in ("", "unknown", own_family)
-        )
-        pool_meta = pool_by_name.get(c["harness"])
-        if pool_meta is not None and pool_counts is not None:
-            active = max(0, int(pool_counts.get(pool_meta.name, 0)))
-            over_cap = active >= pool_meta.soft_cap
-            load_ratio = active / (pool_meta.soft_cap * pool_meta.weight)
-            group = 0 if first_cloud == 0 else 1
-            return (same_fam, group, over_cap, load_ratio, pool_meta.priority, active, i)
-        group = 0 if i < first_cloud else (1 if first_cloud == 0 else 2)
-        return (same_fam, group, False, 0.0, 100, 0, i)
-
-    if pool_counts is not None and pool_by_name:
-        order = sorted(range(len(states)), key=candidate_rank)
-    else:
-        order = sorted(
-            range(len(states)),
-            key=lambda i: (
-                cf_mode == "preferred"
-                and bool(own_family)
-                and candidate_family(states[i][0]) == own_family
-            ),
-        )
-    chosen: int | None = None
-    for i in order:
-        c, state, reason = states[i]
-        if state != "available" or reason:
-            continue
-        if cf_mode == "required" and own_family:
-            fam = candidate_family(c)
-            if fam in ("", "unknown", own_family):
-                states[i] = (c, "available", f"skipped: same family as author ({own_family})")
-                continue
-        if can_run is not None and (why := can_run(c["harness"])):
-            # skipped here, yet another host could run it: recorded available, so the gate is never weakened
-            states[i] = (c, "available", f"skipped: {why}")
-            continue
-        chosen = i
-        break
-    if chosen is None:
-        reasons = [  # one `harnesses:` leaves out says which file to edit; the recorded line keeps its short reason
-            f"{candidate_name(c)} ({(refusal and refusal(c['harness'])) or reason or state})"
-            for c, state, reason in states
-        ]
-        raise Fail(f"no verifier harness is available: {', '.join(reasons) or 'none configured'}")
-    states[chosen] = (states[chosen][0], "selected", "")
-    return states[chosen][0], states
-
-
-def harness_record(states: list[tuple[dict[str, Any], str, str]], model: str | None = None) -> str:
-    """The `Harnesses: ...` line recording each candidate's state at verifier start, the selected one named with
-    `model` (what the start runs, where it differs from its entry's) so the gate reads its model family. A candidate
-    named twice (a repeated entry, or the selected one's run model naming another) is recorded once, as selected where
-    either is, since the gate refuses a duplicate."""
-    entries: dict[str, str] = {}
-    for c, state, reason in states:
-        name = candidate_name({**c, "model": model or c["model"]} if state == "selected" else c)
-        if name not in entries or state == "selected":
-            entries[name] = f"{name}={state} ({reason})" if reason else f"{name}={state}"
-    return "Harnesses: " + "; ".join(entries.values())
 
 
 # ``relay --from``'s first line: a notice from a task or an agent, which a reader must not take for
@@ -1998,27 +960,6 @@ A message that adds no task (a relay, a notice, a correction) is answered in the
 A wait on a person (a decision, an approval, a pick, a sign-off) ends `USER NEEDED`, never `STILL WORKING`. Only a message that starts with `Park: ` tells you to park; after it, end `PARKED: <why>. Report: {report}`, and never otherwise.
 
 """.replace("@LOOP@", LOOP)
-
-
-def _resolver() -> Any:
-    """This folder's `_installed.py`, the one lookup of a skill another package ships, loaded by path under a name of
-    this module's: this script is imported from anywhere, and another skill's copy may already be loaded."""
-    name = f"{__name__}_installed"
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).resolve().with_name("_installed.py")
-        )
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules[name] = module
-    return sys.modules[name]
-
-
-def installed(skill: str) -> Path | None:
-    """The scripts folder of `skill`, which another package ships, from the tree this script runs from, else from
-    Claude Code's cache when that tree holds none (`_installed.py`); None when neither holds it."""
-    return _resolver().found(skill)
 
 
 def _load_gatekeeper() -> Any:
@@ -2221,15 +1162,6 @@ def unprefixed(text: str) -> str:
 CLOUD_LEAD_ENDING = re.compile(r"[\s*_#>-]*(DONE|USER NEEDED|STILL WORKING|PARKED):")
 
 
-def resolve_role(role: str) -> str:
-    """``--role`` as a file path: a path that is a file stays; a bare role name (``worker``, ``verifier``,
-    ``lead``) is the installed role file of that name (a cloud child gets its text, so its launch dir needs no
-    copy); anything else is left as given."""
-    if Path(role).is_file() or not (found := role_files().get(role)):
-        return role
-    return str(found)
-
-
 # the loop's rule markers (tests/test_loop_rule_registry.py reads them on disk): a brief needs none of them
 RULE_MARKER = re.compile(
     r"^[ \t]*<!-- (?:rule|ref-rule): [a-z0-9-]+ -->[ \t]*\n|<!-- (?:rule|ref-rule): [a-z0-9-]+ --> ?",
@@ -2250,11 +1182,9 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
         return ""
     # A lead's role file is the lead half of the loop's SKILL.md, which states the rules every role shares
     # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
-    skill = Path(role).with_name("SKILL.md") if Path(role).stem == "lead" else None
-    skill = skill if skill and skill.is_file() else None
+    skill = CHOICE.lead_skill(role)
     if not inline:
-        also = f" and {skill}" if skill else ""
-        return f"Your role file is {role}; read it{also} first.\n"
+        return str(CHOICE.role_sentence(role))
     shared = f"<skill-file>\n{bare(skill.read_text())}\n</skill-file>\n" if skill else ""
     # a cloud lead's own rules (the bridge's session tools, the VM's limits), which a host lead never loads
     venue = Path(role).with_name(f"cloud-{Path(role).name}") if skill and cloud else None
@@ -2556,19 +1486,15 @@ def pr_where(
 
 
 def repo_slug(cwd: Path | None = None) -> str:
-    """``owner/name`` of the GitHub repository of ``cwd`` (default: this one) (``gh repo view``); a failure is a ``Fail``."""
-    args = ("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-    slug = (gh(*args, cwd=cwd) if cwd else gh(*args)).strip()
-    if not re.fullmatch(r"[^/\s]+/[^/\s]+", slug):
-        raise Fail(f"gh repo view named no repository: {slug[:80]!r}")
-    return slug
+    """``owner/name`` of the GitHub repository of ``cwd`` (default: this one); a failure is a ``Fail``."""
+    return str(CHOICE.repo_slug(cwd, gh))
 
 
-class Fail(Exception):
-    """A reason to exit nonzero. ``status`` is the HTTP status of the answer that caused it, when there was one."""
-
-    code = 1
-    status: int | None = None
+def job_of(
+    role: str, brief: str, workspace: str, local: bool, pr: int | None
+) -> Callable[[], dict[str, str | None]]:
+    """What a `by_size` or `by_risk` entry matches for this start (``choice.job_attributes``), read when asked."""
+    return lambda: CHOICE.job_attributes(role, brief, workspace, local, pr, gh, repo_slug)
 
 
 class OverCapacity(Fail):
@@ -3509,16 +2435,6 @@ class Omnigent:
         ]
 
 
-def checkout_root(workspace: str) -> str:
-    """The root of ``workspace``'s checkout, else empty."""
-    return subprocess.run(
-        ["git", "-C", workspace, "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,  # no checkout: no project files
-    ).stdout.strip()
-
-
 def read_json(path: Path) -> dict:
     """``path``'s JSON object, else empty: missing, unreadable or not an object."""
     try:
@@ -4067,11 +2983,6 @@ def autocompact_args(
     return ["--autocompact", size]
 
 
-SIZES = ("XS", "S", "M", "L", "XL")
-
-
-ROLES = ("lead", "worker", "verifier", "helper")
-RISKS = ("low", "medium", "high", "critical")
 # the agent each concrete harness of loop.yml starts
 HARNESS_AGENTS = {
     "claude": "claude",
@@ -4082,18 +2993,6 @@ HARNESS_AGENTS = {
 }
 
 
-def _load_loop_config() -> Any:
-    """``loop_config.py`` beside this file, the one resolver of the loop's operational config, loaded by path under a
-    name of this module's, as ``claude_environments.py`` is."""
-    path = Path(__file__).resolve().with_name("loop_config.py")
-    spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-LOOP_CONFIG = _load_loop_config()
 _CONFIGS: dict[
     tuple, Any
 ] = {}  # each config read, by workspace, host, setup flag and the local files' mtimes
@@ -4175,154 +3074,74 @@ def resolve(
     return dict(LOOP_CONFIG.resolve(config, role, job, flags))
 
 
-def _pool_can_run(
-    og: Omnigent,
-    pool: CloudPool,
-    *,
-    host_only: bool = False,
-    model: str | None = None,
-    now: float | None = None,
-) -> str:
-    """Whether `pool` can run right now: empty string if runnable, else skip reason."""
-    if host_only:
-        return "cloud.worker: none"
-    unavail = harness_unavailable(pool.name, model or pool.model, now)
-    if unavail is not None:
-        return format_unavailable(unavail)
-    return cloud_pool_gap(og, pool)
+def start_probe(og: Omnigent, pools: Sequence[CloudPool], host: str | None) -> Callable[[str], str]:
+    """What ``choice.choose`` asks of this backend: why no session can run a candidate, else ''. ``host``: `--host`."""
+    by_name = {pool.name: pool for pool in pools}
+
+    def probe(name: str) -> str:
+        if name in by_name:
+            return cloud_pool_gap(og, by_name[name])
+        if name in ("claude-cloud", "agy-cloud"):
+            return cloud_verifier_gap(og, name)
+        if name == "agy" and not host and not local_offers_agy(og):
+            return "no agy on this host: needs --host"
+        return ""
+
+    return probe
 
 
-def _take_pool_settings(args: argparse.Namespace, pool: CloudPool) -> str:
-    """Give a start the model and effort of the pool it moved to, since another pool's ids don't run there; returns
-    the words naming each explicit one this drops, '' when none."""
-    dropped = [
-        f"{flag} {given}"
-        for flag, given, own in (
-            ("--model", args.model, pool.model),
-            ("--effort", args.effort, pool.effort),
-        )
-        if given and given != own
-    ]
-    args.model, args.effort = pool.model, pool.effort
-    args.verifier_pick = (pool.model, pool.effort, pool.source or "cloud.pools")
-    return f"; dropped {', '.join(dropped)}" if dropped else ""
-
-
-def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
-    """The agent a start's ``--harness`` (provenance ``flag``, beating the positional agent) or ``auto`` names: the one
-    the loop config's ``agents.<role>.harness`` runs (#3039), for the start's role (a lead's with ``--top-level``),
-    resolved as its model is, a ``by_size`` or ``by_risk`` entry included. When `cloud.pools` is configured and no
-    explicit `--harness` flag was passed, queries active cloud sessions and picks the least-loaded eligible pool under
-    its soft-cap. None set is a ``Fail``: name the agent."""
+def chosen_agent(og: Omnigent, args: argparse.Namespace) -> str:
+    """The agent of a start that isn't a verifier's: the one ``--harness`` names, else for ``auto`` the one the loop
+    config's ``agents.<role>.harness`` runs (#3039), else the positional agent's cloud pool while it is under its
+    `soft_cap`, and the least-loaded one past it (#5357). ``choice.choose`` picks it for the start's role (a lead's with
+    ``--top-level``). No harness configured for ``auto`` is a ``Fail``: name the agent."""
     role = Path(args.role).stem if args.role else "lead" if args.top_level else ""
     host_id = og.host(args.host) if args.host else None
     workspace = str(args.workspace or os.getcwd())
     local = not host_id or host_id == og.host_id
-    brief = text_or_file(args.brief)[0]
     config = agent_config(workspace, og, host_id)
     pools = configured_cloud_pools(config)
-    flag_harness = getattr(args, "harness", None)
-    if flag_harness:
-        matched_pool = next(
-            (p for p in pools if flag_harness in (p.name, p.agent, p.harness_id)), None
-        )
-        if matched_pool is not None:
-            configs = harness_configs(workspace, og, host_id)
-            selection = select_cloud_pool(
-                pools,
-                {},
-                role=role,
-                explicit=matched_pool.name,
-                refusal=lambda p: harness_refusal(configs, p.harness_id),
-            )
-            agent = alias(selection.pool.agent)
-            if not args.model and selection.pool.model:
-                args.model = selection.pool.model
-            if not args.effort and selection.pool.effort:
-                args.effort = selection.pool.effort
-            print(f"agent: {agent} (harness {selection.pool.name}, from flag)", file=sys.stderr)
-            return agent
-    got = resolve(
-        config,
-        role,
-        lambda: job_attributes(role, brief, workspace, local, args.pr),
-        {"harness": flag_harness},
-    )
-    harness, source = got["harness"]
-    if (
-        not flag_harness
-        and pools
-        and (not harness or any(harness in (p.name, p.agent) for p in pools))
-    ):
-        configs = harness_configs(workspace, og, host_id)
-        cloud_worker_val, _ = config.value("cloud", "worker")
-        host_only = str(cloud_worker_val or "").strip().lower() == "none"
-        counts = active_cloud_counts(og, pools)
-        selection = select_cloud_pool(
-            pools,
-            counts,
-            role=role,
-            preferred=harness or None,
-            refusal=lambda p: harness_refusal(configs, p.harness_id),
-            can_run=lambda p: _pool_can_run(
-                og, p, host_only=host_only, model=args.model if p.name == harness else p.model
-            ),
-            model=args.model,
-        )
-        agent = alias(selection.pool.agent)
-        dropped = ""
-        if selection.pool.name != harness:
-            dropped = _take_pool_settings(args, selection.pool)
-        print(
-            f"cloud pool: {selection.reason}{dropped}\n"
-            f"agent: {agent} (pool {selection.pool.name}, from {selection.pool.source or source})",
-            file=sys.stderr,
-        )
-        return agent
-    if not harness:
+    if args.chosen is not None:  # agents.py chose: only the agent that runs it is named here
+        args.verifier_pick = (args.model, args.effort, "agents.py")
+        pool = next((p for p in pools if p.name == args.harness), None)
+        return alias(pool.agent if pool else HARNESS_AGENTS.get(args.harness, args.harness))
+    keep = ""
+    if not args.harness and args.agent != "auto":
+        keep = next((p.name for p in pools if args.agent in (p.name, p.agent, p.harness_id)), "")
+        if not keep:
+            return str(args.agent)
+    job = job_of(role, text_or_file(args.brief)[0], workspace, local, args.pr)
+    if not (args.harness or keep or pools or resolve(config, role, job)["harness"][0]):
         raise Fail(
             f"auto: the loop config sets no agents.{role or '<role>'}.harness (nor agents.harness): name the agent"
         )
-    agent = alias(HARNESS_AGENTS.get(harness, harness))
-    print(f"agent: {agent} (harness {harness}, from {source})", file=sys.stderr)
-    return agent
-
-
-def balanced_positional_agent(og: Omnigent, args: argparse.Namespace) -> str:
-    """For a positional cloud agent (no `--harness`, not `auto`) when `cloud.pools` is configured: keep the requested
-    pool while it is under its `soft_cap`, and automatically spill over to the least-loaded eligible under-cap pool
-    once the requested pool reaches or exceeds its `soft_cap`."""
-    host_id = og.host(args.host) if args.host else None
-    workspace = str(args.workspace or os.getcwd())
-    config = agent_config(workspace, og, host_id)
-    pools = configured_cloud_pools(config)
-    if not pools:
-        return args.agent
-    matched = next((p for p in pools if args.agent in (p.name, p.agent, p.harness_id)), None)
-    if matched is None:
-        return args.agent
-    role = Path(args.role).stem if args.role else "lead" if args.top_level else ""
     configs = harness_configs(workspace, og, host_id)
-    cloud_worker_val, _ = config.value("cloud", "worker")
-    host_only = str(cloud_worker_val or "").strip().lower() == "none"
-    counts = active_cloud_counts(og, pools)
-    selection = select_cloud_pool(
-        pools,
-        counts,
-        role=role,
-        preferred=matched.name,
-        spillover_only=True,
-        refusal=lambda p: harness_refusal(configs, p.harness_id),
-        can_run=lambda p: _pool_can_run(
-            og, p, host_only=host_only, model=args.model if p.name == matched.name else p.model
-        ),
-        model=args.model,
+    choice = CHOICE.choose(
+        config,
+        role,
+        job,
+        {"harness": args.harness, "model": args.model, "effort": args.effort},
+        start_probe(og, pools, args.host),
+        refusal=lambda harness: harness_refusal(configs, harness),
+        counts=lambda pools: active_cloud_counts(og, pools),
+        keep=keep,
     )
-    chosen_agent = alias(selection.pool.agent)
-    if selection.pool.name != matched.name:
-        dropped = _take_pool_settings(args, selection.pool)
-        print(f"cloud pool: {selection.reason}{dropped}", file=sys.stderr)
-    return chosen_agent
+    agent = alias(
+        choice.pool.agent if choice.pool else HARNESS_AGENTS.get(choice.name, choice.name)
+    )
+    if choice.pool and (args.harness or not choice.own_entry):
+        args.model, args.effort = choice.model, choice.effort
+    elif not choice.own_entry:  # a fallback's own model and effort, never the first entry's
+        if choice.note:  # its flags were given for another vendor's harness
+            args.model = args.effort = None
+        args.verifier_pick = (choice.model, choice.effort, choice.source)
+    if keep and choice.name == keep:
+        return agent
+    kind = "pool" if choice.pool and choice.note else "harness"
+    said = f"agent: {agent} ({kind} {choice.name}, from {choice.source})"
+    note = f"cloud pool: {choice.note}" if kind == "pool" else choice.note
+    print((f"{note}\n" if note else "") + said, file=sys.stderr)
+    return agent
 
 
 def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
@@ -4332,71 +3151,6 @@ def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
     return [
         x for key in ("model", "effort") if helper[key][0] for x in (f"--{key}", helper[key][0])
     ]
-
-
-def brief_issue_labels(brief: str, workspace: str, local: bool) -> list[str]:
-    """The label names of the issues `brief` names (`#N` or an issue URL); one that can't be read says nothing."""
-    names: list[str] = []
-    refs = re.findall(r"github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)|(?<![\w/])#(\d+)", brief)
-    for repo, number, bare in dict.fromkeys(refs):
-        try:
-            slug = repo or repo_slug(Path(workspace) if local and workspace else None)
-            names += gh(
-                "api", f"repos/{slug}/issues/{number or bare}", "--jq", ".labels[].name"
-            ).splitlines()
-        except Fail as e:
-            print(
-                f"issue {number or bare} unread, so it says nothing of the job: {e}",
-                file=sys.stderr,
-            )
-    return names
-
-
-def job_attributes(
-    role: str, brief: str, workspace: str, local: bool, pr: int | None
-) -> dict[str, str | None]:
-    """What a `by_<key>` entry matches on: a lead's `size` (the largest size label on the issues its brief names), a
-    worker's `risk` (the highest risk label on them) and a verifier's `risk` (`check rerun`'s rating of its PR, so a
-    PR the gate rates high never gets the low entry). None where nothing says, which matches no entry."""
-    if role == "verifier":
-        folder = installed("gatekeeper")
-        if folder is None or not pr or not local:
-            return {"risk": None}
-        # `check rerun` rates the PR in the workspace's own repository and writes nothing (`check merge` flags it)
-        cmd = [
-            "uv",
-            "run",
-            "-q",
-            "--script",
-            str(folder / "gatekeeper.py"),
-            "check",
-            "rerun",
-            str(pr),
-        ]
-        try:
-            done = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                stdin=subprocess.DEVNULL,
-                timeout=120,
-                check=False,
-                cwd=checkout_root(workspace) or workspace,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return {"risk": None}
-        found = re.search(
-            rf"^PR #{pr}: rerun: .*\(rated ({'|'.join(RISKS)})\)", done.stdout, re.MULTILINE
-        )
-        return {"risk": found[1] if found else None}
-    if role not in ("lead", "worker"):
-        return {}
-    names = brief_issue_labels(brief, workspace, local)
-    if role == "lead":
-        sizes = [n[5:] for n in names if n[5:] in SIZES and n.startswith("size:")]
-        return {"size": max(sizes, key=SIZES.index) if sizes else None}
-    risks = [n[5:] for n in names if n[5:] in RISKS and n.startswith("risk:")]
-    return {"risk": max(risks, key=RISKS.index) if risks else None}
 
 
 def project_name() -> str:
@@ -8249,11 +7003,11 @@ def start(
     got = resolve(
         config,
         role_name,
-        lambda: job_attributes(role_name, brief, workspace or os.getcwd(), local, about),
+        job_of(role_name, brief, workspace or os.getcwd(), local, about),
         {"model": model, "effort": effort},
     )
     if chosen is not None:
-        # a verifier's candidate (verifier_candidates): its own entry's model and effort, never another harness's
+        # a verifier's candidate (choice.py's): its own entry's model and effort, never another harness's
         own_model, own_effort, own_source = chosen
         got["model"] = (
             (model, "flag") if model else (own_model, own_source if own_model else "harness")
@@ -9912,14 +8666,11 @@ def denied(text: str) -> None:
 def gh(*args: str, timeout: float = HTTP_SECONDS, cwd: Path | None = None) -> str:
     """``gh``'s output, run in this checkout (or ``cwd``) with its login; a failure is a ``Fail``."""
     try:
-        return subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=timeout, check=True, cwd=cwd
-        ).stdout
-    except (OSError, subprocess.SubprocessError) as e:
-        why = (getattr(e, "stderr", "") or str(e)).strip()
-        if wait := rate_wait(why):
-            raise RateLimited(f"gh {' '.join(args)}: {why}", wait) from e
-        raise Fail(f"gh {' '.join(args)}: {why}") from e
+        return str(CHOICE.gh(*args, timeout=timeout, cwd=cwd))
+    except CHOICE.GhFail as e:
+        if wait := rate_wait(e.why):
+            raise RateLimited(str(e), wait) from e
+        raise
 
 
 DRY: dict[str, float] = {}  # a bucket rate_wait read as empty -> its reset (epoch seconds)
@@ -11495,32 +10246,22 @@ def cloud_verifier_gap(og: Omnigent, harness: str) -> str:
         rows = og.call("GET", "/v1/hosts").get("hosts") or []
     except Fail as e:
         return f"no {harness} cloud route: {e}" if harness == "agy-cloud" else ""
-    for row in (r for r in rows if r.get("status") == "online"):
-        found = row.get("configured_harnesses")
-        if configures_cloud(row, wanted) is None:
-            return ""
-        state = found.get(wanted, False) if isinstance(found, dict) else wanted in found  # type: ignore[union-attr, operator]
-        if state is not False and state not in UNREADY_HARNESS:
-            return ""
-    return f"no online host offers {wanted}" if rows else ""
+    return offers_gap(rows, wanted)
 
 
 def apply_verifier_harness(
     args: argparse.Namespace,
     harness: str,
     explicit: bool = False,
-    mark_same_family: bool = True,
     model: str | None = None,
     pool: CloudPool | None = None,
 ) -> None:
     """Point a verifier start at the agent of its candidate `harness`, the one switch: `codex` runs Codex, `agy` agy
     (bypass mode, which agy needs to run unattended), `agy-cloud` agy in a cloud VM (no host login or `--host`, on a
     model at or above the floor, refuse_low_tier) and `claude` or `claude-cloud` a fresh Claude session of any
-    model, the author's own included, marked same-family unless --author names another family (or `mark_same_family`
-    is off: a positional claude agent, where --same-family stays the caller's): a fresh session given only the code and
-    the spec is what makes a verifier independent. Refused where the harness can't run, naming the fix, since a
-    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. agy's quota is read
-    for the model that runs: --model, else the candidate's `model`."""
+    model, the author's own included: a fresh session given only the code and the spec is what makes a verifier
+    independent. Refused where the harness can't run, naming the fix, since a
+    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. Its quota is choice.py's to read."""
     if harness == "agy":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
             if cloud_agy_route(os.environ) != "same machine":
@@ -11534,58 +10275,30 @@ def apply_verifier_harness(
                 )
             # the login is here: the pass runs in this VM, not through an Omnigent session
             raise Fail(cloud_agy_pass(args))
-        runs = args.model or model
-        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
-            raise Fail(
-                "--harness agy: Antigravity's quota is out until"
-                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); start the"
-                " verifier on Codex (--harness codex) until then"
-            )
         if not args.host and explicit:
             raise Fail("--harness agy runs agy on a host that has it logged in: pass --host")
         args.agent = AGY_AGENT
         args.permission_mode = args.permission_mode or BYPASS
         return
     if harness == "agy-cloud":
-        runs = args.model or model
-        refuse_low_tier(runs)
-        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
-            raise Fail(
-                "--harness agy-cloud: Antigravity's quota is out until"
-                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner)"
-            )
+        refuse_low_tier(args.model or model)
     if harness == "codex":
         if harness_for(args.agent) != "codex":
             args.agent = "codex"
         return
     agent_name = pool.agent if pool is not None else HARNESS_AGENTS.get(harness, harness)
     args.agent = alias(agent_name)
-    if (
-        mark_same_family
-    ):  # a positional claude agent leaves --same-family to the caller, its break glass
-        family = author_family(getattr(args, "author", None))
-        own = (
-            pool_family(pool, args.model or model)
-            if pool is not None
-            else harness_family(harness, args.model or model)
-        )
-        args.same_family = args.same_family or family in ("", own)
 
 
 VERIFIER_WORDS = re.compile(r"\bverif(?:y|ier|iers|ication)\b", re.IGNORECASE)
 
 
 def verifier_without_role(args: argparse.Namespace) -> bool:
-    """Whether a start that is not a verifier's role reads as one: it names a PR and a verifier by ``--same-family`` or
-    by its title or report name. A fallback started so posts a plain PR comment in no format the gatekeeper reads
+    """Whether a start that is not a verifier's role reads as one: it names a PR, and a verifier by its title or
+    report name. A fallback started so posts a plain PR comment in no format the gatekeeper reads
     (#2573)."""
     return bool(
-        args.pr
-        and (
-            getattr(args, "same_family", False)
-            or VERIFIER_WORDS.search(args.title)
-            or VERIFIER_WORDS.search(args.report.stem)
-        )
+        args.pr and (VERIFIER_WORDS.search(args.title) or VERIFIER_WORDS.search(args.report.stem))
     )
 
 
@@ -11705,26 +10418,6 @@ def add_standing(path: Path, text: str) -> None:
 
 def reason(e: Exception) -> str:
     return str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
-
-
-def text_or_file(arg: str) -> tuple[str, Path | None]:
-    """A brief or message argument: the file it names, read, and that file; else the text itself
-    and None, when it reads as text (it holds whitespace, or is too long for a file name). One word
-    naming no file (nothing there, a directory, a path through a file) is a usage error (exit 2),
-    since it is most likely a mistyped path; a file that exists but can't be read exits 1."""
-    try:
-        return Path(arg).read_text(), Path(arg)
-    except OSError as e:
-        no_file = isinstance(e, (FileNotFoundError, IsADirectoryError, NotADirectoryError))
-        if e.errno == errno.ENAMETOOLONG or (no_file and re.search(r"\s", arg)):
-            return arg, None
-        error = Fail(
-            f"{arg}: no such file; pass a file or the text itself"
-            if no_file
-            else f"{arg}: {reason(e)}"
-        )
-        error.code = 2 if no_file else 1
-        raise error from e
 
 
 def keeps(args: argparse.Namespace, verifier: bool) -> bool:
@@ -11917,19 +10610,14 @@ def parser() -> argparse.ArgumentParser:
         )
         p.add_argument(
             "--author",
-            choices=AGENTS,
-            help="model family that wrote the diff; a verifier of the same family needs --same-family; without --role"
-            " the child takes the verifier role",
+            metavar="SIGNATURE",
+            help="who wrote what a verifier reads: a harness (claude, codex, agy) or its signature"
+            " (<harness>/<model>/<effort>); a verifier of that family is refused only where"
+            " `cross_family: required` asks for another; without --role the child takes the verifier role",
         )
         p.add_argument(
-            "--author-model",
-            help="the model that wrote the diff; not checked, since a verifier may run any --model",
-        )
-        p.add_argument(
-            "--same-family",
-            action="store_true",
-            help="verify with the author's own family when the other is unavailable; the PR body says so",
-        )
+            "--chosen", metavar="RECORD", help=argparse.SUPPRESS
+        )  # agents.py's own: it chose
         p.add_argument(
             "--self-worktree",
             action="store_true",
@@ -12648,7 +11336,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             ok, line = capacity(cpu=not args.cloud)
             print(line)
             return 0 if ok else 1
-        if args.cmd in ("run", "start") and args.author and args.role is None:
+        if (
+            args.cmd in ("run", "start")
+            and args.author
+            and args.role is None
+            and args.chosen is None
+        ):
+            # agents.py (--chosen) always has a role, and passes it on only when it has a file;
             # only a verifier has an author to name; without the role its report has no format the gate reads (#948)
             args.role = resolve_role("verifier")
             print(f"--author without --role: a verifier, role file {args.role}", file=sys.stderr)
@@ -12914,18 +11608,21 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 err.code = 2
                 raise err
         if args.cmd in ("run", "start") and not verifier:
-            if args.harness or args.agent == "auto":
-                args.agent = configured_agent(og, args)
-            elif args.agent not in AGENTS and (
-                not args.host or (args.workspace and args.workspace.is_absolute())
+            if (
+                args.harness
+                or args.agent == "auto"
+                or (
+                    args.agent not in AGENTS
+                    and (not args.host or (args.workspace and args.workspace.is_absolute()))
+                )
             ):
-                args.agent = balanced_positional_agent(og, args)
+                args.agent = chosen_agent(og, args)
             # every route, `auto` included, tells a third vendor's cloud agent from a host one by these
             if args.agent not in AGENTS:
                 load_active_pools()
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
-                f"--pr {args.pr} on a start that reads as a verifier's (--same-family, or a title or report named"
+                f"--pr {args.pr} on a start that reads as a verifier's (a title or report named"
                 f" for one) without --role <skills>/{LOOP}/verifier.md: its report would carry no `Head:`,"
                 " `VERDICT:` or finding format, and `record verdict` would refuse it. Every verifier harness, a"
                 " fallback included, starts with --role verifier"
@@ -12941,120 +11638,66 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     " PR's review in its brief"
                 )
         if verifier:
-            # the candidates of the loop config's agents.verifier (harness, then fallback), each with its own model
             workspace_here = str(args.workspace or os.getcwd())
             host_here = og.host(args.host) if args.host else None
-            brief_text = text_or_file(args.brief)[0]
             loop_cfg = agent_config(workspace_here, og, host_here)
-            pools = configured_cloud_pools(loop_cfg)
-            active_pools = pools
+            active_pools = configured_cloud_pools(loop_cfg)
             active_pools_loaded = True
-            pool_map = {p.name: p for p in pools}
-            got = resolve(
-                loop_cfg,
-                "verifier",
-                lambda: job_attributes(
-                    "verifier",
-                    brief_text,
-                    workspace_here,
-                    not host_here or host_here == og.host_id,
-                    args.pr,
-                ),
-            )
             positional = harness_for(args.agent) if args.agent != "auto" else ""
-            if not positional and args.agent in pool_map:
+            if not positional and any(args.agent == p.name for p in active_pools):
                 positional = args.agent
             requested = args.harness or (positional if positional not in ("", "codex") else None)
-            configs = harness_configs(workspace_here, og, host_here)
-            allowed, _ = LOOP_CONFIG.allowed_harnesses(configs[0])
-
-            def refusal(h: str) -> str:
-                # a pool is judged by the ACP id it runs, which its name need not be
-                return harness_refusal(configs, pool_map[h].harness_id if h in pool_map else h)
-
-            if not allowed and not any(
-                not refusal(p.harness_id) for p in pools
-            ):  # no list and no known invoker: nothing may be chosen
-                raise Fail(refusal(requested or got["harness"][0] or "claude"))
-            # `cloud.worker: none` keeps this checkout's code off the cloud, verifiers' included
-            cloud_worker, cloud_worker_source = loop_cfg.value("cloud", "worker")
-            host_only = str(cloud_worker or "").strip().lower() == "none"
-            policy_data: dict[str, Any] | None = None
-            with contextlib.suppress(Exception):
-                policy_data, _ = LOOP_CONFIG.load_gatekeeper(workspace_here)
-            cf_mode = LOOP_CONFIG.verifier_cross_family_mode(loop_cfg, policy_data)
-            if cf_mode == "preferred" and not got["harness"][0] and not pools:
-                cf_mode = "off"
-            pool_counts = active_cloud_counts(og, pools) if (pools and not requested) else None
-
-            def _verifier_can_run(h: str) -> str:
-                if host_only and (h in ("claude-cloud", "agy-cloud") or h in pool_map):
-                    return "cloud.worker: none"
-                if h in pool_map:
-                    return cloud_pool_gap(og, pool_map[h])
-                if h in ("claude-cloud", "agy-cloud"):
-                    return cloud_verifier_gap(og, h)
-                if h == "agy" and not args.host and not local_offers_agy(og):
-                    return "no agy on this host: needs --host"
-                return ""
-
-            pick, states = select_verifier_harness(
-                verifier_candidates(got, allowed),
-                requested,
-                refusal=refusal,
-                author=args.author,
-                model=args.model,
-                cross_family=cf_mode,
-                can_run=_verifier_can_run,
-                cloud_pools=pools,
-                pool_counts=pool_counts,
-            )
-            # a requested harness skips `can_run`, so the refusal is here
-            if host_only and (
-                pick["harness"] in ("claude-cloud", "agy-cloud") or pick["harness"] in pool_map
-            ):
-                raise Fail(
-                    f"--harness {pick['harness']}: {cloud_worker_source} sets `cloud.worker: none`, so no cloud VM"
-                    " takes this checkout's code: pick a host harness"
+            if args.chosen is not None:  # agents.py chose: what follows only runs it
+                pool = next((p for p in active_pools if p.name == args.harness), None)
+                pick = CHOICE.Choice(
+                    args.harness,
+                    "",
+                    "",
+                    args.model,
+                    args.effort,
+                    "agents.py",
+                    args.chosen,
+                    pool=pool,
                 )
-            # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
-            by_agent = bool(requested) and not args.harness
-            picked_pool = pool_map.get(pick["harness"])
+            else:
+                local_here = not host_here or host_here == og.host_id
+                brief_text = text_or_file(args.brief)[0]
+                configs = harness_configs(workspace_here, og, host_here)
+                pick = CHOICE.choose(
+                    loop_cfg,
+                    "verifier",
+                    job_of("verifier", brief_text, workspace_here, local_here, args.pr),
+                    {"harness": requested, "model": args.model, "effort": args.effort},
+                    start_probe(og, active_pools, args.host),
+                    author=args.author,
+                    policy=CHOICE.policy_of(workspace_here),
+                    refusal=lambda harness: harness_refusal(configs, harness),
+                    allowed=LOOP_CONFIG.allowed_harnesses(configs[0])[0],
+                    counts=lambda pools: active_cloud_counts(og, pools),
+                )
             apply_verifier_harness(
                 args,
-                pick["harness"],
-                explicit=bool(requested),
-                # a --harness flag beside --author is checked below, never marked for the caller (#1070)
-                mark_same_family=not by_agent and not (args.harness and args.author),
-                model=pick["model"],
-                pool=picked_pool,
+                pick.name,
+                explicit=bool(requested) and args.chosen is None,
+                model=pick.model,
+                pool=pick.pool,
             )
-            if pick["harness"] == "codex" and (again := codex_pass_on_head(args.pr)):
+            if pick.name == "codex" and (again := codex_pass_on_head(args.pr)):
                 raise Fail(again)
-            if pick["harness"] == "agy" and not args.model and not pick["model"]:
+            if pick.name == "agy" and not pick.model and args.chosen is None:
                 with contextlib.suppress(Fail):
                     listed = og.models(AGY_AGENT, host_here)
                     args.model = next((m for m in listed if model_effort(m)), None)
-            ran = args.model or pick["model"]
-            picked_fam = (
-                pool_family(picked_pool, ran)
-                if picked_pool is not None
-                else harness_family(pick["harness"], ran)
-            )
-            if args.author and picked_fam == author_family(args.author):
-                if args.harness and not args.same_family:
-                    raise Fail(
-                        f"--harness {args.harness} would verify {args.author}-written code; pass --same-family to"
-                        " allow it"
-                    )
-                if not by_agent:  # the config's own walk fell back to the author's family
-                    args.same_family = True
+                if args.model:  # the gate reads the family of the model that runs
+                    record = pick.record.replace("agy=selected", f"agy/{args.model}=selected")
+                    pick = pick._replace(record=record)
             # start() runs the candidate's own model and effort where no flag names one, never another harness's
-            args.verifier_pick = (pick["model"], pick["effort"], pick["source"])
-            harnesses_line = harness_record(states, ran)
+            args.verifier_pick = (pick.model, pick.effort, pick.source)
+            harnesses_line = pick.record
             print(
-                f"verifier harness: {pick['harness']} (from {'flag' if requested else pick['source']})"
-                f"\n{harnesses_line}",
+                f"verifier harness: {pick.name} (from {pick.source})"
+                + ("; same family as the author" if pick.same_family else "")
+                + f"\n{harnesses_line}",
                 file=sys.stderr,
             )
         verifies = args.pr if verifier else None
@@ -13273,10 +11916,6 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             raise Fail("--file is for a session on another host: one here reads its own worktree")
         if missing := [str(f) for f in args.file if not f.is_file()]:
             raise Fail(f"--file: no file at {', '.join(missing)}")
-        if args.author == args.agent and verifier and not args.same_family:
-            raise Fail(
-                f"{args.agent} would verify {args.author}-written code; pass --same-family to allow it"
-            )
         # A report already there is a pass before (a fix pass reuses the path): only a newer one counts.
         # `wait` after a separate `start` has no launch time to compare, so `start` refuses it.
         if args.cmd == "start" and here and report.exists() and not launcher_failed(report):

@@ -38,7 +38,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 
 def pick(**kw: object) -> object:
-    return omnigent_agent.select_cloud_pool(POOLS, {}, **kw)
+    return omnigent_agent.CHOICE.select_cloud_pool(POOLS, {}, **kw)
 
 
 def cool(name: str, text: str = ERROR) -> str:
@@ -50,7 +50,7 @@ def cool(name: str, text: str = ERROR) -> str:
     [ERROR, "429 Too Many Requests (daily_limit)", "You have exceeded your daily quota."],
 )
 def test_a_spent_daily_quota_is_recognized(text: str) -> None:
-    assert omnigent_agent.daily_quota_reset(text, NOW) == MIDNIGHT
+    assert omnigent_agent.CHOICE.daily_quota_reset(text, NOW) == MIDNIGHT
 
 
 @pytest.mark.parametrize(
@@ -62,11 +62,11 @@ def test_a_spent_daily_quota_is_recognized(text: str) -> None:
     ],
 )
 def test_other_errors_are_no_daily_quota(text: str) -> None:
-    assert omnigent_agent.daily_quota_reset(text, NOW) is None
+    assert omnigent_agent.CHOICE.daily_quota_reset(text, NOW) is None
 
 
 def test_a_named_reset_beats_midnight() -> None:
-    assert omnigent_agent.daily_quota_reset(f"{ERROR}; resets in 2h", NOW) == NOW + 7200
+    assert omnigent_agent.CHOICE.daily_quota_reset(f"{ERROR}; resets in 2h", NOW) == NOW + 7200
 
 
 @pytest.mark.parametrize("spillover_only", [False, True])
@@ -121,7 +121,7 @@ def test_a_refused_start_cools_the_pool_and_the_next_one_fails_over(
 ) -> None:
     args = ["start", agent, "t", "b.md", "r.md", "--role", role_file("worker.md")]
     # _run_cli's `start` refuses with "stop here"; reword it as the vendor's refusal
-    monkeypatch.setattr(omnigent_agent, "daily_quota_reset", lambda *_: 9e9)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "daily_quota_reset", lambda *_: 9e9)
     assert _run_cli(tmp_path, git_repo, monkeypatch, make_og(), POOLS_YML, args)[0][0] == (
         "claude-cloud"
     )
@@ -235,7 +235,7 @@ def test_a_start_that_loses_its_brief_names_the_sessions_error(
 
 def test_the_record_file_is_replaced_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     cool("claude-cloud")
-    path = omnigent_agent.harness_availability_path()
+    path = omnigent_agent.CHOICE.harness_availability_path()
     before = path.read_text()
 
     def interrupted(*_: object) -> None:

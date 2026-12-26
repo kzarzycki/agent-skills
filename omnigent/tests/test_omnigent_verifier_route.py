@@ -18,9 +18,7 @@ def namespace(**given: str | bool | None) -> argparse.Namespace:
         agent="codex",
         host=None,
         model=None,
-        author_model=None,
         permission_mode=None,
-        same_family=False,
     )
     for key, value in given.items():
         setattr(args, key, value)
@@ -37,49 +35,6 @@ def test_agy_runs_unattended_on_a_named_host() -> None:
     args = namespace()
     omnigent_agent.apply_verifier_harness(args, "agy")
     assert args.agent == "antigravity-native-ui"
-
-
-def test_claude_is_same_family_on_any_model_the_author_s_included() -> None:
-    for given in (
-        {"model": "claude-opus-5-5", "author_model": "claude-opus-5-5"},
-        {"model": "claude-opus-5-5"},
-        {},
-    ):
-        args = namespace(**given)
-        omnigent_agent.apply_verifier_harness(args, "claude")
-        assert (args.agent, args.same_family) == ("claude", True), given
-    # --author naming another family: a Claude verifier of a Codex PR is no same-family one
-    args = namespace(author="codex")
-    omnigent_agent.apply_verifier_harness(args, "claude")
-    assert (args.agent, args.same_family) == ("claude", False)
-
-
-def test_claude_start_on_the_author_s_own_model_starts_a_child(
-    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    og = FakeOmnigent()
-    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
-    argv = [
-        "start",
-        "codex",
-        "t",
-        "b.md",
-        str(tmp_path / "r.md"),
-        "--role",
-        role_file("verifier.md"),
-    ]
-    argv += [
-        "--harness",
-        "claude",
-        "--model",
-        "claude-opus-5-5",
-        "--author-model",
-        "claude-opus-5-5",
-    ]
-    assert omnigent_agent.main(argv) == 0
-    assert list(og.sessions) == ["s0"]
 
 
 def test_signature_names_agy() -> None:
@@ -415,7 +370,7 @@ def fake_gatekeeper(
     folder = tmp_path / "gk"
     folder.mkdir(exist_ok=True)
     calls = tmp_path / "gk-calls"
-    monkeypatch.setattr(omnigent_agent, "installed", lambda skill: folder)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "installed", lambda skill: folder)
     real = subprocess.run
 
     def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -500,13 +455,12 @@ def test_a_report_on_another_host_is_brought_home_before_it_is_recorded(
 
 
 @pytest.mark.parametrize(
-    ("title", "report", "extra"),
+    ("title", "report"),
     [
-        ("t", "r.md", ["--same-family"]),
-        ("Fallback verifier for PR 7", "r.md", []),
-        ("t", "verifier-2.md", []),
+        ("Fallback verifier for PR 7", "r.md"),
+        ("t", "verifier-2.md"),
     ],
-    ids=["same-family", "title", "report"],
+    ids=["title", "report"],
 )
 def test_fallback_verifier_start_without_the_verifier_role_is_refused(
     tmp_path: Path,
@@ -514,13 +468,12 @@ def test_fallback_verifier_start_without_the_verifier_role_is_refused(
     capsys: pytest.CaptureFixture[str],
     title: str,
     report: str,
-    extra: list[str],
 ) -> None:
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
-    argv = ["start", "claude", title, "b.md", str(tmp_path / report), "--pr", "7", *extra]
+    argv = ["start", "claude", title, "b.md", str(tmp_path / report), "--pr", "7"]
     assert omnigent_agent.main(argv) == 1
     assert "without --role" in capsys.readouterr().err
     assert og.sessions == {}
@@ -529,9 +482,7 @@ def test_fallback_verifier_start_without_the_verifier_role_is_refused(
 def test_worker_start_with_a_pr_is_not_taken_for_a_verifier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    args = argparse.Namespace(
-        pr=7, same_family=False, title="Fix the parser", report=tmp_path / "worker.md"
-    )
+    args = argparse.Namespace(pr=7, title="Fix the parser", report=tmp_path / "worker.md")
     assert not omnigent_agent.verifier_without_role(args)
 
 

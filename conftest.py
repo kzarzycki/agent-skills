@@ -35,6 +35,7 @@ for package in (
     "omnigent",
     "loop",
     "cloud-run",
+    "agents",
 ):  # a test imports the fixtures of another package's tests by module name
     sys.path.insert(0, str(Path(__file__).resolve().parent / package / "tests"))
 

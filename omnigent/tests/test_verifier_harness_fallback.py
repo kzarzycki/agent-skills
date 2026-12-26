@@ -100,6 +100,20 @@ def test_codex_unavailable_skips_to_agy_on_its_own_model(og, role_file, monkeypa
     assert f"agy/{AGY_M}=selected; claude/{CLAUDE_M}=available" in line
 
 
+def test_an_agy_verifier_with_no_model_is_recorded_on_the_one_that_runs(og, role_file) -> None:
+    loop_yml("agents:\n  verifier: {harness: agy}\n")
+    assert start(og, role_file, "v1") == 0
+    assert made(og) == [("antigravity-native-ui", AGY_M, None)]
+    assert record("v1") == f"Harnesses: agy/{AGY_M}=selected"
+
+
+def test_an_agy_verifier_agents_py_chose_needs_no_host_named(og, role_file) -> None:
+    """Its probe found agy on this host; only a person's `--harness agy` must name one."""
+    given = ["--harness", "agy", "--model", AGY_M, "--chosen", f"Harnesses: agy/{AGY_M}=selected"]
+    assert start(og, role_file, "v1", *given) == 0
+    assert made(og) == [("antigravity-native-ui", AGY_M, None)]
+
+
 def test_codex_and_agy_unavailable_skip_to_claude_on_its_own_model(
     og, role_file, monkeypatch
 ) -> None:
@@ -178,7 +192,7 @@ def test_a_usage_limit_at_start_is_recorded_and_skipped_until_its_reset(
     og.create = refuse_codex  # type: ignore[method-assign]
     assert start(og, role_file, "v1") == 1
     assert "recorded verifier harness codex unavailable" in capsys.readouterr().err
-    state = json.loads(omnigent_agent.harness_availability_path().read_text())
+    state = json.loads(omnigent_agent.CHOICE.harness_availability_path().read_text())
     assert (
         state["codex"]["reason"] == "usage limit" and abs(state["codex"]["until"] - (T0 + 7200)) < 2
     )
@@ -190,7 +204,7 @@ def test_a_usage_limit_at_start_is_recorded_and_skipped_until_its_reset(
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0 + 7210)
     assert start(og, role_file, "v3") == 0
     assert made(og)[-1] == ("codex", CODEX_M, "high")
-    assert "codex" not in json.loads(omnigent_agent.harness_availability_path().read_text())
+    assert "codex" not in json.loads(omnigent_agent.CHOICE.harness_availability_path().read_text())
 
 
 def test_a_login_refusal_is_recorded_as_login() -> None:
@@ -228,7 +242,7 @@ def test_codex_try_again_at_is_a_reset_in_the_host_zone(
     now = datetime.fromisoformat("2026-11-20T12:00").timestamp()  # Warsaw
     msg = f"You've hit your usage limit. Visit https://chatgpt.com/settings/usage or {text}"
     want = datetime.fromisoformat(iso).timestamp()
-    assert omnigent_agent.harness_reset_time(msg, now) == want
+    assert omnigent_agent.CHOICE.harness_reset_time(msg, now) == want
     assert omnigent_agent.classify_harness_failure(msg, now) == ("usage limit", want)
     monkeypatch.undo()
     time.tzset()
@@ -240,7 +254,7 @@ def test_codex_try_again_at_follows_a_dst_change_before_the_reset(
     monkeypatch.setenv("TZ", "Europe/Warsaw")
     time.tzset()
     now = datetime.fromisoformat("2026-03-28T12:00").timestamp()  # CET
-    got = omnigent_agent.harness_reset_time("try again at Apr 2nd, 2026 2:26 PM.", now)
+    got = omnigent_agent.CHOICE.harness_reset_time("try again at Apr 2nd, 2026 2:26 PM.", now)
     assert got == datetime.fromisoformat("2026-04-02T12:26:00+00:00").timestamp()  # CEST
     monkeypatch.undo()
     time.tzset()
@@ -248,11 +262,15 @@ def test_codex_try_again_at_follows_a_dst_change_before_the_reset(
 
 @pytest.mark.parametrize("hour", ["0:26 PM", "13:26 PM"])
 def test_codex_try_again_at_with_an_hour_off_the_12_hour_clock_names_no_reset(hour: str) -> None:
-    assert omnigent_agent.harness_reset_time(f"try again at Dec 19th, 2026 {hour}", T0) is None
+    assert (
+        omnigent_agent.CHOICE.harness_reset_time(f"try again at Dec 19th, 2026 {hour}", T0) is None
+    )
 
 
 def test_codex_try_again_at_in_the_past_names_no_reset() -> None:
-    assert omnigent_agent.harness_reset_time("try again at Dec 19th, 2020 2:26 PM", T0) is None
+    assert (
+        omnigent_agent.CHOICE.harness_reset_time("try again at Dec 19th, 2020 2:26 PM", T0) is None
+    )
 
 
 def test_a_session_failing_on_its_limit_records_its_harness(tmp_path: Path, monkeypatch) -> None:
@@ -268,7 +286,7 @@ def test_a_session_failing_on_its_limit_records_its_harness(tmp_path: Path, monk
     before = time.time()
     with pytest.raises(omnigent_agent.Fail, match="weekly limit"):
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5, verdict=True)
-    entry = omnigent_agent.harness_unavailable("codex", None, before)
+    entry = omnigent_agent.CHOICE.harness_unavailable("codex", None, before)
     assert entry is not None and entry["reason"] == "usage limit"
 
 
@@ -278,11 +296,11 @@ def test_agys_quota_buckets_are_read_by_its_candidates_model(og, role_file, monk
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
     omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
     omnigent_agent.record_agy_quota(T0 + 7200, group="partner")
-    assert omnigent_agent.harness_unavailable("agy", AGY_M, T0) is None
-    assert omnigent_agent.harness_unavailable("agy", CLAUDE_M, T0) is not None
-    assert omnigent_agent.agy_model_group(AGY_M) == "gemini"
-    assert omnigent_agent.agy_model_group(None) == "gemini"
-    assert omnigent_agent.agy_model_group(CLAUDE_M) == "partner"
+    assert omnigent_agent.CHOICE.harness_unavailable("agy", AGY_M, T0) is None
+    assert omnigent_agent.CHOICE.harness_unavailable("agy", CLAUDE_M, T0) is not None
+    assert omnigent_agent.CHOICE.agy_model_group(AGY_M) == "gemini"
+    assert omnigent_agent.CHOICE.agy_model_group(None) == "gemini"
+    assert omnigent_agent.CHOICE.agy_model_group(CLAUDE_M) == "partner"
     assert start(og, role_file, "v1") == 0
     assert made(og) == [("antigravity-native-ui", AGY_M, None)]
 
@@ -388,10 +406,8 @@ def test_the_old_route_switches_are_gone(og, role_file, monkeypatch, capsys) -> 
 # --- the record reaches the gate ---
 
 
-def test_the_last_candidate_of_the_authors_own_family_starts_marked_same_family(
-    og, role_file
-) -> None:
-    """Codex verifying a Codex-written PR needs --same-family; a start that picks it from the candidates marks it so."""
+def test_the_last_candidate_of_the_authors_own_family_starts(og, role_file) -> None:
+    """Codex verifies a Codex-written PR where the candidates leave nothing else."""
     loop_yml(f"agents:\n  verifier:\n    harness: codex\n    model: {CODEX_M}\n    effort: high\n")
     assert start(og, role_file, "v1", "--author", "codex") == 0
     assert made(og) == [("codex", CODEX_M, "high")]
@@ -405,9 +421,11 @@ def test_the_record_names_each_candidate_once_as_selected_where_either_is() -> N
         (agy, "selected", ""),
         (pinned, "unavailable", "login"),
     ]
-    assert omnigent_agent.harness_record(states, AGY_M) == f"Harnesses: agy/{AGY_M}=selected"
+    assert omnigent_agent.CHOICE.harness_record(states, AGY_M) == f"Harnesses: agy/{AGY_M}=selected"
     states = [(agy, "selected", ""), ({**agy, "harness": "codex"}, "available", "")]
-    assert omnigent_agent.harness_record(states) == "Harnesses: agy=selected; codex=available"
+    assert (
+        omnigent_agent.CHOICE.harness_record(states) == "Harnesses: agy=selected; codex=available"
+    )
 
 
 def test_a_model_set_with_no_harness_runs_on_the_first_default_candidate_only(

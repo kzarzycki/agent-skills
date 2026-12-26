@@ -83,7 +83,6 @@ skills:
   implement-spec: {plane: craft}
   improve-codebase-architecture: {plane: craft}
   loop-me: {plane: craft}
-  orchestrating-agents: {plane: craft}
   pr: {plane: craft}
   property-testing: {plane: craft}
   prototype: {plane: craft}
@@ -112,11 +111,12 @@ skills:
   find-conversation: {plane: craft}
   github-project-board-setup: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports
   github-tracker: {plane: adapters, implements: [engineering-loop]}   # tracker and forge ports; evidence is the gatekeeper's, which an adapter names outright
-  omnigent-agents: {plane: adapters, implements: [orchestrating-agents]}   # runner port
-  operating-omnigent: {plane: adapters, implements: [orchestrating-agents]}   # runner port
+  orchestrating-agents: {plane: adapters}   # the runner port, its local backend and the choice of harness; runs processes, so no method (#5011)
+  omnigent-agents: {plane: adapters}   # runner port
+  operating-omnigent: {plane: adapters}   # runner port
   omnigent-telemetry: {plane: adapters}
   gh-quota: {plane: adapters}
-  cloud-run: {plane: adapters}   # runs a command in a Claude cloud session; depends on nothing, used by loop and omnigent (#4758)
+  cloud-run: {plane: adapters}   # runs a command in a Claude cloud session; used by loop and omnigent (#4758)
   guards: {plane: adapters}   # the push guards git's pre-push hook runs; depends on nothing (#4756)
   agent-limits: {plane: adapters}   # a host resource cap; implements no port
   update-delta-audit: {plane: tooling}
@@ -125,9 +125,6 @@ skills:
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
-  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines, and its local backend reads `harnesses:` with that skill's loop_config.py until the reader moves (#5011)", removed_by: "#3910"}
-  orchestrating-agents -> gatekeeper: {reason: "its local backend tracks the CLI's process with the gatekeeper skill's job.py until that script moves", removed_by: "#5011"}
-  orchestrating-agents -> cloud-run: {reason: "its deprecated claude_cloud.py and claude_environments.py forwarders run the cloud-run skill's scripts for one release line", removed_by: "#3910"}
   gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
 ```
 
@@ -138,8 +135,9 @@ exceptions:
 | `chief-of-staff` | `supervision` | `chief-of-staff`, the cos-console mod |
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
-| `engineering` | `craft` | every craft skill above under `engineering/`, `orchestrating-agents` with its native backend, `browsing` |
-| `cloud-run` | `adapters` | `cloud-run`: run a command in a Claude cloud session on a pushed head and get its exit code, set up and check the repo's cloud environment (`claude_cloud.py`, `claude_environments.py`); depends on nothing, used by `loop` and `omnigent` (#4758) |
+| `engineering` | `craft` | every craft skill above under `engineering/`, `browsing` |
+| `agents` | `adapters` | `orchestrating-agents`: one command that starts, messages, waits on, lists and closes agents, with or without Omnigent, its local and native backends, and the loop config's reader; depends on `gatekeeper`, whose `job.py` tracks its processes, and is used by `engineering`, `loop`, `omnigent` and `cloud-run` (#5011) |
+| `cloud-run` | `adapters` | `cloud-run`: run a command in a Claude cloud session on a pushed head and get its exit code, set up and check the repo's cloud environment (`claude_cloud.py`, `claude_environments.py`); depends on `agents`, used by `loop` and `omnigent` (#4758) |
 | `guards` | `adapters` | `guards`: the push guards (`push_merge_guard`, `hold_guard`) and their shell parser, git's pre-push hook for any agent or person, settings in `.agents/guards.yml`; ships to every target and depends on nothing (#4756) |
 | `guards-hooks` | `adapters` | no skill: the Claude Code hooks of the guards (push-merge and hold wrappers, poll-loop, secret, approve), renamed from `gatekeeper-hooks` in #4756; an APM-only package (`target: claude`) depending on `guards` |
 | `cloud-run-hooks` | `adapters` | no skill: the Claude Code hook of `cloud-run` (`cloud_run_guard`, sending a heavy test run to a cloud session); an APM-only package (`target: claude`) depending on `cloud-run` and `guards` (#4758) |
@@ -241,7 +239,7 @@ implementations with graceful degradation:
 
 | Seam | Native Claude / T3code (`orchestrating-agents` native) | Plain Herdr (CLI / managed sessions) | Omnigent (host & cloud `omnigent-agents`) |
 |---|---|---|---|
-| `spawn` | Native background subagents (same harness/family) | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
+| `spawn` | Native background subagents, and another vendor's CLI as a tracked process | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
 | `await` | In-session subagent turn-end notification (lost if parent exits) | Session peer list / turn completion while host is running | Server-side subscriptions, host and cloud alike: `subscribe: true` on `sys_session_create`, else `sys_session_subscribe` |
 | `watch` | Foreground wait or manual resume (a closed local CLI cannot wake hours later) | Local foreground wait or user-triggered resume | Server-side `sys_pr_watch` (checks, labels such as `loop:dequeued`, reviews, merge, close) and `sys_reminder_set` timers |
 | `place` | Single local host (matched against `~/.agents/loop.local.yml` `host:`) | Local host(s) managed by Herdr | Capability matching across online hosts (`GET /v1/hosts`; `required_capabilities` on `sys_session_create`) and cloud environments |
@@ -280,7 +278,7 @@ skill's policy.md has every key):
 
 The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
 the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup and this machine,
-`<repo>/.agents/` for the repo and this checkout, whose local file its linked worktrees read too), which omnigent-agents' `loop_config.py` resolves
+`<repo>/.agents/` for the repo and this checkout, whose local file its linked worktrees read too), which orchestrating-agents' `loop_config.py` resolves
 layer first; its `workflow.stage_skills` names the skill for each loop stage (#4681). Where a step may run is no file's list of hosts: a repo declares what a step needs
 (`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
 `GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it

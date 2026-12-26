@@ -52,6 +52,7 @@ ALL = [
     "chief-of-staff/tests",
     "omnigent/tests",
     "resources/tests",
+    "agents/tests",
     "cloud-run/tests",
     "cloud-run-hooks/tests",
 ]

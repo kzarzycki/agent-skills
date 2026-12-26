@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The local backend: run another vendor's CLI as a tracked process, brief file in, report file out.
 
-    python3 local_backend.py start <claude|codex> <brief> <report> [--model M] [--workspace DIR]
+    python3 local_backend.py start <claude|codex> <brief> <report> [--model M] [--effort E] [--workspace DIR]
     python3 local_backend.py wait <id> [--timeout S]    # 0 report, 1 failed, 3 question, 4 still running
     python3 local_backend.py list
     python3 local_backend.py close <id>
 
-The CLI's stdin is the brief, which names the report path; the CLI writes it, or `<report>.question`. The harness is
-taken as given and checked against `harnesses:` (the omnigent-agents skill's loop_config.py) right before the launch.
+agents.py is the command to use: it chooses the harness and model, calls this, and resumes a conversation (`message`). The CLI's stdin is the brief, which
+names the report path; the CLI writes it, or `<report>.question`. The harness is taken as given and checked against `harnesses:` (loop_config.py) right before each launch, a message's too.
 The process is the gatekeeper skill's job.py's to start, inspect and stop; each agent's record and log are under
 `~/.agents/local-agents/<id>/`. Permissions and their limits: backends/native.md. agy is not offered: it isn't proven
 here.
@@ -18,9 +18,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,9 +29,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from _installed import installed
+from choice import LOOP_CONFIG
 
 STATE = Path(".agents") / "local-agents"
 QUESTION = ".question"
+CODEX_SESSION = re.compile(
+    r"^session id: (\S+)$", re.MULTILINE
+)  # in the header `codex exec` prints
 WAIT_LIMIT = 570.0
 POLL = 0.2
 EXIT_FAILED, EXIT_QUESTION, EXIT_RUNNING = 1, 3, 4
@@ -51,14 +55,24 @@ class Refused(Exception):
     pass
 
 
-def launch_command(harness: str, model: str = "", add_dir: str = "") -> tuple[list[str], str]:
+def launch_command(
+    harness: str,
+    model: str = "",
+    add_dir: str = "",
+    effort: str = "",
+    conversation: str = "",
+    resume: bool = False,
+) -> tuple[list[str], str]:
     """``harness``'s command line, which reads the brief on stdin, and the permission mode it runs in, set by flags so
-    the developer's own defaults don't decide it. ``add_dir``: a directory outside the workspace to write to."""
+    the developer's own defaults don't decide it. ``add_dir``: a directory outside the workspace to write to.
+    ``conversation``: with ``resume`` the one to go on with, under the same flags, else the id a new Claude one takes."""
     if harness == "claude":
         cmd = ["claude", "-p", "--permission-mode", "acceptEdits", "--permission-prompts", "none"]
         cmd += ["--settings", json.dumps(CLAUDE_SETTINGS), "--output-format", "text"]
         cmd += ["--add-dir", add_dir] if add_dir else []
         cmd += ["--model", model] if model else []
+        cmd += ["--effort", effort] if effort else []
+        cmd += ["--resume" if resume else "--session-id", conversation] if conversation else []
         mode = (
             "acceptEdits, no permission prompts, Bash inside the sandbox except your own sandbox.excludedCommands,"
             " which run outside it where your allow rules or acceptEdits permit them"
@@ -69,6 +83,8 @@ def launch_command(harness: str, model: str = "", add_dir: str = "") -> tuple[li
         cmd += ["-c", "sandbox_workspace_write.network_access=false"]
         cmd += ["--add-dir", add_dir] if add_dir else []
         cmd += ["-m", model] if model else []
+        cmd += ["-c", f"model_reasoning_effort={effort}"] if effort else []
+        cmd += ["resume", conversation] if resume else []  # after its options, which it inherits
         cmd += ["-"]
         mode = "sandbox workspace-write, approval never, network off"
     else:
@@ -76,23 +92,12 @@ def launch_command(harness: str, model: str = "", add_dir: str = "") -> tuple[li
     return cmd, mode
 
 
-def loop_config():
-    """The omnigent-agents skill's ``loop_config.py``, the one reader of ``harnesses:``, loaded by path."""
-    path = installed("omnigent-agents") / "loop_config.py"
-    spec = importlib.util.spec_from_file_location("local_backend_loop_config", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def refuse_unlisted(harness: str, root: Path) -> None:
-    reader = loop_config()
     try:
-        config = reader.load_config(root)
-    except reader.ConfigError as e:
+        config = LOOP_CONFIG.load_config(root)
+    except LOOP_CONFIG.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
-    if why := reader.harness_refusal(config, harness):
+    if why := LOOP_CONFIG.harness_refusal(config, harness):
         raise Refused(why)
 
 
@@ -158,7 +163,23 @@ def claimant(report: Path) -> str:
     return ""
 
 
-def start(harness: str, brief: str, report: str, model: str = "", workspace: str = ".") -> None:
+def launch(folder: Path, root: Path, brief: Path, command: list[str]) -> str:
+    """Run ``command`` in ``root`` as the agent's job, ``brief`` on its stdin; why it did not start, else ''."""
+    # job.py gives the process no stdin, so sh opens the brief on it
+    wrapped = ["sh", "-c", 'exec "$@" < "$0"', str(brief), *command]
+    # copied whole, then popped: the pack's secret_env_guard refuses a script that filters the environment in a loop
+    env = dict(os.environ)
+    for marker in LEAD_MARKERS:
+        env.pop(marker, None)
+    args = ("start", "--record", str(folder / "job.json"), "--log", str(folder / "log"), "--")
+    done = job(*args, *wrapped, cwd=str(root), env=env)
+    return done.stderr.strip() or "job.py failed" if done.returncode else ""
+
+
+def start(
+    harness: str, brief: str, report: str, model: str = "", workspace: str = ".", effort: str = ""
+) -> str:
+    """Start ``harness`` on ``brief`` and print its id, permission mode and log; returns the id."""
     top = subprocess.run(
         ["git", "-C", workspace, "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -172,19 +193,14 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
     if not briefed.is_file():
         raise Refused(f"no brief at {briefed}")
     outside = "" if out.parent.is_relative_to(root) else str(out.parent)
-    command, mode = launch_command(harness, model, outside)
+    conversation = str(uuid.uuid4()) if harness == "claude" else ""  # Codex names its own
+    command, mode = launch_command(harness, model, outside, effort, conversation)
     agent = f"{harness}-{out.stem}-{uuid.uuid4().hex[:6]}"
     folder = agent_dir(agent)
-    record, log = folder / "job.json", folder / "log"
     refuse_unlisted(harness, root)
     out.parent.mkdir(parents=True, exist_ok=True)
-    # job.py gives the process no stdin, so sh opens the brief on it
-    wrapped = ["sh", "-c", 'exec "$@" < "$0"', str(briefed), *command]
-    # copied whole, then popped: the pack's secret_env_guard refuses a script that filters the environment in a loop
-    env = dict(os.environ)
-    for marker in LEAD_MARKERS:
-        env.pop(marker, None)
     meta = {"harness": harness, "report": str(out), "workspace": str(root), "mode": mode}
+    meta |= {"model": model, "effort": effort, "add_dir": outside, "conversation": conversation}
     with claims():
         if holder := claimant(out):
             raise Refused(
@@ -196,12 +212,75 @@ def start(harness: str, brief: str, report: str, model: str = "", workspace: str
                 raise Refused(f"{old} is already there, so it would read as this agent's: move it")
         folder.mkdir(parents=True)
         (folder / "agent.json").write_text(json.dumps(meta) + "\n")
-        args = ("start", "--record", str(record), "--log", str(log), "--", *wrapped)
-        done = job(*args, cwd=str(root), env=env)
-        if done.returncode:
+        if why := launch(folder, root, briefed, command):
             (folder / "agent.json").unlink()
-            raise Refused(f"{harness} did not start: {done.stderr.strip()}")
-    print(f"id {agent}\nmode {mode}\nlog {log}")
+            raise Refused(f"{harness} did not start: {why}")
+    print(f"id {agent}\nmode {mode}\nlog {folder / 'log'}")
+    return agent
+
+
+def conversation_of(agent: str, found: dict) -> str:
+    """The id of the agent's conversation: the one it was started with, else the first its log names, Codex's own."""
+    if found.get("conversation"):
+        return str(found["conversation"])
+    try:
+        text = (agent_dir(agent) / "log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    return named[1] if (named := CODEX_SESSION.search(text)) else ""
+
+
+def message(agent: str, text: str) -> None:
+    """Resume the agent's conversation with ``text``, under the flags it was started with, for a new report. A CLI reads
+    nothing while it runs, so one that hasn't ended is refused. Its report, question, log and job record so far are kept
+    beside the new ones, numbered."""
+    known(agent)
+    with claims():
+        found = agent_record(agent)
+        if found is None or job_record(agent) is None:
+            raise Refused(f"{agent}: its record can't be read, so it can't be resumed: `close` it")
+        if cli_exit(agent) is None and status(agent) != "exited":
+            raise Refused(
+                f"{agent} is still running, and a CLI reads no message until it ends: `wait` first"
+            )
+        folder, root, harness = agent_dir(agent), Path(found["workspace"]), found["harness"]
+        refuse_unlisted(harness, root)
+        conversation = conversation_of(agent, found)
+        if not conversation:
+            raise Refused(f"{agent}'s log names no conversation to resume: start a fresh agent")
+        command, mode = launch_command(
+            harness,
+            found.get("model") or "",
+            found.get("add_dir") or "",
+            found.get("effort") or "",
+            conversation,
+            resume=True,
+        )
+        # what the last turn left running would be in no record once this turn's replaces it
+        stopped = job("stop", "--record", str(folder / "job.json"))
+        if stopped.returncode:
+            raise Refused(f"{agent}: its last turn was not stopped: {stopped.stderr.strip()}")
+        turn = 1 + len(list(folder.glob("message-*.md")))
+        report = Path(found["report"])
+        asked = Path(f"{report}{QUESTION}")
+        note = folder / f"message-{turn}.md"
+        note.write_text(
+            f"{text.rstrip()}\n\nWrite your report to {report} again, once, when done; a question goes to {asked}, and"
+            " then you stop.\n"
+        )
+        (folder / "agent.json").write_text(
+            json.dumps({**found, "conversation": conversation}) + "\n"
+        )
+        old = [p for p in (report, asked, folder / "log", folder / "job.json") if p.exists()]
+        moved = [(p, p.with_name(f"{p.name}.{turn}")) for p in old]
+        for path, kept in moved:
+            path.replace(kept)
+        if why := launch(folder, root, note, command):
+            for path, kept in moved:
+                kept.replace(path)
+            note.unlink()
+            raise Refused(f"{harness} did not resume: {why}")
+    print(f"id {agent}\nmode {mode}\nlog {folder / 'log'}")
 
 
 def status(agent: str) -> str:
@@ -295,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("brief")
     s.add_argument("report")
     s.add_argument("--model", default="")
+    s.add_argument("--effort", default="")
     s.add_argument("--workspace", default=".", help="the checkout the agent works in")
     w = sub.add_parser("wait", help="wait for an agent's report")
     w.add_argument("id")
@@ -306,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.cmd == "start":
-            start(args.harness, args.brief, args.report, args.model, args.workspace)
+            start(args.harness, args.brief, args.report, args.model, args.workspace, args.effort)
         elif args.cmd == "wait":
             return wait(args.id, args.timeout)
         elif args.cmd == "list":

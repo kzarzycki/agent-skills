@@ -255,3 +255,16 @@ Without Omnigent the native backend is unchanged, but a `cloud_verifier.py` pass
 | Since | Was | Is now | What to change |
 |---|---|---|---|
 | #5009 | an Omnigent start, a verifier's included, or a `cloud_verifier.py` pass on any harness, listed or not | refused outside `harnesses:`; with no list, on any harness but the one you are using | If you rely on Codex or agy, add `harnesses: [claude, codex, agy]` (only those you use) to the project's `.agents/loop.local.yml`: pack versions before #4792 stop on the new key in `~/.agents/` and later ones before this one skip it with a warning, so it goes in `~/.agents/loop.local.yml` only once every project on the machine is updated. A start from a plain shell or a scheduler names no invoking harness, so it needs the list too. Run `cloud_verifier.py seed` and `claude-cloud-env` again so a cloud VM gets it. |
+
+## Agents: one command with or without Omnigent, in a package of its own (#5011)
+
+`orchestrating-agents` is the `agents` package's. A project that installs `engineering`, `loop`, `omnigent` or `cloud-run`
+gets it with them; one whose `skills:` list picks skills by name keeps `orchestrating-agents` in it. `agents.py` starts an
+agent on either backend; `omnigent_agent.py start` and `run` keep working.
+
+| Since | Was | Is now | What to change |
+|---|---|---|---|
+| #5011 | `engineering`'s skill `orchestrating-agents` (Claude Code: `engineering:orchestrating-agents`) | the `agents` package's | Nothing for an APM install of `engineering`: the paths under `.claude/skills/` and `.agents/skills/` stay. A project that names `skills: [orchestrating-agents]` on `engineering` moves it to an `agents` entry at the same release. In Claude Code the plugin comes as a dependency. |
+| #5011 | `omnigent-agents/scripts/loop_config.py`, `references/loop-config.md` | `orchestrating-agents/scripts/loop_config.py`, `references/loop-config.md` | Point a pre-commit hook or a script at the new path; the old script forwards for one release line, with one deprecation line on stderr. An `import` of the old path stops at once: import the new one. |
+| #5011 | `omnigent_agent.py start\|run --same-family`, `--author-model` | gone: the start works the family out from `--author` | Drop both flags, which are refused as unknown. A same-family verifier starts without a flag, unless `.gatekeeper.yml` has `verifier.cross_family: required`. |
+| #5011 | `agents.worker.model` (or another role's) sent to whatever `--harness` named | a harness runs only its own entry's model: `--harness codex` beside `harness: claude, model: <id>` starts Codex on its own default | Name the other harness's model in a `fallback` entry, or pass `--model`. |

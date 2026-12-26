@@ -15,7 +15,7 @@ BANNER = "Individual quota reached for gemini-helium-medium. Resets in 129h55m"
 @pytest.fixture(autouse=True)
 def quota_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "cache" / "agy-quota.json"
-    monkeypatch.setattr(omnigent_agent, "agy_quota_path", lambda: path)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "agy_quota_path", lambda: path)
     monkeypatch.setattr(omnigent_agent.time, "sleep", lambda s: None)
     return path
 
@@ -33,7 +33,7 @@ def test_a_quota_banner_fails_the_turn_with_the_reset_time(tmp_path: Path) -> No
     with pytest.raises(omnigent_agent.Fail) as e:
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5)
     assert "129h55m" in str(e.value) and "quota is out" in str(e.value)
-    until = omnigent_agent.agy_quota_until(before)
+    until = omnigent_agent.CHOICE.agy_quota_until(before)
     assert until is not None and abs(until - (before + 129 * 3600 + 55 * 60)) < 120
 
 
@@ -69,7 +69,7 @@ def test_a_banner_only_in_the_pane_fails_a_silent_agy_session(
     with pytest.raises(omnigent_agent.Fail) as e:
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5)
     assert "129h5m17s" in str(e.value)
-    until = omnigent_agent.agy_quota_until(before)
+    until = omnigent_agent.CHOICE.agy_quota_until(before)
     assert until is not None and abs(until - (before + 129 * 3600 + 5 * 60 + 17)) < 120
 
 
@@ -105,7 +105,9 @@ def test_a_gemini_start_is_refused_until_the_recorded_reset_passes(
     err = capsys.readouterr().err
     assert "quota is out until" in err and "--harness codex" in err
     assert og.sessions == {}
-    omnigent_agent.agy_quota_path().write_text('{"until": %s}' % (now - 1))  # the reset has passed
+    omnigent_agent.CHOICE.agy_quota_path().write_text(
+        '{"until": %s}' % (now - 1)
+    )  # the reset has passed
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"]
 
@@ -178,7 +180,7 @@ def test_a_banner_already_in_the_pane_when_the_wait_attaches_is_no_hold(
     og, sid = silent_agy(tmp_path)
     with pytest.raises(omnigent_agent.Fail, match="gave no report"):
         omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=1)
-    assert omnigent_agent.agy_quota_until(time.time()) is None
+    assert omnigent_agent.CHOICE.agy_quota_until(time.time()) is None
 
 
 def test_an_expired_banner_does_not_hide_a_fresh_one_in_the_same_capture() -> None:

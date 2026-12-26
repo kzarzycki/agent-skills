@@ -12,9 +12,9 @@ import pytest
 
 SCRIPT = (
     Path(__file__).resolve().parents[2]
-    / "omnigent"
+    / "agents"
     / "skills"
-    / "omnigent-agents"
+    / "orchestrating-agents"
     / "scripts"
     / "loop_config.py"
 )

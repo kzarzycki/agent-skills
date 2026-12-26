@@ -69,12 +69,13 @@ def checkout(root: Path) -> Path:
     (root / ".git").mkdir(parents=True)
     (root / ".claude-plugin").mkdir()
     (root / ".claude-plugin" / "marketplace.json").write_text("{}")
-    for name in ("loop", "gatekeeper", "omnigent", "cloud-run"):
+    for name in ("loop", "gatekeeper", "omnigent", "cloud-run", "agents"):
         plugin(root / name)
     skill(root / "gatekeeper/skills/gatekeeper")
     skill(
         root / "cloud-run/skills/cloud-run"
     )  # omnigent_agent.py loads its environments client at import (#4758)
+    skill(root / "agents/skills/orchestrating-agents")  # and its loop config's reader (#5011)
     skill(root / "omnigent/skills/omnigent-agents")
     return root
 
@@ -338,6 +339,11 @@ def test_the_driver_resolves_the_gatekeeper_from_its_own_tree(tmp_path: Path, ho
     shutil.rmtree(root / "omnigent/skills/omnigent-agents")
     shutil.rmtree(root / "cloud-run/skills/cloud-run")
     copy_skill("cloud-run/skills/cloud-run/scripts", root / "cloud-run/skills/cloud-run/scripts")
+    shutil.rmtree(root / "agents/skills/orchestrating-agents")
+    copy_skill(
+        "agents/skills/orchestrating-agents/scripts",
+        root / "agents/skills/orchestrating-agents/scripts",
+    )
     scripts = copy_skill(
         "omnigent/skills/omnigent-agents/scripts", root / "omnigent/skills/omnigent-agents/scripts"
     )

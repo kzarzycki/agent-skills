@@ -29,7 +29,7 @@ scripts=$root/omnigent/skills/omnigent-agents/scripts
 {
   git -C "$root" rev-parse HEAD
   echo "acceptance/4013/mise-install-in-cloud.sh"
-  env=$(uv run -q --with PyYAML==6.0.3 python - "$scripts" "$root" <<'PY'
+  env=$(uv run -q --with PyYAML==6.0.3 python - "$root/agents/skills/orchestrating-agents/scripts" "$root" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import loop_config

@@ -80,8 +80,8 @@ def install(root: Path, *files: str) -> None:
 
 def roots_from(script: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     install(script.parent, script.name)
-    monkeypatch.setattr(omnigent_agent, "__file__", str(script))
-    return omnigent_agent.skill_roots()
+    monkeypatch.setattr(omnigent_agent.CHOICE, "__file__", str(script))
+    return omnigent_agent.CHOICE.skill_roots()
 
 
 def test_a_checkout_never_reads_the_repositories_beside_it(
@@ -104,4 +104,4 @@ def test_a_cache_entry_reads_the_live_plugins_of_its_marketplace(
     install(market, "loop/0/skills/x/SKILL.md", "loop/0/.orphaned_at")
     roots = roots_from(market / "omnigent/1/skills/omnigent-agents/scripts/a.py", monkeypatch)
     assert market / "loop/1/skills" in roots and market / "loop/0/skills" not in roots
-    assert omnigent_agent.modified(market / "gone") == 0.0
+    assert omnigent_agent.CHOICE.modified(market / "gone") == 0.0

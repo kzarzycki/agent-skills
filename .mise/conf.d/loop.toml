@@ -36,10 +36,10 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "narrowed=$narrowed" >> "$GITHUB_OUTPU
 '''
 
 [tasks."lint:loop-config"]
-description = "Fails on a .gatekeeper.yml or .agents/loop.yml (or .agents/loop.local.yml) off its schema: omnigent-agents' loop_config.py check, which pre-commit runs when one of them changes."
+description = "Fails on a .gatekeeper.yml or .agents/loop.yml (or .agents/loop.local.yml) off its schema: orchestrating-agents' loop_config.py check, which pre-commit runs when one of them changes."
 # The checkout's own loop_config.py: this repo is the pack, so its schema is the one this checkout's files must meet. It
 # checks the whole repo's files whichever changed (and the setup's ~/.agents files), so it takes no file list.
-run = 'uv run -q --script omnigent/skills/omnigent-agents/scripts/loop_config.py check'
+run = 'uv run -q --script agents/skills/orchestrating-agents/scripts/loop_config.py check'
 
 [tasks."ci:last-green"]
 description = "Prints the head commit of the newest earlier scheduled run of this workflow that passed, else the repository's first commit; for the nightly's red report."

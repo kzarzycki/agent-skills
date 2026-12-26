@@ -3463,7 +3463,7 @@ def test_a_follow_up_sent_as_the_turn_before_ends_is_waited_for(tmp_path: Path) 
     assert omnigent_agent.wait(og, sid, report, timeout=5) == str(report)
 
 
-def test_same_family_verifier_needs_break_glass(
+def test_a_same_family_verifiers_brief_says_nothing_of_who_wrote_the_code(
     tmp_path: Path,
     role_file: Callable[[str], str],
     capsys: pytest.CaptureFixture[str],
@@ -3482,14 +3482,10 @@ def test_same_family_verifier_needs_break_glass(
         "--author",
         "claude",
     ]
-    monkeypatch.setattr(omnigent_agent, "Omnigent", FakeOmnigent)
-    monkeypatch.chdir(tmp_path)
-    assert omnigent_agent.main(argv) == 1
-    assert "--same-family" in capsys.readouterr().err
-
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    assert omnigent_agent.main(["start", *argv[1:], "--same-family"]) == 0
+    monkeypatch.chdir(tmp_path)
+    assert omnigent_agent.main(["start", *argv[1:]]) == 0
     brief = (tmp_path / "r.md.brief").read_text()
     assert (
         brief.rstrip().endswith("\n\nreview\n" + BUDGET) and "same-family" not in brief.lower()
@@ -5356,7 +5352,7 @@ def test_a_failed_run_never_overwrites_a_report_its_child_wrote(
         "--confirm-seconds",
         "0",
     ]
-    assert omnigent_agent.main(argv + ["--same-family"]) == 1  # no SATISFIED: line, no verdict
+    assert omnigent_agent.main(argv) == 1  # no SATISFIED: line, no verdict
     assert report.read_text() == "C1: findings, gate still running\n"
     # nor an earlier pass's report a fix pass reuses the path of
     report.write_text("pass 1 report: C1 major\n")
@@ -7470,7 +7466,7 @@ WEEKLY = "You've hit your weekly limit · resets Nov 16, 6am (UTC)"
 def test_a_usage_limits_reset_time_parses_to_the_next_such_utc_instant(
     text: str, now: str, resets: str | None
 ) -> None:
-    at = omnigent_agent.reset_time(text, datetime.fromisoformat(now).timestamp())
+    at = omnigent_agent.CHOICE.reset_time(text, datetime.fromisoformat(now).timestamp())
     assert at == (resets and datetime.fromisoformat(resets).timestamp())
 
 
@@ -10327,7 +10323,6 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
                 *argv,
                 "--effort",
                 "high",
-                *(["--same-family"] if role == "verifier.md" else []),
             ]
         )
         == 0

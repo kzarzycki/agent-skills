@@ -16,7 +16,7 @@ PARTNER = "Individual quota reached for claude-sonnet-4-6. Resets in 100h2m"
 @pytest.fixture(autouse=True)
 def quota_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "cache" / "agy-quota.json"
-    monkeypatch.setattr(omnigent_agent, "agy_quota_path", lambda: path)
+    monkeypatch.setattr(omnigent_agent.CHOICE, "agy_quota_path", lambda: path)
     return path
 
 
@@ -25,23 +25,23 @@ def test_a_banner_for_the_partner_models_does_not_refuse_a_gemini_start() -> Non
     found = omnigent_agent.agy_banner(PARTNER, now)
     assert found is not None and found[3] == "partner"
     omnigent_agent.record_agy_quota(found[0], found[2], found[3])
-    assert omnigent_agent.agy_quota_until(now) is None  # the Gemini group
-    assert omnigent_agent.agy_quota_until(now, "partner") is not None
+    assert omnigent_agent.CHOICE.agy_quota_until(now) is None  # the Gemini group
+    assert omnigent_agent.CHOICE.agy_quota_until(now, "partner") is not None
     assert (
-        omnigent_agent.harness_unavailable("agy", None, now) is None
+        omnigent_agent.CHOICE.harness_unavailable("agy", None, now) is None
     )  # agy's default model is a Gemini one
     banner = omnigent_agent.agy_banner(GEMINI, now)
     assert banner is not None and banner[3] == "gemini"
     omnigent_agent.record_agy_quota(banner[0], banner[2], banner[3])
-    assert omnigent_agent.agy_quota_until(now) is not None
-    assert omnigent_agent.harness_unavailable("agy", None, now) is not None
+    assert omnigent_agent.CHOICE.agy_quota_until(now) is not None
+    assert omnigent_agent.CHOICE.harness_unavailable("agy", None, now) is not None
 
 
 def test_a_record_from_before_the_groups_is_the_gemini_one(quota_file: Path) -> None:
     quota_file.parent.mkdir(parents=True)
     quota_file.write_text(json.dumps({"until": time.time() + 3600, "seen": {}}))
-    assert omnigent_agent.agy_quota_until(time.time()) is not None
-    assert omnigent_agent.agy_quota_until(time.time(), "partner") is None
+    assert omnigent_agent.CHOICE.agy_quota_until(time.time()) is not None
+    assert omnigent_agent.CHOICE.agy_quota_until(time.time(), "partner") is None
 
 
 def test_clear_lets_a_refused_gemini_start_past_the_quota_check(
@@ -50,21 +50,13 @@ def test_clear_lets_a_refused_gemini_start_past_the_quota_check(
     now = time.time()
     omnigent_agent.record_agy_quota(now + 3600, "aaaaaaaa-1111-1")
     with pytest.raises(omnigent_agent.Fail, match="quota is out"):
-        omnigent_agent.apply_verifier_harness(
-            omnigent_agent.argparse.Namespace(
-                agent="codex", host="h", model=None, permission_mode=None
-            ),
-            "agy",
-        )
+        omnigent_agent.CHOICE.select_harness([], "agy")
     assert omnigent_agent.main(["agy-quota", "show"]) == 0
     assert "gemini: until " in capsys.readouterr().out
     assert omnigent_agent.main(["agy-quota", "clear"]) == 0
     assert "gemini: until none" in capsys.readouterr().out
-    args = omnigent_agent.argparse.Namespace(
-        agent="codex", host="h", model=None, permission_mode=None
-    )
-    omnigent_agent.apply_verifier_harness(args, "agy")  # past the quota check
-    assert args.agent == omnigent_agent.AGY_AGENT
+    picked, _ = omnigent_agent.CHOICE.select_harness([], "agy")  # past the quota check
+    assert picked["harness"] == "agy"
     saved = json.loads(quota_file.read_text())
     assert (
         "aaaaaaaa-1111-1" in saved["seen"]

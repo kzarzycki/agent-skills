@@ -30,7 +30,7 @@ def git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def args_for(**given: object) -> argparse.Namespace:
     args = argparse.Namespace(
-        agent="codex", host=None, model=None, permission_mode=None, same_family=False, author=None
+        agent="codex", host=None, model=None, permission_mode=None, author=None
     )
     vars(args).update(given)
     return args
@@ -54,7 +54,7 @@ def test_agy_cloud_verifier_harness_is_first_class() -> None:
     assert "agy-cloud" in omnigent_agent.LOOP_CONFIG.HARNESSES
     for word in ("agy-cloud", "acp:agy-cloud", "agy-cloud/gemini-helium-medium"):
         assert omnigent_agent.harness_for(word) == "agy-cloud"
-    assert omnigent_agent.harness_family("agy-cloud") == "gemini"
+    assert omnigent_agent.CHOICE.harness_family("agy-cloud") == "gemini"
     record = {"harness": "acp:agy-cloud", "agent_name": "agy-cloud"}
     assert omnigent_agent.harness_of_session(record) == "agy-cloud"
 
@@ -79,23 +79,14 @@ def test_agy_cloud_verifier_harness_is_valid_in_a_loop_yml_fallback_list() -> No
     ],
 )
 def test_agy_cloud_verifier_harness_crosses_families_both_ways(author: str, picked: str) -> None:
-    chosen, _ = omnigent_agent.select_verifier_harness(ORDER, author=author, cross_family=True)
+    chosen, _ = omnigent_agent.CHOICE.select_harness(ORDER, author=author, cross_family=True)
     assert chosen["harness"] == picked
 
 
 def test_agy_cloud_verifier_harness_needs_no_host_or_local_agy() -> None:
     args = args_for(author="claude-cloud")
     omnigent_agent.apply_verifier_harness(args, "agy-cloud", explicit=True, model=GEMINI)
-    assert (args.agent, args.same_family) == ("agy-cloud", False)
-
-
-@pytest.mark.parametrize(
-    ("author", "same"), [("agy", False), ("claude-cloud", True), ("codex", False)]
-)
-def test_claude_cloud_verifier_harness_marks_same_family(author: str, same: bool) -> None:
-    args = args_for(author=author)
-    omnigent_agent.apply_verifier_harness(args, "claude-cloud", model="sonnet")
-    assert (args.agent, args.same_family) == ("claude-cloud", same)
+    assert args.agent == "agy-cloud"
 
 
 @pytest.mark.parametrize(

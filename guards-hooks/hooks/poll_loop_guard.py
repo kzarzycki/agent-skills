@@ -79,7 +79,7 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     with_retired_notice,
 )
 
-# the loop config (omnigent-agents' loop_config.py), whose `cloud.worker` says whether workers run in the cloud
+# the loop config (orchestrating-agents' loop_config.py), whose `cloud.worker` says whether workers run in the cloud
 
 
 def run_guard(name: str) -> int:

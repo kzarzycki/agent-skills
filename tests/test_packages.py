@@ -40,17 +40,18 @@ PACKAGES = (
     "omnigent",
     "resources",
     "cloud-run",
+    "agents",
     "vendoring",
 )
 # Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
 # and none may import another's, so each skill folder whose scripts need one holds an identical copy.
 RESOLVERS = [
+    "agents/skills/orchestrating-agents/scripts/_installed.py",
     "chief-of-staff/skills/chief-of-staff/scripts/_installed.py",
     "cloud-run/skills/cloud-run/scripts/_installed.py",
     "engineering/skills/chief-of-staff/scripts/_installed.py",
     "engineering/skills/engineering-loop/scripts/_installed.py",
     "engineering/skills/omnigent-telemetry/scripts/_installed.py",
-    "engineering/skills/orchestrating-agents/scripts/_installed.py",
     "gatekeeper/skills/gatekeeper/scripts/_installed.py",
     "github/skills/github-tracker/scripts/_installed.py",
     "loop/skills/engineering-loop/scripts/_installed.py",
@@ -99,6 +100,12 @@ FORWARDED = [
         "orchestrating-agents/scripts/omnigent_agent.py",
         ["--help"],
         "omnigent-agents/scripts/omnigent_agent.py",
+    ),
+    # a project's pre-commit check of its .gatekeeper.yml and loop.yml runs this path (#5011)
+    (
+        "omnigent-agents/scripts/loop_config.py",
+        ["check"],
+        "orchestrating-agents/scripts/loop_config.py",
     ),
 ]
 
@@ -429,6 +436,13 @@ def test_this_repos_own_apm_yml_installs_loose_skills_only(tmp_path: Path) -> No
         shutil.copytree(
             REPOSITORY / name, source / name, ignore=shutil.ignore_patterns("__pycache__", "tests")
         )
+    for package in _dependencies():  # one new since the pins (`agents`) comes only as a dependency
+        if not (source / package.name).exists():
+            shutil.copytree(
+                package,
+                source / package.name,
+                ignore=shutil.ignore_patterns("__pycache__", "tests"),
+            )
     _publish(tmp_path, env, source)
     consumer = tmp_path / "consumer"
     consumer.mkdir()
@@ -578,9 +592,10 @@ def test_a_forwarded_script_loads_its_own_packages_resolver(forwarder: str, tmp_
     [
         "loop/skills/engineering-loop",
         "engineering/skills/engineering-loop",
-        "engineering/skills/orchestrating-agents",
+        "agents/skills/orchestrating-agents",
         "engineering/skills/chief-of-staff",
         "engineering/skills/omnigent-telemetry",
+        "omnigent/skills/omnigent-agents",
     ],
 )
 def test_every_forwarder_drops_its_resolver_before_running_its_target(folder: str) -> None:

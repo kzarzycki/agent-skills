@@ -12,6 +12,7 @@ body:
       label: Component
       description: Where the change lands (its `area:` label).
       options:
+        - area:agents
         - area:chief-of-staff
         - area:ci
         - area:cloud-run

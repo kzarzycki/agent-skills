@@ -31,9 +31,10 @@ SCRIPTS = {
     "chief-of-staff/scripts/cos_page.py": 0,
     "chief-of-staff/scripts/memory.py": 2,
     "omnigent-telemetry/scripts/omnigent_telemetry.py": 0,
-    "orchestrating-agents/scripts/claude_cloud.py": 0,
-    "orchestrating-agents/scripts/claude_environments.py": 0,
-    "orchestrating-agents/scripts/omnigent_agent.py": 0,
+    # the skill's own folder moved with it to the agents package (#5011)
+    "../../agents/skills/orchestrating-agents/scripts/claude_cloud.py": 0,
+    "../../agents/skills/orchestrating-agents/scripts/claude_environments.py": 0,
+    "../../agents/skills/orchestrating-agents/scripts/omnigent_agent.py": 0,
 }
 
 
