@@ -165,6 +165,12 @@ def test_one_config_gives_the_same_harness_model_and_brief_on_both_backends(
         assert world.start(*flags, role=role) == 0, capsys.readouterr().err
         out = capsys.readouterr().out
         assert out.startswith(f"backend {'local' if backend == 'native' else backend}\n")
+        if (
+            backend == "native" and "\nid " in out
+        ):  # its CLI ends before the next start takes its report
+            assert agents.main(["wait", agent_id(out)]) == 0
+            assert agents.main(["close", agent_id(out)]) == 0
+            capsys.readouterr()
         record = agents.beside(world.report, ".harnesses")
         seen.append(
             (
