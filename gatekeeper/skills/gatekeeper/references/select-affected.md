@@ -64,6 +64,8 @@ A helper that several targets' tests use belongs in its own target they `depends
 | `skip_suites` | quarantined suites, removed from a selection |
 | `known_suites` | every suite that exists |
 | `known_suites_command` | a command that prints every suite that exists, one a line (not with `known_suites`) |
+| `file_tests_command` | a command that prints which test files exercise each source file ([File-to-tests map](#file-to-tests-map)) |
+| `file_tests_max_age` | how old that map may be: a number and `m`, `h` or `d` (default `7d`) |
 
 Globs are relative to the repo root. `*` and `?` stay inside one path segment, `**` crosses them, `[` is
 literal, and there is no `{a,b}`: list each alternative. `*.md` is therefore the root's markdown only; write `**/*.md` for all of it. In a `naming_rules` entry
@@ -91,6 +93,43 @@ A suite declared by two targets is printed once in each of their templates. The 
 shape `{"targets": [...]}`, each entry as above. `known_suites_command` runs the same way. Each has 300 seconds.
 Both run code from the checkout under test, as the repo's other checks do.
 
+## File-to-tests map
+
+Where many test files exercise one shared file and no name links them, the repo can supply the link, from its own
+coverage tool. The selector collects no coverage itself.
+
+```yaml
+file_tests_command: cat build/file-tests.json
+file_tests_max_age: 2d
+```
+
+The command runs like `graph_command` and prints JSON with these keys and no others:
+
+```json
+{
+  "commit": "4f2c9e1a7b0d",
+  "generated_at": "2026-01-31T03:00:00Z",
+  "files": {"lib/money.x": ["tests/cart_test.x", "tests/invoice_test.x"]}
+}
+```
+
+`files` maps a source path to the test files that exercise it, both relative to the repo root. Give `commit` (the
+commit the coverage ran on, which must be in `HEAD`'s history, so a shallow clone has to reach it), `generated_at`
+(ISO 8601 with a time zone) or both; the older one is the map's age.
+
+A changed file the map answers for selects only its listed tests: its target and that target's dependents don't run
+whole on its account. A listed test is named to the runner by a naming rule whose `source` and `test` are that file,
+else by its path where a target's `tests` name it. A changed test also runs itself.
+
+A file is selected as if there were no map when the map doesn't list it or lists no test for it, when it is gone, or
+when a listed test is gone or has no such name. The whole map is left unused, with the cause in `reason`, when the
+command fails, or its output is not JSON of this shape, repeats a key, or is stale or dated in the future.
+
+The map is the repo's claim that these are all the tests that reach a file. A test that began to reach it after the
+map was made is missed until the next one, so generate it often and keep a full run elsewhere, such as a nightly.
+The rules that make a run `full` still come first. Where the map or its generator is committed, list it in
+`full_suite_globs`, or a PR could edit it to narrow its own run.
+
 ## What happens to a selection
 
 In this order, and none of it to a `full` answer:
@@ -109,12 +148,13 @@ In this order, and none of it to a `full` answer:
 
 ## What it selects
 
-- `full`: a generator or lookup command is missing, fails or prints something else; a changed file matches `full_suite_globs`, or neither `ignore_globs` nor any target's `paths`
+- `full`: `graph_command` or `known_suites_command` is missing, fails or prints something else; a changed file matches `full_suite_globs`, or neither `ignore_globs` nor any target's `paths`
   (listed in `unmapped`); the config file or a list file it or a flag names changed, so a PR can't narrow its own run; git failed; no
   path arrived on stdin; a `tests` glob matches no file; or the affected targets declare no test. An invalid
   config is `full` too, and exits 2.
 - `none`: nothing changed, or every changed file is ignored.
-- `selected`: each target with a changed file, plus every target that depends on one. A dependent runs all its
+- `selected`: a changed file the [file-to-tests map](#file-to-tests-map) answers for selects its listed tests. For the
+  rest: each target with a changed file, plus every target that depends on one. A dependent runs all its
   `tests`. A changed target that depends on no changed target, even indirectly, runs only its naming rules' suites
   when every one of its changed files exists and has a rule whose `test` file exists, else all its `tests`.
 

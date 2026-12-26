@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -30,7 +31,10 @@ import yaml
 
 CONFIG = ".agents/affected-tests.yml"
 FULL_TOKEN = "__FULL__"
-COMMAND_TIMEOUT = 300  # seconds, for graph_command and known_suites_command
+COMMAND_TIMEOUT = 300  # seconds, for graph_command, known_suites_command and file_tests_command
+MAX_AGE = "7d"  # file_tests_max_age when the config names none
+CLOCK_SKEW = 300  # seconds a map's timestamp may lie in the future
+AGE_UNITS = {"m": 60, "h": 3600, "d": 86400}
 PLACEHOLDER = re.compile(r"\{(\*\*)?([A-Za-z_]\w*)\}")
 TOKEN = re.compile(r"\{\*\*[A-Za-z_]\w*\}/?|\{[A-Za-z_]\w*\}|\*\*/|\*\*|\*|\?")
 
@@ -44,7 +48,8 @@ class GitError(Exception):
 
 
 class CommandError(Exception):
-    """A configured command (graph_command, known_suites_command) gave no usable answer."""
+    """A configured command (graph_command, known_suites_command, file_tests_command) gave no usable
+    answer."""
 
 
 class Rule(NamedTuple):
@@ -72,6 +77,8 @@ class Config(NamedTuple):
     known_suites: list[str] | None
     known_suites_command: str | None
     list_files: list[Path]  # files the config points at; a change to one is a config change
+    file_tests_command: str | None
+    file_tests_max_age: int  # seconds
 
 
 def compile_glob(glob: str) -> re.Pattern[str]:
@@ -271,6 +278,13 @@ def generated_targets(root: Path, command: str) -> list[Target]:
         raise CommandError(f"graph_command output: {' '.join(str(error).split())}") from error
 
 
+def seconds(value: Any, where: str) -> int:
+    match = re.fullmatch(r"([1-9][0-9]*)([mhd])", value) if isinstance(value, str) else None
+    if not match:
+        raise ConfigError(f"{where} must be a whole number above 0 and m, h or d, like 7d")
+    return int(match.group(1)) * AGE_UNITS[match.group(2)]
+
+
 def load(path: Path, root: Path | None = None) -> Config:
     """The config; `root` is where its relative files are and its commands run."""
     root = path.parent if root is None else root
@@ -288,6 +302,8 @@ def load(path: Path, root: Path | None = None) -> Config:
             "skip_suites",
             "known_suites",
             "known_suites_command",
+            "file_tests_command",
+            "file_tests_max_age",
         ),
     )
     if ("targets" in top) == ("graph_command" in top):
@@ -313,13 +329,21 @@ def load(path: Path, root: Path | None = None) -> Config:
         known = strings(known, "known_suites")
     if "known_suites_command" in top:
         command = string(command, "known_suites_command")
+    mapper = None
+    if "file_tests_command" in top:
+        mapper = string(top["file_tests_command"], "file_tests_command")
+    elif "file_tests_max_age" in top:
+        raise ConfigError("file_tests_max_age needs file_tests_command")
+    age = seconds(top.get("file_tests_max_age", MAX_AGE), "file_tests_max_age")
     # last, so a config error is reported before a command runs
     targets = (
         generated_targets(root, string(top["graph_command"], "graph_command"))
         if "graph_command" in top
         else targets_of(top["targets"])
     )
-    return Config(full, ignore, targets, cap, platforms, skip, known, command, list_files)
+    return Config(
+        full, ignore, targets, cap, platforms, skip, known, command, list_files, mapper, age
+    )
 
 
 def git(root: Path, *args: str) -> str:
@@ -396,6 +420,97 @@ def narrowed(root: Path, target: Target, files: list[str]) -> list[tuple[str, st
     return suites
 
 
+def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A repeated key would silently drop the first one's tests."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+def map_age(root: Path, generated_at: Any, commit: Any) -> float:
+    """The age in seconds of the map's oldest provenance; the commit must be in HEAD's history, since a map of
+    other code says nothing about this one."""
+    now, times = datetime.now(timezone.utc).timestamp(), []
+    if generated_at is not None:
+        text = string(generated_at, "generated_at")
+        moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        if moment.tzinfo is None:
+            raise ValueError("generated_at needs a time zone")
+        times.append(moment.timestamp())
+    if commit is not None:
+        sha = string(commit, "commit")
+        if not re.fullmatch(r"[0-9a-f]{7,64}", sha):
+            raise ValueError("commit must be a hex commit id")
+        try:
+            git(root, "merge-base", "--is-ancestor", sha, "HEAD")
+            times.append(float(git(root, "show", "-s", "--format=%ct", sha, "--")))
+        except GitError as error:
+            raise ValueError(f"commit {sha} is not in HEAD's history") from error
+    if not times:
+        raise ValueError("needs commit or generated_at")
+    if max(times) > now + CLOCK_SKEW:
+        raise ValueError("its time is in the future")
+    return now - min(times)
+
+
+def file_tests(root: Path, command: str, max_age: int) -> dict[str, list[str]]:
+    """The fresh, valid map of `file_tests_command`: each source file to the test files that exercise it."""
+    output = output_of(root, command, "file_tests_command")
+    try:
+        top = table(
+            json.loads(output, object_pairs_hook=unique_pairs),
+            "its output",
+            ("files",),
+            ("commit", "generated_at"),
+        )
+        if not isinstance(top["files"], dict):
+            raise ConfigError("files must be a mapping")
+        files = {path: strings(tests, f"files.{path}") for path, tests in top["files"].items()}
+        age = map_age(root, top.get("generated_at"), top.get("commit"))
+    except (ValueError, ConfigError, OverflowError, RecursionError) as error:
+        raise CommandError(f"file_tests_command output: {' '.join(str(error).split())}") from error
+    if age > max_age:
+        raise CommandError(f"the map is {int(age // 3600)}h old, past file_tests_max_age")
+    return files
+
+
+def suites_of(config: Config, test: str) -> list[tuple[str, Target]]:
+    """What the runner takes for a test file: the suite of a naming rule whose test is that file itself, else the
+    path where a target's `tests` name it; none when neither does."""
+    named = []
+    for target in config.targets:
+        for naming in target.rules:
+            match = naming.source.fullmatch(test)
+            if match and fill(naming.test, match.groupdict()) == test:
+                named.append((fill(naming.suite, match.groupdict()), target))
+    if named:
+        return named
+    return [
+        (test, target)
+        for target in config.targets
+        if any(compile_glob(e).fullmatch(test) if "*" in e else e == test for e in target.tests)
+    ]
+
+
+def from_map(
+    config: Config, root: Path, mapping: dict[str, list[str]], changed: list[str]
+) -> dict[str, list[tuple[str, Target]]]:
+    """The suites of each changed file the map can answer for. A file it can't is left out, to select as without
+    a map: not listed or listed with no test, gone, or with a listed test that is gone or has no suite name."""
+    existing = set(repo_files(root))
+    hits = {}
+    for path in changed:
+        tests = mapping.get(path)
+        if not tests or path not in existing:
+            continue
+        named = [suites_of(config, test) if test in existing else [] for test in tests]
+        if all(named):
+            # a changed test runs itself, whatever the map lists for it
+            named.append(suites_of(config, path))
+            hits[path] = [pair for pairs in named for pair in pairs]
+    return hits
+
+
 def select(
     config: Config, root: Path, changed: list[str], config_paths: set[str]
 ) -> dict[str, Any]:
@@ -423,9 +538,22 @@ def select(
     if not direct:
         return result("none", "every changed file is ignored" if changed else "no file changed")
 
+    changed_files = list(dict.fromkeys(path for files in direct.values() for path in files))
+    hits: dict[str, list[tuple[str, Target]]] = {}
+    note = ""
+    if config.file_tests_command is not None:
+        try:
+            mapping = file_tests(root, config.file_tests_command, config.file_tests_max_age)
+            hits = from_map(config, root, mapping, changed_files)
+        except CommandError as error:
+            note = f"; file-tests map not used: {error}"
+    # what the map did not answer for selects by target, naming rule and dependency
+    rest = {name: [p for p in files if p not in hits] for name, files in direct.items()}
+    rest = {name: files for name, files in rest.items() if files}
+
     # each dependent, with the changed targets it depends on
     dependents: dict[str, list[str]] = {}
-    for origin in (t.name for t in config.targets if t.name in direct):
+    for origin in (t.name for t in config.targets if t.name in rest):
         queue, seen = [origin], set()
         while queue:
             name = queue.pop()
@@ -435,7 +563,6 @@ def select(
                     queue.append(target.name)
                     dependents.setdefault(target.name, []).append(origin)
 
-    names: list[str] = []
     reasons: dict[str, list[str]] = {}
     owners_of: dict[str, list[Target]] = {}
 
@@ -445,26 +572,24 @@ def select(
         if why not in reasons.setdefault(suite, []):
             reasons[suite].append(why)
 
-    changed_files = list(dict.fromkeys(path for files in direct.values() for path in files))
     listed: list[str] | None = None
     for target in config.targets:
-        if target.name not in direct and target.name not in dependents:
+        if target.name not in rest and target.name not in dependents:
             continue
-        names.append(target.name)
         own = None
         if target.name not in dependents:
-            own = narrowed(root, target, direct[target.name])
+            own = narrowed(root, target, rest[target.name])
         if own is not None:
             for suite, path in own:
                 pick(target, suite, f"naming rule of {target.name} for {path}")
             continue
         why = (
-            [f"{target.name} changed: {', '.join(direct[target.name])}"]
-            if target.name in direct
+            [f"{target.name} changed: {', '.join(rest[target.name])}"]
+            if target.name in rest
             else []
         )
         why += [
-            f"{target.name} depends on {origin}, changed: {', '.join(direct[origin])}"
+            f"{target.name} depends on {origin}, changed: {', '.join(rest[origin])}"
             for origin in dependents.get(target.name, [])
             if origin != target.name
         ]
@@ -483,15 +608,26 @@ def select(
             for suite in found:
                 for reason in why:
                     pick(target, suite, reason)
-    if not reasons:
+    # asked before the map's suites join, so they can't hide a file that selects no test by itself
+    if rest and not reasons:
+        affected = [t.name for t in config.targets if t.name in rest or t.name in dependents]
         return result(
             "full",
-            f"the affected targets declare no tests: {', '.join(names)}",
+            f"the affected targets declare no tests: {', '.join(affected)}",
             full_files=changed_files,
         )
+    for path, pairs in hits.items():
+        for suite, target in pairs:
+            pick(target, suite, f"file-tests map for {path}")
+    picked = {target.name for owners in owners_of.values() for target in owners}
+    names = [
+        t.name
+        for t in config.targets
+        if t.name in direct or t.name in dependents or t.name in picked
+    ]
     changed_in = ", ".join(t.name for t in config.targets if t.name in direct)
     answer = result(
-        "selected", f"changed: {changed_in}", names, list(reasons), suite_reasons=reasons
+        "selected", f"changed: {changed_in}{note}", names, list(reasons), suite_reasons=reasons
     )
     return answer | {"owners": owners_of, "changed": changed_files}
 

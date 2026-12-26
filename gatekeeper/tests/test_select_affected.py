@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -722,3 +724,230 @@ def test_new_usage_errors(repo, args) -> None:
     with pytest.raises(SystemExit) as error:
         sa.main([*args, "--files", "a"])
     assert error.value.code == 2
+
+
+MAPPED = """
+file_tests_command: cat map.json
+targets:
+  - name: lib
+    paths: ["lib/**"]
+    tests: ["lib_tests/*_test.x"]
+  - name: shop
+    paths: ["shop/**"]
+    tests: ["shop/*_test.x"]
+    depends_on: [lib]
+"""
+CART, INVOICE = "shop/cart_test.x", "shop/invoice_test.x"
+EVERYTHING = ["lib_tests/money_test.x", CART, INVOICE, "shop/other_test.x"]
+
+
+def stamp(**ago: float) -> str:
+    return (datetime.now(UTC) - timedelta(**ago)).isoformat()
+
+
+def put_map(root: Path, files: object = None, **top: object) -> None:
+    content = {"generated_at": stamp(), "files": files} if not top else {**top, "files": files}
+    write(root, "map.json", text=json.dumps(content))
+
+
+@pytest.fixture
+def lib(repo: Path) -> Path:
+    write(repo, ".agents/affected-tests.yml", text=MAPPED)
+    write(repo, "lib/money.x", "lib/new.x", *EVERYTHING)
+    put_map(repo, {"lib/money.x": [CART, INVOICE]})
+    return repo
+
+
+def test_a_mapped_file_selects_only_its_tests(lib, capsys) -> None:
+    answer = pick(capsys, "lib/money.x")
+    assert answer["mode"] == "selected"
+    assert answer["suites"] == [CART, INVOICE]
+    assert answer["targets"] == ["lib", "shop"]
+    assert answer["suite_reasons"][CART] == ["file-tests map for lib/money.x"]
+    assert answer["reason"] == "changed: lib"
+
+
+@pytest.mark.parametrize(
+    "command", [None, "cat missing.json", "git no-such-verb", "no-such-program"]
+)
+def test_no_map_and_a_failing_command_select_as_before(lib, capsys, command) -> None:
+    line = f"file_tests_command: {command}" if command else ""
+    write(
+        lib,
+        ".agents/affected-tests.yml",
+        text=MAPPED.replace("file_tests_command: cat map.json", line),
+    )
+    answer = pick(capsys, "lib/money.x")
+    assert answer["suites"] == EVERYTHING
+    assert ("file-tests map not used" in answer["reason"]) == bool(command)
+
+
+def test_a_file_the_map_lacks_falls_back_beside_one_it_lists(lib, capsys) -> None:
+    write(lib, "shop/price.x")
+    put_map(lib, {"shop/price.x": [CART]})
+    assert pick(capsys, "shop/price.x", "lib/new.x")["suites"] == EVERYTHING
+    # the listed test stays selected though nothing else reaches it
+    put_map(lib, {"lib/money.x": [CART]})
+    write(lib, "shop/tag.x")
+    answer = pick(capsys, "lib/money.x", "shop/tag.x")
+    assert answer["suites"] == EVERYTHING[1:]
+    assert "file-tests map for lib/money.x" in answer["suite_reasons"][CART]
+    assert "file-tests map for lib/money.x" not in answer["suite_reasons"][INVOICE]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {},
+        {"lib/money.x": []},
+        {"lib/money.x": [CART, "shop/gone_test.x"]},
+        {"lib/money.x": ["lib/new.x"]},
+    ],
+)
+def test_an_entry_that_cannot_be_trusted_falls_back(lib, capsys, files) -> None:
+    put_map(lib, files)
+    assert pick(capsys, "lib/money.x")["suites"] == EVERYTHING
+
+
+def test_a_deleted_source_ignores_its_map_entry(lib, capsys) -> None:
+    (lib / "lib/money.x").unlink()
+    assert pick(capsys, "lib/money.x")["suites"] == EVERYTHING
+
+
+def test_a_changed_test_runs_itself_whatever_the_map_says(lib, capsys) -> None:
+    put_map(lib, {CART: [INVOICE]})
+    assert pick(capsys, CART)["suites"] == [INVOICE, CART]
+
+
+def test_a_rule_names_the_suite_of_a_mapped_test(repo, capsys) -> None:
+    rule = """
+      - source: "Tests/CoreTests/{name}Tests.swift"
+        test: "Tests/CoreTests/{name}Tests.swift"
+        suite: "CoreTests/{name}Tests"
+"""
+    put_map(repo, {"Sources/Core/Plain.swift": ["Tests/CoreTests/MoneyTests.swift"]})
+    config = "file_tests_command: cat map.json\n" + SWIFT
+    write(repo, "c.yml", text=config.replace("  - name: Feature", rule[1:] + "  - name: Feature"))
+    _, out = run(capsys, "--config", "c.yml", "--files", "Sources/Core/Plain.swift")
+    assert json.loads(out)["suites"] == ["CoreTests/MoneyTests"]
+    # without that rule the runner has no name for the file, so the target runs
+    write(repo, "c.yml", text=config)
+    _, out = run(capsys, "--config", "c.yml", "--files", "Sources/Core/Plain.swift")
+    assert json.loads(out)["suites"] == ["CoreTests", "FeatureTests", "AppTests"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not json",
+        "[]",
+        "[" * 100_000,
+        '{"generated_at": "NOW"}',
+        '{"generated_at": "NOW", "files": []}',
+        '{"generated_at": "NOW", "files": {"lib/money.x": "shop/cart_test.x"}}',
+        '{"generated_at": "NOW", "files": {"lib/money.x": [1]}}',
+        '{"generated_at": "NOW", "files": {"lib/money.x": [""]}}',
+        '{"generated_at": "NOW", "extra": 1, "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        (
+            '{"generated_at": "NOW", "files": {"lib/money.x": ["shop/invoice_test.x"],'
+            ' "lib/money.x": ["shop/cart_test.x"]}}'
+        ),
+        '{"files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        '{"generated_at": "yesterday", "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        '{"generated_at": "2026-01-01T00:00:00", "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        '{"generated_at": 1, "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        '{"commit": "HEAD", "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+        '{"commit": "0123456789", "files": {"lib/money.x": ["shop/cart_test.x"]}}',
+    ],
+)
+def test_a_malformed_map_is_not_used(lib, capsys, text) -> None:
+    write(lib, "map.json", text=text.replace("NOW", stamp()))
+    answer = pick(capsys, "lib/money.x")
+    assert answer["suites"] == EVERYTHING
+    assert "file-tests map not used: file_tests_command output" in answer["reason"]
+
+
+@pytest.mark.parametrize(
+    ("max_age", "ago", "used"),
+    [
+        (None, {"days": 6}, True),
+        (None, {"days": 8}, False),
+        ("2h", {"minutes": 110}, True),
+        ("2h", {"minutes": 130}, False),
+        ("30m", {"minutes": 40}, False),
+        ("9d", {"days": 8}, True),
+        (None, {"minutes": -2}, True),
+        (None, {"hours": -1}, False),
+    ],
+)
+def test_the_map_has_a_max_age(lib, capsys, max_age, ago, used) -> None:
+    if max_age:
+        write(lib, ".agents/affected-tests.yml", text=f"file_tests_max_age: {max_age}\n" + MAPPED)
+    put_map(lib, {"lib/money.x": [CART]}, generated_at=stamp(**ago))
+    assert pick(capsys, "lib/money.x")["suites"] == ([CART] if used else EVERYTHING)
+
+
+def commit(root: Path, date: str | None = None) -> str:
+    env = {**os.environ, "GIT_COMMITTER_DATE": date} if date else None
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*command, "commit", "--allow-empty", "-qm", "c"], cwd=root, check=True, env=env)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+    )
+    return head.stdout.strip()
+
+
+def test_a_commit_dates_the_map_and_must_be_in_history(lib, capsys) -> None:
+    entry = {"lib/money.x": [CART]}
+
+    def suites(**top: object) -> list[str]:
+        put_map(lib, entry, **top)
+        return pick(capsys, "lib/money.x")["suites"]
+
+    old = commit(lib, "2001-01-01T00:00:00Z")
+    fresh = commit(lib)
+    assert suites(commit=fresh) == [CART]
+    assert suites(commit=old) == EVERYTHING
+    # the older of the two dates the map
+    assert suites(commit=old, generated_at=stamp()) == EVERYTHING
+    assert suites(commit=fresh, generated_at=stamp(days=8)) == EVERYTHING
+    git(lib, "checkout", "-qb", "side")
+    side = commit(lib)
+    git(lib, "checkout", "-q", "main")
+    assert suites(commit=side) == EVERYTHING
+
+
+def test_a_mapped_file_cannot_hide_one_that_reaches_no_test(lib, capsys) -> None:
+    write(
+        lib,
+        ".agents/affected-tests.yml",
+        text=MAPPED + "  - {name: support, paths: ['support/**'], tests: []}\n",
+    )
+    write(lib, "support/h.x")
+    answer = pick(capsys, "lib/money.x", "support/h.x")
+    assert answer["mode"] == "full"
+    assert answer["reason"] == "the affected targets declare no tests: support"
+
+
+def test_the_map_does_not_rescue_a_file_no_target_owns(lib, capsys) -> None:
+    write(lib, "Makefile")
+    put_map(lib, {"Makefile": [CART]})
+    assert pick(capsys, "Makefile")["mode"] == "full"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "file_tests_max_age: 7d",
+        "file_tests_command: ''",
+        "file_tests_command: x\nfile_tests_max_age: 0d",
+        "file_tests_command: x\nfile_tests_max_age: 7",
+        "file_tests_command: x\nfile_tests_max_age: 1w",
+    ],
+)
+def test_bad_file_tests_config(repo, capsys, line) -> None:
+    write(repo, "c.yml", text=f"{line}\ntargets: [{{name: a, paths: [a], tests: [t]}}]\n")
+    code, out = run(capsys, "--config", "c.yml", "--files", "a")
+    assert code == 2
+    assert json.loads(out)["mode"] == "full"
