@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.199 - 2026-12-26
+
+- verify: the verifier runs every mutation patch before its verdict, reports each survivor as its own finding, and an unsatisfied report names what it did not read (#944).
+- engineering-loop: worker.md says to read the remote branch after a push refused with `Cannot update this protected ref`, since it may have landed (#950).
+- engineering-loop: `scripts/verifier_replay.py` scores a candidate `verifier.md` or verifier model before it is adopted, on the project's `.agents/verifier-replay.yml`: past changes that passed review and then broke main, each with a one-line answer, plus clean controls. `run` rebuilds the repo at each reviewed head and runs the verifier command given, `score` prints how many misses it catches and blocks and how often it stops a clean change, and `check` validates the set.
+- engineering-loop: `scripts/verifier_metrics.py` counts After-merge failures beside reverts as misses: a line `After-merge failure of #<pr>` in an issue's or a merged PR's body, which the lead writes when a failed After merge check or a red nightly is traced to a PR. A PR counts once a period. The table's last line is now `after no satisfied verdict: reverts <n>, After-merge failures <n>`, and `--json` adds `unmatched_failures`. A verifier whose signature ends on a session link no longer gets a row per session.
+
 ## 0.37.197 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
