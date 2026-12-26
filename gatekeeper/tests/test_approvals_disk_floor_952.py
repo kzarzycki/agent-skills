@@ -15,7 +15,6 @@ from approvals_harness import (  # noqa: F401
     approvals,
     checkout,
     github,
-    hub,
 )
 
 DAY = 86400

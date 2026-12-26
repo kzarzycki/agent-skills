@@ -36,7 +36,13 @@ working: an agent converts a repo's `.gatekeeper.yml` when the repo takes the re
 ### Risk levels as one table (#4753, Part D of #611)
 
 `risk.levels` is the one place risk is configured: the levels lowest first, each with the `when` that raises a change to
-it and what it asks (`spec`, `merge`, `rerun`). A change takes the highest level whose `when` holds, else the first.
+it and what it asks (`spec`, `merge`, `rerun`, `reviewed_by`). A change takes the highest level whose `when` holds, else the first.
+
+> **Watch `reviewed_by`:** On `risk.levels`, `reviewed_by` defaults to `either`, which lets a writer's approving GitHub
+> review on the head stand in for the verifier pass and also count as the merge go. Before `risk.levels`, only a
+> verifier pass counted as the review, and a critical change needed a recorded go. To keep the old rule when you convert
+> your policy by hand, set `reviewed_by: verifier` on every level. (The base branch's compatibility reader already sets
+> `reviewed_by: verifier` automatically while you migrate, #5280.)
 
 | Refused key | Replacement |
 |---|---|
@@ -47,6 +53,7 @@ it and what it asks (`spec`, `merge`, `rerun`). A change takes the highest level
 | `risk.verifier` | `when: {verifier: true}` on that level |
 | `risk.critical_paths`, `risk.merge_paths` | `when: {paths: [...]}` on the top level (`critical` by default) |
 | `spec.auto: true` setting `high` to `{spec: approval, merge: gates}` | write `spec: approval` and `merge: gates` on the `high` row; `spec.auto` itself still decides which specs a `policy` level approves |
+| (implicit before `risk.levels`: verifier-only review) | `reviewed_by: verifier` on every row in `risk.levels` (omitting `reviewed_by` defaults to `either`) |
 
 Before (`.gatekeeper.yml`):
 
@@ -66,16 +73,19 @@ spec: {auto: true}
 risk:
   levels:
     - name: low
+      reviewed_by: verifier
     - name: high
       label: risk:high
       when: {paths: [.github/**]}
       spec: approval
       merge: gates
       rerun: true
+      reviewed_by: verifier
     - name: critical
       label: risk:critical
       when: {paths: [src/orders/**]}
       merge: approval
+      reviewed_by: verifier
 ```
 
 A `when` or `label` on the first level, one label on two levels and an empty list are refused. A `targets.<branch>`

@@ -149,6 +149,29 @@ def test_old_risk_keys_in_the_working_tree_are_refused(
 
 
 @pytest.mark.parametrize(
+    ("working", "code", "stream"),
+    [
+        (NEW + "risk: {paths: [a]}\n", 1, "out"),
+        (NEW + "levels: {high: {rerun: true}}\n", 1, "out"),
+        (NEW, 0, "err"),
+    ],
+    ids=["risk-paths", "levels", "base-ignored"],
+)
+def test_check_setup_names_reviewed_by_for_old_risk_keys(
+    working: str,
+    code: int,
+    stream: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_on(tmp_path, monkeypatch, OLD, working)
+    assert approvals.main(["check", "setup"]) == code
+    text = getattr(capsys.readouterr(), stream)
+    assert "reviewed_by" in text and "reviewed_by: verifier" in text
+
+
+@pytest.mark.parametrize(
     ("base", "why"),
     [
         ("risk: {paths: [a], levels: [{name: low}]}", "sets both"),
