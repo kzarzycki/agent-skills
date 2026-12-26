@@ -241,8 +241,12 @@ def test_nothing_the_verifier_is_given_names_the_pr_the_answer_or_the_kind(world
     assert run(world).returncode == 0
     where = case_dir(world, "bad")
     given = (where / "brief.md").read_text() + (where / "spec.md").read_text() + where.name
+    # Strip the output dir and commit SHAs: a random hex digest can contain "bad" (e.g. 12f9...bad9...).
+    scrubbed = given.replace(str(world["out"]), "")
+    for sha in (world["base"], world["bad"], world["base"][:12], world["bad"][:12]):
+        scrubbed = scrubbed.replace(sha, "")
     for secret in ("7001", "8001", SECRET, "never cleared", "bad", "clean", "replay"):
-        assert secret not in given.replace(str(world["out"]), ""), secret
+        assert secret not in scrubbed, secret
     assert "The cache must stay fresh." in (where / "spec.md").read_text()
     assert world["base"] in given and world["bad"] in given
     asked = (world["tmp"] / "gh.log").read_text()
