@@ -182,7 +182,9 @@ def test_a_missing_file_is_a_mismatch_and_a_skills_folder_with_none_is_not_insta
 def test_a_long_list_is_cut_to_three_and_counted(repo: Path) -> None:
     install(repo, "pr")
     said = refusal()
-    assert said and ".claude/skills/gatekeeper/SKILL.md and 1 more. Nothing" in said
+    names = ("SKILL.md", "scripts/tool.py")
+    first = [f"{root}/gatekeeper/{name}" for root in ROOTS for name in names][:3]
+    assert said and f"re-sync: {', '.join(first)} and 1 more. Nothing" in said
 
 
 def test_a_checkouts_line_endings_are_no_mismatch_but_binary_content_is_compared_as_it_is(

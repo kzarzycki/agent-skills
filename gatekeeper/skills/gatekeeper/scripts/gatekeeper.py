@@ -60,7 +60,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple, NoReturn
 
@@ -10139,9 +10139,8 @@ def locked_skills(text: bytes) -> dict[str, dict[str, str]]:
     deps = []
     for dep in data.get("dependencies") or []:
         paths, hashes = dep.get("deployed_files") or [], dep.get("deployed_file_hashes") or {}
-        # a folder is listed beside its files, with no hash: only a path that others sit under is one
-        folders = {str(parent) for path in paths for parent in PurePosixPath(path).parents}
-        files = {path: hashes.get(path) or "" for path in {*paths, *hashes} - folders}
+        # a skill's folder is listed beside its files, with no hash: SKILL_FILE passes it over
+        files = {path: hashes.get(path) or "" for path in sorted({*paths, *hashes})}
         deps.append((dep.get("repo_url"), files))
     ours = {PACK_REPO} | {
         repo for repo, files in deps if any("/skills/gatekeeper/" in path for path in files)
@@ -10185,9 +10184,9 @@ def match_lock() -> None:
             f" with it: {RESYNC}"
         ) from exc
     wrong = []
-    for files in folders.values():
+    for _, files in sorted(folders.items()):
         present = {path for path in files if (root / path).is_file()}
-        for path, digest in sorted(files.items()) if present else ():
+        for path, digest in files.items() if present else ():
             if path not in present:
                 wrong.append(f"{path} (missing)")
             elif not digest:
