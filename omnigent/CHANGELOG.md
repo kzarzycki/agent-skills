@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- `loop_config.py check` accepts `.gatekeeper.yml`'s top-level `min_pack` and refuses a value that is no release (#5246).
+
 ## 0.37.195 - 2026-12-26
 
 - A cloud session's brief has its VM clone the pack release the starting driver was installed from, not the newest tag, so the scripts match the role text it carries; a `Pack:` line also takes a `-dev` tag (#5283).

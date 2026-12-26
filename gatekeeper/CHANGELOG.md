@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- The gatekeeper fails closed on a policy newer than itself (#5246). An unknown top-level section, or an unknown key
+  under `risk`, `land` or `checks`, used to be dropped with a warning, so an older pack could judge a high-risk change
+  as low; now `check build`, `check merge`, `land` and `record`, and every other verb that reads the policy but `hold`,
+  exit 1 and judge and record nothing. An unknown key in any other section still warns.
+- `.gatekeeper.yml` takes an optional top-level `min_pack: <version>`, the oldest gatekeeper that may judge by it. A copy
+  that names no version (one installed without `.claude-plugin/plugin.json`, as under `.agents/skills`) is refused too.
+- The line for an unknown key says "update the pack" where it said "merge main", which a repo that rebases never does
+  (#3737).
+- `check build`, `check merge`, `land`, `auto-land`, `record` and `affected-tests --record` refuse (exit 1), judging and
+  recording nothing, when the pack's installed skill files are not the ones the checked-out `apm.lock.yaml` names
+  (#5281). Installed skills are usually git-ignored, so a checkout that switched branches kept gating with the other
+  branch's gatekeeper. The refusal names the files; `apm install`, or the repo's agent sync, clears it. A repo with no
+  `apm.lock.yaml`, a checkout with no pack installed and this repo itself are unchanged.
+
 ## 0.37.195 - 2026-12-26
 
 - A cancelled or skipped check on the default branch's tip no longer reads as a red base in `check merge` and
