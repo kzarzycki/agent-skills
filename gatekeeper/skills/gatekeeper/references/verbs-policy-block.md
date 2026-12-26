@@ -66,8 +66,8 @@ closing keyword (`Part of` suits both); without a `signoff` section no keyword i
 board's `Sign-off` column (or the one `tracker:`'s `board` maps it to); a board that can't take the move is a line, never
 a failure. `verifier` holds at the merge (under `spec.auto: true` too, since the verdict comes after the build) when the
 verifier judges the change high: the highest `Risk:` of the verifier's passes since its last `Scope: full` pass (its first pass counts as one), by
-a trusted account (passes), is `high`, any word but `low`, or missing, and the hold quotes it. A head no review covers waits for its review instead; a
-PR that needs none (exempt, an exact revert) has no judgment. A `risk:high` the gate added for that term comes with a
+a trusted account (passes), is `high`, any word but `low`, or missing, and the hold quotes it. A head no pass covers yet keeps the risk
+the passes on earlier heads give, and waits for its review; a PR with no pass at all has no judgment. A `risk:high` the gate added for that term comes with a
 comment saying so, and the gate takes the label off once a later `Scope: full` pass says `Risk: low`, unless it was added again
 after that comment, which is a raise only the owner lowers. Paths in the same rule hold whatever the verifier says.
 The board's `Risk` field follows the label and the verifier's word, and a field at `High` adds the label (flag); the
