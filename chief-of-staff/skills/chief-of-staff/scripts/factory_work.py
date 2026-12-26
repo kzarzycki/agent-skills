@@ -2,9 +2,10 @@
 
 `partition` puts every open PR and every live session but a coordinator's in exactly one row of `main` (started epics
 and standalone work), `parked` (the same, on `loop:hold` or paused in the manifest) or `other_work` (the folded
-groups, the owner's idle chats among them). A row's state comes from open asks, holds, running sessions, closed stories and merged PRs, never from
-GitHub's `updatedAt`, which a comment or a bot edit moves. An approved issue nobody works on is in no row: it is in
-`ready`, and its epic's row counts it. It reads and writes nothing."""
+groups, the owner's idle chats among them). A row's state comes from open asks, holds, running sessions, closed stories,
+merged PRs and the open PRs and issues its own wait on, never from GitHub's `updatedAt`, which a comment or a bot edit
+moves. An approved issue nobody works on is in no row: it is in `ready`, and its epic's row counts it. It reads and
+writes nothing."""
 
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ Ref = tuple[str, int]  # ("owner/repo", number): issues and PRs share one sequen
 DAY = 86400
 INF = float("inf")
 HOLD = "loop:hold"
-STATES = ["needs_you", "moving", "all_stories_done", "stalled", "parked"]  # the default order
+# the default order
+STATES = ["needs_you", "moving", "all_stories_done", "stalled", "waiting", "parked"]
 CLOSE_PROMPT = "Check for remaining work, then close or add a story."
 GROUPS = {
     "prs": "PRs without issue/epic",
@@ -256,10 +258,60 @@ class Work:
                 # a lead's record brings all it started, those it put on other work too
                 if s["id"] in self.sessions and not self.astray(s["id"], {ref}):
                     self.on.setdefault(ref, set()).add(s["id"])
+        self.waits_on = self.waits()
         self.rows: list[Row] = []
         self.issue_row: dict[Ref, Row] = {}
         self.pr_row: dict[Ref, Row] = {}
         self.session_row: dict[str, Row] = {}
+
+    def waits(self) -> dict[Ref, list[Ref]]:
+        """An open PR -> the open PRs whose head is its base; an open issue -> the open issues that block it. One that
+        waits in turn for the item is left out: neither can move, so the item is stuck, not queued."""
+        heads: dict[tuple[str, str], list[Ref]] = {}
+        for ref, p in self.prs.items():
+            if p.get("head"):
+                heads.setdefault((ref[0], p["head"]), []).append(ref)
+        raw = {ref: heads.get((ref[0], p.get("base")), []) for ref, p in self.prs.items()}
+        for ref, i in self.issues.items():
+            raw[ref] = [b for x in i.get("blocked_by") or [] if (b := self.ref(x))]
+        # An issue is done only once its PRs merge, and a PR's work is held by what blocks its issue.
+        after = {ref: [*found, *self.prs_of.get(ref, ())] for ref, found in raw.items()}
+        for ref in self.prs:
+            after[ref] += [b for i in self.works_on[ref] for b in raw.get(i, [])]
+
+        def reaches(start: Ref, goals: set[Ref]) -> bool:
+            todo, seen = [start], set()
+            while todo:
+                ref = todo.pop()
+                if ref in goals:
+                    return True
+                if ref not in seen:
+                    seen.add(ref)
+                    todo += after.get(ref, [])
+            return False
+
+        # a PR that does both the issue and its blocker is no cycle
+        prs = self.prs_of
+        return {
+            ref: [
+                b for b in found if not reaches(b, {ref} | prs.get(ref, set()) - prs.get(b, set()))
+            ]
+            for ref, found in raw.items()
+        }
+
+    def waiting_for(self, row: Row) -> list[Ref]:
+        """The open PRs and issues of other rows this one is queued behind: every open PR of it is stacked, or every
+        open issue it is about is blocked. What it waits for inside itself is its own work."""
+        roots = [ref for ref in row.roots if ref in self.issues]
+        found = [
+            b
+            for own in (sorted(row.linked_prs), roots)
+            if all(self.waits_on.get(ref) for ref in own)
+            for ref in own
+            for b in self.waits_on[ref]
+        ]
+        inside = {*row.linked_prs, *row.issues}
+        return [b for b in dict.fromkeys(found) if b not in inside]
 
     def name(self, ref: Ref) -> str:
         return self.repos[ref[0]].get("repo") or ref[0]
@@ -572,6 +624,7 @@ def shape(
     )
     held = roots and all(HOLD in (x.get("labels") or []) or x.get("hold") for x in roots)
     paused = row.entry.get("paused") or (HOLD if held else None)
+    blockers = work.waiting_for(row)
     if asks:
         state = "needs_you"
     elif paused:
@@ -581,7 +634,7 @@ def shape(
     elif running or (last and now - last < window):
         state = "moving"
     else:
-        state = "stalled"
+        state = "waiting" if blockers else "stalled"
 
     leaves = []
     for _, i in issues:
@@ -635,6 +688,14 @@ def shape(
         "source": row.source,
         "owner": clean(row.entry.get("owner") or "", 40) or None,
         "state": state,
+        "waiting_for": [
+            {
+                "repo": clean(work.name(ref) if ref[0] in work.repos else ref[0].split("/")[1], 80),
+                "number": ref[1],
+                "url": f"https://github.com/{ref[0]}/issues/{ref[1]}",
+            }
+            for ref in (blockers if state == "waiting" else [])
+        ],
         "prompt": CLOSE_PROMPT if state == "all_stories_done" else "",
         "finished": bool(done and done == total and not (issues or row.linked_prs or live)),
         "stage": stage,

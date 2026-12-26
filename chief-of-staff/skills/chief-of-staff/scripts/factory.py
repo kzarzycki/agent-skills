@@ -231,7 +231,7 @@ RECENT = 2 * 86400  # "recently completed": the last 48 h
 # repo, and the page names a repo that hits it. Epics and approved specs (`tracked`) are searched for as well, so
 # they stay on the page even then.
 PAGE_SIZE, MAX_PAGES = 50, 20
-ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}}"
+ISSUE = "number title url createdAt updatedAt issueFieldValues(first:5){nodes{... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}} labels(first:20){nodes{name}} parent{number repository{nameWithOwner}} subIssuesSummary{total completed} subIssues(first:100){nodes{number closedAt repository{nameWithOwner}}} approvals: timelineItems(last:50, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}} landed: closedByPullRequestsReferences(last:10, includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}} closedByPullRequestsReferences(first:5, includeClosedPrs:false){nodes{number repository{nameWithOwner}}} blockedBy(first:50){nodes{number state repository{nameWithOwner}}}"
 GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String,$first:Boolean=true){
  tracked: search(type:ISSUE, query:$q, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
  held: search(type:ISSUE, query:$h, first:100) @include(if:$first){ nodes{ ... on Issue{ @ISSUE@ } } }
@@ -240,7 +240,7 @@ GQL_ISSUES = """query($o:String!,$n:String!,$q:String!,$h:String!,$cursor:String
 }}""".replace("@ISSUE@", ISSUE).replace("@PAGE@", str(PAGE_SIZE))
 GQL_OPEN_PRS = """query($o:String!,$n:String!,$cursor:String){
  repository(owner:$o,name:$n){
- open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
+ open: pullRequests(states:OPEN, first:@PAGE@, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}){ pageInfo{hasNextPage endCursor} nodes{ number title url body isDraft headRefName baseRefName isCrossRepository author{login} createdAt updatedAt reviewDecision comments(last:30){nodes{body}} labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:40){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} } }
 }}""".replace("@PAGE@", str(PAGE_SIZE))
 GQL_HISTORY = """query($o:String!,$n:String!){
  repository(owner:$o,name:$n){
@@ -388,6 +388,9 @@ def shape_repo(full, r, sessions_by_pr, now):
                 "dependency": factory_work.is_dependency(
                     (p.get("author") or {}).get("login"), p.get("headRefName"), pr_labels
                 ),
+                # a fork's branch is no base here, though it may share a name (`main`) with one that is
+                "head": None if p.get("isCrossRepository") else p.get("headRefName"),
+                "base": p.get("baseRefName"),
                 "created": p["createdAt"],
                 "updated": p["updatedAt"],
                 **works_on(p, full),
@@ -435,6 +438,11 @@ def shape_repo(full, r, sessions_by_pr, now):
                 {"repo": in_repo(p, full), "number": p["number"], "at": p["mergedAt"]}
                 for p in (i.get("landed") or {}).get("nodes", [])
                 if p["mergedAt"]
+            ],
+            "blocked_by": [
+                f"{in_repo(b, full)}#{b['number']}"
+                for b in (i.get("blockedBy") or {}).get("nodes", [])
+                if b and b["state"] == "OPEN"
             ],
             "created": i.get("createdAt"),
             "approved_at": approved_at(i),
