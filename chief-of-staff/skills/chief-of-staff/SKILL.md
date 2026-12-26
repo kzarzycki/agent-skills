@@ -139,6 +139,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | [references/handover.md](references/handover.md) | Handover, Context rotation, Weekly audit and planning | at start, takeover, each handover change, before a compaction or rotation, weekly planning |
 | [references/setup-tools.md](references/setup-tools.md) | Hygiene scan, Notify the owner, Values file, Pin updater, Start gate (run it before starting a lead), Memory (recall on each new ask) | a script, a setting, before a start, at recall or retain |
 | `roles/pm.md` | the project manager's role | read `roles/pm.md` when you start a project manager or run as one |
+| `roles/cos.md` | the chief of staff's role metadata | read by session tools for `--role cos` and label checks |
 
 ## Capability contracts and adapters
 
