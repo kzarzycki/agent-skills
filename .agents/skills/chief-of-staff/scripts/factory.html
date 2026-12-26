@@ -51,6 +51,7 @@ h1{font-size:21px;font-weight:700;letter-spacing:-.01em;margin:0}
 .init{border:1px solid var(--line);border-radius:10px;margin:7px 0;background:var(--card);overflow:hidden}
 .init.st-needs_you{border-left:3.5px solid var(--bad)}
 .init.st-stalled{border-left:3.5px solid var(--warn)}
+.init.st-waiting{border-left:3.5px solid var(--line)}
 .init.st-moving{border-left:3.5px solid var(--s2)}
 .init.st-all_stories_done{border-left:3.5px solid var(--good)}
 .init.st-parked{border-left:3.5px solid var(--t2);opacity:.88}
@@ -154,7 +155,7 @@ function setGroup(g) { GROUP = g; storeSet("factory.group", g); rerender(); }
 function setFilter(f) { FILTER = f; storeSet("factory.filter", f); rerender(); }
 function setTab(t) { TAB = t; storeSet("factory.tab", t); rerender(); }
 const SORTS = (() => { try { return JSON.parse(storeGet("factory.sort", "{}")) || {}; } catch (_) { return {}; } })();
-// What each key sorts by. `state` is the order the collector gave: needs you, moving, all stories done, stalled.
+// What each key sorts by. `state` is the order the collector gave: needs you, moving, all stories done, stalled, waiting.
 const SORT_KEYS = {state: ["State", r => r.order], progress: ["Progress", r => r.progress_ratio], recency: ["Recency", r => r.last_used_at ?? r.last_progress_at],
   age: ["Age", r => r.created_at], repo: ["Repo", r => r.repo], cost: ["Cost", r => r.cost]};
 // Ready to build sorts by the wait alone: the earlier the approval, the longer the wait.
@@ -225,7 +226,7 @@ function render() {
   const urgent = asks.filter(x => x.urgency === "urgent").length;
   const parkedActive = (q.parked && q.parked.active) || [], parkedStale = (q.parked && q.parked.stale) || [];
   const work = d.work || {}, main = work.main || [], parkedRows = work.parked || [], otherWork = work.other_work || [];
-  const stalled = main.filter(i => i.state === "stalled").length;
+  const stalled = main.filter(i => i.state === "stalled").length, waiting = main.filter(i => i.state === "waiting").length;
   const inflight = repos.flatMap(r => (r.prs || []).map(p => ({...p, repo: r.repo})));
   const ready = work.ready || [], nReady = ready.reduce((n, g) => n + g.items.length, 0);
   const newEpics = work.unstarted_epics || [], unstarted = work.unstarted || [];
@@ -235,7 +236,7 @@ function render() {
 
   const headR = $("#head-r");
   if (headR) {
-    let hr = "";
+    let hr = '<a class="pill-link" href="/digest">Morning Digest</a>';
     if (showSpend && (d.usage || d.breaker)) {
       const trips = (d.breaker && d.breaker.trips || []).length;
       hr += '<a class="pill-link" href="#ops" data-tab="spend">'+(d.usage ? '<b>'+usd(d.usage.cost_today, 0)+'</b> today' : 'Spend')
@@ -248,7 +249,7 @@ function render() {
   h += '<div class="tiles">'
     + tile("needs", asks.length, "Needs you now", asks.length ? "hot" : "", asks.length ? (urgent ? urgent+" urgent" : "open asks") : "none waiting")
     + tile("needs", owned.length, "Owner backlog", "", "parked, not counted")
-    + tile("initiatives", main.length, "Active initiatives", stalled ? "warn" : "", [stalled ? stalled+" stalled" : "", parkedRows.length ? parkedRows.length+" parked" : ""].filter(Boolean).join(" · ") || "none stalled")
+    + tile("initiatives", main.length, "Active initiatives", stalled ? "warn" : "", [stalled ? stalled+" stalled" : "", waiting ? waiting+" waiting" : "", parkedRows.length ? parkedRows.length+" parked" : ""].filter(Boolean).join(" · ") || "none stalled")
     + tile("ops", running.length, "Sessions running", "", (d.hosts||[]).filter(x=>x.status==="online").length+" hosts · "+inflight.length+" PRs in flight", "pulse")
     + '</div>';
 
@@ -339,7 +340,7 @@ const tile = (id, n, label, cls, note, tab="") => '<a class="tile'+(cls?' '+cls:
 
 // Zone 2: Active Initiatives, with what is parked and all other work folded below it. Sorting orders a list, never
 // moves a row to another one.
-const STATE = {needs_you: ["Needs you", "st-bad"], moving: ["Moving", "st-good"], all_stories_done: ["All stories done", "st-good"], stalled: ["Stalled", "st-warn"], parked: ["Parked", ""]};
+const STATE = {needs_you: ["Needs you", "st-bad"], moving: ["Moving", "st-good"], all_stories_done: ["All stories done", "st-good"], stalled: ["Stalled", "st-warn"], waiting: ["Waiting", ""], parked: ["Parked", ""]};
 function workZone(main, parked, other, caps) {
   const count = s => main.filter(i => i.state === s).length, shown = Object.keys(STATE).filter(s => s !== "parked");
   const active = shown.includes(FILTER) ? FILTER : "all";
@@ -351,7 +352,7 @@ function workZone(main, parked, other, caps) {
   const label = g => esc(g.title)+" ("+g.rows.length+(g.key === "dependencies" ? ' · <span class="'+(g.failing_ci ? "st-bad" : "")+'">'+g.failing_ci+" failing CI</span>" : "")+")";
   return '<section class="zone" id="initiatives"><div class="zone-head"><div class="zone-title">🚀 Active Initiatives'
     + '<span class="sm">epics and standalone work</span></div><div class="filters" role="group" aria-label="Show">'+chips+'</div></div><div class="zone-body">'
-    + (caps.length ? '<div class="note">Showing newest 100 open issues / 60 open PRs per repo (capped in: '+capped+')</div>' : '')
+    + (caps.length ? '<div class="note">Showing only the newest 1,000 open issues or PRs (capped in: '+capped+')</div>' : '')
     + sortBar("main")
     + rows(sorted(main.filter(i => active === "all" || i.state === active), "main"), initRow, active === "all" ? "No work in progress." : "Nothing in this state.")
     + (parked.length ? '<details class="fold" id="parked"'+(isOpen("parked", false)?" open":"")+'><summary>Parked ('+parked.length+')</summary>'+list(parked, "main")+'</details>' : '')
@@ -364,7 +365,7 @@ function initRow(it) {
   const id = "init-" + esc(it.id), [stateName, stateCls] = STATE[it.state] || [it.state, ""];
   const barCls = it.state === "all_stories_done" ? "done" : it.state === "needs_you" ? "bad" : it.state === "stalled" ? "warn" : "";
   const pctTip = esc((it.progress_detail || it.stage) + " (" + it.pct_source + (it.override_stale ? ", manifest override expired" : "") + ")");
-  const chips = ['<span class="chip '+stateCls+'">'+esc(stateName)+'</span>'];
+  const chips = ['<span class="chip '+stateCls+'">'+(it.state === "waiting" ? 'Waiting for '+it.waiting_for.map(w => a(w.url, esc(w.repo)+"#"+w.number)).join(", ") : esc(stateName))+'</span>'];
   if (it.asks) chips.push('<span class="chip st-bad">'+it.asks+' open ask'+(it.asks===1?'':'s')+(it.urgent?' · urgent':'')+'</span>');
   if (it.running) chips.push('<span class="chip st-good">● '+it.running+' running</span>');
   if (it.source === "pr" && it.ci) chips.push(ci(it.ci));
@@ -377,7 +378,7 @@ function initRow(it) {
   if (it.ready) chips.push('<a class="chip" href="#ready-'+esc(it.id)+'" data-tab="ready">'+it.ready+' ready to build</a>');
   if (it.cost != null) chips.push('<span title="cost of its PRs\' sessions, 7 days">'+usd(it.cost)+'</span>');
   if (it.last_used_at) chips.push('<span title="the latest use of the chat or a session under it">last used '+day(it.last_used_at)+' ('+ago(it.last_used_at)+')</span>');
-  else chips.push('<span title="a story closed or a PR merged">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
+  else chips.push('<span title="a story closed, a PR merged, or a non-merge commit on an open PR">'+(it.running ? 'progress: running now' : it.last_progress_at ? 'last progress '+day(it.last_progress_at)+' ('+ago(it.last_progress_at)+')' : 'no progress yet')+'</span>');
   if (it.created_at) chips.push('<span>opened '+ago(it.created_at)+'</span>');
 
   let body = "";
@@ -447,7 +448,7 @@ function repoBlock(r) {
   const loose = (r.issues||[]).filter(i => !i.epic && !(i.parent in byNum));
   const ideas = loose.filter(i => i.stage === "Idea"), specd = loose.filter(i => i.stage !== "Idea");
   if (specd.length) b += sub("iss-"+r.repo, "Issues past idea ("+specd.length+")", rows(specd.sort(byStage), issRow));
-  b += sub("ideas-"+r.repo, "Ideas and open questions ("+ideas.length+(r.issues_capped ? ", newest 100 open issues only" : "")+")", rows(ideas, issRow));
+  b += sub("ideas-"+r.repo, "Ideas and open questions ("+ideas.length+(r.issues_capped ? ", newest 1,000 open issues only" : "")+")", rows(ideas, issRow));
   return sub("repo-"+r.repo, '<b>'+esc(r.repo)+'</b><span class="sm">'+esc(facts)+'</span>', b);
 }
 

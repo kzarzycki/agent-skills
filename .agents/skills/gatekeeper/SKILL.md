@@ -30,7 +30,8 @@ Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per 
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
 `check merge` only, a PR outside the loop under `land.require_trail: false` that no risk rule holds:
 the project's `loop:approvals` status maps it to success, since its author merges it their way,
-and `land` still refuses it (references/verbs-check.md, `required: false`). The
+and `land` still refuses it (references/verbs-check.md, `required: false`). A refusal that the installed packs are not
+the ones `apm.lock.yaml` pins means the checkout switched branches: run `apm install` there and try again (verbs.md). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
 
 A PR carrying `needs-owner` or `loop:hold` is refused at merge, by `land` and `check merge` alike, with a line naming the
@@ -52,6 +53,10 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   blocked on the owner, in one store per setup. Read [references/ask.md](references/ask.md) before opening or closing
   an ask, or writing a store adapter.
 - `scripts/init.py`: `uv run init.py --rung <1|2|3|gatekeeper|solo|team> [--repo DIR] [--gate-cmd CMD] [--dry-run] [--check] [--allow-downgrade]` scaffolds `.gatekeeper.yml` for one rung of the adoption ladder (the merge check and `reviewed_by`; at rung 3 the risk levels and `verifier.cross_family`). It only adds keys the repo has not set, keeps comments, writes nothing on a rerun, and refuses a lower rung than the repo's or a file that is no YAML mapping (exit 1). Run it on a repo's first day or to move it up a rung; `--check` runs `check setup` on the result.
+- `scripts/select_affected.py`: `uv run <this skill's folder>/scripts/select_affected.py --base <ref>`, the tests a
+  change affects in a repo of any language, from targets it declares in `.agents/affected-tests.yml`; `full` whenever it
+  can't tell. Read [references/select-affected.md](references/select-affected.md) before writing that config or wiring
+  it into `checks.changed`.
 - `scripts/github_adapter.py`: the GitHub adapter. The gatekeeper reaches the tracker, the
   forge and the evidence store only through ports, each served by the adapter the policy's
   `adapters` section names; GitHub's is the only one, and `gatekeeper.py` loads it from
@@ -125,8 +130,9 @@ How many checks a host runs at once is not the gatekeeper's: it runs each check 
 
 The policy is the project's `.gatekeeper.yml`, pure YAML at the repo root, and only the gatekeeper reads it
 (the agent runner's `loop_config.py check` validates it in pre-commit). It refuses, naming
-the key, a section or key it doesn't know and a value of the wrong type, so a mistyped
-setting is never read as a rule nobody wrote. [policy.md](policy.md) has every key, with an
+the key, a value of the wrong type, a misspelt key, a top-level section it doesn't know and an unknown key under
+`risk`, `land` or `checks`, so neither a typo nor a newer pack's rule is dropped unread: update the pack (policy.md, A
+policy newer than the gatekeeper; an unknown key elsewhere only warns). [policy.md](policy.md) has every key, with an
 example file, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come
 from its `tracker:` section (references/policy-keys.md, `tracker`); the loop's operational settings are `.agents/loop.yml`'s
 (references/policy-land-needs.md, Operational settings).

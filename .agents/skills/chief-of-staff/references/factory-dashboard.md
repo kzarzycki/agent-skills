@@ -24,6 +24,11 @@ The setup's `cos.yml` configures it, so every setup runs the same page:
 | `dashboard.initiatives` | optional structured initiatives manifest path (default `initiatives.yml`, beside home); missing file is ignored |
 | `dashboard.epic_moving_days`, `dashboard.standalone_moving_days` | days a closed story or merged PR keeps an epic (default `14`) or standalone work (default `5`) `moving`; the standalone one is also how long an unused chat of the owner's stays in the main list |
 | `dashboard.bind`, `dashboard.port` | where it serves, `127.0.0.1:8765` by default; a setup whose titles name private repos keeps 127.0.0.1 |
+| `digest.forks` | optional list of `{repo, branch, upstream, upstream_branch, target_lag_days}` compared against upstream in `decisions.py digest --html` |
+
+## Morning Digest (`/digest`)
+
+`factory.py` serves `<reports_dir>/morning-digest.html` on `GET`/`HEAD /digest` and `<reports_dir>/<name>.html` on `GET`/`HEAD /digest/<name>.html` (404 when missing, `Cache-Control: no-store`, strict `^[A-Za-z0-9._-]+\.html$` validation with no path traversal or symlink escape). Served HTML is scrubbed with `dashboard.redact` (`[private]`) and token-shaped `SECRET` patterns (`[redacted]`). Generate a self-contained zero-CDN interactive report with `uv run scripts/decisions.py --home <setup> digest --html`.
 
 ## Needs You Now
 
@@ -59,10 +64,13 @@ An approved issue nobody works on is not listed in its epic's row: the row says 
 | needs you | an open ask on it (**Whose ask it is**, below) |
 | parked | `loop:hold`, or paused in the manifest |
 | all stories done | every story closed, no open PR; the row asks to check for remaining work, then close the epic or add a story |
-| moving | a session runs now, or a story closed or a PR merged within the window (`dashboard.*_moving_days`) |
+| moving | a session runs now, a story closed or a PR merged within the window (`dashboard.*_moving_days`), or an open PR on it has a non-merge commit (parent count ≤ 1, timestamp `min(authoredDate, committedDate)`) in the last 24 h |
+| waiting | it would be stalled, but every open PR on it is stacked on another open PR of the same repo (its base is that PR's head branch), or its issue has an open `blocked_by` issue on GitHub (every issue, for a manifest entry of several) |
 | stalled | none of these |
 
-Each row shows the date of its last real progress: running now, the last story closed or PR merged, or none yet.
+A waiting row reads `Waiting for <repo>#<n>`, linked, and names each such PR or issue. What it waits for keeps its own state. A row with one open PR idle on its own stays stalled, and so does one in a cycle, one that waits only for work inside itself, and one whose blocker closed or merged. A fork's branch is never a base here.
+
+Each row shows the date of its last real progress: running now, the last story closed, PR merged, or non-merge commit on an open PR, or none yet.
 
 **Whose ask it is**, the first that holds:
 
@@ -71,9 +79,9 @@ Each row shows the date of its last real progress: running now, the last story c
 3. The GitHub issue and PR URLs in its question are all in one row: that row. A merged PR is in the row of the issues it declares.
 4. Otherwise the asking session's own row. A coordinator has none: its ask is on the one row that holds all its claims when the question links nothing, else on no row (it still shows in Needs You Now).
 
-**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled (oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
+**Order**: needs you (urgent, then longest waiting), moving (running, then latest progress), all stories done, stalled, then waiting (both oldest progress first). The main list and each Other work group sort both ways by state, progress (share of stories done), recency (last real progress), age, repo and 7-day cost; rows with no value come last both ways. A group opens oldest progress first, idle chats by last use. The browser keeps each list's sort.
 
-**Cap**: a repo's newest 100 open issues and 60 open PRs are read; a note names each repo that reaches either.
+**Cap**: every open issue and open PR is read, 50 a page, up to 20 pages (1,000) of each; a note names each repo with more.
 
 **Manifest (`initiatives.yml`, optional)**: managed atomically via `scripts/initiatives.py` (`upsert`, `pause`, `resume`, `prune`, `validate`). Each entry names `id`, `title`, optional `owner`, `summary`, `label`, `epics`, `issues`, `prs`, `sessions`, `paused`, and `progress_override`, and takes the work it lists before anything is discovered. `prune` removes entries whose listed work is all closed or merged.
 
@@ -92,7 +100,7 @@ The tab lists each approved issue (stage *Spec approved*) that has no open PR an
 | Source | What | How often |
 |---|---|---|
 | Omnigent API (`server`) | live sessions, the newest 1,000 sessions with archived ones (about 3 days), hosts, open question cards, scheduled tasks, `/v1/circuit-breaker/status`, `/v1/usage` | every 60 s |
-| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic, approved spec and `loop:hold` issue, however old. About 15 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
+| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: every open issue and PR, plus every open epic, approved spec and `loop:hold` issue. About 15 points a repo each refresh, more for each extra page of 50, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | Omnigent's `omnigent_usage_*`: cost and tokens by harness, model, host, project and role (24 h, 7 d) and cost per PR (7 d); burn rate per harness (15 min) and the breaker's own gauges; breaker events (24 h); `omnigent_rate_limit_used_percent` | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
 
@@ -132,3 +140,5 @@ Token-shaped strings and the `dashboard.redact` words are redacted from every ti
 ## Hosting
 
 Run it as a service of the account that owns the setup, with `omnigent login` and `gh auth login` done for that account. It binds 127.0.0.1 by default; reach it from elsewhere through something that adds its own login (a tailnet-only proxy), never a public address.
+
+The HTML morning digest and fork-health renderer live in `scripts/digest_html.py`.
