@@ -218,6 +218,28 @@ def test_without_a_board_or_its_scope_the_label_is_added_with_one_line_about_the
     assert [number for number, _ in comments] == [7]
 
 
+def test_boarded_fallback_names_the_label_on_the_pr_when_flagged_level_has_none() -> None:
+    from approvals_harness import loop_md
+
+    text = loop_md(
+        "risk:\n"
+        "  levels:\n"
+        "    - name: trivial\n"
+        "    - name: medium\n"
+        "      when: {verifier: true}\n"
+        "    - name: severe\n"
+        "      label: risk:severe\n"
+    )
+    pr = pull(labels=("risk:severe",))
+    lines = approvals.boarded(pr, text, (None, "no project board is linked to this repo"))
+    assert lines == [
+        (
+            "PR #7: could not set the board's `Risk` field to `High` (no project board is linked to this repo);"
+            " the `risk:severe` label alone shows the risk"
+        )
+    ]
+
+
 def test_a_board_without_the_risk_field_is_a_line(
     board_risks: dict[str, Any],
     added: list[tuple[int, str, bool]],

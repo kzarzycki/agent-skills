@@ -2972,7 +2972,9 @@ def boarded(
     old = ""
     if option != "High" and repo is not None:
         old = f", which still shows `{said}`" if said else ", which stays unset"
-    shows = f"`{flagged_label(loop)}` label" if option == "High" else "verifier's `Risk:` line"
+    present = [name for name in level_labels(loop) if name in names(pull)]
+    shown_label = present[-1] if present else flagged_label(loop)
+    shows = f"`{shown_label}` label" if option == "High" else "verifier's `Risk:` line"
     return [
         (
             f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}){old}; the"

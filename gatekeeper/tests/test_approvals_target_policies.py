@@ -350,7 +350,7 @@ def test_check_build_on_a_pr_skips_the_spec_lint_on_a_spec_free_base(
 ) -> None:
     linted: list[int] = []
     monkeypatch.setattr(approvals, "spec_gate", lambda issues, _t, _l: linted.append(1) or ["lint"])
-    monkeypatch.setattr(approvals, "gated", lambda _point, _pull, _t, _l: ([], []))
+    monkeypatch.setattr(approvals, "gated", lambda _point, _pull, _t, _l, **_k: ([], []))
     for base, code, calls in (("dev", 0, []), ("main", 1, [1])):
         loop = policy(base)
         monkeypatch.setattr(approvals, "project", lambda loop=loop: (None, loop))
