@@ -15369,6 +15369,7 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
             "exit": 0,
             "env": env,
             "time": now(),
+            "runner": current_runner(),
             "seconds": round(time.monotonic() - began),
         }
     )
@@ -16915,6 +16916,7 @@ def run_steps(
                 "env": step["sets"],
                 "time": now(),
                 "host": socket.gethostname(),
+                "runner": current_runner(),
                 "seconds": seconds,
                 **{key: load.get(key) for key in LOADED},
             }
@@ -17251,15 +17253,17 @@ def gate_refused(why: str) -> bool:
 def origin_pass(held: str, step: dict[str, Any]) -> dict[str, Any] | None:
     """Gate step `step`'s pass on tree `held` as origin's record branch holds it, or None: never this clone's own record
     (step_pass reads that first), since a status is written only for what origin proves. For a step with `paths`
-    (inputs_key), an exact-tree pass on `held` counts even when its `Inputs:` line was written by an older formula;
-    `inputs_key` governs cross-tree reuse (#5473)."""
+    (inputs_key), a direct exact-tree pass on `held` (no `Reused from:` line) that satisfies `step["where"]` counts
+    even when its `Inputs:` line was written by an older formula; `inputs_key` governs cross-tree reuse (#5473)."""
     if step.get("unkeyed"):
         return None
     found = None
     if (key := inputs_key(held, step)) is not None:
         found = origin_input_pass(key, step)
     if found is None:
-        found = record_ref(held, step["command"], step["sets"])
+        found = record_ref(
+            held, step["command"], step["sets"], direct_only=True, where=step["where"]
+        )
     return found | step_field(step) if found is not None else None
 
 
@@ -17327,6 +17331,15 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
     return 0
 
 
+def extend_unique(target: list[str] | None, lines: Sequence[str] | None) -> None:
+    """Append each line of `lines` not already present in `target`."""
+    if target is None or not lines:
+        return
+    for line in lines:
+        if line not in target:
+            target.append(line)
+
+
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
     `checks.changed`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
@@ -17336,8 +17349,9 @@ def gate_record(head: str, words: list[str]) -> int:
     Exit 0 names each record branch; exit 1 names each command with
     no record and why, which the verifier then runs. A record is keyed by the tree and the command's digest
     (record_name), so another tree, another command or another test list in it is another record and never reused;
-    a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree instead, naming the tree
-    and key it was found by (origin_input_pass). Only origin counts, the branch `local-ci --record` pushes: never this clone's own record file, which a worker
+    a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree (origin_input_pass),
+    else by a direct exact-tree pass on `head`'s tree (no `Reused from:` line) that satisfies `step["where"]`
+    (#5473). A step `select.unkeyed` lists is never reused. Only origin counts, the branch `local-ci --record` pushes: never this clone's own record file, which a worker
     sharing the clone may have written, and never a worker's log or report."""
     # tree_of fetches a head this clone lacks from origin, as reusable() does
     if (held := tree_of(head)) is None:
@@ -17364,6 +17378,13 @@ def gate_record(head: str, words: list[str]) -> int:
     for command in commands:
         why: list[str] = []
         step = steps.get(command)
+        if step is not None and step.get("unkeyed"):
+            missing += 1
+            print(
+                f"no record of `{command}` on tree {held}: run it"
+                f" (`select.unkeyed` lists `{step['name']}`, so its pass is never reused)"
+            )
+            continue
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
             if record is not None:
@@ -17373,15 +17394,15 @@ def gate_record(head: str, words: list[str]) -> int:
                 )
                 continue
             exact_why: list[str] = []
-            exact = record_ref(held, command, step["sets"], exact_why)
+            exact = record_ref(
+                held, command, step["sets"], exact_why, direct_only=True, where=step["where"]
+            )
             if exact is not None:
                 print(
                     f"recorded: {described(held, exact['head'], command)}, as {exact['ref']} at {exact['time']}"
                 )
                 continue
-            for line in exact_why:
-                if line not in why:
-                    why.append(line)
+            extend_unique(why, exact_why)
             if origin_skip(head, held, step):
                 continue
             missing += 1
@@ -17391,7 +17412,14 @@ def gate_record(head: str, words: list[str]) -> int:
             print(f"no record of `{command}` with inputs {key} on tree {held}: run it ({reason})")
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
-        record = record_ref(held, command, command_line(written, "gate")[2], why)
+        record = record_ref(
+            held,
+            command,
+            command_line(written, "gate")[2],
+            why,
+            direct_only=step is not None,
+            where=step["where"] if step is not None else None,
+        )
         if record is None and step is not None and origin_skip(head, held, step):
             continue
         if record is None:
@@ -17532,7 +17560,8 @@ def step_pass(
     `env` (0.23.1 wrote none) never matches, since nothing says what tier it ran; nor does a failed one, which is never
     recorded. With `why`, the reason origin's record branch, found, was rejected is appended to it (record_ref).
     Without `show`, origin's record is read without writing the `gate` status on `head` (published). A step whose
-    `paths` give it an inputs key on `held` (inputs_key) is found by that key alone (input_pass), on any tree. A step
+    `paths` give it an inputs key on `held` (inputs_key) is found by that key (input_pass) on any tree, else by a
+    direct exact-tree pass on `held` (no `Reused from:` line) that satisfies `step["where"]` (#5473). A step
     `select.unkeyed` lists has none: it reads what no key covers (a live service, a rotating credential, the host), so
     the same tree can give another result, and every run decision (run_steps, reusable) runs it again. Nor does any
     step under FRESH (`local-ci --record --rerun`), which runs every step afresh. With no pass of a run, a step whose
@@ -17547,8 +17576,9 @@ def ran_pass(
     head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
 ) -> dict[str, Any] | None:
     """step_pass's pass of a run of the step, never a skip record (skip_pass). For a step with `paths` (inputs_key),
-    tries `input_pass` first and falls back to an exact-tree pass on `held`, so an exact-tree record counts even if
-    its `Inputs:` line was written by an older formula (#5473)."""
+    tries `input_pass` first and falls back to a direct exact-tree pass on `held` (no `Reused from:` line) that
+    satisfies `step["where"]`, so a direct exact-tree record counts even if its `Inputs:` line was written by an
+    older formula (#5473)."""
     if (key := inputs_key(held, step)) is not None and (
         found := input_pass(head, key, step, why, show)
     ) is not None:
@@ -17564,18 +17594,18 @@ def ran_pass(
         and all(isinstance(record.get(field), str) for field in ("head", "time"))
         and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
         == (held, command, 0, env)
+        and not record.get("reused_from")
+        and runner_satisfies(record, step["where"])
     ):
         return record | step_field(step)
     exact_why: list[str] | None = [] if why is not None else None
     found = (
-        published(head, held, command, env, exact_why)
+        published(head, held, command, env, exact_why, direct_only=True, where=step["where"])
         if show
-        else record_ref(held, command, env, exact_why)
+        else record_ref(held, command, env, exact_why, direct_only=True, where=step["where"])
     )
-    if found is None and why is not None and exact_why:
-        for line in exact_why:
-            if line not in why:
-                why.append(line)
+    if found is None:
+        extend_unique(why, exact_why)
     return found | step_field(step) if found is not None else None
 
 
@@ -17824,12 +17854,21 @@ def published(
     command: str,
     env: dict[str, str] | None = None,
     why: list[str] | None = None,
+    direct_only: bool = False,
+    where: str | None = None,
 ) -> dict[str, Any] | None:
     """A pass of `command` (setting `env`, default the gate's) on `head`'s tree `held` that a clone pushed to origin
     as its record branch (publish, record_ref), as a record, or None. It is the one route another clone's pass is read
     by: a `gate` status is only shown, never read, since anyone who can write one may type it. A reader that finds the
     record writes the `gate` status on `head`, so the PR shows the pass, where the token allows."""
-    record = record_ref(held, command, env if env is not None else gate()[2], why)
+    record = record_ref(
+        held,
+        command,
+        env if env is not None else gate()[2],
+        why,
+        direct_only=direct_only,
+        where=where,
+    )
     if record is not None:
         shown(head, record)
     return record
@@ -17846,8 +17885,46 @@ TIMED = {"seconds": "Seconds: "}
 # its inputs key (inputs_key)
 LOADED = {"load_1m": "Load 1m: ", "swap_used_mb": "Swap used MB: "}
 INPUTS = "Inputs: "
+# a pushed record's line for where the pass ran (`cloud/linux`, `host/linux`, `host/non-linux`)
+RUNNER = "Runner: "
 # a pushed record's line for the tree and commit a pass reused by its inputs ran on (rehomed)
 REUSED_FROM = "Reused from: "
+
+
+def current_runner() -> str:
+    """Where this process runs: `cloud` in a cloud session (in_cloud), else `host`, paired with the platform
+    (`linux` or `non-linux`), so a record says whether it satisfies `where: host` and `where: linux`."""
+    place = "cloud" if in_cloud() else "host"
+    os_kind = "linux" if sys.platform.startswith("linux") else "non-linux"
+    return f"{place}/{os_kind}"
+
+
+def runner_satisfies(record: dict[str, Any], where: str) -> bool:
+    """Whether `record` ran in an environment allowed by `where` (`STEP_PLACES`: `any`, `host`, `linux`).
+    - `any`: any record satisfies it.
+    - `host`: requires a non-cloud run. Records with `Runner:` starting with `cloud` (or legacy records pushed
+      under a cloud-only inputs-tailed fallback ref `<tree>-<key>-<inputs12>`) are rejected; legacy records
+      without `Runner:` on a normal host ref still satisfy `where: host`.
+    - `linux`: requires Linux when `Runner:` is present (`*/linux` or `linux`); legacy records without `Runner:`
+      still satisfy `where: linux`."""
+    if where == "any":
+        return True
+    runner = record.get("runner")
+    if isinstance(runner, str) and runner:
+        place, _, os_kind = runner.partition("/")
+        if where == "host":
+            return place != "cloud"
+        if where == "linux":
+            return os_kind == "linux" or place == "linux"
+        return False
+    # Legacy record without `Runner:` line: only cloud fallback (`fallback_name`, #4373) writes an inputs tail.
+    if where == "host":
+        ref = record.get("ref") or ""
+        tail = ref.rsplit("/", 1)[-1]
+        name = record_name(record["tree"], record["command"])
+        if tail.startswith(name) and INPUTS_TAIL.fullmatch(tail[len(name) :]):
+            return False
+    return True
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -17863,10 +17940,11 @@ def record_message(record: dict[str, Any]) -> str:
         if type(record.get(key)) in (int, float)
     )
     inputs = f"{INPUTS}{record['inputs']}\n" if record.get("inputs") else ""
+    runner = f"{RUNNER}{record['runner']}\n" if record.get("runner") else ""
     source = f"{REUSED_FROM}{record['reused_from']}\n" if record.get("reused_from") else ""
     return (
         f"{described(record['tree'], record['head'], record['command'])}\n\n"
-        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{source}"
+        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{runner}{source}"
     )
 
 
@@ -17876,6 +17954,8 @@ def record_ref(
     env: dict[str, str],
     why: list[str] | None = None,
     inputs: str | None = None,
+    direct_only: bool = False,
+    where: str | None = None,
 ) -> dict[str, Any] | None:
     """A pass of `command` under `env` on tree `held` pushed to origin as its record branch (push_record), as a
     record, or None. Only origin is read, the repo `land` pushes its lock to, so a branch on a PR's fork never counts:
@@ -17916,6 +17996,16 @@ def record_ref(
         if record is not None and inputs is not None and record.get("inputs") != inputs:
             rejected.append(
                 f"origin holds the record branch {ref}, but its inputs key is not {inputs}"
+            )
+        elif record is not None and direct_only and record.get("reused_from"):
+            rejected.append(
+                f"origin holds the record branch {ref}, but it was reused from"
+                f" {record['reused_from']}, not run directly on tree {held}"
+            )
+        elif record is not None and where is not None and not runner_satisfies(record, where):
+            rejected.append(
+                f"origin holds the record branch {ref}, but it ran on"
+                f" {record.get('runner') or 'cloud fallback'}, which does not satisfy `where: {where}`"
             )
         elif record is not None:
             found.append(record)
@@ -17961,6 +18051,8 @@ def read_record(
     else:
         rejected = ""
     inputs = [line[len(INPUTS) :] for line in lines[1:] if line.startswith(INPUTS)]
+    runner = [line[len(RUNNER) :] for line in lines[1:] if line.startswith(RUNNER)]
+    reused = [line[len(REUSED_FROM) :] for line in lines[1:] if line.startswith(REUSED_FROM)]
     inputs_tail = tail[len(record_name(held, command)) + 1 :]
     if not rejected and inputs_tail and not (inputs and inputs[0].startswith(inputs_tail)):
         rejected = (
@@ -17993,6 +18085,8 @@ def read_record(
         **timed,
         **loaded,
         **({"inputs": inputs[0]} if inputs else {}),
+        **({"runner": runner[0]} if runner else {}),
+        **({"reused_from": reused[0]} if reused else {}),
         "published": True,
         "ref": ref,
     }, ""
@@ -18064,6 +18158,8 @@ def record_held(ref: str, record: dict[str, Any]) -> bool:
         # a pass with other inputs on the same tree and head is another record (#4373)
         and [line for line in lines[1:] if line.startswith(INPUTS)]
         == [line for line in wanted[1:] if line.startswith(INPUTS)]
+        and [line for line in lines[1:] if line.startswith(RUNNER)]
+        == [line for line in wanted[1:] if line.startswith(RUNNER)]
     )
 
 
@@ -18295,7 +18391,7 @@ def sha_by_ref_of(listing: str) -> dict[str, str]:
     }
 
 
-def live_input_keys(open_trees: set[str | None] | None) -> set[str] | None:
+def live_input_keys(open_trees: Iterable[str | None] | None) -> set[str] | None:
     """The `inputs_key` values of every gate step declaring `paths` across the default branch and readable open PRs
     (#4162, #4176): a record carrying one of these `Inputs:` keys remains reusable while within INPUTS_RECORD_AGE.
     Returns None (fail closed) whenever `gate_plan()`, `origin/<default_branch>`, or its `inputs_key` cannot be read
@@ -18362,17 +18458,18 @@ def drop_records(heads: list[str]) -> None:
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
     RECORDS_DROPPED[0] = True
-    landed_heads = set(heads)
     landed = {held for head in heads if (held := tree_of(head))}
+    known_open: set[str] = set()
+    open_complete = True
     try:
-        open_trees: set[str | None] | None = {
-            tree_of(head) for head in open_heads() if head not in landed_heads
-        }
+        for head in open_heads():
+            if (held := tree_of(head)) is None:
+                open_complete = False
+            else:
+                known_open.add(held)
     except (subprocess.CalledProcessError, OSError, ValueError):
-        open_trees = None
-    if open_trees is not None and None in open_trees:
-        open_trees = None
-    live_inputs = live_input_keys(open_trees)
+        open_complete = False
+    live_inputs = live_input_keys(known_open)
     if live_inputs is None:
         return  # fail closed when origin/<default_branch> or gate_plan cannot be read (#4176)
     try:
@@ -18418,9 +18515,9 @@ def drop_records(heads: list[str]) -> None:
                 newest_by_key[slot] = candidate
         entries.append((mirror, target, held, step_key, when, is_rerun, rec_input, readable))
     for mirror, target, held, step_key, when, is_rerun, rec_input, readable in entries:
-        if open_trees is not None and held in open_trees:
+        if held in known_open:
             continue
-        stale = open_trees is not None and held not in open_trees and when < old
+        stale = open_complete and held not in known_open and when < old
         if held not in landed and not stale:
             continue
         if not readable:
