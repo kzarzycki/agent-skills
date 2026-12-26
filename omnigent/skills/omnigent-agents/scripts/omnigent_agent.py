@@ -2137,6 +2137,12 @@ CLOUD_HELPER = (
     " bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent,"
     " not a helper, and starts as `brief` describes.\n"
 )
+# Every acp:claude-cloud session's preamble (#947): a cloud session can push only its own claude/*
+# branch, so handing it a second PR stalls on it; say so up front.
+CLOUD_ONE_PR = (
+    "One PR per cloud session: its branch is its own `claude/…` branch (with `--pr`, the PR's head"
+    " branch), which the lead merges into the PR; start one cloud worker per extra PR.\n"
+)
 # A child placed on a host (any harness but the cloud one, never a top-level lead, whose own heavy
 # runs go to the cloud): its placement already chose the host, so it prefixes heavy runs past the
 # engineering pack's hook, which refuses one on a host without the prefix (#1233).
@@ -2386,7 +2392,7 @@ def cloud_preamble(
     preamble: str, pr: int | None, brief: str = "", lead: bool = False, one_command: bool = False
 ) -> str:
     """``preamble`` for an ``acp:claude-cloud`` session: its detach sentence replaced by
-    ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
+    ``CLOUD_RUN_LINE``, ``CLOUD_NOTE``, ``CLOUD_HELPER``, ``CLOUD_ONE_PR``, ``CLOUD_BRANCHES``, ``CLOUD_NO_PUSH``, ``CLOUD_GH_QUOTA`` and
     ``pack_line(brief)`` (with ``CLOUD_LEAD_VERIFIER`` before ``CLOUD_NO_PUSH`` for a ``lead``) before its closing blank line, and without ``pr`` ``CLOUD_NO_GITHUB`` and each report-file line in its ``CLOUD_REPLIES`` form."""
     if not pr:
         for old, new in CLOUD_REPLIES.items():
@@ -2397,6 +2403,7 @@ def cloud_preamble(
         + CLOUD_NOTE
         + ("" if pr else CLOUD_NO_GITHUB)
         + CLOUD_HELPER
+        + CLOUD_ONE_PR
         + CLOUD_BRANCHES
         + (CLOUD_LEAD_VERIFIER if lead else "")
         + CLOUD_NO_PUSH
@@ -8965,7 +8972,58 @@ def wait(
         and (line := side_branch(info, pr, repo_of(info)))
     ):
         print(f"session {sid}: {line}", file=sys.stderr)
+    if pr and (
+        mismatch := reported_head_mismatch(
+            said, repo_of(info), pr, str(info.get("git_branch") or "")
+        )
+    ):
+        raise Fail(f"session {sid}: {mismatch}")
     return str(report)
+
+
+REPORTED_HEAD = re.compile(
+    r"(?im)^[\s*_#>-]*(?:DONE:|READY(?:\s+FOR\s+VERIFIER)?:)(?P<line>[^\n]*)"
+)
+COMMIT_SHA = re.compile(r"\b((?=[0-9a-f]*[0-9])[0-9a-f]{7,40})\b", re.IGNORECASE)
+
+
+def reported_head_mismatch(said: str, repo: str, pr: int, session_branch: str = "") -> str:
+    """When a ``DONE:`` or ``READY`` line in ``said`` names a commit SHA that isn't PR ``repo#pr``'s open head,
+    return a refusal naming the PR head and the branch holding the reported SHA (#947); else ``""``.
+    Lines naming ``merged`` are ignored, and an unreadable PR lookup returns ``""`` rather than failing a watch."""
+    found_sha = ""
+    for m in REPORTED_HEAD.finditer(said or ""):
+        line = m.group("line")
+        if re.search(r"\bmerged\b", line, re.IGNORECASE):
+            continue
+        if sha_match := COMMIT_SHA.search(line):
+            found_sha = sha_match.group(1).lower()
+            break
+    if not found_sha:
+        return ""
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
+        if str(pull.get("state") or "").lower() != "open":
+            return ""
+        head_ref, head_sha = str(pull["head"]["ref"]), str(pull["head"]["sha"]).lower()
+    except (Fail, ValueError, KeyError, TypeError):
+        return ""
+    if head_sha.startswith(found_sha) or found_sha.startswith(head_sha):
+        return ""
+    branches: list[str] = []
+    try:
+        raw = json.loads(gh("api", f"repos/{repo}/commits/{found_sha}/branches-where-head"))
+        if isinstance(raw, list):
+            branches = [str(b["name"]) for b in raw if isinstance(b, dict) and b.get("name")]
+    except (Fail, ValueError, KeyError, TypeError):
+        pass
+    if not branches and session_branch and session_branch != head_ref:
+        branches = [session_branch]
+    held = f" (held by {', '.join(branches)})" if branches else ""
+    return (
+        f"reported head {found_sha[:12]}{held} is not PR {repo}#{pr}'s head"
+        f" {head_ref} at {head_sha[:12]}"
+    )
 
 
 def side_branch(info: dict, pr: int, repo: str) -> str:
@@ -10969,7 +11027,11 @@ def latest_item(items: list[dict]) -> str:
 
 
 def observe(
-    og: Omnigent, sid: str, idle_since: dict[str, tuple], baseline: bool = False
+    og: Omnigent,
+    sid: str,
+    idle_since: dict[str, tuple],
+    baseline: bool = False,
+    seen_state: dict[str, Any] | None = None,
 ) -> tuple[tuple, str]:
     """A session's state as a comparable key (``running``, ``blocked``, ``failed`` or ``ended``,
     with what makes this occurrence distinct) and the line that reports it.
@@ -10981,6 +11043,9 @@ def observe(
     """
     info = og.info(sid)
     items = og.items(sid)
+    if seen_state is not None:
+        seen_state["info"] = info
+        seen_state["items"] = items
     status = "idle" if ended_on_monitor(info, items) else str(info.get("status"))
     last = last_message(items)
     head = f"{sid} {info.get('title') or ''}".rstrip()
@@ -11042,7 +11107,8 @@ def watch(
         changes = []
         for sid in ids:
             # idle at the start, empty turn or not, is the baseline, not a turn ending later
-            key, line = observe(og, sid, idle_since, baseline=first)
+            state: dict[str, Any] = {}
+            key, line = observe(og, sid, idle_since, baseline=first, seen_state=state)
             before = seen.get(sid, None if first else ("running",))
             # ponytail: a native Claude session reads idle while quiet mid-turn, and its last
             # message then is one from the middle of the turn, so an end counts once it holds.
@@ -11062,9 +11128,21 @@ def watch(
                 and (before is not None or key[0] == "blocked")
             ):
                 changes.append(line)
+                if key[0] == "ended":
+                    info = state["info"]
+                    refs = pr_labels((info.get("labels") or {}).get(PR_LABEL, ""))
+                    if len(refs) == 1:
+                        repo_name, pr_num = refs[0]
+                        if mismatch := reported_head_mismatch(
+                            last_said(state["items"]),
+                            repo_name,
+                            pr_num,
+                            str(info.get("git_branch") or ""),
+                        ):
+                            raise Fail(f"session {sid}: {mismatch}")
                 if key[0] == "failed":  # a failure ``wait`` never saw cools its pool too
                     with contextlib.suppress(Fail):
-                        if cooled := record_session_cooldown(og.info(sid), og.items(sid)):
+                        if cooled := record_session_cooldown(state["info"], state["items"]):
                             print(cooled, file=sys.stderr)
         if changes:
             return changes
@@ -12312,11 +12390,31 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="once it ends, run $LOOP_NOTIFY <outcome> (unset: nothing)",
     )
+
+    class OnePr(argparse.Action):
+        """Refuse a second --pr on one command (#947): argparse's default store drops the first silently."""
+
+        def __call__(
+            self,
+            parser: argparse.ArgumentParser,
+            namespace: argparse.Namespace,
+            values: Any,
+            option_string: str | None = None,
+        ) -> None:
+            first = getattr(namespace, self.dest, None)
+            if first is not None:
+                parser.error(
+                    f"one {option_string} per session: got {first} and {values};"
+                    " start one cloud worker per extra PR"
+                )
+            setattr(namespace, self.dest, values)
+
     for p in dict.fromkeys(sub.choices.values()):  # an alias names the same parser
         if p.prog.split()[-1] in ("run", "start", "send", "wait"):
             p.add_argument(
                 "--pr",
                 type=pr_ref,
+                action=OnePr,
                 help="a cloud worker's PR (N, or owner/repo#N from outside a checkout): it reports as a comment there, which wait writes to the report path",
             )
         if p.prog.split()[-1] in ("run", "send", "wait"):
@@ -13050,6 +13148,17 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 f"{report} is outside the child's workspace {workspace}; use tmp/loop/ in the worktree"
             )
         if args.cmd == "send":
+            # A cloud session pushes only its own branch, so handing it a second PR stalls (#947).
+            if args.pr and cloud_session(og, session):
+                held_prs = label_refs((session.get("labels") or {}).get(PR_LABEL, ""))
+                if held_prs:
+                    target_ref = f"{pr_repo(*pr_where(og, args.pr, workspace, host))}#{args.pr}"
+                    if other := [r for r in held_prs if r != target_ref]:
+                        raise Fail(
+                            f"--pr {target_ref}: cloud session {args.session} already owns"
+                            f" {', '.join(other)} (one PR per cloud session; start one cloud"
+                            " worker per extra PR)"
+                        )
             # A report older than the question the follow-up answers, else than the send, is the
             # turn before's. The question first: a rerun after the first send died must not take
             # the report that answer already produced as the old one.
@@ -13179,6 +13288,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
             refuse_unpinned(workspace, args.cloud_env)  # before the head moves
+            cloud_ref = args.cloud_ref
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
@@ -13186,8 +13296,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 named = getattr(args.pr, "repo", "")
                 tip = pr_head(args.pr, workspace, named) if named else pr_head(args.pr, workspace)
                 brief += expected_head_note(args.pr, tip)
+                if not cloud_ref and not launch_shaped(workspace):
+                    # move_head leaves a working-tree checkout alone; send the PR's branch directly (#947)
+                    cloud_ref = (
+                        pr_branch(args.pr, workspace, named)
+                        if named
+                        else pr_branch(args.pr, workspace)
+                    )
             # after the move: a --pr start's ref is the PR's branch
-            cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
+            cloud_args = cloud_target(workspace, args.remote_url, cloud_ref, args.cloud_env)
         elif (
             not remote
             and args.agent not in AGENTS

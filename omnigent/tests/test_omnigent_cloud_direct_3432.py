@@ -166,6 +166,7 @@ def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "pr-branch")  # #947
     og = posting()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))

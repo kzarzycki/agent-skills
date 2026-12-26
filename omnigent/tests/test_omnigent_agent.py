@@ -4265,6 +4265,7 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4322,6 +4323,7 @@ def test_pr_is_refused_to_an_agent_that_is_not_a_cloud_agent(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-1")  # #947
     # a native worker given --pr ran its build on the orchestration host, starving its sessions
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
@@ -4724,6 +4726,7 @@ def test_run_keep_leaves_a_delivered_worker_open_for_a_relay(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -10283,6 +10286,7 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     monkeypatch.setattr(
         omnigent_agent, "pr_head", lambda *a: "c" * 40
     )  # a cloud --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/ready-7")  # #947
     monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n" + BUDGET + "\n")
