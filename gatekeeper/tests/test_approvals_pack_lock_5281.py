@@ -208,11 +208,22 @@ def test_only_the_packs_skills_count(repo: Path) -> None:
     other = package({".agents/skills/other/SKILL.md": b"x"}, repo="someone/else", name="other")
     pack = package(deployed(VERSIONS["main"]))
     (repo / "apm.lock.yaml").write_text(lock(pack, hook, other))
+    write(
+        repo, {".claude/hooks/guards-hooks/hooks/g.py": b"y", ".agents/skills/other/SKILL.md": b"y"}
+    )
     assert refusal() is None
     sibling = package({".agents/skills/github-tracker/SKILL.md": b"x"}, name="github")
     (repo / "apm.lock.yaml").write_text(lock(pack, sibling))
     said = refusal()
     assert said and ".agents/skills/github-tracker/SKILL.md (missing)" in said
+
+
+def test_the_packs_skills_count_with_no_gatekeeper_among_them(repo: Path) -> None:
+    loop = package({".agents/skills/engineering-loop/SKILL.md": b"x"}, name="loop")
+    (repo / "apm.lock.yaml").write_text(lock(loop))
+    write(repo, {".agents/skills/engineering-loop/SKILL.md": b"y"})
+    said = refusal()
+    assert said and ".agents/skills/engineering-loop/SKILL.md" in said
 
 
 def test_a_mirror_of_the_pack_is_matched_too(repo: Path) -> None:
@@ -247,13 +258,6 @@ def test_a_lock_that_can_not_be_read_is_refused(repo: Path, text: str) -> None:
 
 def test_a_checkout_with_no_dependencies_locked_has_nothing_to_match(repo: Path) -> None:
     (repo / "apm.lock.yaml").write_text("lockfile_version: '4'\ndependencies: []\n")
-    assert refusal() is None
-
-
-def test_outside_a_checkout_there_is_nothing_to_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
     assert refusal() is None
 
 

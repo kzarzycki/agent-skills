@@ -10173,10 +10173,7 @@ def match_lock() -> None:
     lock pins), and a skills folder holding none of the lock's files, which is not installed here (a fresh worktree or
     a CI checkout that runs the gatekeeper from elsewhere). The one exception is the running script itself: a
     git-ignored copy in this checkout's agent folder that the lock doesn't name is another branch's install."""
-    try:
-        root = toplevel()
-    except Refused:
-        return  # each verb says so itself, or needs no checkout
+    root = toplevel()
     lock = root / PACK_LOCK[0]
     if (root / GATEKEEPER_COPIES[0]).is_file() or not lock.exists():
         return
