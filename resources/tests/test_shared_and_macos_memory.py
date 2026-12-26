@@ -286,15 +286,13 @@ def test_the_group_includes_grandchildren(tmp_path: Path) -> None:
     while time.monotonic() < deadline:
         try:
             os.kill(pid, 0)
-            if (
-                "zombie"
-                in subprocess.run(
-                    ["ps", "-o", "stat=", "-p", str(pid)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                ).stdout
-            ):
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout.strip()
+            if not state or state.startswith("Z") or "zombie" in state:
                 break
             time.sleep(0.05)
         except ProcessLookupError:

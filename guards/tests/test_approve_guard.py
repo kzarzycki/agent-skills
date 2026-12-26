@@ -139,3 +139,126 @@ def test_input_it_cannot_read_is_allowed(stdin: str, tmp_path: Path) -> None:
         timeout=30,
     )
     assert done.returncode == 0
+
+
+GUARD_SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "guards"
+    / "skills"
+    / "guards"
+    / "scripts"
+    / "approve_guard.py"
+)
+LOOP_SCRIPTS = (
+    Path(__file__).resolve().parents[2] / "loop" / "skills" / "engineering-loop" / "scripts"
+)
+
+
+@pytest.mark.slow  # spawns approve_guard.py --check-role directly as non-Claude harnesses do
+@pytest.mark.parametrize("role", ["land", "worker", "verifier", "Worker"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["approve", "merge", "7", "--head", HEAD],
+        ["approve", "spec", "1"],
+        ["record", "approval", "plan", "3"],
+    ],
+)
+def test_check_role_refuses_worker_verifier_and_land(
+    role: str, args: list[str], tmp_path: Path
+) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
+    env["AGENT_ROLE"] = role
+    done = subprocess.run(
+        ["python3", str(GUARD_SCRIPT), "--check-role", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 2, done.stderr
+    assert f"AGENT_ROLE={role}" in done.stderr
+    assert "must not record approvals" in done.stderr
+
+
+@pytest.mark.slow  # spawns approve_guard.py --check-role directly as non-Claude harnesses do
+@pytest.mark.parametrize("role", [None, "", "lead", "owner"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["approve", "merge", "7", "--head", HEAD],
+        ["record", "approval", "plan", "3"],
+    ],
+)
+def test_check_role_allows_unset_or_other_roles(
+    role: str | None, args: list[str], tmp_path: Path
+) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
+    if role is not None:
+        env["AGENT_ROLE"] = role
+    done = subprocess.run(
+        ["python3", str(GUARD_SCRIPT), "--check-role", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=False,
+        timeout=30,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+@pytest.mark.slow  # runs loop's gatekeeper.py / approvals.py forwarders against a stubbed approval writer
+@pytest.mark.parametrize("entry", ["gatekeeper.py", "approvals.py"])
+@pytest.mark.parametrize("role", ["worker", "verifier", "land", None])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["approve", "merge", "7", "--head", HEAD],
+        ["record", "approval", "plan", "3"],
+    ],
+)
+def test_loop_entry_point_refuses_approval_before_calling_writer(
+    entry: str, role: str | None, args: list[str], tmp_path: Path
+) -> None:
+    """Outside Claude Code (e.g. Codex or a plain shell), loop's forwarders run approve_guard before forwarding (#5113)."""
+    import shutil
+
+    # Mirror the sibling plugin layout: loop/, guards/, gatekeeper/ under one root.
+    loop_scripts = tmp_path / "loop" / "skills" / "engineering-loop" / "scripts"
+    guards_scripts = tmp_path / "guards" / "skills" / "guards" / "scripts"
+    gk_scripts = tmp_path / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+    for d in (loop_scripts, guards_scripts, gk_scripts):
+        d.mkdir(parents=True)
+    for skill_dir in (loop_scripts.parent, guards_scripts.parent, gk_scripts.parent):
+        (skill_dir / "SKILL.md").write_text("# stub\n")
+    shutil.copy2(LOOP_SCRIPTS / entry, loop_scripts / entry)
+    shutil.copy2(LOOP_SCRIPTS / "_installed.py", loop_scripts / "_installed.py")
+    shutil.copy2(GUARD_SCRIPT, guards_scripts / "approve_guard.py")
+    shutil.copy2(GUARD_SCRIPT.parent / "_guard_common.py", guards_scripts / "_guard_common.py")
+    marker = tmp_path / "wrote"
+    (gk_scripts / "gatekeeper.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('called')\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
+    if role is not None:
+        env["AGENT_ROLE"] = role
+    done = subprocess.run(
+        ["python3", str(loop_scripts / entry), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=False,
+        timeout=30,
+    )
+    if role is None:
+        assert done.returncode == 0, done.stderr
+        assert marker.read_text() == "called"
+    else:
+        assert done.returncode == 2, done.stderr
+        assert f"AGENT_ROLE={role}" in done.stderr
+        assert "must not record approvals" in done.stderr
+        assert not marker.exists()
