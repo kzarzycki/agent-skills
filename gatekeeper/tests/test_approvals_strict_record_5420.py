@@ -144,7 +144,7 @@ def test_genuine_record_approval_merge_passes_for_host_and_cloud_403(
     monkeypatch.setattr(approvals, "hand_over", lambda _n: None)
     monkeypatch.setattr(approvals, "policy_from", lambda _base: contextlib.nullcontext())
     monkeypatch.setattr(approvals, "project", lambda **_k: (None, LOOP))
-    monkeypatch.setattr(approvals, "ask_py", lambda *_a: {"agent": False})
+    monkeypatch.setattr(approvals, "ask_py", lambda *_a: {"agent": False, "closed": [], "open": []})
 
     # Host path: green `owner` status + record written by `record approval` / `approve merge`
     assert approvals.main(["record", "approval", "merge", "7", "--head", HEAD]) == 0
