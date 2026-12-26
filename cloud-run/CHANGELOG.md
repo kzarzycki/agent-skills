@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.196 - 2026-12-26
+
+- `claude_cloud.py run` and `setup` ask the session for a result commit whose subject is a Conventional Commit
+  (`chore: cloud run result`, `chore: cloud env check`), with the `exit <code>` lines in the body; the first one is the
+  command's. A `setup` proof that names no exit code now fails, and the timeout message names a refused commit or push
+  as a possible cause (#5233).
+
 ## 0.37.195 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.

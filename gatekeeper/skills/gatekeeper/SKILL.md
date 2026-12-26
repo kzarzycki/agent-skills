@@ -30,7 +30,8 @@ Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per 
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
 `check merge` only, a PR outside the loop under `land.require_trail: false` that no risk rule holds:
 the project's `loop:approvals` status maps it to success, since its author merges it their way,
-and `land` still refuses it (references/verbs-check.md, `required: false`). The
+and `land` still refuses it (references/verbs-check.md, `required: false`). A refusal that the installed packs are not
+the ones `apm.lock.yaml` pins means the checkout switched branches: run `apm install` there and try again (verbs.md). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
 
 A PR carrying `needs-owner` or `loop:hold` is refused at merge, by `land` and `check merge` alike, with a line naming the
