@@ -21,8 +21,8 @@ def fast(monkeypatch: pytest.MonkeyPatch) -> None:
     for pgid in started:  # only the groups this module launched
         try:
             os.killpg(pgid, 9)
-        except ProcessLookupError:
-            pass
+        except ProcessLookupError, PermissionError:
+            pass  # on macOS, a group holding only an uncollected zombie raises PermissionError (#5122)
     started.clear()
 
 
