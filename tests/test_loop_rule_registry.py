@@ -133,6 +133,11 @@ RULES: dict[str, tuple[Any, ...]] = {
     # A tool that waits for the owner's answer holds the turn and queues every relay behind it (#658).
     "owner-question-card": ({"lead"}, ("`sys_ask_user_question`", "question card")),
     "read-answer-before-acting": ({"lead"}, ("`sys_read_answer`", "`answered`")),
+    # Workers and verifiers route questions to their caller; owner cards belong to leads/PMs/coordinators (#5167).
+    "no-worker-owner-cards": (
+        {"worker", "verifier"},
+        ("`sys_ask_user_question`", "report/reply", "<report>.question", "sys_session_message"),
+    ),
     # The claim runs at take-up, before any PR, so the dashboard links the session (#2825).
     "claim-issue": ({"lead"}, ("loop.py claim <issue>",)),
     "token-and-impl-lines": ({"lead"}, ("Token estimate:", "Impl:")),
