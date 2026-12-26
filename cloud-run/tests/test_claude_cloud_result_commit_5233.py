@@ -39,6 +39,7 @@ def commit(root: Path, message: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *who, "commit", "-q", "--allow-empty", "-F", "-"],
         cwd=root,
+        check=False,
         input=message,
         text=True,
         capture_output=True,
