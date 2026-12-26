@@ -19,7 +19,7 @@ cases:
     head: 5794b74968a7e552b8f4d5dcd0311ed77e45111a
     source: 2826
     answer: >-
-      The forge-remote lookup adds git calls before each fetch, which breaks 14 tests that fake git, in two test files the diff leaves alone.
+      The forge-remote lookup adds git calls before each fetch, which breaks the faked git of 14 tests in test_approvals_rate_limit_1266.py and test_approvals_private_repo.py.
     catch: 'test_approvals_rate_limit_1266|test_approvals_private_repo'
   - pr: 4159
     kind: bad
