@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+
 import pytest
 from approvals_harness import approvals, pull
 
@@ -16,6 +19,9 @@ FOOTERS = (
 @pytest.fixture(autouse=False)
 def trusting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "writer", lambda login: login == "loop")
+    monkeypatch.setattr(
+        approvals.github, "gh", lambda *args, data=None: json.dumps({"type": "file"})
+    )
 
 
 def blob(name: str = "pr1-aaaaaaa-1.png", sha: str = SHA, repo: str = "", query: str = "?raw=true"):
@@ -104,3 +110,147 @@ def test_an_older_demo_edited_as_outdated_is_not_read(trusting: None) -> None:
 def test_the_footer_alone_is_no_evidence(footer: str) -> None:
     assert approvals.no_evidence(pull(body="Closes #1\n\n## Evidence\n" + footer))
     assert approvals.no_evidence(pull(body="## Evidence\n\nran it" + footer)) == []
+
+
+def test_valid_blob_link_checks_contents_api_once_and_passes(
+    trusting: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = pull()["baseRepository"]["nameWithOwner"]
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, data: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps({"type": "file"})
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    assert held(demo(blob("shot.png"))) == []
+    assert calls == [
+        (
+            "api",
+            "-H",
+            "Accept: application/vnd.github.object+json",
+            f"repos/{repo}/contents/shot.png?ref={SHA}",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "gh: Not Found (HTTP 404)",
+        f"gh: No commit found for the ref {SHA} (HTTP 404)",
+    ],
+    ids=["missing-file", "missing-commit"],
+)
+def test_missing_blob_link_404_fails_with_clear_message(
+    trusting: None, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    repo = pull()["baseRepository"]["nameWithOwner"]
+    url = blob("missing.png")
+
+    def gh(*args: str, data: str | None = None) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args], stderr=stderr)
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    (line,) = held(demo(url))
+    assert url in line
+    assert "`missing.png`" in line
+    assert f"`{SHA}`" in line
+    assert f"`{repo}`" in line
+
+
+def test_non_file_blob_target_fails_with_clear_message(
+    trusting: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = pull()["baseRepository"]["nameWithOwner"]
+    url = blob("folder.png")
+    monkeypatch.setattr(
+        approvals.github, "gh", lambda *args, data=None: json.dumps({"type": "dir"})
+    )
+    (line,) = held(demo(url))
+    assert url in line
+    assert "`folder.png`" in line
+    assert f"`{repo}`" in line
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected_api_name", "expected_decoded"),
+    [
+        ("my%20shot.png", "my%20shot.png", "my shot.png"),
+        ("shot+1.png", "shot%2B1.png", "shot+1.png"),
+        ("media%2Fshot.png", "media%2Fshot.png", "media/shot.png"),
+    ],
+)
+def test_url_encoded_blob_path_is_decoded_and_reencoded_cleanly(
+    trusting: None,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_name: str,
+    expected_api_name: str,
+    expected_decoded: str,
+) -> None:
+    repo = pull()["baseRepository"]["nameWithOwner"]
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, data: str | None = None) -> str:
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    (line,) = held(demo(blob(raw_name)))
+    assert calls == [
+        (
+            "api",
+            "-H",
+            "Accept: application/vnd.github.object+json",
+            f"repos/{repo}/contents/{expected_api_name}?ref={SHA}",
+        )
+    ]
+    assert f"`{expected_decoded}`" in line
+
+
+def test_duplicate_blob_link_only_calls_api_once(
+    trusting: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, data: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps({"type": "file"})
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    body = f"## Demo\n\n![a]({blob('shot.png')})\n![b]({blob('sh%6ft.png')})\n"
+    assert held(body) == []
+    assert len(calls) == 1
+
+
+def test_non_404_api_error_is_not_swallowed(
+    trusting: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gh(*args: str, data: str | None = None) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Server Error (HTTP 500)")
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    with pytest.raises(subprocess.CalledProcessError):
+        held(demo(blob("shot.png")))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        demo(ATTACHED),
+        f"## Demo\n\n![ok]({blob('shot.png')})\n[bad](https://example.com/demo.mp4)\n",
+        "## Demo\n\nsee the PR",
+    ],
+)
+def test_attachments_and_rejected_links_make_no_contents_api_call(
+    trusting: None, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, data: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps({"type": "file"})
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    held(body)
+    assert calls == []

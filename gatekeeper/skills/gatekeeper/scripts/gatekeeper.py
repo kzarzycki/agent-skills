@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -4089,31 +4090,71 @@ def no_evidence(pull: dict[str, Any]) -> list[str]:
     return [f"PR #{pull['number']}: its body has no `## Evidence` section with content"]
 
 
+def demo_blob_exists(repo: str, sha: str, path: str) -> bool:
+    """Whether `path` is a file at commit `sha` of `repo`, via one GitHub contents API call."""
+    encoded = urllib.parse.quote(urllib.parse.unquote(path), safe="")
+    try:
+        body = github.gh(
+            "api",
+            "-H",
+            "Accept: application/vnd.github.object+json",
+            f"repos/{repo}/contents/{encoded}?ref={sha}",
+        )
+    except subprocess.CalledProcessError as exc:
+        err = exc.stderr or ""
+        if "HTTP 404" in err or "Not Found" in err or "No commit found" in err:
+            return False
+        raise
+    found = json.loads(body)
+    return isinstance(found, dict) and found.get("type") == "file"
+
+
 def demo_form(pull: dict[str, Any]) -> list[str]:
     """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
-    screenshot instead of embedding it, or embeds none; a PR with no demo has none. Embedded is a user-attachments URL,
-    or the form `demo.sh` posts from a cloud session, where nothing can be attached: a GIF, PNG or JPG of the PR's own
-    repo at a commit sha, `blob/<sha>/<file>?raw=true`. A stranger's demo neither holds nor clears the merge."""
+    screenshot instead of embedding it, embeds none, or references a blob link that does not exist at that commit;
+    a PR with no demo has none. Embedded is a user-attachments URL, or the form `demo.sh` posts from a cloud session,
+    where nothing can be attached: a GIF, PNG or JPG of the PR's own repo at a commit sha, `blob/<sha>/<file>?raw=true`.
+    A stranger's demo neither holds nor clears the merge."""
     shown = lambda note: not note.get("isMinimized") and trusted(pull, note)
     demo = headed(pull, "## Demo", shown) if "comments" in pull else None
     if demo is None:
         return []
     urls = URL.findall(FOOTER.sub("", demo["body"]))
+    repo = pull["baseRepository"]["nameWithOwner"]
     committed = re.compile(
-        rf"https://github\.com/(?i:{re.escape(pull['baseRepository']['nameWithOwner'])})"
-        r"/blob/[0-9a-f]{40}/[^/?#]+\.(?:gif|png|jpg|jpeg)\?raw=true"
+        rf"https://github\.com/(?i:{re.escape(repo)})"
+        r"/blob/(?P<sha>[0-9a-f]{40})/(?P<path>[^/?#]+\.(?:gif|png|jpg|jpeg))\?raw=true"
     )
-    linked = [url for url in urls if not (url.startswith(ATTACHMENT) or committed.fullmatch(url))]
-    if not linked and urls:
-        return []
-    what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
-    return [
-        (
-            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
-            " `scripts/demo.sh`, which embeds each video or screenshot inline, as a `https://github.com/user-attachments/`"
-            " attachment or, from a cloud session, a `blob/<commit sha>/<file>.gif|png|jpg|jpeg?raw=true` link to this repo"
-        )
-    ]
+    linked: list[str] = []
+    blobs: list[tuple[str, str, str]] = []
+    for url in urls:
+        if url.startswith(ATTACHMENT):
+            continue
+        if match := committed.fullmatch(url):
+            blobs.append((url, match.group("sha"), match.group("path")))
+        else:
+            linked.append(url)
+    if linked or not urls:
+        what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
+        return [
+            (
+                f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
+                " `scripts/demo.sh`, which embeds each video or screenshot inline, as a `https://github.com/user-attachments/`"
+                " attachment or, from a cloud session, a `blob/<commit sha>/<file>.gif|png|jpg|jpeg?raw=true` link to this repo"
+            )
+        ]
+    seen: set[tuple[str, str]] = set()
+    missing: list[str] = []
+    for url, sha, path in blobs:
+        decoded = urllib.parse.unquote(path)
+        if (sha, decoded) in seen:
+            continue
+        seen.add((sha, decoded))
+        if not demo_blob_exists(repo, sha, path):
+            missing.append(
+                f"PR #{pull['number']}: its `## Demo` comment links {url}, but `{decoded}` does not exist at commit `{sha}` in `{repo}`"
+            )
+    return missing
 
 
 def proofs(
