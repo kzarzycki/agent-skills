@@ -44,8 +44,8 @@ def test_agy_effort_comes_from_the_model_in_its_settings(tmp_path: Path) -> None
 
 
 def test_an_agy_model_id_that_carries_its_effort_gives_it() -> None:
-    sig = omnigent_agent.signature("antigravity-native", "gemini-4-hydrogen-medium", None)
-    assert sig == "agy/gemini-4-hydrogen-medium/med"
+    sig = omnigent_agent.signature("antigravity-native", "gemini-helium-medium", None)
+    assert sig == "agy/gemini-helium-medium/med"
 
 
 def test_a_verifier_start_whose_effort_cannot_be_resolved_is_refused(
@@ -88,6 +88,7 @@ def test_an_agy_verifier_started_with_no_model_is_refused_with_a_hint_that_works
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """agy keeps its effort in its model id: right after create a session has none, so the hint names --model."""
+    monkeypatch.chdir(tmp_path)  # not this repo's own .agents/loop.yml
     og = FakeOmnigent()
     og.harnesses["agy"] = "antigravity-native"
     with pytest.raises(
@@ -113,12 +114,9 @@ def test_an_agy_verifier_started_with_no_model_is_refused_with_a_hint_that_works
         role_file("verifier.md"),
         0,
         permission_mode="bypassPermissions",
-        model="gemini-4-hydrogen-medium",
+        model="gemini-helium-medium",
     )
-    assert (
-        "AGENT_SIGNATURE=agy/gemini-4-hydrogen-medium/med\n"
-        in (tmp_path / "r.md.brief").read_text()
-    )
+    assert "AGENT_SIGNATURE=agy/gemini-helium-medium/med\n" in (tmp_path / "r.md.brief").read_text()
 
 
 def test_a_verifier_on_another_host_never_reads_this_machines_config(
@@ -151,3 +149,36 @@ def test_a_verifier_on_another_host_never_reads_this_machines_config(
         effort="high",
     )
     assert "s1" in og.sessions and og.archived == ["s0"]
+
+
+@pytest.mark.parametrize("host_id", [None, "far"])
+def test_a_claude_cloud_verifier_with_no_effort_is_refused_before_any_session(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    host_id: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)  # not this repo's own .agents/loop.yml
+    og = FakeOmnigent()
+    og.harnesses["claude-cloud"] = "acp:claude-cloud"
+
+    def start() -> None:
+        omnigent_agent.start(
+            og,
+            "claude-cloud",
+            "v",
+            "review",
+            tmp_path / "r.md",
+            role_file("verifier.md"),
+            0,
+            host_id=host_id,
+            effort=effort,
+        )
+
+    effort = None
+    with pytest.raises(omnigent_agent.Fail, match=r"Pass --effort.*no session was created"):
+        start()
+    assert not og.sessions and not og.archived
+    effort = "high"
+    start()
+    assert list(og.sessions) == ["s0"] and not og.archived

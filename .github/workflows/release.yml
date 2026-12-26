@@ -3,15 +3,17 @@
 # - `dev`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
 #   moved push`) while no release PR is open; `cut` bumps every package to the unified version, and `tag` pushes
 #   `<pkg>-vX.Y.Z-dev` for every package in one push (`-next` until #3334; those tags stay).
+# - While `.release-hold` is on main, `gate` cuts nothing, on a hand-run `workflow_dispatch` too: part 1 of a two-part
+#   key rename adds it, naming its issue, and part 2 deletes it, so no release ships part 1's old-key reading (#4808).
 # - `stable`: `promote` accepts a green scheduled run of the CI workflow that ran the full suite, and tags
 #   `<pkg>-vX.Y.Z` for every package on the newest covered `-dev` commit, the same sha. `workflow_dispatch` stays for
 #   a minor bump or a rerun.
 # - `cut` runs `cli cut-release`, the fold a person and the gate run too, commits its tree on a
 #   `release/` branch and opens the PR with `loop:queued` and the `land` status, so Mergify queues it. Its `qualify`
 #   runs `cli release-verify`, which fails the PR unless its tree is exactly the fold of its branch point, so the PR is
-#   risk low with no verifier (docs/agents/gatekeeper.md's `bot.release`).
+#   risk low with no verifier (.gatekeeper.yml's `bot_lanes.release`).
 # - `tag` (the squash commit on main) pushes every package's tag on that commit, in one push, so `release-check` finds
-#   every package at the unified version and tagged on it. No smoke run gates a tag: it is on demand (engineering/RELEASING.md).
+#   every package at the unified version and tagged on it, then installs each package alone at its pushed tag. No smoke run gates a tag: it is on demand (engineering/RELEASING.md).
 # Both push with RELEASE_TOKEN, a token that can write contents and pull requests here: a push or PR made with
 # `github.token` starts no workflow, so neither the release PR's `qualify` nor the tag check (and its consumer-sync PR)
 # would run.
@@ -29,13 +31,17 @@ on:
     branches:
       - main
   # A `workflow_run` job gets secrets, so `gate` and `promote` accept only a green run of this repository's main on the
-  # expected event (tools/capability_pack/release_lines.py), and check out that run's commit, never `github.sha`.
+  # expected event (vendoring/skills/vendoring/scripts/capability_pack/release_lines.py), and check out that run's commit, never `github.sha`.
   workflow_run:
     workflows: ["Engineering capability pack"]
     types: [completed]
 
 permissions:
   contents: read
+
+# the vendoring skill's tool, which no environment puts on the path
+env:
+  PYTHONPATH: vendoring/skills/vendoring/scripts
 
 jobs:
   # `dev`: is there a tested merge to release, and no release PR already open?
@@ -77,14 +83,19 @@ jobs:
           TESTED: ${{ steps.tested.outputs.skip || 'false' }}
         run: |
           set -euo pipefail
+          # a two-part key rename holds every release, a hand-run one too, until its part 2 deletes the file (#4808)
+          held=$(uv run python -m capability_pack.release_lines hold)
+          if [ -n "$held" ]; then
+            printf '%s\n' "$held"; exit 0
+          fi
           if [ "$EVENT" = workflow_run ]; then
-            uv run python -m tools.capability_pack.release_lines gate dev --tested "$TESTED"
+            uv run python -m capability_pack.release_lines gate dev --tested "$TESTED"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"; echo "sha=main" >> "$GITHUB_OUTPUT"
           fi
           # while a release PR is open its entries go out when it lands; a second one would fold the same ones twice
           open=$(gh api "repos/$REPO/pulls?state=open&base=main&per_page=100" --paginate --jq '[.[] | {state, html_url, head: {ref: .head.ref}}]' \
-            | uv run python -m tools.capability_pack.release_lines open-pr)
+            | uv run python -m capability_pack.release_lines open-pr)
           if [ -n "$open" ]; then
             echo "release PR already open: $open; its entries go out when it lands" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "go=false" >> "$GITHUB_OUTPUT"
@@ -133,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          out=$(uv run python -m tools.capability_pack.cli cut-release --magnitude "$MAGNITUDE" 2>&1)
+          out=$(uv run python -m capability_pack.cli cut-release --magnitude "$MAGNITUDE" 2>&1)
           code=$?
           set -e
           printf '%s\n' "$out"
@@ -174,6 +185,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      tags: ${{ steps.push.outputs.tags }}
     env:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
     steps:
@@ -207,11 +220,12 @@ jobs:
             release/*) ;;
             *) echo "$SHA is not a release PR's commit (head branch '$branch'): no tags"; echo "tags=" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
-          tags=$(uv run python -m tools.capability_pack.cli release-tags | tr '\n' ' ')
+          tags=$(uv run python -m capability_pack.cli release-tags | tr '\n' ' ')
           echo "tags: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - name: Tag every released package on the commit, in one push
         if: steps.tags.outputs.tags != ''
+        id: push
         env:
           SHA: ${{ github.sha }}
           TAGS: ${{ steps.tags.outputs.tags }}
@@ -224,13 +238,34 @@ jobs:
           for tag in $TAGS; do devs="$devs $tag-dev"; done
           TAGS=${devs# }
           for tag in $TAGS; do git tag -a "$tag" -m "$tag" "$SHA"; done
-          # every manifest the commit changes is tagged on it now, which each check requires
+          # every manifest the commit changes is tagged on it now, which each check requires; apm can't fetch a tag
+          # before the push, so the install half of the check waits for the next step
           for tag in $TAGS; do
-            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag"
+            uv run python -m capability_pack.cli release-check --no-install "${tag%-v*}" "$tag"
           done
           # one push: each tag check starts with every tag of the commit already in place
           git push origin $TAGS
           printf 'tagged %s: %s\n' "$SHA" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+      # #2767: a project installs one package alone, its siblings through the refs in its apm.yml; every package of
+      # the release, at its pushed tag, in a scratch project with the pinned apm, and the run fails when one doesn't
+      - name: Install each tagged package alone
+        if: steps.push.outputs.tags != ''
+        env:
+          TAGS: ${{ steps.push.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for tag in $TAGS; do
+            uv run python -m capability_pack.cli release-check "${tag%-v*}" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+  # #5350: this repo runs its own packs, so each release checks how far its pins trail and opens a bump
+  self-bump:
+    needs: tag
+    if: needs.tag.outputs.tags != ''
+    uses: ./.github/workflows/self-bump.yml
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:
@@ -273,9 +308,9 @@ jobs:
           set -euo pipefail
           # the green scheduled runs, to tell a nightly that ran the suite from one that skipped it
           gh api "repos/$REPO/actions/workflows/engineering-ci.yml/runs?event=schedule&branch=main&status=success&per_page=50" > "$RUNNER_TEMP/nightlies.json"
-          uv run python -m tools.capability_pack.release_lines gate stable --nightlies "$RUNNER_TEMP/nightlies.json"
+          uv run python -m capability_pack.release_lines gate stable --nightlies "$RUNNER_TEMP/nightlies.json"
           [ "$(grep '^go=' "$GITHUB_OUTPUT" | tail -1)" = go=true ] || exit 0
-          plan=$(uv run python -m tools.capability_pack.release_lines promote --head "$RUN_SHA")
+          plan=$(uv run python -m capability_pack.release_lines promote --head "$RUN_SHA")
           if [ -z "$plan" ]; then
             echo "nothing to promote: no unpromoted dev tag on a commit this nightly covered" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi

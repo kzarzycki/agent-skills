@@ -24,7 +24,7 @@ from approvals_harness import (  # noqa: F401
     loop_md,
     pull,
 )
-from test_approvals import github, reviewing  # noqa: F401
+from test_approvals import github, put_policy, reviewing, risk_rows  # noqa: F401
 from test_approvals_narrowed_gate import repo  # noqa: F401
 
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
@@ -33,9 +33,11 @@ Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 REAL_GAP, REAL_PUSH = approvals.rerun_gap, approvals.push_record
 RERUN_REF = f"refs/heads/loop-gate/{TREE}-111111111111"
 RERUN_COMMIT = "c" * 40
-ON = "levels:\n  high:\n    rerun: true\n  critical:\n    rerun: true\n"  # the repo opts in (#2472: off by default)
-GATES = "risk:\n  verifier: true\nlevels:\n  high:\n    merge: gates\n    rerun: true\n"
-ASKED = "PR #7 is rated high, and `levels.high.rerun` asks an independent rerun of its selection on its head:"
+ON = risk_rows(
+    high="merge: go, rerun: true", critical="merge: approval, rerun: true"
+)  # the repo opts in (#2472: off by default)
+GATES = risk_rows(high_when="verifier: true", high="merge: gates, rerun: true")
+ASKED = "PR #7 is rated high, and `risk.levels.high.rerun` asks an independent rerun of its selection on its head:"
 
 
 RERUN_FLOW = (
@@ -60,7 +62,7 @@ def forge(gating: Gate, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def policy(settings: str) -> None:
-    Path("docs/agents/loop.md").write_text(loop_md(settings))
+    put_policy(Path(), loop_md(settings))
 
 
 def check_merge(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
@@ -120,14 +122,14 @@ def test_a_rerun_record_an_app_pushed_lets_a_high_risk_head_merge(
         "app": True,
     }
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     # another app's push is not the CI's, unless the policy names that app
     forge["pushes"][RERUN_REF] = {"after": RERUN_COMMIT, "login": "mergify[bot]", "app": True}
     code, out = check_merge(capsys)
     assert code == 1
     assert "none github-actions[bot] pushed" in out[0]
     policy(GATES + "loop:\n  rerun_pusher: mergify[bot]\n")
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     policy(GATES)
     forge["pushes"][RERUN_REF] = {
         "after": RERUN_COMMIT,
@@ -148,7 +150,7 @@ def test_a_rerun_record_the_verifier_names_lets_a_high_risk_head_merge(
     forge["records"] = [(RERUN_REF, RERUN_COMMIT)]
     forge["pushes"][RERUN_REF] = {"after": RERUN_COMMIT, "login": "worker", "app": False}
     state["pull"] = judged_pr(naming(RERUN_COMMIT), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
     # a name that is no rerun record's commit names nothing
     state["pull"] = judged_pr(naming("d" * 40), labels=("risk:high",))
     assert check_merge(capsys)[0] == 1
@@ -156,7 +158,7 @@ def test_a_rerun_record_the_verifier_names_lets_a_high_risk_head_merge(
     state["pull"] = judged_pr(
         naming(f"{RERUN_COMMIT} (the fresh session's)"), labels=("risk:high",)
     )
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_a_head_of_the_same_tree_keeps_the_rerun_its_carried_verdict_named(
@@ -186,11 +188,11 @@ def test_a_head_of_the_same_tree_keeps_the_rerun_its_carried_verdict_named(
 def test_a_low_risk_head_merges_on_the_workers_record(
     gating: Gate, forge: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """No rerun record at all: the default `levels.low.rerun: false` keeps the worker's record as the proof."""
+    """No rerun record at all: the default `risk.levels.low.rerun: false` keeps the worker's record as the proof."""
     state, _ = gating
-    policy("risk:\n  verifier: true\n")
+    policy(risk_rows(high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_each_level_takes_its_own_rerun_option(
@@ -199,19 +201,19 @@ def test_each_level_takes_its_own_rerun_option(
     state, _ = gating
     policy(GATES.replace("rerun: true", "rerun: false"))
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
-    assert check_merge(capsys) == (0, [])
-    policy("risk:\n  verifier: true\nlevels:\n  low:\n    rerun: true\n")
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
+    policy(risk_rows(low="rerun: true", high_when="verifier: true"))
     state["pull"] = judged_pr(judging("low — fine"))
     code, out = check_merge(capsys)
     assert code == 1
     assert out[0].startswith(
-        "PR #7 is rated low, and `levels.low.rerun` asks an independent rerun of its selection on its head:"
+        "PR #7 is rated low, and `risk.levels.low.rerun` asks an independent rerun of its selection on its head:"
     )
 
 
 def test_rerun_is_a_boolean_per_level() -> None:
     with pytest.raises(approvals.Refused) as refused:
-        approvals.settings(loop_md("levels:\n  high:\n    rerun: sometimes\n"))
+        approvals.settings(loop_md(risk_rows(high="rerun: sometimes")))
     assert "levels" in str(refused.value) and "rerun" in str(refused.value)
 
 
@@ -226,7 +228,7 @@ def test_a_rerun_runs_again_whatever_is_recorded_and_records_apart(
     """In a repo with CI, the worker's narrowed record exists; the rerun still runs the selection, narrowed against
     the merge base, and records under a command naming LOOP_RERUN, so its key is not the worker's."""
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
-    repo["loop"]("# Loop\n\nAffected tests: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()
     assert approvals.main(["local-ci", "--record", "--base", base]) == 0
     assert (
@@ -234,7 +236,7 @@ def test_a_rerun_runs_again_whatever_is_recorded_and_records_apart(
     )  # the worker's pass, reused
     assert len(repo["ran"]()) == 1
     assert approvals.main(["local-ci", "--record", "--rerun"]) == 0
-    assert repo["ran"]() == [f"selected app.py docs/agents/loop.md against {base}"] * 2
+    assert repo["ran"]() == [f"selected .gatekeeper.yml app.py against {base}"] * 2
     commands = sorted(record["command"] for record in refs.values())
     assert len(commands) == 2
     rerun = next(record for record in refs.values() if approvals.RERUN_VAR in record["env"])
@@ -250,6 +252,23 @@ def test_a_rerun_runs_again_whatever_is_recorded_and_records_apart(
     assert len(repo["ran"]()) == 3
 
 
+def test_a_rerun_with_no_push_succeeds_where_a_push_would_fail(
+    repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3783: the explicit local-only route never pushes, so an origin that refuses every push is no failure."""
+
+    def refused(_record: dict[str, Any]) -> str:
+        raise AssertionError("--no-push must not push")
+
+    monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
+    monkeypatch.setattr(approvals, "push_record", refused)
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
+    assert approvals.main(["local-ci", "--record", "--rerun", "--no-push"]) == 0
+    assert approvals.KEPT in capsys.readouterr().out
+
+
 def test_a_rerun_whose_record_cannot_reach_origin_fails(
     repo: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -263,7 +282,7 @@ def test_a_rerun_whose_record_cannot_reach_origin_fails(
 
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
     monkeypatch.setattr(approvals, "push_record", refused)
-    repo["loop"]("# Loop\n\nAffected tests: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     assert approvals.main(["local-ci", "--record", "--rerun"]) == 1
     assert (
         "the rerun's record was not pushed to origin, so no gate reads it: rejected"
@@ -399,7 +418,7 @@ def brief(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> list[str]:
-    """`brief 7`'s `- Rerun:` lines under a loop.md with `settings`."""
+    """`brief 7`'s `- Rerun:` lines under a .gatekeeper.yml with `settings`."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         approvals, "pull_request", lambda _n: pull(body="Closes #12.\nSpec deviations: none\n")
@@ -414,7 +433,7 @@ def test_the_brief_says_nothing_of_a_rerun_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert brief("", monkeypatch, tmp_path, capsys) == []
-    off = "levels:\n  high:\n    rerun: false\n  critical:\n    rerun: false\n"
+    off = risk_rows(high="merge: go, rerun: false", critical="merge: approval, rerun: false")
     assert brief(off, monkeypatch, tmp_path, capsys) == []
 
 
@@ -441,7 +460,7 @@ def test_check_rerun_says_needed_done_or_no(
     assert approvals.main(["check", "rerun", "7"]) == 0
     assert (
         capsys.readouterr().out
-        == "PR #7: rerun: not needed (`levels.low.rerun` is off) (rated low)\n"
+        == "PR #7: rerun: not needed (`risk.levels.low.rerun` is off) (rated low)\n"
     )
 
 
@@ -461,7 +480,7 @@ def test_a_rerun_with_no_push_keeps_its_record_as_a_local_branch_and_names_it(
     """For a CI job whose token can't write: nothing is pushed, no status is written, and the line names the branch and its commit, which
     holds the head's tree, its one parent the head."""
     monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
-    repo["loop"]("# Loop\n\nAffected tests: SELECTOR\n")
+    repo["loop"]("checks:\n  changed: SELECTOR\n")
     capsys.readouterr()
     assert approvals.main(["local-ci", "--record", "--rerun", "--no-push"]) == 0
     assert refs == {}
@@ -540,7 +559,7 @@ def test_the_posted_review_keeps_the_reports_rerun_line(
     state["pull"] = judged_pr(
         {**judging("low — fine"), "body": posted["body"]}, labels=("risk:high",)
     )
-    assert check_merge(capsys) == (0, [])
+    assert check_merge(capsys) == (0, ["PR #7: every proof holds"])
 
 
 def test_report_json_names_the_rerun_and_a_malformed_line_is_refused(
@@ -587,7 +606,7 @@ def test_a_pr_that_owes_no_verifier_pass_needs_no_rerun_in_check_rerun_and_check
 def test_check_rerun_reads_the_bases_policy(
     gating: Gate, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A PR's own edit of gatekeeper.md never decides whether CI reruns it."""
+    """A PR's own edit of .gatekeeper.yml never decides whether CI reruns it."""
     state, _ = gating
     state["pull"] = {**judged_pr(judging("low — fine")), "baseRefName": "feature"}
     read: list[str | None] = []
@@ -647,13 +666,11 @@ def flat(path: str) -> str:
 
 
 def test_the_skills_state_the_option_its_defaults_and_the_report_line() -> None:
-    loop_skill = flat("loop/skills/engineering-loop/SKILL.md")
-    assert (
-        "gatekeeper.md `levels.<level>.rerun` is on (off by default at every level)" in loop_skill
-    )
-    assert "(the gatekeeper skill's policy.md, Independent rerun)" in loop_skill
-    policy_md = (SKILLS / "gatekeeper/skills/gatekeeper/policy.md").read_text()
-    assert policy_md.count("    rerun: false") == 3 and "    rerun: true" not in policy_md
+    # the loop's line reaching the lead is tests/test_loop_rule_registry.py's independent-rerun
+    skill = SKILLS / "gatekeeper/skills/gatekeeper"
+    topics = sorted(skill.glob("references/policy-*.md"))
+    policy_md = "".join(path.read_text() for path in [skill / "policy.md", *topics])
+    assert policy_md.count("    rerun: false") == 1 and "    rerun: true" not in policy_md
     assert "`rerun` false at every level" in policy_md
     assert "## Independent rerun" in policy_md
     gate_skill = flat("gatekeeper/skills/gatekeeper/SKILL.md")
@@ -713,7 +730,7 @@ def test_the_read_only_adoption_is_the_same_decision_without_the_write(
 ) -> None:
     loop = loop_md()
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(approvals, "approve", lambda *args: recorded.append(args))
+    monkeypatch.setattr(approvals, "approve", lambda *args, **_given: recorded.append(args))
     spec = owners_label_after_the_edit()
     monkeypatch.setattr(approvals, "issue_node", lambda _n: spec)
     [read] = approvals.adopting([spec], loop, record=False)
@@ -732,7 +749,11 @@ def test_the_read_only_adoption_is_the_same_decision_without_the_write(
 
 def test_every_level_defaults_to_no_rerun() -> None:
     """#2472: a repo opts in once a workflow pushes the rerun record, so a default never needs one."""
-    for loop in (loop_md(), loop_md("spec:\n  auto: true\n"), loop_md("risk:\n  verifier: true\n")):
+    for loop in (
+        loop_md(),
+        loop_md("spec:\n  auto: true\n"),
+        loop_md(risk_rows(high_when="verifier: true")),
+    ):
         assert {level: rules["rerun"] for level, rules in approvals.levels(loop).items()} == {
             "low": False,
             "high": False,

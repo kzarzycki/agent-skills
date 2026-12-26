@@ -6,6 +6,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from engineering.tests.test_consumer_e2e import (
     PACKAGE,
     _copy_package,
@@ -37,15 +39,14 @@ class TargetAdapter:
 
 CLAUDE = TargetAdapter("claude", Path(".claude/skills"), ".agents/plugins/*/skills")
 CODEX = TargetAdapter("codex", Path(".agents/skills"))
+# Antigravity reads `.agents/skills/` as Codex does (#3764); APM names the target `antigravity` and rejects `agy`.
+ANTIGRAVITY = TargetAdapter("antigravity", Path(".agents/skills"))
+ALL_TARGETS = ("claude", "codex", "antigravity")
 
 
 def file_manifest(root: Path) -> dict[str, str]:
-    """Leaves out the `__pycache__` marker files (#428) too: apm 0.35+ deploys none into a loose skill."""
-    return {
-        path: digest
-        for path, digest in _file_manifest(root).items()
-        if Path(path).name != "__pycache__"
-    }
+    """Every file under root by its sha256, bytecode left out; a skill's `scripts/.gitignore` deploys with it (#3786)."""
+    return _file_manifest(root)
 
 
 @dataclass(frozen=True)
@@ -89,16 +90,29 @@ class InstalledFixture:
     def catalog(self, adapter: TargetAdapter) -> SkillCatalog:
         return adapter.catalog(self.consumer)
 
+    def lock_targets(self) -> tuple[list[str], dict[str, list[str]]]:
+        """The targets the install served, from its lockfile: the consumer's (`manifest_targets`), and each skill
+        package's (`package_targets`). Codex and Antigravity deploy to the same `.agents/skills/`, so only the
+        lockfile tells one target's copy from the other's."""
+        lock = yaml.safe_load((self.consumer / "apm.lock.yaml").read_text())
+        packages = {
+            item["name"]: sorted(item.get("package_targets", []))
+            for item in lock["dependencies"]
+            if any("/skills/" in path for path in item.get("deployed_files", []))
+        }
+        return sorted(lock["manifest_targets"]), packages
+
 
 def source_manifest() -> dict[str, str]:
     """Every skill file an install deploys: engineering's and those of the packages it depends on. APM deploys
-    skills into one directory, so a folder name two packages hold is deployed from the last one only, whole."""
+    skills into one directory, so a folder name two packages hold is deployed from the last one only, whole, and a
+    folder with no SKILL.md (engineering's old-path forwarders) is no skill, so APM deploys nothing from it."""
     deployed: dict[str, dict[str, str]] = {}
     for package in (PACKAGE, *_dependencies()):
         skills = package / "skills"
-        if not skills.is_dir():  # engineering-hooks ships no skill
+        if not skills.is_dir():  # guards-hooks ships no skill
             continue
-        for folder in sorted(path for path in skills.iterdir() if path.is_dir()):
+        for folder in sorted(path.parent for path in skills.glob("*/SKILL.md")):
             deployed[folder.name] = {
                 f"{folder.name}/{path}": digest for path, digest in file_manifest(folder).items()
             }
@@ -143,16 +157,18 @@ def pack_catalog(tmp_path: Path) -> Path:
     return manifests[0].parent
 
 
-def install_fixture(tmp_path: Path) -> InstalledFixture:
+def install_fixture(tmp_path: Path, targets: tuple[str, ...] = ALL_TARGETS) -> InstalledFixture:
+    """Installs the engineering package into a copy of the fixture repository for exactly `targets`: the consumer's
+    manifest and `--target` both name them, so a target a package leaves out of its own `targets:` gets nothing."""
     global_catalogs_before = _global_catalogs()
     env = _isolated_env(tmp_path)
     package_copy = _copy_package(tmp_path / "source")
     _publish(tmp_path, env, tmp_path / "source")
     consumer = tmp_path / "consumer"
     shutil.copytree(FIXTURE_REPOSITORY, consumer)
-    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)})
+    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)}, targets)
 
-    _run(["apm", "install"], cwd=consumer, env=env)
+    _run(["apm", "install", "--target", ",".join(targets)], cwd=consumer, env=env)
     _run(["apm", "compile", "--validate"], cwd=consumer, env=env)
 
     return InstalledFixture(

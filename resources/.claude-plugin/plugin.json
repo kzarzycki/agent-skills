@@ -1,0 +1,8 @@
+{
+  "name": "resources",
+  "version": "0.37.196",
+  "description": "Manage what coding agents can use on a host: the agent-limits launcher, oom-rerun and an optional host queue.",
+  "author": {
+    "name": "Krzysztof Zarzycki"
+  }
+}

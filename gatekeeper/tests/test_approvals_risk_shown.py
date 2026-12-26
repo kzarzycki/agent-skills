@@ -16,7 +16,7 @@ from approvals_harness import (
     judging,
     pull,
 )
-from test_approvals_risk_levels import check_merge, lands, policy  # noqa: F401
+from test_approvals_risk_levels import check_merge, lands, policy, risk_rows  # noqa: F401
 
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 
@@ -25,9 +25,7 @@ def test_a_medium_label_and_a_medium_verdict_print_medium_not_low(
     gating: Gate, capsys: pytest.CaptureFixture[str]
 ) -> None:
     state, _ = gating
-    policy(
-        "spec:\n  auto:\n    - bug\n"
-    )  # no `risk: verifier` term: no rule rates the change above low
+    policy("spec:\n  auto:\n    - bug\n")  # no `verifier` rule: no rule rates the change above low
     state["pull"] = judged_pr(judging("medium — unsure"), labels=("risk:medium",))
     _, _, err = check_merge(capsys)
     line = "\n".join(each for each in err if each.startswith("PR #7:"))
@@ -88,13 +86,13 @@ def stated_line(
     return "\n".join(each for each in err if each.startswith("PR #7:"))
 
 
-VERIFIER = "risk:\n  verifier: true\n"
+VERIFIER = risk_rows(high_when="verifier: true")
 
 
 def test_a_high_gate_rating_still_shows_the_stated_medium(
     gating: Gate, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With `risk.verifier` a medium verdict makes the gate rate the change high; the line keeps that rating and the
+    """With a `verifier` rule on `high` a medium verdict makes the gate rate the change high; the line keeps that rating and the
     merge action, and shows what the label and the verdict say beside it."""
     line = stated_line(gating, capsys, "medium — unsure", "risk:medium", VERIFIER)
     assert line.startswith("PR #7: risk: high (") and "; merge: go" in line
@@ -158,7 +156,7 @@ def test_land_wait_reads_a_pr_that_merged_after_the_listing(
     assert not [line for line in lines if "closes no open issue" in line], lines
 
 
-CRITICAL = "risk:\n  critical_paths:\n    - app.py\n"
+CRITICAL = risk_rows(critical_when="paths: [app.py]")
 
 
 def test_a_verdict_alone_on_a_critical_path_does_not_name_a_label(

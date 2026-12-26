@@ -27,9 +27,9 @@ def direct(queue: dict[str, Any]) -> dict[str, Any]:
     return queue
 
 
-def stalled(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
+def stalled(capsys: pytest.CaptureFixture[str], *flags: str) -> tuple[int, list[str]]:
     capsys.readouterr()
-    code = approvals.main(["check", "stalled"])
+    code = approvals.main(["check", "stalled", *flags])
     return code, capsys.readouterr().out.splitlines()
 
 
@@ -206,17 +206,16 @@ def test_a_verified_pr_waiting_on_its_go_past_the_idle_hours_is_listed_with_what
     )
 
 
-def test_the_idle_hours_are_the_policy_s_and_an_unsatisfied_verdict_is_not_listed(
+def test_the_idle_hours_are_the_flag_s_and_an_unsatisfied_verdict_is_not_listed(
     direct: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """`--stalled-after-hours` (the loop's `workflow.stalled_after_hours`, #4755) sets the idle limit."""
     risky(direct, 7)
     unverified = risky(direct, 8, reviews=())
     idle_for(monkeypatch, 13)
-    loop = direct["work"] / "docs" / "agents" / "loop.md"
-    loop.write_text(add(loop.read_text(), "loop", "stalled_after_hours: 24\n"))
-    assert stalled(capsys) == (0, [])
+    assert stalled(capsys, "--stalled-after-hours", "24") == (0, [])
     idle_for(monkeypatch, 25)
-    code, lines = stalled(capsys)
+    code, lines = stalled(capsys, "--stalled-after-hours", "24")
     assert code == 1 and [line.split(" at ")[0] for line in lines] == [
         "PR #7 has a satisfied verdict"
     ]
@@ -226,10 +225,10 @@ def test_the_idle_hours_are_the_policy_s_and_an_unsatisfied_verdict_is_not_liste
 def test_a_verified_pr_with_no_gate_record_on_its_head_is_listed_missing_the_record(
     direct: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`loop.head_proof` asks a gate record on the head before `land` takes it: none came, so it waits on that."""
+    """`land.head_proof` asks a gate record on the head before `land` takes it: none came, so it waits on that."""
     head = direct["opened"](7)
-    loop = direct["work"] / "docs" / "agents" / "loop.md"
-    loop.write_text(add(loop.read_text(), "loop", "head_proof:\n  status: gate/head\n  env: []\n"))
+    loop = direct["work"] / ".gatekeeper.yml"
+    loop.write_text(add(loop.read_text(), "land", "head_proof:\n  status: gate/head\n  env: []\n"))
     idle_for(monkeypatch, 13)
     code, lines = stalled(capsys)
     assert code == 1
@@ -263,24 +262,15 @@ def reviewed(
 OPEN, CLEAN = "0 blocker, 1 major, 0 minor", "0 blocker, 0 major, 0 minor"
 
 
-def test_an_unsatisfied_verdict_on_the_head_is_not_listed_until_it_is_at_the_cap(
+def test_an_unsatisfied_verdict_on_the_head_is_never_listed_at_any_pass(
     direct: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A major open on pass 1 is the author's to fix, not an idle hand-back; at the cap it is the lead's call, so it
-    is listed, naming the pass."""
-    reviewed(direct, 7, (1, OPEN, "no"))
+    """A major open is the author's to fix, not an idle hand-back, at any pass number: the gatekeeper counts no passes
+    (#4832), so no pass is "at the cap"."""
+    for number, pass_number in ((7, 1), (8, 3), (9, 9)):
+        reviewed(direct, number, (pass_number, OPEN, "no"))
     idle_for(monkeypatch, 13)
     assert stalled(capsys) == (0, [])
-    cap = approvals.cap(None)
-    head = reviewed(direct, 8, (cap, OPEN, "no"))
-    code, lines = stalled(capsys)
-    assert code == 1
-    assert lines == [
-        (
-            f"PR #8 has its pass {cap} verdict, at the cap, at {head} and no go, gate record or new head"
-            " for 13h: missing: go"
-        )
-    ]
 
 
 def test_only_the_newest_pass_on_the_head_counts(
@@ -317,7 +307,7 @@ def test_the_idle_hours_run_from_the_newest_verdict_when_it_came_after_the_push(
 def test_a_policy_naming_the_github_queue_on_a_base_without_one_judges_none_of_its_prs(
     direct: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = direct["work"] / "docs" / "agents" / "loop.md"
+    loop = direct["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "queue: github\n"))
     direct["opened"](7)
     code, lines = stalled(capsys)
@@ -329,7 +319,7 @@ def test_a_base_whose_rules_require_github_s_queue_is_judged_by_it_under_mergify
     queue: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The base's rules win over `land.queue: mergify`, in `check stalled` as in `land`."""
-    loop = queue["work"] / "docs" / "agents" / "loop.md"
+    loop = queue["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "queue: mergify\n"))
     head = queue["opened"](7)
     assert stalled(capsys) == (

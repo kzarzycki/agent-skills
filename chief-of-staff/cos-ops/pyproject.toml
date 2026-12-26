@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cos-ops"
+version = "0.1.0"
+description = "Shell-less typed MCP server and CLI for Chief of Staff control-plane operations."
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6.0"]
+
+[project.scripts]
+cos-ops = "cos_ops.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cos_ops"]

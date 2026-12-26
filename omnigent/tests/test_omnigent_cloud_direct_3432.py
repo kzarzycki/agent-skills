@@ -3,13 +3,14 @@ and needs no trusted launch dir, no launch-dir pin and no ~/.claude.json (#3432)
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
 import pytest
 import test_omnigent_agent as base
-from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    no_sleep,
+)
 
 omnigent_agent = base.omnigent_agent
 URL = "https://example.com/acme/widget.git"
@@ -25,17 +26,16 @@ def git(*args: str, cwd: Path) -> str:
     ).stdout.strip()
 
 
-def checkout(tmp_path: Path, pin: str = "") -> Path:
+def checkout(tmp_path: Path, env: str = "") -> Path:
+    """A checkout of URL on branch `feature`; with `env`, its `.agents/loop.local.yml` names that cloud environment."""
     root = tmp_path / "co"
     root.mkdir()
     git("init", "-q", "-b", "feature", cwd=root)
     git("remote", "add", "origin", URL, cwd=root)
     git("commit", "-q", "--allow-empty", "-m", "one", cwd=root)
-    if pin:
-        (root / ".claude").mkdir()
-        (root / ".claude/settings.local.json").write_text(
-            json.dumps({"remote": {"defaultEnvironmentId": pin}})
-        )
+    if env:
+        (root / ".agents").mkdir()
+        (root / ".agents/loop.local.yml").write_text(f"cloud:\n  env: {env}\n")
     return root
 
 
@@ -76,7 +76,7 @@ def test_the_target_comes_from_the_checkouts_remote_branch_and_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     no_login(monkeypatch)
-    root = checkout(tmp_path, pin="env_pin")
+    root = checkout(tmp_path, env="env_pin")
     assert omnigent_agent.cloud_target(root) == {
         "remote_url": URL,
         "cloud_ref": "feature",
@@ -127,7 +127,7 @@ def test_a_start_from_an_untrusted_checkout_with_no_claude_config_posts_the_targ
     # the autouse fixture trusts every folder: read the real answer, which is "none", and the config is absent
     monkeypatch.setattr(omnigent_agent, "folder_trusted", base.REAL_TRUSTED)
     assert not (Path.home() / ".claude.json").exists()
-    root = checkout(tmp_path, pin="env_pin")
+    root = checkout(tmp_path, env="env_pin")
     (root / "tmp" / "loop").mkdir(parents=True)
     (root / "brief.md").write_text("do the task\n")
     monkeypatch.chdir(root)
@@ -154,7 +154,7 @@ def test_a_start_from_an_untrusted_checkout_with_no_claude_config_posts_the_targ
 
 
 def test_a_launch_dirs_synthetic_branch_is_no_cloud_ref(tmp_path: Path) -> None:
-    root = checkout(tmp_path)
+    root = checkout(tmp_path, env="env_pin")
     git("checkout", "-q", "-b", "launch/ld1", cwd=root)
     assert "cloud_ref" not in omnigent_agent.cloud_target(root)
     assert omnigent_agent.cloud_target(root, cloud_ref="main")["cloud_ref"] == "main"
@@ -163,11 +163,14 @@ def test_a_launch_dirs_synthetic_branch_is_no_cloud_ref(tmp_path: Path) -> None:
 def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = posting()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
     monkeypatch.setattr(omnigent_agent, "pr_repo", lambda *_a, **_k: "acme/widget")
-    root = checkout(tmp_path)
+    root = checkout(tmp_path, env="env_pin")
     (root / "tmp" / "loop").mkdir(parents=True)
     (root / "brief.md").write_text("do the task\n")
     monkeypatch.chdir(root)
@@ -179,6 +182,8 @@ def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     argv = ["start", "claude-cloud", "t", "brief.md", "tmp/loop/report.md", "--pr", "7"]
     assert omnigent_agent.main(argv) == 0
     assert og.bodies[0]["cloud_ref"] == "pr-branch"
+    # the brief names the head the PR had at launch for the session to check (#4623)
+    assert "c" * 40 in str(og.sessions) and "git rev-parse HEAD" in str(og.sessions)
 
 
 def test_the_flags_reach_the_body_of_a_start_placed_on_another_host(

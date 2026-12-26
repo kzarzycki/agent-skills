@@ -1,4 +1,7 @@
-"""approvals.py: `approve` refuses when `AGENT_ROLE` is `land`, `worker` or `verifier` (#3104)."""
+"""approvals.py: `approve` reads no role of its caller (#4679). Refusing a worker, verifier or land approval (#3104) is
+guards' approve_guard.py, tested in guards/tests/test_approve_guard.py; a person or CI that runs `approve` records it
+whatever their environment holds. That gatekeeper names no runner's role variable is tests/test_skill_layers.py's
+guard (#4683)."""
 
 from __future__ import annotations
 
@@ -7,7 +10,9 @@ from typing import Any
 import pytest
 from approvals_harness import HEAD, approvals, loop_md, pull
 
-ALL = loop_md("risk:\n  paths:\n    - .github/**\n")
+ALL = loop_md(
+    "risk:\n  levels:\n    - name: low\n    - name: high\n      label: risk:high\n      when: {paths: [.github/**]}\n      merge: go\n"
+)
 
 
 def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -20,43 +25,12 @@ def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return posted
 
 
-@pytest.mark.parametrize("role", ["land", "worker", "verifier"])
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["approve", "merge", "7", "--head", HEAD],
-        ["approve", "spec", "1"],
-        ["approve", "breakglass", "7", "--head", HEAD, "--reason", "flake"],
-    ],
-)
-def test_approve_refuses_disallowed_agent_roles_and_records_nothing(
-    role: str,
-    argv: list[str],
+def test_approve_records_the_owners_approval(
     monkeypatch: pytest.MonkeyPatch,
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     posted = _stub_pr(monkeypatch)
-    monkeypatch.setenv("AGENT_ROLE", role)
-    code = approvals.main(argv)
-    out = capsys.readouterr().out
-    assert code == 1
-    assert role in out
-    assert (posted, hub) == ([], {})
-
-
-@pytest.mark.parametrize("role", [None, "lead"])
-def test_approve_unchanged_when_agent_role_is_unset_or_allowed(
-    role: str | None,
-    monkeypatch: pytest.MonkeyPatch,
-    hub: dict[str, list[dict[str, Any]]],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    posted = _stub_pr(monkeypatch)
-    if role is None:
-        monkeypatch.delenv("AGENT_ROLE", raising=False)
-    else:
-        monkeypatch.setenv("AGENT_ROLE", role)
     code = approvals.main(["approve", "merge", "7", "--head", HEAD])
     capsys.readouterr()
     assert code == 0

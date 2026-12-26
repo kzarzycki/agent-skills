@@ -985,3 +985,620 @@ def test_active_time_cost_and_token_weighting_conserves_totals() -> None:
     assert pytest_sink["cost_usd"] == pytest.approx(5.0, abs=1e-4)
     assert pytest_sink["uncached_tokens"] == 5_000
     assert pytest_sink["cache_read_tokens"] == 100_000
+
+
+def test_infer_role_prefers_lead_markers_over_pass_substrings() -> None:
+    # Regression for #3696: lead titles mentioning "pass N" / "review" / "land" must not be verifier
+    assert (
+        activity.infer_role(
+            _session("l1", title="Project weekend: calls lane #3206 land, #3266 pass 2")
+        )
+        == "lead"
+    )
+    assert activity.infer_role(_session("l2", title="Lead: #42 pass 2 follow-up")) == "lead"
+    assert activity.infer_role(_session("l3", title="Coordinator: #42 review")) == "lead"
+    assert activity.infer_role(_session("l4", title="Calls lane #99 pass 3")) == "lead"
+    assert activity.infer_role(_session("p1", title="PM: sprint pass 2")) == "pm"
+    assert activity.infer_role(_session("l5", title="verify #42 pass 2", role="lead")) == "lead"
+
+    # Genuine verifiers, workers, land, and interactive sessions still classify accurately
+    assert activity.infer_role(_session("v1", title="pr-77 pass 1")) == "verifier"
+    assert activity.infer_role(_session("v2", title="verify #42 pass 2")) == "verifier"
+    assert activity.infer_role(_session("v3", title="pr182-verifier-p2")) == "verifier"
+    assert activity.infer_role(_session("v4", title="security audit #10")) == "verifier"
+    assert (
+        activity.infer_role(_session("v5", title="verifier: calls lane #99 pass 2")) == "verifier"
+    )
+    assert activity.infer_role(_session("w1", title="build #42")) == "worker"
+    assert activity.infer_role(_session("w2", title="s120-parser-worker")) == "worker"
+    assert activity.infer_role(_session("la1", title="land #42")) == "land"
+    assert activity.infer_role(_session("i1", title="quick question")) == "interactive"
+
+
+def test_chronological_timeline_buckets_stage_shifts_and_renders_stacked_html() -> None:
+    base = 1_800_000_000.0
+    # 3 distinct 1-hour stages across a 3h span (auto-scales to 30m buckets; also test pinned 1h)
+    s1 = _session(
+        "tl-w1",
+        title="build #10",
+        role="worker",
+        cost_usd=6.0,
+        created_at=base,
+        updated_at=base + 7200,
+    )
+    items_w1 = [
+        # Hour 0: coding-heavy
+        {"type": "message", "role": "user", "created_at": base + 60},
+        *_call_pair("t1", "Edit", {"file_path": "/repo/src/a.py"}, base + 60, base + 260),
+        # Hour 1: pure blocking wait turn (must still show up in timeline!)
+        {"type": "message", "role": "user", "created_at": base + 3660},
+        *_call_pair("t2", "schedule", {"DurationSeconds": 180}, base + 3660, base + 3840),
+    ]
+    s2 = _session(
+        "tl-l1",
+        title="lead: land #10",
+        role="lead",
+        cost_usd=4.0,
+        created_at=base + 10800,
+        updated_at=base + 11100,
+    )
+    items_l1 = [
+        # Hour 3: overhead-heavy landing (event span = 10800s = 3h -> auto-scales to 30m)
+        {"type": "message", "role": "user", "created_at": base + 10860},
+        *_call_pair("t3", "Bash", {"command": "gh pr merge 10"}, base + 10860, base + 11060),
+    ]
+
+    rep = activity.analyze_activities(
+        [s1, s2],
+        {"tl-w1": items_w1, "tl-l1": items_l1},
+        bucket_seconds=3600,
+    )
+    tl = rep["timeline"]
+    assert tl["bucket_seconds"] == 3600
+    assert len(tl["buckets"]) == 3
+    assert tl["buckets"][0]["dominant_category"] == "coding"
+    assert tl["buckets"][0]["categories"]["coding"]["share"] == pytest.approx(1.0)
+    assert tl["buckets"][1]["dominant_category"] == "waiting"
+    assert tl["buckets"][1]["blocking_wait_seconds"] == pytest.approx(180.0)
+    assert tl["buckets"][1]["categories"]["waiting"]["share"] == pytest.approx(1.0)
+    assert tl["buckets"][2]["dominant_category"] == "overhead"
+    assert tl["buckets"][2]["categories"]["overhead"]["share"] == pytest.approx(1.0)
+
+    # Auto-scaled bucket selection adapts to span without explicit bucket_seconds
+    rep_auto = activity.analyze_activities([s1, s2], {"tl-w1": items_w1, "tl-l1": items_l1})
+    assert rep_auto["timeline"]["bucket_seconds"] == 1800
+
+    txt = "\n".join(activity.render_activities_text(rep))
+    assert "Chronological timeline (bucket 1.00h)" in txt
+    assert "window (UTC) | active | wait | calls | cost | coding" in txt
+
+    html_str = "\n".join(activity.render_activities_html(rep))
+    assert "<script" not in html_str
+    assert "Chronological timeline (bucket 1.00h)" in html_str
+    assert "<div class=stack>" in html_str
+    assert "Timeline mix by window" in html_str
+
+
+def test_time_to_first_code_and_chronological_session_summary_table() -> None:
+    base = 1_800_000_000.0
+    # Pass out of chronological order to verify sorting by created_at
+    s_late = _session(
+        "sess-late",
+        title="pr-55 pass 2-r1",
+        role="verifier",
+        cost_usd=1.5,
+        input_tokens=10_000,
+        output_tokens=5_000,
+        cache_read_input_tokens=500_000,
+        created_at=base + 1000,
+        updated_at=base + 1400,
+    )
+    items_late = [
+        {"type": "message", "role": "user", "created_at": base + 1000},
+        *_call_pair("v1", "Bash", {"command": "pytest -q"}, base + 1010, base + 1060),
+        {"type": "error", "created_at": base + 1070, "message": "transient error"},
+    ]
+    s_early = _session(
+        "sess-early",
+        title="build #55",
+        role="worker",
+        cost_usd=5.0,
+        input_tokens=50_000,
+        output_tokens=20_000,
+        cache_read_input_tokens=1_500_000,
+        created_at=base,
+        updated_at=base + 500,
+    )
+    items_early = [
+        {"type": "message", "role": "user", "created_at": base},
+        *_call_pair("r1", "Read", {"file_path": "/repo/src/a.py"}, base + 10, base + 20),
+        # First coding.edit at +120s, followed by a later coding.edit at +420s (TTFC must stay +120s)
+        *_call_pair("e1", "Edit", {"file_path": "/repo/src/a.py"}, base + 120, base + 160),
+        *_call_pair("e1b", "Edit", {"file_path": "/repo/src/a.py"}, base + 420, base + 440),
+    ]
+    s_mid = _session(
+        "sess-mid",
+        title="fix #55",
+        role="worker",
+        cost_usd=3.0,
+        created_at=base + 400,
+        updated_at=base + 1100,
+    )
+    items_mid = [
+        {"type": "message", "role": "user", "created_at": base + 400},
+        # Docs edit does NOT count as coding.edit
+        *_call_pair("d1", "Edit", {"file_path": "/repo/README.md"}, base + 450, base + 460),
+        # First coding.edit at +600s after s_mid created_at, plus a later edit at +680s
+        *_call_pair("e2", "Edit", {"file_path": "/repo/src/b.py"}, base + 1000, base + 1050),
+        *_call_pair("e2b", "Edit", {"file_path": "/repo/src/b.py"}, base + 1080, base + 1090),
+    ]
+
+    rep = activity.analyze_activities(
+        [s_late, s_mid, s_early],
+        {"sess-late": items_late, "sess-mid": items_mid, "sess-early": items_early},
+    )
+    rows = rep["sessions"]
+    assert [r["id"] for r in rows] == ["sess-early", "sess-mid", "sess-late"]
+    assert rows[0]["time_to_first_code_seconds"] == pytest.approx(120.0)
+    assert rows[1]["time_to_first_code_seconds"] == pytest.approx(600.0)
+    assert rows[2]["time_to_first_code_seconds"] is None
+    assert rows[2]["pass_num"] == 2
+    assert rows[2]["retry_count"] == 2  # -r1 + 1 error item
+
+    assert rep["summary"]["sessions_with_code"] == 2
+    assert rep["summary"]["median_time_to_first_code_seconds"] == pytest.approx(360.0)
+    assert rep["summary"]["epic_time_to_first_code_seconds"] == pytest.approx(120.0)
+
+    txt = "\n".join(activity.render_activities_text(rep))
+    assert "Per-session summary (3 sessions, chronological)" in txt
+    assert "Median 1st code 6.0m" in txt
+    assert "p2/r2" in txt
+
+    html_str = "\n".join(activity.render_activities_html(rep))
+    assert "Per-session summary (3 sessions)" in html_str
+    assert "Median 1st code" in html_str
+
+
+def test_significant_idle_gap_breakdown_consumes_structured_wait_kind_and_infers_fallback() -> None:
+    base = 1_800_000_000.0
+    s1 = _session(
+        "gap-lead",
+        title="lead: epic #20",
+        role="lead",
+        cost_usd=2.0,
+        created_at=base,
+        updated_at=base + 12_000,
+    )
+    items = [
+        {"type": "message", "role": "user", "created_at": base, "content": "Start work"},
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 30,
+            "content": "STILL WORKING: waiting on host build lock /tmp/build.lock",
+        },
+        # Gap 1: 600s (10m) — idle (>300s) but below 15m threshold -> NOT in idle_gaps
+        {"type": "message", "role": "user", "created_at": base + 630, "content": "ping"},
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 660,
+            "content": "STILL WORKING: waiting on host build lock /tmp/build.lock",
+        },
+        # Gap 2: 1800s (30m) inferred host_lock
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 2460,
+            "content": "Build lock released, continue",
+        },
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 2500,
+            "content": "Running checks",
+            "wait_kind": "child_session",
+            "wait_target": "verifier-abc123",
+        },
+        # Gap 3: 1200s (20m) structured wait_kind overrides text
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 3700,
+            "content": "continue",
+            "wake_trigger": "child_completed:verifier-abc123",
+        },
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 3720,
+            "content": "Hit usage limit, resets 06:00 UTC",
+        },
+        # Gap 4: 3600s (60m) inferred quota_wall
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 7320,
+            "content": "Supervisor: usage limit lifted, resumed",
+        },
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 7350,
+            "content": "Checking status",
+        },
+        # Gap 5: 1500s (25m) inferred silent_stall via supervisor nudge
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 8850,
+            "content": "Supervisor: your turn ended with no ending and no named wait. Resume line sent.",
+        },
+        *_call_pair("k1", "Edit", {"file_path": "/repo/src/x.py"}, base + 8860, base + 8880),
+    ]
+
+    rep = activity.analyze_activities([s1], {"gap-lead": items})
+    gaps = rep["idle_gaps"]
+    assert len(gaps) == 4  # 10m gap excluded; 30m, 20m, 60m, 25m included
+    assert [g["wait_kind"] for g in gaps] == [
+        "host_lock",
+        "child_session",
+        "quota_wall",
+        "silent_stall",
+    ]
+    assert gaps[0]["wait_kind_source"] == "inferred"
+    assert gaps[1]["wait_kind_source"] == "structured"
+    assert gaps[1]["wait_target"] == "verifier-abc123"
+    assert gaps[1]["wake_trigger"] == "child_completed:verifier-abc123"
+    assert rep["summary"]["significant_idle_gap_count"] == 4
+    assert rep["summary"]["significant_idle_gap_seconds"] == pytest.approx(8100.0)
+
+    by_kind = {r["wait_kind"]: r for r in rep["idle_gap_summary"]}
+    assert by_kind["quota_wall"]["total_seconds"] == pytest.approx(3600.0)
+    assert sum(r["share"] for r in rep["idle_gap_summary"]) == pytest.approx(1.0, abs=1e-3)
+
+    txt = "\n".join(activity.render_activities_text(rep))
+    assert "Idle gaps >= 15m (4 gaps)" in txt
+    assert "child_session [server]" in txt
+    assert "quota_wall" in txt
+
+    html_str = "\n".join(activity.render_activities_html(rep))
+    assert "Idle-gap breakdown (&gt;= 15m)" in html_str or "Idle-gap breakdown (>= 15m)" in html_str
+    assert "child_session [server]" in html_str
+
+
+def test_per_turn_usage_snapshots_and_usage_timeline_replace_proration_and_plot_context_growth() -> (
+    None
+):
+    base = 1_800_000_000.0
+    # Session 1: item-embedded per-turn usage.
+    # Both turns take identical 10s active time, but turn 1 (exploring) costs $1 / 100k ctx
+    # and turn 2 (coding) costs $9 / 900k ctx. Must attribute $1 vs $9 (not $5 / $5 proration)!
+    s_items = _session(
+        "tu-items",
+        title="build #88",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=100_000,
+        output_tokens=20_000,
+        cache_read_input_tokens=900_000,
+        created_at=base,
+        updated_at=base + 100,
+    )
+    items_1 = [
+        {"type": "message", "role": "user", "created_at": base},
+        *_call_pair("a1", "Read", {"file_path": "/repo/src/a.py"}, base, base + 10),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 10,
+            "content": "Read file",
+            "usage": {
+                "input_tokens": 10_000,
+                "output_tokens": 2_000,
+                "cache_read_input_tokens": 90_000,
+                "cost_usd": 1.0,
+                "context_tokens": 100_000,
+            },
+        },
+        {"type": "message", "role": "user", "created_at": base + 20},
+        *_call_pair("a2", "Edit", {"file_path": "/repo/src/a.py"}, base + 20, base + 30),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 30,
+            "content": "Edited file",
+            "usage": {
+                "input_tokens": 90_000,
+                "output_tokens": 18_000,
+                "cache_read_input_tokens": 810_000,
+                "cost_usd": 9.0,
+                "context_tokens": 900_000,
+            },
+        },
+    ]
+
+    # Session 2: external usage_timeline (30 turns -> downsampled in HTML to <= MAX_CONTEXT_BARS)
+    s_ext = _session(
+        "tu-ext",
+        title="lead: long lane",
+        role="lead",
+        cost_usd=3.0,
+        input_tokens=30_000,
+        output_tokens=30_000,
+        cache_read_input_tokens=3_000_000,
+        created_at=base + 200,
+        updated_at=base + 500,
+    )
+    items_2: list[dict] = []
+    ext_tl: list[dict] = []
+    for i in range(1, 31):
+        t0 = base + 200 + i * 5
+        items_2.append({"type": "message", "role": "user", "created_at": t0})
+        items_2.extend(_call_pair(f"l{i}", "Bash", {"command": "git status"}, t0, t0 + 2))
+        ext_tl.append(
+            {
+                "turn_index": i,
+                "input_tokens": 1_000,
+                "output_tokens": 1_000,
+                "cache_read_input_tokens": i * 10_000,
+                "cost_usd": 0.1,
+                "context_tokens": i * 10_000,
+            }
+        )
+
+    rep = activity.analyze_activities(
+        [s_items, s_ext],
+        {"tu-items": items_1, "tu-ext": items_2},
+        usage_timeline_by_sid={"tu-ext": ext_tl},
+    )
+    cats = {c["category"]: c for c in rep["categories"]}
+    assert cats["exploring"]["cost_usd"] == pytest.approx(1.0, abs=1e-4)
+    assert cats["coding"]["cost_usd"] == pytest.approx(9.0, abs=1e-4)
+    assert cats["coding"]["cache_read_tokens"] == 810_000
+    assert cats["exploring"]["cache_read_tokens"] == 90_000
+    assert rep["coverage"]["per_turn_usage_sessions"] == 2
+
+    tu = rep["turn_usage"]
+    assert tu["sessions_with_per_turn_usage"] == 2
+    by_sid = {u["session_id"]: u for u in tu["sessions"]}
+    assert by_sid["tu-items"]["start_context_tokens"] == 100_000
+    assert by_sid["tu-items"]["peak_context_tokens"] == 900_000
+    assert by_sid["tu-ext"]["turns_recorded"] == 30
+    assert by_sid["tu-ext"]["peak_context_tokens"] == 300_000
+
+    txt = "\n".join(activity.render_activities_text(rep))
+    assert "Per-turn usage & context growth (2 sessions)" in txt
+    assert "per-turn usage on 2/2 sessions" in txt
+
+    html_str = "\n".join(activity.render_activities_html(rep))
+    assert "<script" not in html_str
+    assert "Per-turn usage &amp; context growth (2 sessions)" in html_str
+    assert "class=ctx-chart" in html_str
+    # 30-turn session downsampled to MAX_CONTEXT_BARS bars in HTML while keeping T1 and T30
+    assert len(activity._downsample_points(by_sid["tu-ext"]["points"])) == activity.MAX_CONTEXT_BARS
+    assert "<span>T30</span>" in html_str
+
+
+def test_fetch_usage_timelines_only_queries_advertising_sessions() -> None:
+    queried: list[str] = []
+
+    class FakeClient:
+        def call(self, method: str, path: str, **kw: object) -> dict:
+            queried.append(path)
+            return {
+                "turns": [
+                    {
+                        "turn_index": 1,
+                        "input_tokens": 500,
+                        "output_tokens": 100,
+                        "cost_usd": 0.05,
+                        "context_tokens": 500,
+                    }
+                ]
+            }
+
+    s_plain = _session("plain", title="worker")
+    s_adv = {**_session("adv", title="worker"), "has_usage_timeline": True}
+    s_emb = {
+        **_session("emb", title="worker"),
+        "usage_timeline": [{"turn_index": 1, "cost_usd": 0.2, "context_tokens": 1000}],
+    }
+    got = activity.fetch_usage_timelines(FakeClient(), [s_plain, s_adv, s_emb])
+    assert queried == ["/v1/sessions/adv/usage-timeline"]
+    assert set(got) == {"adv", "emb"}
+
+
+def test_infer_wait_kind_distinguishes_all_idle_causes_and_cli_bucket_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert activity._infer_wait_kind("Runner went away", "runner_relaunched") == "runner_offline"
+    assert activity._infer_wait_kind("STILL WORKING: waiting on Mergify queue", "") == "ci_queue"
+    assert (
+        activity._infer_wait_kind("STILL WORKING: waiting on verifier pass 1", "")
+        == "child_session"
+    )
+    assert activity._infer_wait_kind("USER NEEDED: pick option", "[answer to q1] A") == "user_or_pm"
+    assert activity._infer_wait_kind("", "") == "unknown"
+
+    with pytest.raises(SystemExit):
+        telemetry.main(["--activities", "--timeline-bucket-minutes", "0"])
+
+    # Verify --timeline-bucket-minutes wires through main() into timeline.bucket_seconds
+    s1 = _session("cli-tl", title="build #12", role="worker", cost_usd=1.0)
+    items_doc = {
+        "items": [
+            {"type": "message", "role": "user", "created_at": SINCE + 100},
+            *_call_pair("c1", "Edit", {"file_path": "/repo/src/a.py"}, SINCE + 110, SINCE + 170),
+        ],
+        "has_more": False,
+    }
+    tel_doc = {
+        "daily_cost": [],
+        "models": [],
+        "sessions": [s1],
+        "scheduled_tasks": [],
+        "sidebar": {"unarchived": 0, "from_scheduled_tasks": 0},
+        "truncated": [],
+    }
+
+    class FakeServer:
+        def __call__(self, named: str = "") -> FakeServer:
+            return self
+
+        def call(self, method: str, path: str, **kw: object) -> dict:
+            if path.startswith("/v1/usage/telemetry"):
+                return tel_doc
+            if path.startswith("/v1/usage"):
+                return {
+                    "cost_today": 1.0,
+                    "cost_last_7d": 1.0,
+                    "cost_last_30d": 1.0,
+                    "sessions": [],
+                }
+            if path.startswith("/v1/sessions/cli-tl/items"):
+                return items_doc
+            raise AssertionError(f"unexpected path {path}")
+
+    monkeypatch.setattr(telemetry, "Omnigent", FakeServer())
+    monkeypatch.setattr(telemetry, "codex_rate_limits", lambda: None)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    rc = telemetry.main(["--activities", "--timeline-bucket-minutes", "30", "--json"])
+    assert rc == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["activities"]["timeline"]["bucket_seconds"] == 1800
+
+
+def test_idle_gap_exact_900s_boundary_and_intra_turn_unknown_classification() -> None:
+    base = 1_800_000_000.0
+    s1 = _session("gap-edge", title="worker #99", role="worker", cost_usd=1.0, created_at=base)
+    items = [
+        {"type": "message", "role": "user", "created_at": base, "content": "start"},
+        {"type": "message", "role": "assistant", "created_at": base + 10, "content": "ok"},
+        # 899s between-turn gap: just below 900s threshold -> NOT recorded
+        {"type": "message", "role": "user", "created_at": base + 909, "content": "next step"},
+        {"type": "message", "role": "assistant", "created_at": base + 920, "content": "working"},
+        # Exact 900s between-turn gap woken by plain user message -> recorded as user_or_pm
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 1820,
+            "content": "please continue",
+        },
+        *_call_pair("r1", "Read", {"file_path": "/repo/a.py"}, base + 1825, base + 1830),
+        # Intra-turn 1200s gap between two agent tool calls -> must be unknown, NOT user_or_pm
+        *_call_pair("r2", "Read", {"file_path": "/repo/b.py"}, base + 3030, base + 3035),
+    ]
+    rep = activity.analyze_activities([s1], {"gap-edge": items})
+    gaps = rep["idle_gaps"]
+    assert len(gaps) == 2
+    assert gaps[0]["kind"] == "between_turns"
+    assert gaps[0]["duration_seconds"] == pytest.approx(900.0)
+    assert gaps[0]["wait_kind"] == "user_or_pm"
+    assert gaps[1]["kind"] == "intra_turn"
+    assert gaps[1]["duration_seconds"] == pytest.approx(1200.0)
+    assert gaps[1]["wait_kind"] == "unknown"
+
+
+def test_per_turn_token_only_and_partial_snapshots_conserve_session_cost() -> None:
+    base = 1_800_000_000.0
+    # 1. Token-only snapshots (no cost_usd field): must allocate session cost by token share
+    s_tok = _session(
+        "tok-only",
+        title="build #70",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=10_000,
+        output_tokens=0,
+        cache_read_input_tokens=90_000,
+        created_at=base,
+        updated_at=base + 100,
+    )
+    items_tok = [
+        {"type": "message", "role": "user", "created_at": base},
+        *_call_pair("t1", "Read", {"file_path": "/repo/src/a.py"}, base, base + 10),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 10,
+            "usage": {"input_tokens": 2_000, "output_tokens": 0, "cache_read_input_tokens": 18_000},
+        },
+        {"type": "message", "role": "user", "created_at": base + 20},
+        *_call_pair("t2", "Edit", {"file_path": "/repo/src/a.py"}, base + 20, base + 30),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 30,
+            "usage": {"input_tokens": 8_000, "output_tokens": 0, "cache_read_input_tokens": 72_000},
+        },
+    ]
+    rep_tok = activity.analyze_activities([s_tok], {"tok-only": items_tok})
+    cats_tok = {c["category"]: c for c in rep_tok["categories"]}
+    assert sum(c["cost_usd"] for c in rep_tok["categories"]) == pytest.approx(10.0, abs=1e-4)
+    assert sum(b["cost_usd"] for b in rep_tok["timeline"]["buckets"]) == pytest.approx(
+        10.0, abs=1e-4
+    )
+    assert cats_tok["exploring"]["cost_usd"] == pytest.approx(2.0, abs=1e-4)
+    assert cats_tok["coding"]["cost_usd"] == pytest.approx(8.0, abs=1e-4)
+
+    # 2. Partial snapshots: turn 1 has explicit cost_usd=$2, turn 2 has no snapshot -> $8 remainder
+    s_part = _session(
+        "partial-snap",
+        title="build #71",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=50_000,
+        output_tokens=10_000,
+        cache_read_input_tokens=100_000,
+        created_at=base + 200,
+        updated_at=base + 300,
+    )
+    items_part = [
+        {"type": "message", "role": "user", "created_at": base + 200},
+        *_call_pair("p1", "Read", {"file_path": "/repo/src/a.py"}, base + 200, base + 210),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 210,
+            "usage": {
+                "input_tokens": 10_000,
+                "output_tokens": 2_000,
+                "cache_read_input_tokens": 20_000,
+                "cost_usd": 2.0,
+            },
+        },
+        {"type": "message", "role": "user", "created_at": base + 220},
+        *_call_pair("p2", "Edit", {"file_path": "/repo/src/a.py"}, base + 220, base + 230),
+    ]
+    rep_part = activity.analyze_activities([s_part], {"partial-snap": items_part})
+    cats_part = {c["category"]: c for c in rep_part["categories"]}
+    assert sum(c["cost_usd"] for c in rep_part["categories"]) == pytest.approx(10.0, abs=1e-4)
+    assert cats_part["exploring"]["cost_usd"] == pytest.approx(2.0, abs=1e-4)
+    assert cats_part["coding"]["cost_usd"] == pytest.approx(8.0, abs=1e-4)
+
+
+def test_choose_bucket_seconds_tiers_and_positional_usage_timeline_alignment() -> None:
+    # All auto-bucket width tiers from 15m up to 24h
+    assert activity._choose_bucket_seconds(3600) == 900  # <= 2h -> 15m
+    assert activity._choose_bucket_seconds(2 * 3600) == 900
+    assert activity._choose_bucket_seconds(3 * 3600) == 1800  # <= 6h -> 30m
+    assert activity._choose_bucket_seconds(12 * 3600) == 3600  # <= 18h -> 1h
+    assert activity._choose_bucket_seconds(36 * 3600) == 7200  # <= 48h -> 2h
+    assert activity._choose_bucket_seconds(72 * 3600) == 14400  # <= 96h -> 4h
+    assert activity._choose_bucket_seconds(5 * 86400) == 21600  # <= 7d -> 6h
+    assert activity._choose_bucket_seconds(10 * 86400) == 86400  # > 7d -> 24h
+
+    # Positional fallback when usage_timeline rows omit turn_index / turn
+    turns: list[dict] = [{"usage_snapshot": None}, {"usage_snapshot": None}]
+    activity._align_usage_timeline(
+        turns,
+        [
+            {"input_tokens": 100, "output_tokens": 50, "cost_usd": 0.25},
+            {"input_tokens": 200, "output_tokens": 100, "cost_usd": 0.75},
+        ],
+    )
+    assert turns[0]["usage_snapshot"] is not None
+    assert turns[0]["usage_snapshot"]["cost_usd"] == pytest.approx(0.25)
+    assert turns[1]["usage_snapshot"] is not None
+    assert turns[1]["usage_snapshot"]["cost_usd"] == pytest.approx(0.75)

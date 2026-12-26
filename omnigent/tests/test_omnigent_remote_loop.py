@@ -1,15 +1,17 @@
-"""omnigent_agent.py start reads loop.md on the host the session will run on, not this machine's (#1084)."""
+"""omnigent_agent.py start reads the repo's loop config (.agents/loop.yml) on the host the session will run on, not
+this machine's (#1084)."""
 
 import subprocess
 from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
-from test_omnigent_agent import omnigent_agent
+from test_omnigent_agent import omnigent_agent, role_settings
 
 OTHER = "far"
 REPO = "/srv/repo"
-LOOP = f"{REPO}/docs/agents/loop.md"
+LOOP = f"{REPO}/.agents/loop.yml"
+LEAD_150K = "agents:\n  lead: {autocompact: 150k}\n"
 
 
 def not_found(path: str) -> omnigent_agent.Fail:
@@ -20,7 +22,7 @@ def not_found(path: str) -> omnigent_agent.Fail:
 
 
 class Server(omnigent_agent.Omnigent):
-    """The real create and loop.md read over a stubbed API: host ``far``'s files and sessions."""
+    """The real create and loop.yml read over a stubbed API: host ``far``'s files and sessions."""
 
     def __init__(self, files: dict[str, str | None], live: bool = True) -> None:
         self.host_id, self.loops = "h", {}
@@ -78,7 +80,7 @@ class Server(omnigent_agent.Omnigent):
         return str(self.files[path])
 
 
-CHECKOUT = {f"{REPO}/.git/HEAD": "", f"{REPO}/docs/agents/gatekeeper.md": ""}
+CHECKOUT = {f"{REPO}/.git/HEAD": "", f"{REPO}/.agents/scripts/cloud-setup.sh": ""}
 
 
 def lead(og: Server, workspace: str = REPO, **kwargs: object) -> None:
@@ -96,18 +98,20 @@ def quiet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
 
 
-def test_a_lead_on_another_host_gets_the_autocompact_its_loop_md_there_names() -> None:
-    og = Server({**CHECKOUT, LOOP: "# Loop\n\nLead autocompact: 150k\nWorker tools: full\n"})
+def test_a_lead_on_another_host_gets_the_autocompact_its_loop_yml_there_names() -> None:
+    og = Server(
+        {**CHECKOUT, LOOP: "agents:\n  lead: {autocompact: 150k}\n  worker: {tools: full}\n"}
+    )
     og.create("claude", "t", top_level=True, workspace=REPO, host_id=OTHER)
     og.create("claude", "t", workspace=REPO, host_id=OTHER, role="/x/worker.md")
     assert og.bodies[0]["terminal_launch_args"] == [
         "--autocompact",
         "150k",
-        *omnigent_agent.NO_PROMPTS,
+        *role_settings("lead"),
     ]
-    assert (
-        og.bodies[1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
-    )  # `Worker tools: full`: no lean flags
+    assert og.bodies[1]["terminal_launch_args"] == role_settings(
+        "worker"
+    )  # `agents.worker.tools: full`: no lean flags
     assert [c for c in og.calls if c[0] == "READ"] == [("READ", LOOP)]  # one read, not one per key
 
 
@@ -116,14 +120,16 @@ def test_a_lead_on_another_host_gets_the_autocompact_its_loop_md_there_names() -
     [
         {**CHECKOUT},
         {f"{REPO}/.git/HEAD": ""},
-        {f"{REPO}/src/x": "", "/docs/agents/loop.md": "Lead autocompact: 150k\n"},
+        {f"{REPO}/src/x": "", "/.agents/loop.yml": LEAD_150K},
     ],
-    ids=["no loop.md", "no docs/agents", "outside a checkout"],
+    ids=["no loop.yml", "no .agents", "outside a checkout"],
 )
-def test_a_remote_checkout_with_no_loop_md_reads_as_no_line(files: dict[str, str | None]) -> None:
+def test_a_remote_checkout_with_no_loop_yml_reads_as_no_setting(
+    files: dict[str, str | None],
+) -> None:
     og = Server(files)
     og.create("claude", "t", top_level=True, workspace=REPO, host_id=OTHER)
-    assert og.bodies[0]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    assert og.bodies[0]["terminal_launch_args"] == role_settings("lead")
 
 
 def test_a_workspace_absent_on_the_host_fails_the_start_naming_both() -> None:
@@ -144,13 +150,13 @@ class Stop(Exception):
     [
         ("claude", OTHER, True, None, 1),
         ("claude", OTHER, False, "worker.md", 1),
-        ("claude", OTHER, False, "lead.md", 0),  # a role that keeps every tool
-        ("claude", OTHER, False, None, 0),
-        ("claude", "h", True, None, 0),  # this machine, named
-        ("codex", OTHER, True, None, 0),
+        ("claude", OTHER, False, "lead.md", 1),
+        ("claude", OTHER, False, None, 1),  # a child with no role reads the top level
+        ("claude", "h", True, None, 0),  # this machine, named: read from disk
+        ("codex", OTHER, True, None, 1),  # its model and effort come from the loop config too
     ],
 )
-def test_a_start_reads_the_remote_loop_md_once_and_only_when_a_claude_session_needs_it(
+def test_a_start_reads_the_remote_loop_yml_once_and_only_on_another_host(
     agent: str,
     host: str,
     top_level: bool,
@@ -161,7 +167,7 @@ def test_a_start_reads_the_remote_loop_md_once_and_only_when_a_claude_session_ne
     if role:  # a remote start inlines the role file, so it must exist (a missing one fails loud)
         (tmp_path / role).write_text("# role\n")
         role = str(tmp_path / role)
-    og = Server({**CHECKOUT, LOOP: "Lead autocompact: 150k\n"})
+    og = Server({**CHECKOUT, LOOP: LEAD_150K})
 
     def create(*args: object, **kwargs: object) -> str:
         raise Stop
@@ -176,17 +182,15 @@ def test_a_start_reads_the_remote_loop_md_once_and_only_when_a_claude_session_ne
 
 
 @pytest.mark.parametrize("why", ["live", "unreadable", "listing", "404 on a listed file"])
-def test_an_unreadable_remote_loop_md_fails_the_start_naming_host_and_path_with_no_create(
+def test_an_unreadable_remote_loop_yml_fails_the_start_naming_host_and_path_with_no_create(
     why: str,
 ) -> None:
-    text = (
-        None if why == "404 on a listed file" else "Lead autocompact: 150k\n"
-    )  # an older host's 404
+    text = None if why == "404 on a listed file" else LEAD_150K  # an older host's 404
     og = Server({**CHECKOUT, LOOP: text}, live=why != "live")
     if why == "unreadable":
         og.read_file = lambda sid, path: (_ for _ in ()).throw(omnigent_agent.Fail("HTTP 502"))  # type: ignore[method-assign]
     if why == "listing":
-        og.broken = f"{REPO}/docs/agents"
+        og.broken = f"{REPO}/.agents"
     with pytest.raises(omnigent_agent.Fail) as e:
         lead(og)
     assert "far-name" in str(e.value)
@@ -195,17 +199,17 @@ def test_an_unreadable_remote_loop_md_fails_the_start_naming_host_and_path_with_
     assert og.bodies == []
 
 
-def test_a_local_workspace_reads_loop_md_from_disk_as_before(tmp_path: Path) -> None:
+def test_a_local_workspace_reads_loop_yml_from_disk_as_before(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Lead autocompact: 200k\n")
+    (repo / ".agents").mkdir(parents=True)
+    (repo / ".agents" / "loop.yml").write_text("agents:\n  lead: {autocompact: 200k}\n")
     og = Server({})
     for host in (None, "h"):  # no --host, and this machine named
         og.create("claude", "t", top_level=True, workspace=str(repo), host_id=host)
         assert og.bodies[-1]["terminal_launch_args"] == [
             "--autocompact",
             "200k",
-            *omnigent_agent.NO_PROMPTS,
+            *role_settings("lead"),
         ]
     assert og.calls == [("POST", "/v1/sessions")] * 2  # no host listing, no session read

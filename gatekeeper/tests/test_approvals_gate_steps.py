@@ -1,13 +1,11 @@
-"""approvals.py: loop.md's gate may name steps, each recorded, published and reused by itself (#940)."""
+"""approvals.py: .gatekeeper.yml's gate may name steps, each recorded, published and reused by itself (#940)."""
 
 from __future__ import annotations
 
 import fcntl
 import json
 import os
-import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +16,6 @@ from approvals_harness import (
     committed,
     gatekeeper_md,
     git_in,
-    heavy_by_run,
     pull,
 )
 
@@ -80,7 +77,6 @@ def passed_by_another_clone(refs: dict[str, dict[str, Any]], tree: str, command:
         "time": "2026-01-01T00:00:00Z",
         "env": {},
         "seconds": 303,
-        "slot_wait_seconds": 0,
     }
 
 
@@ -118,7 +114,7 @@ def test_gate_steps_are_read_from_the_policy_and_a_malformed_one_is_refused(
             "loop:\n  gate: mise run check\n  gate_steps:\n    - name: a\n      command: echo a\n      where: any\n"
         )
     )
-    with pytest.raises(approvals.Refused, match="sets both `gate` and `gate_steps`"):
+    with pytest.raises(approvals.Refused, match="sets both `checks.full` and `checks.steps`"):
         approvals.gate_plan()
 
 
@@ -137,7 +133,7 @@ def test_a_tree_whose_any_steps_have_a_pushed_pass_runs_only_its_host_steps_on_a
         assert f"{name}: passed on tree {steps['tree']} before, reused from {branch}" in out
     record = local_record(steps, "apple")
     assert record is not None and record["step"] == "apple" and record["head"] == steps["head"]
-    assert isinstance(record["seconds"], int) and isinstance(record["slot_wait_seconds"], int)
+    assert isinstance(record["seconds"], int) and "slot_wait_seconds" not in record
     assert approvals.record_name(steps["tree"], steps["commands"]["apple"]) in refs
     whole = approvals.reusable(steps["head"])
     assert whole is not None and [one["step"] for one in whole["steps"]] == [
@@ -190,59 +186,29 @@ def test_a_step_that_failed_is_never_reused(
     assert steps["ran"]() == ["lint", "unit", "unit", "apple"]
 
 
-def test_a_single_command_gate_records_its_seconds_and_its_wait_for_the_host_gate_slot(
+def test_run_prefix_unset_local_ci_records_with_no_wait(
     steps: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A gate without `gate_steps` keeps one record, which gains `seconds` and `slot_wait_seconds`: the run waits
-    while another gate holds the host slot, and says so."""
+    """With no GATEKEEPER_RUN_PREFIX and no resources package, `local-ci --record` runs the gate bare and records it
+    at once, with even a slot file of an older pack held: the gatekeeper takes no host slot (#4757)."""
     command = steps["commands"]["unit"]
     steps["set_policy"](gatekeeper_md(f"loop:\n  gate: {command}\n"))
-    slot = Path(approvals.slot_path())
-    slot.parent.mkdir(parents=True, exist_ok=True)
-    held = os.open(slot, os.O_WRONLY | os.O_CREAT)
+    old = Path(os.environ["XDG_CACHE_HOME"]) / "gatekeeper" / "gate.1.lock"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    held = os.open(old, os.O_WRONLY | os.O_CREAT)
     fcntl.flock(held, fcntl.LOCK_EX)
-    threading.Timer(1.5, os.close, (held,)).start()
-    began = time.monotonic()
-    assert approvals.main(["local-ci", "--record"]) == 0
-    assert time.monotonic() - began >= 1.5
-    assert "local-ci: gate: waiting for the host gate slot" in capsys.readouterr().err
-    record = json.loads(approvals.recorded(steps["tree"], command).read_text())
-    assert record["slot_wait_seconds"] >= 1 and isinstance(record["seconds"], int)
-    assert set(record) == {
-        "head", "tree", "command", "exit", "env", "time", "host", "seconds", "slot_wait_seconds",
-        "load_1m", "swap_used_mb",
-    }  # fmt: skip
-
-
-def test_a_step_run_under_a_held_slot_takes_none_and_tells_its_command(
-    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A run already under the slot (mutate.py's, a gate wrapper's) takes no lock of its own, since it would wait on
-    its parent; the step's command is told the slot is held, so the project's wrapper takes none either."""
-    seen: list[dict[str, str]] = []
-
-    def run(words: list[str], check: bool, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        seen.append(env)
-        return subprocess.CompletedProcess(words, 0)
-
-    slot = approvals.slot_path()
-    Path(slot).parent.mkdir(parents=True, exist_ok=True)
-    held = os.open(slot, os.O_WRONLY | os.O_CREAT)
-    fcntl.flock(held, fcntl.LOCK_EX)
-    monkeypatch.setenv(approvals.SLOT_HELD, slot)
-    monkeypatch.setattr(approvals.subprocess, "run", run)
-    monkeypatch.setattr(approvals, "run_heavy", heavy_by_run)
-    step = threading.Thread(
-        target=approvals.ran_step, args=(approvals.gate_plan()[0],), daemon=True
-    )
     try:
-        step.start()
-        step.join(5)
-        assert not step.is_alive(), "the step waited on the slot its own parent holds"
+        began = time.monotonic()
+        assert approvals.main(["local-ci", "--record"]) == 0
+        assert time.monotonic() - began < 30
     finally:
         os.close(held)
-        step.join(5)
-    assert seen[0][approvals.SLOT_HELD] == slot
+    assert "waiting" not in capsys.readouterr().err
+    record = json.loads(approvals.recorded(steps["tree"], command).read_text())
+    assert isinstance(record["seconds"], int)
+    assert set(record) == {
+        "head", "tree", "command", "exit", "env", "time", "host", "seconds", "load_1m", "swap_used_mb",
+    }  # fmt: skip
 
 
 def test_a_cloud_run_names_only_the_missing_step(
@@ -277,19 +243,46 @@ def test_status_passes_only_when_every_step_the_run_had_to_pass_is_recorded(
     assert "exited 0 without recording a pass" in capsys.readouterr().out
 
 
-def test_a_step_run_takes_the_slot_and_tells_its_command_it_is_held(
+def test_run_prefix_takes_each_gate_step_and_leaves_the_step_none(
+    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gate step runs as `<GATEKEEPER_RUN_PREFIX> <command>` (#4757), and its own environment carries no prefix, so a
+    check nested in it runs behind none."""
+    script = tmp_path / "prefix"
+    script.write_text(
+        f'#!/bin/sh\nprintf "%s|%s\\n" "$*" "${{GATEKEEPER_RUN_PREFIX-unset}}" >> {tmp_path / "seen"}\nexec "$@"\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", f"{script}")
+    step = approvals.gate_plan()[0]
+    code, seconds = approvals.ran_step(step)
+    assert code == 0 and isinstance(seconds, int)
+    line = (tmp_path / "seen").read_text().strip()
+    assert line == f"{' '.join(step['words'])}|unset"
+
+
+def test_run_prefix_exit_is_the_steps_and_one_that_cannot_start_is_refused(
+    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    step = approvals.gate_plan()[0]
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "sh -c 'exit 7' --")
+    assert approvals.ran_step(step)[0] == 7
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", str(tmp_path / "no-such-prefix"))
+    with pytest.raises(approvals.Refused, match="GATEKEEPER_RUN_PREFIX .* can't be started"):
+        approvals.ran_step(step)
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "nice 'unclosed")
+    with pytest.raises(
+        approvals.Refused, match="GATEKEEPER_RUN_PREFIX can't be split as a command"
+    ):
+        approvals.ran_step(step)
+
+
+def test_run_prefix_blank_runs_the_step_bare(
     steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[dict[str, str]] = []
-
-    def run(words: list[str], check: bool, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        seen.append(env)
-        return subprocess.CompletedProcess(words, 0)
-
-    monkeypatch.setattr(approvals.subprocess, "run", run)
-    monkeypatch.setattr(approvals, "run_heavy", heavy_by_run)
-    assert approvals.ran_step(approvals.gate_plan()[0]) == (0, 0, 0)
-    assert seen[0][approvals.SLOT_HELD] == approvals.slot_path()
+    monkeypatch.setenv("GATEKEEPER_RUN_PREFIX", "   ")
+    assert approvals.run_prefix() == []
+    assert approvals.ran_step(approvals.gate_plan()[0])[0] == 0
 
 
 def test_a_record_of_a_failed_step_is_never_reused(steps: dict[str, Any]) -> None:
@@ -344,17 +337,17 @@ def test_a_pushed_record_carries_its_seconds_and_a_record_pushed_before_them_sti
     approvals.push_record(record | {"command": "old"})
     old = approvals.record_ref(tree, "old", {})
     assert old is not None and "seconds" not in old
-    approvals.push_record(record | {"command": "true", "seconds": 1008, "slot_wait_seconds": 1688})
+    approvals.push_record(record | {"command": "true", "seconds": 1008})
     new = approvals.record_ref(tree, "true", {})
-    assert new is not None and (new["seconds"], new["slot_wait_seconds"]) == (1008, 1688)
+    assert new is not None and new["seconds"] == 1008
 
 
-def stepped(*rows: tuple[str, str]) -> str:
-    """A policy whose `gate_steps` are these (name, where) rows, each running the fixture's step script as `lint`."""
+def stepped(lint: str, *rows: tuple[str, str]) -> str:
+    """A policy whose `checks.steps` are these (name, where) rows, each running `lint`, the fixture's step script."""
     return gatekeeper_md(
         "loop:\n  gate_steps:\n"
         + "".join(
-            f"    - name: {name}\n      command: {{lint}} {name}\n      where: {where}\n"
+            f"    - name: {name}\n      command: {lint} {name}\n      where: {where}\n"
             for name, where in rows
         )
     )
@@ -365,7 +358,7 @@ def test_a_lone_host_step_named_gate_is_a_step_left_in_a_cloud_session(
 ) -> None:
     """S1: a step named `gate` is a step, not the legacy gate: alone and `where: host`, a cloud `--record` leaves it
     and says so, rather than reading the missing pass as the one gate's."""
-    steps["set_policy"](stepped(("gate", "host")).replace("{lint}", steps["commands"]["lint"]))
+    steps["set_policy"](stepped(steps["commands"]["lint"], ("gate", "host")))
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     assert approvals.main(["local-ci", "--record"]) == 0
     assert steps["ran"]() == []
@@ -383,7 +376,7 @@ def test_steps_named_gate_or_alone_record_and_print_as_steps(
     monkeypatch.setattr(approvals, "comment", lambda _n, body: posted.append(body))
     lint = steps["commands"]["lint"]
     for rows in ((("gate", "any"), ("unit", "any")), (("only", "any"),)):
-        steps["set_policy"](stepped(*rows).replace("{lint}", lint))
+        steps["set_policy"](stepped(lint, *rows))
         capsys.readouterr()
         assert approvals.main(["local-ci", "--record"]) == 0
         out = capsys.readouterr().out

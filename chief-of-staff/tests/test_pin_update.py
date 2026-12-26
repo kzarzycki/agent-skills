@@ -45,7 +45,7 @@ def world(tmp_path):
     sh(repo, "git", "commit", "-qm", "c")
     home = tmp_path / "home"
     home.mkdir()
-    (home / "cos-values.yml").write_text("pin:\n  tag_prefix: engineering-v\ncos_session: sess-1\n")
+    (home / "cos.yml").write_text("pin:\n  tag_prefix: engineering-v\ncos_session: sess-1\n")
     sent = tmp_path / "sent.txt"
     (tmp_path / "oa.py").write_text(
         f"import sys\nopen({str(sent)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
@@ -147,7 +147,7 @@ def test_refuses_the_packs_own_checkout(world):
 
 
 def test_no_prefix_set_is_a_values_error(world):
-    (world["home"] / "cos-values.yml").write_text("cos_session: s\n")
+    (world["home"] / "cos.yml").write_text("cos_session: s\n")
     r = run(world)
     assert r.returncode == 2 and "pin.tag_prefix" in r.stderr
 
@@ -359,11 +359,60 @@ def test_a_stable_pin_ignores_dev_tags(world):
 
 def test_sibling_tag_pins_move_each_to_its_own_newest_tag(world):
     _tags(world, "gatekeeper-v0.1.0-dev", "gatekeeper-v0.2.0-dev", "gatekeeper-v0.1.5")
-    _tags(world, "engineering-v1.3.0-dev", "engineering-hooks-v0.4.0", "engineering-hooks-v0.5.0")
-    _pin(world, "engineering-v1.2.0-dev", "gatekeeper-v0.1.0-dev", "engineering-hooks-v0.4.0")
+    _tags(world, "engineering-v1.3.0-dev", "gatekeeper-hooks-v0.4.0", "gatekeeper-hooks-v0.5.0")
+    _pin(world, "engineering-v1.2.0-dev", "gatekeeper-v0.1.0-dev", "gatekeeper-hooks-v0.4.0")
     r = run(world)
     assert r.returncode == 0, r.stderr
     text = _refs(world)
     assert "ref: engineering-v1.3.0-dev" in text
     assert "ref: gatekeeper-v0.2.0-dev" in text
-    assert "ref: engineering-hooks-v0.5.0" in text
+    assert "ref: gatekeeper-hooks-v0.5.0" in text
+
+
+def _module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pin_update_mod", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(SCRIPT.parent))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "critical"),
+    [
+        ("0.37.85", "0.37.91", False),
+        ("0.37.85", "0.38.0", True),
+        ("1.4.2", "2.0.0", True),
+        ("1.4.2", "1.5.0", False),
+        ("1.4.2", "1.4.3", False),
+        ("0.37.85-dev", "0.38.0-dev", True),
+        ("0.37.85-dev", "0.37.91-dev", False),
+        ("1.9.0-dev", "2.0.0-dev", True),
+    ],
+)
+def test_pin_update_labels_major(old, new, critical):
+    mod = _module()
+    assert (
+        mod.critical_move(f"engineering-v{old}", f"engineering-v{new}", "engineering-v") is critical
+    )
+
+
+def test_pin_update_labels_major_run_prints_the_label(world):
+    """A real run 1.2.0 -> 1.10.0 is a minor at 1.x: no label; a 1.x -> 2.0 move carries it in the commit and relay."""
+    r = run(world)
+    assert "LABEL:" not in r.stdout
+    assert "risk:critical" not in world["sent"].read_text()
+    sh(world["remote"], "git", "tag", "engineering-v2.0.0")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "LABEL: risk:critical" in r.stdout
+    msg = subprocess.run(
+        ["git", "-C", str(world["repo"]), "log", "-1", "--format=%B"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "Label: risk:critical" in msg
+    assert "risk:critical" in world["sent"].read_text()

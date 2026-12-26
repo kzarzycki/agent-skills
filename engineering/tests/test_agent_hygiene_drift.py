@@ -80,6 +80,7 @@ def world(tmp_path, monkeypatch, repos):
         monkeypatch.setenv(key, value)
     hygiene = load("agent_hygiene_drift")
     hygiene.REPO, hygiene.DOTAGENTS, hygiene.CACHES = home / "no-checkout", doctor, []
+    hygiene.temp_roots = list  # no temp roots: a run deletes idle ones, and the host's /var/tmp and $TMPDIR are not this world's
     calls = []
 
     def tell(text, repo=None):

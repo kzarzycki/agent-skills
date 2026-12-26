@@ -1,0 +1,75 @@
+# #5350: keeps this repository's own apm.yml pins near its releases. The Release workflow calls it after tagging: a
+# tag trigger can't, since GitHub sends no event for a push of more than three tags and a release pushes one a package.
+# It opens one ready PR on claude/ready-pack-bump-* (.gatekeeper.yml's `bot_lanes.pack-bump`), replacing an older one
+# that has fallen behind, and merges nothing. The last step turns the run red when the pins trail too far.
+name: Self bump
+
+on:
+  workflow_call:
+    secrets:
+      RELEASE_TOKEN:
+        description: "Writes contents and pull requests here: a PR opened with github.token starts no CI"
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: self-bump
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0 # the release tags
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: jdx/mise-action@9e7f7633ff6f6d6048a9418a68d48f288f50eb14 # v4.2.3
+        with:
+          version: 2026.9.2
+          install: false
+      - run: mise install
+      - run: uv sync --frozen
+      - id: plan
+        run: uv run python -m tools.apm_pins plan
+      - name: Move the pins and re-sync the agent configuration
+        if: steps.plan.outputs.version != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          uv run python -m tools.apm_pins bump "$VERSION"
+          mise run agent-sync --refresh
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --all
+          git commit -q -m "chore: adopt engineering-v$VERSION-dev"
+          mise run agent-sync --frozen
+      - name: Open the ready PR and close the older bumps
+        if: steps.plan.outputs.version != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "Move this repository's own \`apm.yml\` pins to \`v$VERSION-dev\` and re-sync the installed packs." \
+            '' 'Opened by the self-bump workflow after `agent-sync --frozen` passed. It still needs landing.' \
+            > "$RUNNER_TEMP/bump-body.md"
+          PYTHONPATH=vendoring/skills/vendoring/scripts uv run python -m capability_pack.cli reconcile-pr . --ready \
+            --branch "claude/ready-pack-bump-engineering-v$VERSION-dev" \
+            --supersede-prefix claude/ready-pack-bump- \
+            --title "chore: adopt engineering-v$VERSION-dev" \
+            --body-file "$RUNNER_TEMP/bump-body.md" \
+            --commit-message "chore: adopt engineering-v$VERSION-dev"
+      - name: Fail when the pins on main trail too far
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # the bump above moved this checkout's pins; main's are what lags
+          git checkout -q --force origin/main
+          uv run python -m tools.apm_pins check

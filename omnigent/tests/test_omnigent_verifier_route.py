@@ -1,4 +1,4 @@
-"""omnigent_agent.py: the verifier's fallback routes, one switch on the start (#890)."""
+"""omnigent_agent.py: the verifier's candidate harnesses, one switch on the start (#890, #4038)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
+WRITES_HOME = True  # writes under HOME: gets a copy of the seed home per test (conftest.py)
 
-def route(name: str, **given: str | bool | None) -> argparse.Namespace:
+
+def namespace(**given: str | bool | None) -> argparse.Namespace:
     args = argparse.Namespace(
-        verifier_route=name,
         agent="codex",
         host=None,
         model=None,
@@ -26,26 +27,34 @@ def route(name: str, **given: str | bool | None) -> argparse.Namespace:
     return args
 
 
-def test_gemini_route_runs_agy_unattended_on_a_named_host() -> None:
-    args = route("gemini", host="kris")
-    omnigent_agent.apply_route(args)
+def test_agy_runs_unattended_on_a_named_host() -> None:
+    args = namespace(host="kris")
+    omnigent_agent.apply_verifier_harness(args, "agy", explicit=True)
     assert (args.agent, args.permission_mode) == ("antigravity-native-ui", "bypassPermissions")
     with pytest.raises(omnigent_agent.Fail, match="pass --host"):
-        omnigent_agent.apply_route(route("gemini"))
+        omnigent_agent.apply_verifier_harness(namespace(), "agy", explicit=True)
+    # picked from the candidates, it runs here where this host offers agy (checked by the selection)
+    args = namespace()
+    omnigent_agent.apply_verifier_harness(args, "agy")
+    assert args.agent == "antigravity-native-ui"
 
 
-def test_claude_route_is_same_family_on_any_model_the_author_s_included() -> None:
+def test_claude_is_same_family_on_any_model_the_author_s_included() -> None:
     for given in (
         {"model": "claude-opus-5-5", "author_model": "claude-opus-5-5"},
         {"model": "claude-opus-5-5"},
         {},
     ):
-        args = route("claude", **given)
-        omnigent_agent.apply_route(args)
+        args = namespace(**given)
+        omnigent_agent.apply_verifier_harness(args, "claude")
         assert (args.agent, args.same_family) == ("claude", True), given
+    # --author naming another family: a Claude verifier of a Codex PR is no same-family one
+    args = namespace(author="codex")
+    omnigent_agent.apply_verifier_harness(args, "claude")
+    assert (args.agent, args.same_family) == ("claude", False)
 
 
-def test_claude_route_start_on_the_author_s_own_model_starts_a_child(
+def test_claude_start_on_the_author_s_own_model_starts_a_child(
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
@@ -62,7 +71,7 @@ def test_claude_route_start_on_the_author_s_own_model_starts_a_child(
         role_file("verifier.md"),
     ]
     argv += [
-        "--verifier-route",
+        "--harness",
         "claude",
         "--model",
         "claude-opus-5-5",
@@ -75,12 +84,12 @@ def test_claude_route_start_on_the_author_s_own_model_starts_a_child(
 
 def test_signature_names_agy() -> None:
     assert (
-        omnigent_agent.signature("antigravity-native", "gemini-4-hydrogen-medium", None)
-        == "agy/gemini-4-hydrogen-medium/med"
+        omnigent_agent.signature("antigravity-native", "gemini-helium-medium", None)
+        == "agy/gemini-helium-medium/med"
     )
 
 
-def test_gemini_route_without_a_host_is_refused_by_the_start(
+def test_harness_agy_without_a_host_is_refused_by_the_start(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
@@ -99,11 +108,11 @@ def test_gemini_route_without_a_host_is_refused_by_the_start(
         "--role",
         role_file("verifier.md"),
     ]
-    assert omnigent_agent.main([*argv, "--verifier-route", "gemini"]) == 1
+    assert omnigent_agent.main([*argv, "--harness", "agy"]) == 1
     assert "pass --host" in capsys.readouterr().err
 
 
-def test_gemini_route_on_the_callers_own_host_starts_a_child(
+def test_harness_agy_on_the_callers_own_host_starts_a_child(
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
@@ -113,8 +122,8 @@ def test_gemini_route_on_the_callers_own_host_starts_a_child(
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
-    argv += ["--role", role_file("verifier.md"), "--verifier-route", "gemini", "--host", "host"]
-    argv += ["--model", "gemini-4-hydrogen-medium"]  # an id that carries agy's effort
+    argv += ["--role", role_file("verifier.md"), "--harness", "agy", "--host", "host"]
+    argv += ["--model", "gemini-helium-medium"]  # an id that carries agy's effort
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"]
 
@@ -241,23 +250,24 @@ def test_a_start_with_a_pr_whose_head_moved_asks_for_a_new_brief(
     assert og.sessions == {}
 
 
-def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
+def test_verifier_start_on_a_remote_host_reads_no_head_and_starts(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The remote main checkout may be at any head: the verifier makes its own worktree (#4545)."""
     old, new = "a" * 40, "b" * 40
     og = FakeOmnigent()
     og.host = lambda n: {"kris": "far"}[n]  # type: ignore[method-assign]
     og.host_names = {"far": "kris"}
-    # a worktree: .git names its gitdir, whose HEAD is a branch held by the common dir
     og.procs["far"] = {
         "/there/.git": "gitdir: /clone/.git/worktrees/w\n",
         "/clone/.git/worktrees/w/HEAD": "ref: refs/heads/x\n",
         "/clone/.git/worktrees/w/commondir": "../..\n",
         "/clone/.git/refs/heads/x": new + "\n",
     }
+    og.others = [{"id": "x", "host_id": "far", "status": "idle"}]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
 
@@ -269,35 +279,30 @@ def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
             [*argv, "--top-level", "--host", "kris", "--workspace", "/there"]
         )
 
-    assert start(old, "no-session") == 0  # no live session there: skipped, said once
-    assert capsys.readouterr().err.count("HEAD not read") == 1
-    og.sessions.clear()
-    og.others = [{"id": "x", "host_id": "far", "status": "idle"}]
-    assert start(old, "stale") == 1
-    assert "bbbbbbbbbbbb" in capsys.readouterr().err and og.sessions == {}
+    assert start(old, "stale") == 0  # another head than the checkout's: no refusal
     assert start(new, "same") == 0
+    err = capsys.readouterr().err
+    assert "HEAD not read" not in err and "not the brief's Reviewed head" not in err
+    assert "Self-worktree (zero-SSH start)" in str(og.sessions)
 
 
-@pytest.mark.parametrize("name", ["gemini", "claude"])
-def test_route_flag_without_the_verifier_role_is_refused_before_a_session(
-    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_harness_flag_on_a_non_verifier_start_runs_that_agent_with_no_candidate_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     og = FakeOmnigent()
+    agents: list[str] = []
+    create = og.create
+    og.create = lambda agent, *a, **k: (agents.append(agent), create(agent, *a, **k))[1]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
-    argv = ["start", "codex", "t", "b.md", "r.md", "--verifier-route", name, "--host", "h"]
-    assert omnigent_agent.main(argv) == 1
-    err = capsys.readouterr().err
-    assert "--role" in err and "verifier.md" in err
-    assert not og.sessions
-    # the variable alone is a host-wide default, not a request: a non-verifier start ignores it
-    monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", name)
-    assert omnigent_agent.main(["start", "codex", "t", "b.md", "r.md"]) == 0
-    assert og.sessions
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
+    assert omnigent_agent.main(["start", "codex", "t", "b.md", "r.md", "--harness", "claude"]) == 0
+    assert agents == ["claude"]
+    assert "verifier harness" not in capsys.readouterr().err
+    assert not (tmp_path / "r.md.harnesses").exists()
 
 
-def test_env_route_on_a_verifier_start_routes_to_agy(
+def test_harness_agy_on_a_far_host_starts_agy(
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
@@ -309,7 +314,6 @@ def test_env_route_on_a_verifier_start_routes_to_agy(
     create = og.create
     og.create = lambda agent, *a, **k: (agents.append(agent), create(agent, *a, **k))[1]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", "gemini")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
@@ -326,7 +330,9 @@ def test_env_route_on_a_verifier_start_routes_to_agy(
         "--workspace",
         "/w",
         "--model",
-        "gemini-4-hydrogen-medium",
+        "gemini-helium-medium",
+        "--harness",
+        "agy",
     ]
     assert omnigent_agent.main(argv) == 0
     assert agents == ["antigravity-native-ui"]
@@ -338,7 +344,7 @@ def test_a_start_here_sees_a_host_with_room() -> None:
     assert omnigent_agent.capacity() == (True, "")
 
 
-def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
+def test_harness_agy_from_a_cloud_vm_is_refused_naming_the_coordinator(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
@@ -347,7 +353,6 @@ def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.delenv("AGY_OAUTH_JSON", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
@@ -360,28 +365,31 @@ def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
         "--role",
         role_file("verifier.md"),
     ]
-    assert omnigent_agent.main([*argv, "--verifier-route", "gemini", "--host", "host"]) == 1
+    assert omnigent_agent.main([*argv, "--harness", "agy", "--host", "host"]) == 1
     err = capsys.readouterr().err
     assert "have the coordinator start the verifier on a host" in err
-    assert "AGY_OAUTH_JSON" in err and "--verifier-route gemini --host" in err
+    assert "agy_proxy_auth" in err and "--harness agy --host" in err
     assert og.sessions == {}
-    with pytest.raises(omnigent_agent.Fail, match="AGY_OAUTH_JSON"):
-        omnigent_agent.apply_route(route("gemini", host="kris"))
+    with pytest.raises(omnigent_agent.Fail, match="agy_proxy_auth"):
+        omnigent_agent.apply_verifier_harness(namespace(host="kris"), "agy", explicit=True)
 
 
-def test_gemini_route_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
+def test_harness_agy_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """#3041: where cloud_verifier.py's gemini_route says same machine, the start names its Gemini pass."""
+    """#3041: where cloud_verifier.py's agy_route says same machine, the start names its agy pass."""
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.setenv("AGY_OAUTH_JSON", "seeded")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    # the environment opts in to agy proxy auth (#4655)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/claude-cloud-environment.json").write_text('{"agy_proxy_auth": true}')
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
@@ -392,11 +400,11 @@ def test_gemini_route_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
         "--role",
         role_file("verifier.md"),
     ]
-    argv += ["--pr", "7", "--effort", "high", "--verifier-route", "gemini", "--host", "host"]
+    argv += ["--pr", "7", "--effort", "high", "--harness", "agy", "--host", "host"]
     assert omnigent_agent.main(argv) == 1  # no Omnigent session: the pass runs in this VM
     err = capsys.readouterr().err
     assert "cannot start from a cloud VM" not in err
-    assert "cloud_verifier.py verify --pr 7 --brief b.md --harness gemini --effort high" in err
+    assert "cloud_verifier.py verify --pr 7 --brief b.md --harness agy --effort high" in err
     assert og.sessions == {}
 
 
@@ -442,7 +450,7 @@ def test_record_verdict_that_fails_says_so_on_the_report_and_to_the_caller(
     assert report.read_text().splitlines()[-1].startswith("record verdict BLOCKED:")
 
 
-def test_gemini_route_run_records_its_verdict_like_every_route(
+def test_agy_run_records_its_verdict_like_every_harness(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
@@ -465,8 +473,8 @@ def test_gemini_route_run_records_its_verdict_like_every_route(
     calls = fake_gatekeeper(tmp_path, monkeypatch, 0)
     argv = ["run", "codex", "t", "b.md", str(tmp_path / "r.md"), "--confirm-seconds", "0"]
     argv += ["--role", role_file("verifier.md"), "--pr", "7"]
-    argv += ["--verifier-route", "gemini", "--host", "host"]
-    argv += ["--model", "gemini-4-hydrogen-medium"]
+    argv += ["--harness", "agy", "--host", "host"]
+    argv += ["--model", "gemini-helium-medium"]
     assert omnigent_agent.main(argv) == 0
     assert calls.read_text() == f"record verdict 7 {tmp_path / 'r.md'}"
 
@@ -527,7 +535,7 @@ def test_worker_start_with_a_pr_is_not_taken_for_a_verifier(
     assert not omnigent_agent.verifier_without_role(args)
 
 
-# --- the setup's default verifier: agents.yml's `verifier:` block ---
+# --- the setup's default verifier: loop.yml's `agents.verifier:` block ---
 
 
 def verifier_start(
@@ -561,12 +569,12 @@ def verifier_start(
     monkeypatch.delenv("OMNIGENT_VERIFIER_ROUTE", raising=False)
     monkeypatch.chdir(tmp_path)
     (Path.home() / ".agents").mkdir(exist_ok=True)
-    (Path.home() / ".agents" / "agents.yml").write_text(values or "")
+    (Path.home() / ".agents" / "loop.yml").write_text(values or "")
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     report = "/w/r.md" if host else str(tmp_path / "r.md")
     argv = ["start", "codex", "t", "b.md", report, "--role", role_file("x/verifier.md")]
     argv += ["--top-level", "--workspace", "/w", "--host", "h"] if host else []
-    if host and "gemini" not in (
+    if host and "agy" not in (
         values or ""
     ):  # a far host's codex config is not readable from here (#2838)
         argv += ["--effort", "medium"]
@@ -575,10 +583,13 @@ def verifier_start(
     return created
 
 
-SETTING = "verifier:\n  route: gemini\n  model: setup-model-medium\n  fallback: [codex, claude]\n"
+SETTING = (
+    "agents:\n  verifier:\n    harness: agy\n    model: setup-model-medium\n"
+    "    fallback: [{harness: codex}, {harness: claude}]\n"
+)
 
 
-def test_setting_route_and_model_start_agy_on_that_model_without_flags(
+def test_setting_harness_and_model_start_agy_on_that_model_without_flags(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     role_file: Callable[[str], str],
@@ -587,29 +598,32 @@ def test_setting_route_and_model_start_agy_on_that_model_without_flags(
     created = verifier_start(tmp_path, monkeypatch, role_file, SETTING)
     assert created == [("antigravity-native-ui", "setup-model-medium")]
     assert (
-        "verifier route: gemini (from agents.yml) (agents.yml fallback: codex, claude)"
-        in capsys.readouterr().err
+        "verifier harness: agy (from setup)\nHarnesses: agy/setup-model-medium=selected; codex=available;"
+        " claude=available" in capsys.readouterr().err
     )
 
 
 def test_no_setting_keeps_the_codex_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
-    for values in (None, "hygiene:\n  repos: [a/b]\n"):
+    for values in (None, "cloud:\n  env: some-env\n"):
         created = verifier_start(tmp_path, monkeypatch, role_file, values)
         assert created == [("codex", None)]  # no setting: Codex's own config decides
 
 
-def test_flags_and_the_variable_override_the_setting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+def test_flags_override_the_setting_and_the_old_variable_names_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role_file: Callable[[str], str],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # a flag route outranks the setting's
+    # a flag harness outranks the setting's
     created = verifier_start(
         tmp_path,
         monkeypatch,
         role_file,
-        "verifier:\n  route: gemini\n",
-        ["--verifier-route", "claude"],
+        "agents:\n  verifier:\n    harness: agy\n",
+        ["--harness", "claude"],
         host=False,
     )
     assert [a for a, _ in created] == ["claude"]
@@ -618,9 +632,10 @@ def test_flags_and_the_variable_override_the_setting(
         tmp_path, monkeypatch, role_file, SETTING, ["--model", "flag-model-high"]
     )
     assert created == [("antigravity-native-ui", "flag-model-high")]
-    # the variable outranks the setting's route
+    # the old route variable is no longer read: the setting's one candidate, agy, can't run on this host and
+    # nothing falls back to Codex
     monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", "codex")
-    (Path.home() / ".agents" / "agents.yml").write_text("verifier:\n  route: gemini\n")
+    (Path.home() / ".agents" / "loop.yml").write_text("agents:\n  verifier:\n    harness: agy\n")
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
@@ -633,12 +648,14 @@ def test_flags_and_the_variable_override_the_setting(
         "--role",
         role_file("x/verifier.md"),
     ]
-    assert omnigent_agent.main(argv) == 0
-    assert og.overrides["s0"] != "setup-model-medium"
+    assert omnigent_agent.main(argv) == 1
+    assert "agy (skipped: no agy on this host: needs --host)" in capsys.readouterr().err
+    assert og.sessions == {}
 
 
-def test_lead_md_names_no_verifier_model_and_points_to_agents_yml() -> None:
-    text = (Path(__file__).parents[2] / "loop/skills/engineering-loop/lead.md").read_text()
-    para = text[text.index("**Verifier route.**") :].split("Triage every finding")[0]
+def test_lead_md_names_no_verifier_model_and_points_to_loop_yml() -> None:
+    skill = Path(__file__).parents[2] / "loop/skills/engineering-loop"
+    assert "(references/placement.md), Verifier harnesses" in (skill / "lead.md").read_text()
+    para = (skill / "references/placement.md").read_text().split("## Verifier harnesses", 1)[1]
     assert "gemini-" not in para and "agy models" in para
-    assert "agents.yml's `verifier.route`" in para and "values file" not in para
+    assert "loop.yml's `agents.verifier.harness`" in para and "values file" not in para

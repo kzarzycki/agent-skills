@@ -1,5 +1,5 @@
 """`brief` checks the PR's head merges into its own base before writing anything (#1034): a head that conflicts exits 1
-naming the files and writes no brief, `--allow-conflict` writes it anyway, and a clean head's brief is unchanged. Each
+naming the files and writes no brief, `--allow-conflict` writes it anyway, and a clean head's brief is unchanged (the lead's action on exit 1: tests/test_loop_rule_registry.py, brief-refusals). Each
 test runs the real check against real repos: an origin, and a clone the lead works in."""
 
 from __future__ import annotations
@@ -9,8 +9,6 @@ from pathlib import Path
 
 import pytest
 from approvals_harness import LOOP, approvals, pull
-
-ROLES = Path(__file__).resolve().parents[2] / "loop" / "skills" / "engineering-loop"
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -163,13 +161,6 @@ def test_a_stale_base_ref_is_fetched_before_the_check(
     advance(repo, "shared.txt", "base edit\n")
     assert approvals.main(["brief", "7"]) == 1
     assert "shared.txt" in capsys.readouterr().out
-
-
-def test_lead_md_says_what_to_do_on_exit_1() -> None:
-    lead = " ".join((ROLES / "lead.md").read_text().split())
-    assert "exits 1 naming the conflicted files and writes no brief" in lead
-    assert "merge the base in first" in lead
-    assert "`--allow-conflict`" in lead
 
 
 def test_a_git_error_in_the_merge_is_not_read_as_clean(

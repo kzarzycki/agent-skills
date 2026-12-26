@@ -8,7 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import FakeOmnigent, no_model, no_sleep, omnigent_agent  # noqa: F401
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    FakeOmnigent,
+    no_sleep,
+    omnigent_agent,
+)
 
 
 def _init_git_repo(root: Path, *, pin_env: bool = False) -> None:
@@ -86,7 +90,7 @@ def test_start_agy_cloud_uses_cloud_capacity_and_permission_mode(
     monkeypatch.setattr(
         omnigent_agent,
         "host_capacity",
-        lambda _og, _t, _n, cpu=True: (seen_cpu.append(cpu) or True, "ok"),
+        lambda _og, _t, _n, cpu=True, needs_mb=None: (seen_cpu.append(cpu) or True, "ok"),
     )
     monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "auto")
 

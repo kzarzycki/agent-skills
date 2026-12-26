@@ -27,7 +27,7 @@ def test_page_shows_leads_owner_events_and_recent_events(tmp_path: Path) -> None
         "wait": "until 2026-10-21T23:17Z",
     }
     lead.update(last_line="report written", progress_at=1000, label={"line": "turn ended"})
-    state = {"written_at": 1990, "leads": {SID: lead}, "rate": {"next_post_at": 0}}
+    state = {"written_at": 1990, "leads": {SID: lead}}
     state["attention"] = [
         {
             "id": "x",
@@ -40,22 +40,8 @@ def test_page_shows_leads_owner_events_and_recent_events(tmp_path: Path) -> None
         {"id": "y", "session": SID, "route": "act", "line": "stall", "why": "nudge", "at": 1950},
     ]
     (tmp_path / "leads.state.json").write_text(json.dumps(state))
-    old = {
-        "at": 100,
-        "session": SID,
-        "kind": "deadline",
-        "settled": "rule",
-        "action": "nudge",
-        "why": "old one",
-    }
-    new = {
-        "at": 200,
-        "session": SID,
-        "kind": "ended",
-        "settled": "rule",
-        "action": "record",
-        "why": "new one",
-    }
+    old = {"at": 100, "session": SID, "kind": "blocked", "line": "old one"}
+    new = {"at": 200, "session": SID, "kind": "ended", "line": "new one"}
     (tmp_path / "leads.events.jsonl").write_text(f"{json.dumps(old)}\n{json.dumps(new)}\n{{half")
     board = tmp_path / "board.md"
     board.write_text(
@@ -68,13 +54,13 @@ def test_page_shows_leads_owner_events_and_recent_events(tmp_path: Path) -> None
     assert "Console &lt;epic&gt;" in page and "<epic>" not in page
     assert "until 2026-10-21T23:17Z" in page and "report written" in page and "16m" in page
     now = page.split("Needs you now")[1].split("By project")[0]
-    assert "supervisor: fork" in now and "nudge" not in now  # routed owner, not act
+    assert "state file: fork" in now and "nudge" not in now  # routed owner, not act
     assert "Sign in to X." in now and "not this" not in page and "nested note" not in page
     assert page.index("new one") < page.index("old one")
-    assert "rule → record" in page
+    assert "<td class=n>blocked</td>" in page
 
 
-def test_page_renders_without_the_supervisor_files(tmp_path: Path) -> None:
+def test_page_renders_without_the_state_files(tmp_path: Path) -> None:
     page = cos_page.render(tmp_path / "leads.registry", tmp_path / "board.md", URL, now=0)
     assert "leads.state.json" in page and "No sessions read yet." in page
     assert "first poll has not finished" in page
@@ -178,7 +164,7 @@ def test_collect_stops_asking_past_the_hourly_allowance() -> None:
     assert rows[E]["level"] == "amber" and "unclassified" in rows[E]["why"]
 
 
-def test_page_groups_by_project_red_first_with_the_board_and_supervisor(tmp_path: Path) -> None:
+def test_page_groups_by_project_red_first_with_the_board_and_state_file(tmp_path: Path) -> None:
     rows = cos_page.collect(FakeOmnigent(), {}, {}, lambda *a: ("owner", "asks"), now=100)
     state = {
         "attention": [{"session": D, "route": "owner", "line": "approve deploy", "why": "prompt"}]
@@ -194,7 +180,7 @@ def test_page_groups_by_project_red_first_with_the_board_and_supervisor(tmp_path
     now = page.split("Needs you now")[1].split("By project")[0]
     for sid in (A, B, D, F):
         assert f'href="{URL}/c/{sid}"' in now
-    assert "approve deploy" in now and "supervisor: prompt" in now  # raised from green
+    assert "approve deploy" in now and "state file: prompt" in now  # raised from green
     assert "Sign in to Y." in now and "rotate a token" not in now
     groups = page.split("By project")[1]
     assert groups.index("No project") < groups.index("Voice note")  # both red; by name
@@ -206,7 +192,7 @@ def test_page_groups_by_project_red_first_with_the_board_and_supervisor(tmp_path
     assert "🔴 5 needs you" in page  # four sessions + one board ask
 
 
-def test_page_falls_back_to_the_supervisor_when_omnigent_is_unread(tmp_path: Path) -> None:
+def test_page_falls_back_to_the_state_file_when_omnigent_is_unread(tmp_path: Path) -> None:
     lead = {"title": "Android", "host": "kris", "state": "blocked", "last_line": "pair adb"}
     state = {
         "leads": {SID: lead},
@@ -248,7 +234,7 @@ def test_an_ask_after_a_done_line_is_red_and_an_unsure_answer_waits_before_a_ret
     assert len(asked) == 2
 
 
-def test_the_board_and_supervisor_never_lower_a_prompt_and_only_opening_words_defer() -> None:
+def test_the_board_and_state_file_never_lower_a_prompt_and_only_opening_words_defer() -> None:
     import tempfile
 
     rows = cos_page.collect(FakeOmnigent(), {}, {}, lambda *a: ("none", "fyi"), now=100)
@@ -265,7 +251,7 @@ def test_the_board_and_supervisor_never_lower_a_prompt_and_only_opening_words_de
     assert "parked until you say go" in now and "XMac display" not in now
 
 
-def test_the_page_warns_past_one_page_of_sessions_and_hides_a_post_time_already_past(
+def test_the_page_warns_past_one_page_of_sessions(
     tmp_path: Path,
 ) -> None:
     og = FakeOmnigent()
@@ -275,14 +261,9 @@ def test_the_page_warns_past_one_page_of_sessions_and_hides_a_post_time_already_
     cos_page.collect(og, {}, memo, lambda *a: ("none", "x"), now=0)
     assert memo["warnings"] == ["More than 1000 sub_agent sessions: the older ones are not read"]
     assert memo["projects"] == ["Voice note", "Omnigent"]  # the poll hands them to render
-    state = {"rate": {"next_post_at": 1000}}
-    (tmp_path / "leads.state.json").write_text(json.dumps(state))
     snap = {"rows": [], "at": 0, "warnings": memo["warnings"]}
     page = cos_page.render(tmp_path / "leads.registry", None, URL, snap, now=999)
-    assert "next post" in page and "older ones are not read" in page
-    assert "next post" not in cos_page.render(
-        tmp_path / "leads.registry", None, URL, snap, now=1001
-    )
+    assert "older ones are not read" in page
 
 
 def test_the_real_triage_takes_the_page_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -408,10 +389,10 @@ def test_the_page_reads_every_node_of_a_chief_of_staff_tree(tmp_path: Path) -> N
     app = now.split("<h3>app</h3>")[1]
     assert app.index("root ask") < app.index("Android: manager ask")  # the root's first, area kept
     assert "<b>own area</b>" in app  # its own name as the area adds nothing
-    assert "App lead" in now  # the manager's supervisor state
+    assert "App lead" in now  # the manager's own state file
     assert page.index(">quiet") < page.index(">stalled")  # every node's events, newest first
     assert "app-leads" not in page  # read, so no warning
-    for f in reports.glob("app-leads.*"):  # a manager with no supervisor yet warns of nothing
+    for f in reports.glob("app-leads.*"):  # a manager with no registry yet warns of nothing
         f.unlink()
     assert "app-leads" not in cos_page.render(
         reports / "leads.registry", tmp_path / "board.md", URL, snap

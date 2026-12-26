@@ -15,6 +15,9 @@ Subcommands:
       outlives its parent cannot be tracked without root. Survives broken stdout/stderr pipes.
       Refuses commands matching a `Protected: <target>` line in ~/.agents/host.md
       (or AGENT_HOST_MD / --host-md).
+      On exit, success or failure, the guardian runs --on-exit; without it, `$LOOP_NOTIFY
+      "exit <code>: <log>"` when set. With neither, start prints one line on stderr saying
+      nothing wakes the session when the job ends.
 
   stop --record <file> [--pid <pid>] [--pgid <pgid>] [--timeout <seconds>] [--host-md <path>]
       Verifies ownership of the recorded process group / guardian before signaling (refusing
@@ -52,6 +55,7 @@ from pathlib import Path
 from typing import Any
 
 JOB_ID_ENV = "AGENT_JOB_ID"
+LOOP_NOTIFY_ENV = "LOOP_NOTIFY"
 HOST_MD_ENV = "AGENT_HOST_MD"
 DEFAULT_HOST_MD = Path("~/.agents/host.md")
 POLL_INTERVAL = 0.05
@@ -790,10 +794,13 @@ def run_guardian(args: argparse.Namespace) -> int:
                 os.write(lock_fd, f"{guardian_pid}\n".encode())
             if waited_lock:
                 safe_append_log(log_path, "locked\n")
+            else:  # uncontended: still show the gate lock, which wait-for keys a gate run's stall limit on (#3208)
+                safe_append_log(log_path, f"lock {lock_path}\nlocked\n")
 
-        # Once the job is about to launch, ignore SIGTERM in the guardian so a stray signal
-        # never releases the lock while the job's group is still alive.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # Once the job is about to launch, a stray SIGTERM to the guardian does nothing, so it never
+        # releases the lock while the job's group is still alive. A handler, not SIG_IGN: an ignored
+        # signal stays ignored across exec, so the job and all it starts would ignore SIGTERM (#3867).
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
 
         job_env = {**os.environ, JOB_ID_ENV: job_id}
         try:
@@ -863,11 +870,23 @@ def run_guardian(args: argparse.Namespace) -> int:
         write_record(record_path, record)
         safe_append_log(log_path, f"exit {exit_code}\n")
 
+        # No --on-exit: tell the session in $LOOP_NOTIFY (as the agent runner's notify does), so a
+        # detached job's end wakes a session that would otherwise never learn of it (#3718).
+        notify = os.environ.get(LOOP_NOTIFY_ENV, "").strip()
         if args.on_exit:
             with contextlib.suppress(OSError):
                 subprocess.run(
                     args.on_exit,
                     shell=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+        elif notify:
+            with contextlib.suppress(OSError, ValueError):
+                subprocess.run(
+                    [*shlex.split(notify), f"exit {exit_code}: {log_path or record_path}"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -900,6 +919,12 @@ def cmd_start(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_REFUSED
+
+    if not args.on_exit and not os.environ.get(LOOP_NOTIFY_ENV, "").strip():
+        print(
+            f"note: no --on-exit and ${LOOP_NOTIFY_ENV} unset: nothing wakes the session when this job ends",
+            file=sys.stderr,
+        )
 
     job_id = make_job_id()
     ready_r, ready_w = os.pipe()

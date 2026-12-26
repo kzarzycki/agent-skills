@@ -93,15 +93,21 @@ def _copy_package(root: Path) -> Path:
     return root / PACKAGE.name
 
 
-def _publish(tmp_path: Path, env: dict[str, str], source: Path) -> Path:
-    """Commit source as this repo, tag each package's release `<name>-v<version>` and serve it as the GitHub repo
-    through git's insteadOf, so a package's git dependencies on its siblings resolve offline. Returns the origin."""
+def _publish(tmp_path: Path, env: dict[str, str], source: Path, *, stable: bool = True) -> Path:
+    """Commit source as this repo, tag each package's release as a release does, `<name>-v<version>-dev` and its
+    stable promotion `<name>-v<version>` on the same commit (or the `-dev` tag alone with `stable=False`), and serve
+    it as the GitHub repo through git's insteadOf, so a package's git dependencies on its siblings, pinned at their
+    `-dev` tags (#2767), resolve offline. Returns the origin."""
     _run(["git", "init", "-q"], cwd=source, env=env)
     _run(["git", "add", "."], cwd=source, env=env)
     _run(["git", "commit", "-q", "-m", "fixture"], cwd=source, env=env)
     for manifest in source.glob("*/apm.yml"):
         version = yaml.safe_load(manifest.read_text())["version"]
-        _run(["git", "tag", f"{manifest.parent.name}-v{version}"], cwd=source, env=env)
+        tag = f"{manifest.parent.name}-v{version}"
+        for name in (f"{tag}-dev", tag) if stable else (f"{tag}-dev",):
+            _run(["git", "tag", name], cwd=source, env=env)
+    # one pack, not a loose object per file of every package: the bare clone below and each install's clone copy it
+    _run(["git", "gc", "-q"], cwd=source, env=env)
     origin = tmp_path / "agent-skills.git"
     _run(["git", "clone", "-q", "--bare", str(source), str(origin)], cwd=tmp_path, env=env)
     _run(
@@ -138,16 +144,13 @@ def _file_manifest(root: Path) -> dict[str, str]:
 
 
 def _no_bytecode(directory: str, names: list[str]) -> set[str]:
-    """Bytecode a local run left in the package; a `__pycache__` file, which stops it, is kept."""
-    return {
-        name
-        for name in names
-        if name.endswith(".pyc") or (name == "__pycache__" and Path(directory, name).is_dir())
-    }
+    """Bytecode a local run left in the package."""
+    return {name for name in names if name.endswith(".pyc") or name == "__pycache__"}
 
 
-def test_every_scripts_folder_with_python_has_a_pycache_file() -> None:
-    """Without the file an importer writes bytecode there, which an installed skill's lock counts (#428)."""
+def test_every_scripts_folder_with_python_ignores_its_bytecode() -> None:
+    """An importer writes bytecode into an installed skill's `scripts/`; the folder's `.gitignore` keeps it out of
+    the consumer's git (#428, #3786)."""
     folders = {
         path.parent
         for path in (PACKAGE / "skills").rglob("*.py")
@@ -156,7 +159,10 @@ def test_every_scripts_folder_with_python_has_a_pycache_file() -> None:
     assert folders
     assert (
         sorted(
-            f.relative_to(PACKAGE).as_posix() for f in folders if not (f / "__pycache__").is_file()
+            f.relative_to(PACKAGE).as_posix()
+            for f in folders
+            if not (f / ".gitignore").is_file()
+            or (f / ".gitignore").read_text() != "__pycache__/\n"
         )
         == []
     )
@@ -184,13 +190,17 @@ def _assert_deployed_inventory(consumer: Path) -> None:
     assert "kzarzycki/dotagents" not in serialized_lock
 
 
-def _write_manifest(path: Path, dependency: dict[str, str]) -> None:
+def _write_manifest(
+    path: Path,
+    dependency: dict[str, str],
+    targets: tuple[str, ...] = ("claude", "codex"),
+) -> None:
     path.write_text(
         yaml.safe_dump(
             {
                 "name": "engineering-consumer",
                 "version": "1.0.0",
-                "targets": ["claude", "codex"],
+                "targets": list(targets),
                 "dependencies": {"apm": [dependency], "mcp": []},
             },
             sort_keys=False,
@@ -252,7 +262,11 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
     _run(["apm", "install"], cwd=consumer, env=env)
     _run(["apm", "compile", "--validate"], cwd=consumer, env=env)
     lock = (consumer / "apm.lock.yaml").read_text()
-    # A script run, or an agent importing a sibling module, writes no bytecode into the installed skills (#428).
+    _run(["git", "init", "-q"], cwd=consumer, env=env)
+    _run(["git", "add", "."], cwd=consumer, env=env)
+    _run(["git", "commit", "-q", "-m", "installed"], cwd=consumer, env=env)
+    # A script run, or an agent importing a sibling module, leaves no bytecode in the consumer's git (#428): apm 0.39
+    # deploys no `__pycache__` into a skill, so the import writes it, and each `scripts/.gitignore` hides it (#3786).
     scripts = consumer / ".agents" / "skills"
     _run(
         [sys.executable, "-c", "import approvals, board, labels, loop, omnigent_agent"],
@@ -265,7 +279,8 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
             ),
         },
     )
-    assert not [path for path in consumer.rglob("*.pyc")]
+    status = ["git", "status", "--porcelain", "--untracked-files=all"]
+    assert _run(status, cwd=consumer, env=env).stdout == ""
     _run(["apm", "audit", "--ci", "--no-policy"], cwd=consumer, env=env)
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
     assert (consumer / "apm.lock.yaml").read_text() == lock
@@ -276,12 +291,9 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
     assert f"^{version}" in serialized_lock
     assert tag in serialized_lock
 
-    # The markers reach a fresh clone when the consumer ignores only cache folders, as `__pycache__/` does (#428).
-    gitignore = consumer / ".gitignore"
-    gitignore.write_text((gitignore.read_text() if gitignore.exists() else "") + "__pycache__/\n")
-    _run(["git", "init", "-q"], cwd=consumer, env=env)
+    # A fresh clone of the consumer replays the install with no change, its `scripts/.gitignore` files included
     _run(["git", "add", "."], cwd=consumer, env=env)
-    _run(["git", "commit", "-q", "-m", "consumer"], cwd=consumer, env=env)
+    _run(["git", "commit", "-q", "--allow-empty", "-m", "consumer"], cwd=consumer, env=env)
     clone = tmp_path / "git-consumer-clone"
     _run(["git", "clone", "-q", str(consumer), str(clone)], cwd=tmp_path, env=env)
     _run(["apm", "install", "--frozen"], cwd=clone, env=env)

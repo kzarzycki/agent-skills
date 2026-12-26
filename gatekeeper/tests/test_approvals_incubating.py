@@ -14,6 +14,7 @@ from approvals_harness import (
     pull,
     verdict_on,
 )
+from test_approvals import risk_rows
 
 BODY = "Incubates: #9\n"
 POLICY = loop_md("incubating:\n  append_paths: [mise.toml]\n")
@@ -83,7 +84,7 @@ def test_a_closed_epic_owes_the_full_loop(epic: dict[str, Any]) -> None:
 
 
 def test_a_high_risk_change_is_not_eligible() -> None:
-    loop = loop_md("incubating:\n  append_paths: []\nrisk:\n  paths: [secure/**]\n")
+    loop = loop_md("incubating:\n  append_paths: []\n" + risk_rows(high_when="paths: [secure/**]"))
     found = merge([new_file("secure/key.py")], loop=loop)
     assert any("rates high or critical" in line for line in found)
 
@@ -246,3 +247,16 @@ def test_graduate_refuses_a_pr_merged_into_a_feature_branch(
     with pytest.raises(approvals.Refused):
         approvals.graduate(9, 5)
     assert graduating == []
+
+
+def test_stale_days_is_accepted_in_policy() -> None:
+    loop = loop_md("incubating:\n  append_paths: [mise.toml]\n  stale_days: 14\n")
+    assert approvals.settings(loop)["incubating"]["stale_days"] == 14
+    assert merge([new_file("new/skill.md")], loop=loop) == []
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "true", '"14"', "14.5"])
+def test_invalid_stale_days_is_refused(raw: str) -> None:
+    loop = loop_md(f"incubating:\n  stale_days: {raw}\n")
+    with pytest.raises(approvals.Refused, match="stale_days"):
+        approvals.settings(loop)

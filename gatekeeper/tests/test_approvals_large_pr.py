@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, loop_md, pull
-from test_approvals import BOTS, LOOP, add, authored
+from test_approvals import BOTS, LOOP, add, authored, risk_rows
 
-RULE = loop_md("risk:\n  paths:\n    - billing/**\n")
+RULE = loop_md(risk_rows(high_when="paths: [billing/**]"))
 
 
 def crowded(total: int, *, risky: bool = False) -> dict[str, Any]:

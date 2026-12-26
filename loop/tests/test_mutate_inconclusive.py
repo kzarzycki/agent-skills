@@ -3,7 +3,6 @@ inconclusive, never killed or survived, and the run exits 3 (#951, #979)."""
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +14,7 @@ from test_mutate import (
     git,
     log,
     mutate,
-    own_slot,  # noqa: F401
+    own_cache,  # noqa: F401
     patch,
     repo,  # noqa: F401
 )
@@ -38,10 +37,7 @@ def ignore_build(repo: Path) -> None:
 
 
 def policy(repo: Path, body: str) -> None:
-    (repo / "docs" / "agents").mkdir()
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        f"# Gatekeeper\n\n## Policy\n\n```yaml\n{body}```\n"
-    )
+    (repo / ".gatekeeper.yml").write_text(body)
     commit(repo, "policy")
 
 
@@ -217,16 +213,6 @@ def test_a_build_that_removes_its_output_under_a_patch_is_a_change_and_the_tree_
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
 
 
-def test_built_runs_a_head_run_even_when_short_seconds_is_0(repo: Path) -> None:
-    ignore_build(repo)
-    policy(repo, "loop:\n  short_seconds: 0\n")
-    patched = patch(repo, "add.patch", "a + b", "a - b")
-    result = run_built(repo, f"{STALE} && {CHECK}", ("build",), patched)
-    assert result.returncode == 3, result.stderr
-    assert log(repo)[2] == "heavy: short_seconds is 0"
-    assert "== head ==" in log(repo)
-
-
 def test_a_reserved_exit_outranks_not_built(repo: Path) -> None:
     ignore_build(repo)
     patched = patch(repo, "add.patch", "a + b", "a - b")
@@ -234,25 +220,6 @@ def test_a_reserved_exit_outranks_not_built(repo: Path) -> None:
     result = run_built(repo, command, ("build",), patched)
     assert result.returncode == 3
     assert f"{patched}: exit 75 inconclusive: setup failed, no verdict" in log(repo)
-
-
-def test_built_runs_a_head_run_under_a_holder_of_the_heavy_slot_too(
-    repo: Path, tmp_path: Path
-) -> None:
-    ignore_build(repo)
-    patched = patch(repo, "add.patch", "a + b", "a - b")
-    held = tmp_path / "cache" / "engineering-loop" / "gate.1.lock"
-    held.parent.mkdir(parents=True)
-    env = {
-        **os.environ,
-        "XDG_CACHE_HOME": str(tmp_path / "cache"),
-        "GATE_SLOTS": "1",
-        "LOOP_GATE_SLOT_HELD": str(held),
-    }
-    result = run_built(repo, f"{STALE} && {CHECK}", ("build",), patched, env=env)
-    assert result.returncode == 3, result.stderr
-    assert log(repo)[2] == "heavy: run under a holder of the heavy slot"
-    assert "== head ==" in log(repo)
 
 
 def test_a_file_renamed_with_the_same_bytes_is_a_change(repo: Path) -> None:
@@ -300,27 +267,9 @@ def test_a_real_failing_test_still_kills(repo: Path) -> None:
     assert f"{patched}: exit 1 killed" in log(repo)
 
 
-@pytest.mark.parametrize("held", [False, True])
-def test_a_heavy_lane_head_run_that_never_ran_is_refused_too(
-    repo: Path, held: bool, tmp_path: Path
-) -> None:
-    # --built makes the head run happen where the lane would run none: short_seconds 0, or a holder of the heavy slot
+def test_a_built_head_run_that_never_ran_is_refused_too(repo: Path) -> None:
     ignore_build(repo)
     patched = patch(repo, "add.patch", "a + b", "a - b")
-    env = None
-    if held:
-        # the slot must be a gate.<n>.lock in the slot directory, or the run isn't under a holder and takes the short lane
-        slot = tmp_path / "cache" / "engineering-loop" / "gate.1.lock"
-        slot.parent.mkdir(parents=True)
-        env = {
-            **os.environ,
-            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-            "GATE_SLOTS": "1",
-            "LOOP_GATE_SLOT_HELD": str(slot),
-        }
-    else:
-        policy(repo, "loop:\n  short_seconds: 0\n")
-        patched = patch(repo, "add2.patch", "a + b", "a - b")
-    result = run_built(repo, "no-such-command-xyz", ("build",), patched, env=env)
+    result = run_built(repo, "no-such-command-xyz", ("build",), patched)
     assert result.returncode == 2, result.stderr
     assert "exited 127" in result.stderr

@@ -17,6 +17,26 @@ def no_map(tmp_path_factory, monkeypatch) -> None:
     monkeypatch.setattr(a, "MAP", tmp_path_factory.mktemp("no-map"))
 
 
+PARSED: dict[tuple[str, str], frozenset[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def parse_each_source_once(monkeypatch) -> None:
+    """`targets` on this checkout parses its ~1000 Python files for their imports, about 6 s a call: the six tests that
+    select against the checkout took 35 of this file's 38 s, over 60 s on a loaded nightly (#4202). The real
+    `imports_of` still parses each source, once per path and text it reads, its inputs, so a changed file parses
+    again."""
+    real = a.imports_of
+
+    def imports_of(path: Path) -> set[str]:
+        key = (str(path), path.read_text(errors="ignore"))
+        if key not in PARSED:
+            PARSED[key] = frozenset(real(path))
+        return set(PARSED[key])
+
+    monkeypatch.setattr(a, "imports_of", imports_of)
+
+
 def test_a_skill_prose_change_no_test_reads_runs_only_the_repo_wide_checks(
     tmp_path, monkeypatch
 ) -> None:
@@ -414,7 +434,7 @@ def test_the_cheap_checks_and_a_changed_e2e_file_are_picked_as_they_are(
 
 
 SCRIPT_UNDER_PACKAGE = "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py"
-WAKE_TEST = "omnigent/tests/test_omnigent_agent_wake.py"
+WAKE_TEST = "omnigent/tests/test_omnigent_agent_cold_start.py"
 
 
 def test_a_package_script_nothing_names_selects_the_packages_whole_test_dir(
@@ -718,3 +738,77 @@ def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
         ".claude/skills/foo/scripts/new_script.py",
     ):
         assert "tests/test_env_reads.py" in a.targets([f]), f
+
+
+def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
+    tmp_path, monkeypatch
+) -> None:
+    """A test that globs test files reads them as text, which no name or import finds (an unlinked skip fails the
+    repo-wide skip check, #2552; an approvals test importing a fixture fails the harness guard, #4732), so a changed
+    test file selects each such test: one in a pack's folder or under a path prefix too, never one that only names a
+    glob in a string."""
+    scanners = {
+        "tests/test_skips_link_issue.py": 'REPOSITORY.rglob("test_*.py")',
+        "tests/test_session_checks.py": "root.rglob( 'test_*.py')",
+        "gatekeeper/tests/test_approvals_harness.py": 'HERE.glob("test_approvals_*.py")',
+        "loop/tests/test_deep_scan.py": 'HERE.glob("**/test_*.py")',
+    }
+    plain = {
+        "loop/tests/test_plain.py": "pass",
+        "loop/tests/test_mentions.py": "CASE = 'HERE.glob(\"test_*.py\")'",
+    }
+    (tmp_path / "tools").mkdir()
+    for path, body in {**scanners, **plain}.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(f"def test_x():\n    {body}\n")
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "gatekeeper/tests/test_approvals_new.py",
+        "tools/test_plugin.py",
+    ):  # also outside the suite roots
+        (tmp_path / name).write_text("def test_n(): pass\n")
+        picked = set(a.targets([name]))
+        assert set(scanners) <= picked, name
+        assert not set(plain) & picked, name
+    assert not set(scanners) & set(a.targets(["tools/helper.md"]))
+
+
+def test_the_real_tree_finds_its_test_scanners_and_not_this_file() -> None:
+    """On the checkout: the harness guard is a scanner, and this file, whose fixtures only name globs, is not. It lists
+    the test files with git, not a glob call, so it doesn't make itself a scanner."""
+    root = Path(a.__file__).resolve().parent.parent
+    listed = subprocess.run(
+        ["git", "ls-files", "--", *a.ALL],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    tests = [f for f in listed if Path(f).name.startswith("test_") and f.endswith(".py")]
+    found = {f for f in tests if a.scans_tests((root / f).read_text(errors="ignore"))}
+    assert {
+        "tests/test_skips_link_issue.py",
+        "tests/test_session_checks.py",
+        "gatekeeper/tests/test_approvals_harness.py",
+    } <= found
+    assert "tests/test_affected_tests.py" not in found
+
+
+def test_a_script_the_repo_wide_script_scans_read_selects_those_tests(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: three more tests read every skill script as text; one reads shell and JavaScript too."""
+    names = (
+        "gatekeeper/tests/test_approvals_no_bypass.py",
+        "loop/tests/test_one_shot.py",
+        "omnigent/tests/test_loop_config.py",
+    )
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    assert set(names) <= set(a.targets(["pack/skills/s/scripts/run.py"]))
+    picked = a.targets(["pack/skills/s/scripts/run.sh"])
+    assert names[0] in picked
+    assert not set(names[1:]) & set(picked)
+    assert not set(names) & set(a.targets(["pack/skills/s/SKILL.md"]))

@@ -6,16 +6,22 @@ logs and its comment post, and the supervisor's own ``dequeue_message`` over the
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import re
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import omnigent_agent
 
 CASES = json.loads(Path(__file__).with_name("queue_failure_fixtures.json").read_text())
-QF = omnigent_agent.QUEUE_FAILURE
+spec = importlib.util.spec_from_file_location(
+    "queue_failure",
+    Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/queue_failure.py",
+)
+assert spec and spec.loader
+QF = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(QF)
 
 FIRST = {
     "checks": ["qualify"],
@@ -94,20 +100,6 @@ def test_the_record_lists_the_failing_checks_and_tests_of_a_real_dequeue(pr: str
         )
     tests = re.findall(r"^- `(tests/[^`]+)`$", body, re.MULTILINE)
     assert tests == EXPECTED[pr]["tests"]
-
-
-@pytest.mark.parametrize("pr", ["2446", "2449"])
-def test_the_supervisor_reads_the_same_code_and_the_same_tests(pr: str) -> None:
-    comment = CASES[pr]["comment"] | {"issue_url": f"https://api.github.com/repos/o/r/issues/{pr}"}
-    entry = omnigent_agent.queue_comment(comment)
-    assert omnigent_agent.queue_comment is QF.queue_comment
-    assert omnigent_agent.failed_tests is QF.failed_tests
-    entry["tests"] = [t for log in CASES[pr]["logs"].values() for t in QF.failed_tests(log)]
-    entry["tests"] = list(dict.fromkeys(entry["tests"]))
-    message = omnigent_agent.dequeue_message("o/r", entry, {})
-    assert entry["tests"] == EXPECTED[pr]["tests"]
-    assert "Failing tests: " + ", ".join(entry["tests"]) in message
-    assert all(line in message for line in QF.failure_lines(entry))
 
 
 def test_a_comment_reported_once_is_not_reported_again() -> None:

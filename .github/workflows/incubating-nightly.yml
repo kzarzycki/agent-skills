@@ -1,6 +1,6 @@
-# Nightly for `incubating` epics (engineering-loop, Incubating). For each open epic it lists the epic with its age, runs
+# Nightly for `incubating` epics (engineering-loop's references/incubating.md, Incubating). For each open epic it lists the epic with its age, runs
 # the `Nightly:` command its body names with the `Flag:` switch on, says a failure on that epic, and says once every
-# STALE_DAYS that it is still incubating. It blocks no PR: only this run turns red. With no open epic it runs nothing.
+# `incubating.stale_days` (default 30, from `.gatekeeper.yml`) that it is still incubating. It blocks no PR: only this run turns red. With no open epic it runs nothing.
 # An epic's body carries `Flag: <ENV_NAME>` (the variable that turns the feature on, set to 1; or `none`) and
 # `Nightly: mise run <task>` (the full gate and acceptance run for it). Only `mise run <task>` is run, since an issue
 # body is text anyone who can edit an issue may change. REST only (gh api).
@@ -15,10 +15,6 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   REPO: ${{ github.repository }}
-  # days an epic may incubate before the nightly says so, and again after each that passes
-  # ponytail: the spec's `incubating.stale_days` setting, narrowed to a constant so this workflow needs no change to
-  # gatekeeper.py's SCHEMA; read it from loop.md once the gatekeeper freeze lifts (follow-up #1331 of #1288)
-  STALE_DAYS: "30"
 jobs:
   nightly:
     runs-on: ubuntu-latest
@@ -49,7 +45,41 @@ jobs:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
-          limit=$(date -u -d "$STALE_DAYS days ago" +%s)
+          stale_days=$(python3 - <<'PY'
+          import pathlib, re
+          default = 30
+          path = pathlib.Path(".gatekeeper.yml")
+          if not path.is_file():
+              print(default)
+              raise SystemExit
+          text = path.read_text(encoding="utf-8")
+          val = None
+          try:
+              import yaml
+          except ImportError:
+              in_inc = False
+              for line in text.splitlines():
+                  stripped = line.split("#", 1)[0].rstrip()
+                  if not stripped:
+                      continue
+                  if not line[0].isspace():
+                      in_inc = stripped.startswith("incubating:")
+                      if in_inc and (m := re.search(r"\bstale_days\s*:\s*(-?\d+)\b", stripped)):
+                          val = int(m.group(1))
+                          break
+                  elif in_inc and (m := re.match(r"^\s+stale_days\s*:\s*(-?\d+)\s*$", stripped)):
+                      val = int(m.group(1))
+                      break
+          else:
+              data = yaml.safe_load(text) or {}
+              if isinstance(data, dict) and isinstance(data.get("incubating"), dict):
+                  raw = data["incubating"].get("stale_days")
+                  if type(raw) is int:
+                      val = raw
+          print(val if isinstance(val, int) and val >= 1 else default)
+          PY
+          )
+          limit=$(date -u -d "$stale_days days ago" +%s)
           now=$(date -u +%s)
           failed=0
           tick=$(printf '\x60')

@@ -1,9 +1,13 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["PyYAML==6.0.3"]
+# ///
 """One-shot verifier support (#2996): the deterministic steps around one Codex review of one bundle.
 
-    one_shot.py tier --head SHA [--base SHA] [--against REF] --policy gatekeeper.md --low-risk GLOB...   # gates only, or a review, and why
+    one_shot.py tier --head SHA [--base SHA] [--against REF] --policy .gatekeeper.yml --low-risk GLOB...   # gates only, or a review, and why
     one_shot.py plan --head SHA --verdicts FILE [--against REF]  # first pass, a delta pass (its base), or refused
-    one_shot.py bundle --head SHA --spec FILE --policy gatekeeper.md [--base SHA] [--against REF]
+    one_shot.py bundle --head SHA --spec FILE --policy .gatekeeper.yml [--base SHA] [--against REF]
                        [--rules FILE] [--nearby-from-git] [--max-diff-bytes N]
     one_shot.py verdict --json FILE --head SHA --family F --pass N --report FILE [--calls N --credits X]
                        # FILE is a report `approvals.py report` reads, or FILE.question (exit 3) when a check was not run
@@ -11,7 +15,7 @@
 The model only judges. The gate result is the gatekeeper's own `gate-record` lookup of the pass record origin holds
 for the head's tree, plus the raw output of the gate's own steps, run by this script on the head's clean checkout (a CI
 log is never taken: a job that reused the record ran nothing; never a file a caller gives). One range, the delta's or the PR's, gives the paths, the diff and the heading. The build inputs come from the gatekeeper's parse of the policy. Changed paths are git's own
-(`diff --name-status -z -M -C`: a rename or copy gives both sides). A cut, or an input not given, is named in the bundle. Standard library, and the gatekeeper skill.
+(`diff --name-status -z -M -C`: a rename or copy gives both sides). A cut, or an input not given, is named in the bundle. Standard library, and the gatekeeper skill (PyYAML comes from the inline metadata: run it with `uv run one_shot.py`; the gatekeeper skill is found as `_installed.py` says, or at AGENT_SKILLS_GATEKEEPER_DIR).
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,7 +33,33 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
-GATEKEEPER = installed("gatekeeper")
+
+def _find_gatekeeper() -> Path:
+    """The gatekeeper skill's scripts folder: AGENT_SKILLS_GATEKEEPER_DIR (the skill's folder or its scripts folder)
+    first, else where `_installed.py` looks; a miss names both, so a worktree without the pack can be fixed (#3019)."""
+    given = os.environ.get("AGENT_SKILLS_GATEKEEPER_DIR")
+    if given:
+        folder = Path(given).expanduser().resolve()
+        for scripts in (folder, folder / "scripts"):
+            if (scripts / "gatekeeper.py").is_file():
+                return scripts
+        sys.exit(
+            f"one_shot.py: AGENT_SKILLS_GATEKEEPER_DIR={given} holds no gatekeeper.py (nor a scripts/ folder with it)"
+        )
+    try:
+        return installed("gatekeeper")
+    except SystemExit:
+        here = Path(__file__).resolve().parents[1]
+        sys.exit(
+            f"one_shot.py needs the `gatekeeper` skill and found none. It looked in the tree it runs from, for a "
+            f"`gatekeeper` skill folder beside {here} (`<package>/skills/gatekeeper`, or "
+            "`.agents/plugins/*/skills/gatekeeper`), then in ~/.claude/plugins/cache. Extract "
+            "`gatekeeper/skills/gatekeeper` from the pack beside it, install the package that ships it, or set "
+            "AGENT_SKILLS_GATEKEEPER_DIR to that folder (or its scripts folder)."
+        )
+
+
+GATEKEEPER = _find_gatekeeper()
 sys.path.insert(0, str(GATEKEEPER))
 import gatekeeper
 
@@ -46,7 +77,7 @@ GATE_CONFIG = (
     ".coveragerc",
     "ruff.toml",
     ".mergify.yml",
-    "docs/agents/gatekeeper.md",
+    ".gatekeeper.yml",
     "tools/affected_tests.py",
 )
 PRIORITY = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}
@@ -140,7 +171,7 @@ def trusted_gate(head: str) -> tuple[int, str]:
 
 def run_gate(head: str, plan=None) -> str:
     """The raw output of the gate's own steps run on `head`'s checkout now, by the gatekeeper's own step runner
-    (`ran_step`: the step's environment, `gate_env`, and the host gate slot) and its own cleanliness rule
+    (`ran_step`: the step's environment, `gate_env`, and `GATEKEEPER_RUN_PREFIX`) and its own cleanliness rule
     (`checkout_state`, taken before and after every step, as `run_steps` does). The output is bound to the head and
     to the gate the base's policy defines (`gate_plan`). A CI job that reused a record ran nothing, so no log fetched
     from one counts. A step that fails or changes the checkout is refused; a step that may not run here is named."""

@@ -1,0 +1,13 @@
+name: cloud-run
+version: 0.37.196
+description: "Run a command in a Claude cloud session on a pushed head and get its exit code; set up and check the repo's cloud environment. Depends on nothing."
+author: Krzysztof Zarzycki
+targets:
+- claude
+- codex
+- antigravity
+dependencies:
+  apm: []
+  mcp: []
+includes: auto
+scripts: {}

@@ -251,7 +251,7 @@ def vm(world, tmp_path, monkeypatch):
     )  # this clone has no origin: the event's push warning is not under test
     brief = tmp_path / "brief.md"
     brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n")
-    return ["verify", "--pr", "7", "--brief", str(brief)], seen
+    return ["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)], seen
 
 
 def test_a_verifier_that_prints_its_environment_and_the_token_file_shows_no_secret(
@@ -291,7 +291,7 @@ def test_an_unexpected_exception_prints_its_traceback_redacted_and_exits_1(
         raise RuntimeError(f"boom {world['seeded']} {world['vm']['tokens']['access_token']}")
 
     monkeypatch.setattr(cv, "verify", verify)
-    assert cv.main(["verify", "--pr", "1", "--brief", "b.md"]) == 1
+    assert cv.main(["verify", "--model", "m-test", "--pr", "1", "--brief", "b.md"]) == 1
     out = assert_clean(capfd, world["shown"])
     assert "Traceback" in out and "RuntimeError: boom [secret]" in out
 
@@ -299,7 +299,7 @@ def test_an_unexpected_exception_prints_its_traceback_redacted_and_exits_1(
 def test_a_debug_print_of_the_variables_opening_is_masked(world, monkeypatch, capfd) -> None:
     token = world["vm"]["tokens"]["access_token"]
     monkeypatch.setattr(cv, "verify", lambda *_: print(os.environ[VAR][:30], token[5:15]) or 0)
-    assert cv.main(["verify", "--pr", "1", "--brief", "b.md"]) == 0
+    assert cv.main(["verify", "--model", "m-test", "--pr", "1", "--brief", "b.md"]) == 0
     assert "[secret]" in assert_clean(capfd, world["shown"])
 
 

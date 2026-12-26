@@ -3,13 +3,11 @@ or runs, rewritten at each beat, then `ok` with the record's path, or `failed` w
 
 from __future__ import annotations
 
-import fcntl
 import io
 import json
 import os
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -28,8 +26,7 @@ def emitted(
     bare = tmp_path / "origin.git"
     git_in(tmp_path, "init", "-q", "--bare", str(bare))
     git_in(steps["repo"], "remote", "add", "origin", str(bare))
-    monkeypatch.setenv("GATE_SLOTS", "1")
-    monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.2)
+    monkeypatch.setattr(approvals, "SAY_SECONDS", 0.2)
     found: list[tuple[str, int, str, str, float]] = []
     real = approvals.loop_events.emit
 
@@ -80,47 +77,10 @@ def test_gate_failure_event(
     assert f"refs/loop/gate/{branch_of(steps)}" in on_origin(steps)
 
 
-def test_gate_waiting_beats(
-    steps: dict[str, Any], emitted: list[tuple[str, int, str, str, float]]
-) -> None:
-    """A second gate on a one-slot host: the slot's holder keeps it for a while, and the gate's `waiting` event is
-    rewritten at each beat (its seq rises) until the holder lets go, when the gate runs and ends `ok`."""
-    gate(steps, "pass")
-    path = Path(approvals.slot_path(1))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    released: list[float] = []
-
-    def release() -> None:
-        # let go once three beats are seen, with a deadline generous enough for a loaded host
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline and sum(s == "waiting" for s, *_ in list(emitted)) < 3:
-            time.sleep(0.05)
-        released.append(time.monotonic())
-        os.close(fd)
-
-    holder = threading.Thread(target=release)
-    holder.start()
-    code: list[int] = []
-    run = threading.Thread(target=lambda: code.append(approvals.main(["local-ci", "--record"])))
-    run.start()
-    run.join(180)
-    holder.join(10)
-    assert code == [0]
-    while_held = [
-        seq for state, seq, _, _, at in emitted if state == "waiting" and at < released[0]
-    ]
-    assert len(while_held) >= 3
-    assert while_held == sorted(set(while_held)) and while_held[0] == 1
-    assert emitted[-1][0] == "ok"
-    assert [seq for _, seq, *_ in emitted] == list(range(1, len(emitted) + 1))
-
-
 def test_a_running_step_beats_every_interval(
     steps: dict[str, Any], emitted: list[tuple[str, int, str, str, float]]
 ) -> None:
-    """With the slot free the event still beats while the step runs, so a long step is not read as silent."""
+    """The event beats while the step runs, so a long step is not read as silent."""
     gate(steps, "import time; time.sleep(1)")
     assert approvals.main(["local-ci", "--record"]) == 0
     assert [state for state, *_ in emitted].count("waiting") >= 3

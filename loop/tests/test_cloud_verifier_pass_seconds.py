@@ -77,6 +77,12 @@ def test_a_pass_with_requested_posts_four_numbers_and_edits_the_post_time_once(p
     assert int(got["start"]) >= 5 and int(got["review"]) >= 1
 
 
+def test_the_folded_report_keeps_the_behaviour_change_line_in_view() -> None:
+    """#5306: the gate reads it from the visible closing lines."""
+    said = "Behaviour change: no (test_login)"
+    assert said in cv.folded_report(f"SATISFIED: yes\n{said}\n").split("<details>")[0]
+
+
 def test_a_pass_without_requested_says_start_unknown_and_a_failed_edit_only_warns(
     pass_run, capsys
 ) -> None:
@@ -166,7 +172,17 @@ def test_a_requested_later_than_the_pass_start_is_unknown_never_zero(pass_run) -
 
 def test_requested_reaches_the_pass_from_the_command_line(pass_run) -> None:
     brief, _, _, edits = pass_run
-    argv = ["verify", "--pr", "7", "--brief", str(brief), "--requested", str(time.time() - 4)]
+    argv = [
+        "verify",
+        "--model",
+        "m-test",
+        "--pr",
+        "7",
+        "--brief",
+        str(brief),
+        "--requested",
+        str(time.time() - 4),
+    ]
     assert cv.command(argv) == 0
     assert int(footer(edits[0][1])["start"]) >= 4
 
@@ -201,11 +217,14 @@ def test_no_post_prints_the_report_and_posts_and_edits_nothing(pass_run, capsys)
 
 def test_no_post_reaches_verify_from_the_command_line(pass_run) -> None:
     brief, _, posts, _ = pass_run
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief), "--no-post"]) == 0
+    assert (
+        cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--no-post"])
+        == 0
+    )
     assert not posts
 
 
 def test_without_no_post_a_pass_still_posts(pass_run) -> None:
     brief, _, posts, _ = pass_run
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
+    assert cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 0
     assert len(posts) == 1

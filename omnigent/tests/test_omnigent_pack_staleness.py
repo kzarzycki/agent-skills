@@ -115,10 +115,7 @@ def test_main_only_warns_whatever_the_project_sets(
 ) -> None:
     """The refusal setting is approvals.py's: here a stale script warns and the command runs on."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs" / "agents" / "loop.md").write_text(
-        "## Settings\n\n```yaml\nloop:\n  pack_staleness: refuse\n```\n"
-    )
+    (tmp_path / ".gatekeeper.yml").write_text("loop:\n  pack_staleness: refuse\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(agent, "pack_behind", lambda _: None)
     quiet = agent.main(["signature"])

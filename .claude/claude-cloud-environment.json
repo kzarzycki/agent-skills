@@ -1,0 +1,15 @@
+{
+  "name": "agent-skills-dev",
+  "agy_proxy_auth": true,
+  "network": {
+    "access": "default",
+    "allowed_hosts": [
+      "antigravity.google",
+      "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+      "chatgpt.com",
+      "*.chatgpt.com",
+      "auth.openai.com",
+      "api.openai.com"
+    ]
+  }
+}

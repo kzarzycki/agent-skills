@@ -8,8 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +42,7 @@ def setup(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "HOME": str(tmp_path),
         "GH_QUOTA_LOG": str(log),
         "OMNIGENT_SESSION_ID": "s1",
-        "SECRET_ENV": "never-logged",
+        "SECRET_ENV": "never-logged",  # pragma: allowlist secret
     }
     assert gq.install(shims, env["PATH"]) == 0
     return env, log
@@ -227,6 +229,34 @@ def test_a_shell_parent_names_the_command_that_ran_it(setup: tuple[dict[str, str
     assert parent.startswith("python3 -c import subprocess") and " > sh -c gh x; true" in parent
 
 
+SHIM_TOOLS = (
+    "sh",
+    "dirname",
+    "basename",
+    "head",
+    "grep",
+    "mkdir",
+    "date",
+    "hostname",
+    "uname",
+    "ps",
+    "cut",
+    "tr",
+    "sed",
+    "cksum",
+)
+
+
+def tools_only(tmp_path: Path) -> Path:
+    """A folder of the shim's own tools and no gh: a CI runner has a real gh in /usr/bin."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in SHIM_TOOLS:
+        if found := shutil.which(tool):
+            (tools / tool).symlink_to(found)
+    return tools
+
+
 def test_a_second_copy_is_skipped_and_no_real_gh_exits_127(
     setup: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:
@@ -242,27 +272,7 @@ def test_a_second_copy_is_skipped_and_no_real_gh_exits_127(
     assert (done.returncode, done.stdout) == (3, "out:status\n") and len(
         log.read_text().splitlines()
     ) == 1
-    tools = (
-        tmp_path / "tools"
-    )  # the shim's own tools and no gh: a CI runner has a real gh in /usr/bin
-    tools.mkdir()
-    for tool in (
-        "sh",
-        "dirname",
-        "basename",
-        "head",
-        "grep",
-        "mkdir",
-        "date",
-        "hostname",
-        "uname",
-        "ps",
-        "cut",
-        "tr",
-        "sed",
-    ):
-        if found := shutil.which(tool):
-            (tools / tool).symlink_to(found)
+    tools = tools_only(tmp_path)
     alone = {**env, "PATH": f"{tmp_path / 'shims'}:{other}:{tools}"}
     done = subprocess.run(
         ["gh", "status"], env=alone, capture_output=True, text=True, check=False, timeout=10
@@ -377,7 +387,7 @@ def test_a_token_past_the_parent_cut_leaves_no_part_of_itself(
         check=False,
         capture_output=True,
     )
-    assert "0123456789abcdef0123" not in log.read_text()
+    assert "0123456789abcdef0123" not in log.read_text()  # pragma: allowlist secret
 
 
 def test_spent_counts_nothing_for_a_step_back_to_an_earlier_window() -> None:
@@ -438,6 +448,21 @@ def test_a_long_interpreter_path_keeps_the_script_name(
         ["python3", str(script), "land", "--wait"], env=env, check=False, capture_output=True
     )
     assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land --wait"
+
+
+def test_a_macos_framework_python_is_logged_as_python3(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = setup
+    framework = tmp_path / "Python.app" / "Contents" / "MacOS"
+    framework.mkdir(parents=True)
+    (framework / "Python").symlink_to(sys.executable)
+    script = tmp_path / "approvals.py"
+    script.write_text("import subprocess; subprocess.run(['gh', 'x'])\n")
+    subprocess.run(
+        [str(framework / "Python"), str(script), "land"], env=env, check=False, capture_output=True
+    )
+    assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land"
 
 
 @pytest.mark.parametrize(
@@ -576,7 +601,9 @@ def test_install_warns_when_a_version_manager_shim_is_ahead(
     assert capsys.readouterr().err == ""
 
 
-def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path) -> None:
+def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(  # pragma: allowlist secret
+    tmp_path: Path,
+) -> None:
     real = tmp_path / "real"
     mise = tmp_path / "mise" / "shims"
     linked = tmp_path / "linked"
@@ -591,3 +618,296 @@ def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path
     binary.chmod(0o755)
     (linked / "gh").symlink_to(binary)
     assert gq.real_ghs(f"{mise}:{linked}:{real}") == [real / "gh"]
+
+
+# `gh api rate_limit` answers from a counter the headers of a real call disagree with (#4963). Each call reads the next
+# `used remaining reset` line of its bucket's file, the last one again once they run out.
+HEADERS_GH = """#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >>"$here/calls"
+case "$*" in
+"api rate_limit") echo '{"resources":{"core":{"limit":5000,"used":254,"remaining":4746,"reset":9}}}'; exit 0 ;;
+"api -i user") bucket=core ;;
+"api graphql -i "*) bucket=graphql ;;
+*) exit 1 ;;
+esac
+n=$(($(cat "$here/$bucket.n" 2>/dev/null || echo 0) + 1))
+echo $n >"$here/$bucket.n"
+line=$(sed -n "${n}p" "$here/$bucket")
+[ -n "$line" ] || line=$(tail -n 1 "$here/$bucket")
+set -- $line
+[ "$1" = none ] && { echo 'connect: refused' >&2; exit 1; }
+status='200 OK'
+code=0
+[ "$2" = 0 ] && { status='403 Forbidden'; code=1; }
+printf 'HTTP/2.0 %s\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\n' "$status" "$2"
+printf 'X-Ratelimit-Reset: %s\r\nx-ratelimit-used: %s\r\n\r\n{}\n' "$3" "$1"
+exit $code
+"""
+
+
+def headers_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **buckets: list[str]) -> Path:
+    (tmp_path / "gh").write_text(HEADERS_GH)
+    (tmp_path / "gh").chmod(0o755)
+    for bucket, lines in buckets.items():
+        (tmp_path / bucket).write_text("".join(f"{line}\n" for line in lines))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    return tmp_path / "calls"
+
+
+def run_rate(monkeypatch: pytest.MonkeyPatch, samples: int, bucket: str = "core") -> int:
+    """`rate` over exactly `samples` samples: a fake clock that each sleep moves a minute on."""
+    now = [0.0]
+    # the module's own `time`, never the real module's functions: another thread's sleep would move the clock
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr(gq, "time", clock)
+    return gq.main(["rate", "--minutes", str(samples - 1), "--every", "60", "--bucket", bucket])
+
+
+def test_rate_reads_the_headers_of_a_refused_call_not_rate_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls_made = headers_gh(tmp_path, monkeypatch, core=["5000 0 9"])
+    assert run_rate(monkeypatch, 2) == 0
+    out = capsys.readouterr().out
+    assert "core used 5000/5000, 0 left" in out and "4746" not in out
+    assert "core: 0 calls" in out
+    assert calls_made.read_text().splitlines() == ["api -i user", "api -i user"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "total"),
+    [
+        (
+            ["100 4900 9", "111 4889 9", "112 4888 9"],
+            10,
+        ),  # each answered sample's own call is left out
+        (
+            ["100 4900 9", "5000 0 9"],
+            4900,
+        ),  # a refused call is not counted by GitHub, so nothing to leave out
+        (
+            ["100 4900 9", "41 4959 99"],
+            40,
+        ),  # after a reset the new window's count holds the sample's call too
+    ],
+)
+def test_rate_leaves_its_own_calls_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lines: list[str],
+    total: int,
+) -> None:
+    headers_gh(tmp_path, monkeypatch, core=lines)
+    assert run_rate(monkeypatch, len(lines)) == 0
+    assert f"core: {total} calls" in capsys.readouterr().out
+
+
+def test_rate_samples_graphql_with_a_graphql_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls_made = headers_gh(tmp_path, monkeypatch, graphql=["10 4990 9", "31 4969 9"])
+    assert run_rate(monkeypatch, 2, "graphql") == 0
+    assert "graphql: 20 calls" in capsys.readouterr().out
+    assert all(call.startswith("api graphql -i ") for call in calls_made.read_text().splitlines())
+
+
+def test_rate_skips_a_reply_without_the_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    headers_gh(tmp_path, monkeypatch, core=["none", "100 4900 9"])
+    assert run_rate(monkeypatch, 2) == 1
+    err = capsys.readouterr().err
+    assert "core not read" in err and "connect: refused" in err
+    assert "too few" in err
+
+
+# A launcher wrapper: a `gh` script that looks `gh` up on PATH again, skipping only its own folder (#5373).
+# `{add}` lets a test model a launcher that puts a folder back on PATH before it looks.
+WRAPPER = """#!/bin/sh
+{add}
+own=$(cd "$(dirname "$0")" && pwd -P)
+ifs=$IFS
+IFS=:
+for dir in $PATH; do
+    [ -x "$dir/gh" ] && [ "$(cd "$dir" && pwd -P)" != "$own" ] || continue
+    IFS=$ifs
+    {run} "$dir/gh" "$@"
+    exit
+done
+echo "wrapper: no gh" >&2
+exit 127
+"""
+
+
+def wrapped(
+    env: dict[str, str], tmp_path: Path, *, run: str = "", add: str = "", first: bool = False
+) -> dict[str, str]:
+    """`env` with a launcher wrapper on PATH, behind the shim or (`first`) ahead of it."""
+    folder = tmp_path / "launcher"
+    folder.mkdir()
+    (folder / "gh").write_text(WRAPPER.format(run=run, add=add))
+    (folder / "gh").chmod(0o755)
+    shims, rest = env["PATH"].split(":", 1)
+    order = [str(folder), shims, rest] if first else [shims, str(folder), rest]
+    return {**env, "PATH": ":".join(order)}
+
+
+def call(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    # the timeout is what fails a recursion loop
+    return subprocess.run(
+        ["gh", *args], input="", env=env, capture_output=True, text=True, check=False, timeout=20
+    )
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["behind", "ahead"])
+@pytest.mark.parametrize("run", ["exec", ""], ids=["execs", "spawns"])
+def test_a_path_searching_wrapper_never_loops_and_counts_once(
+    setup: tuple[dict[str, str], Path], tmp_path: Path, run: str, first: bool
+) -> None:
+    env, log = setup
+    done = call(wrapped(env, tmp_path, run=run, first=first), "status")
+    assert (done.returncode, done.stdout) == (3, "out:status\n")
+    assert logged_args(log) == ["status"]
+
+
+@pytest.mark.parametrize("run", ["exec", ""], ids=["execs", "spawns"])
+def test_a_wrapper_that_puts_the_shim_back_on_path_reaches_the_next_gh(
+    setup: tuple[dict[str, str], Path], tmp_path: Path, run: str
+) -> None:
+    env, log = setup
+    add = f'PATH="{tmp_path / "shims"}:$PATH"'
+    done = call(wrapped(env, tmp_path, run=run, add=add), "status")
+    assert (done.returncode, done.stdout) == (3, "out:status\n")
+    assert logged_args(log) == ["status"]
+
+
+def test_a_wrapper_with_no_gh_to_reach_is_refused_not_looped(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = setup
+    add = f'PATH="{tmp_path / "shims"}:$PATH"'
+    env = wrapped(env, tmp_path, add=add)
+    (tmp_path / "real" / "gh").unlink()
+    env = {**env, "PATH": env["PATH"].replace("/usr/bin:/bin", str(tools_only(tmp_path)))}
+    done = call(env, "status")
+    assert done.returncode == 127 and "calling back into" in done.stderr
+
+
+def test_gh_quota_real_naming_a_wrapper_does_not_loop(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = setup
+    add = f'PATH="{tmp_path / "shims"}:$PATH"'
+    env = wrapped(env, tmp_path, add=add)
+    env = {**env, "GH_QUOTA_REAL": str(tmp_path / "launcher" / "gh")}
+    done = call(env, "status")
+    assert (done.returncode, done.stdout) == (3, "out:status\n")
+    assert logged_args(log) == ["status"]
+
+
+def test_a_binary_gh_keeps_the_shim_on_path_so_its_own_calls_count(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = setup
+    # a binary, as the real gh is: `sh` under the name gh, standing for gh running an extension that calls gh
+    real = tmp_path / "real" / "gh"
+    real.unlink()
+    shutil.copy(Path(shutil.which("sh") or "/bin/sh").resolve(), real)
+    real.chmod(0o755)
+    done = call(env, "-c", "command -v gh")
+    assert done.stdout == f"{tmp_path / 'shims' / 'gh'}\n"
+    done = call(env, "-c", "gh -c true")
+    assert done.returncode == 0 and logged_args(log)[-2:] == ["-c 'gh -c true'", "-c true"]
+
+
+def test_find_system_gh_takes_a_binary_over_a_wrapper_and_skips_every_shim(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = setup
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(SCRIPTS / "gh", other / "gh")
+    env = wrapped(env, tmp_path)
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    (binary / "gh").write_bytes(b"\x7fELF")
+    (binary / "gh").chmod(0o755)
+    path = f"{tmp_path / 'shims'}:{other}:{tmp_path / 'launcher'}:{binary}"
+    assert gq.find_system_gh(path) == binary / "gh"
+    assert gq.find_system_gh(f"{other}:{tmp_path / 'launcher'}") == tmp_path / "launcher" / "gh"
+    assert gq.find_system_gh(str(other)) is None
+
+
+def test_rate_runs_the_launcher_ahead_of_a_binary_gh_and_skips_every_shim(
+    setup: tuple[dict[str, str], Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, log = setup
+    # the next gh answers only with the credential the launcher sets; a binary gh behind them has none
+    (tmp_path / "real" / "gh").write_text(
+        '#!/bin/sh\n[ -n "$LAUNCHER_TOKEN" ] || exit 4\n'
+        "printf 'X-Ratelimit-Limit: 5000\\nX-Ratelimit-Remaining: 4999\\n"
+        "X-Ratelimit-Used: 1\\nX-Ratelimit-Reset: 9\\n\\n'\n"
+    )
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(SCRIPTS / "gh", other / "gh")
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    shutil.copy(Path(shutil.which("false") or "/bin/false").resolve(), binary / "gh")
+    env = wrapped(env, tmp_path, add="export LAUNCHER_TOKEN=1", first=True)
+    monkeypatch.delenv("LAUNCHER_TOKEN", raising=False)
+    monkeypatch.setenv("PATH", f"{other}:{env['PATH']}:{binary}")
+    monkeypatch.setenv("HOME", env["HOME"])
+    monkeypatch.setenv("GH_QUOTA_LOG", str(log))
+    assert gq.read_headers("core")[0]["used"] == 1
+    assert not log.exists()
+
+
+def test_rate_through_a_wrapper_logs_nothing(
+    setup: tuple[dict[str, str], Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, log = setup
+    (tmp_path / "real" / "gh").write_text(
+        "#!/bin/sh\nprintf 'X-Ratelimit-Limit: 5000\\nX-Ratelimit-Remaining: 4999\\n"
+        "X-Ratelimit-Used: 1\\nX-Ratelimit-Reset: 9\\n\\n'\n"
+    )
+    env = wrapped(env, tmp_path, first=True)
+    for name in ("PATH", "HOME", "GH_QUOTA_LOG"):
+        monkeypatch.setenv(name, env[name])
+    found, own = gq.read_headers("core")
+    assert (found["used"], own) == (1, 1)
+    assert not log.exists()
+
+
+def test_a_script_gh_runs_without_any_shim_folder_on_path(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = setup
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(SCRIPTS / "gh", other / "gh")
+    (tmp_path / "real" / "gh").write_text('#!/bin/sh\nprintf "%s" "$PATH"\n')
+    shims, rest = env["PATH"].split(":", 1)
+    done = call({**env, "PATH": f"{shims}:{other}:{rest}"}, "status")
+    assert done.stdout == rest
+
+
+def test_a_pr_created_through_a_calling_back_wrapper_is_recorded_once(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = setup
+    (tmp_path / "real" / "gh").write_text("#!/bin/sh\necho https://github.com/o/r/pull/7\n")
+    driver = tmp_path / "driver.py"
+    seen = tmp_path / "recorded"
+    driver.write_text(
+        f"import sys\nopen({str(seen)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+    )
+    env = wrapped(env, tmp_path, add=f'PATH="{tmp_path / "shims"}:$PATH"')
+    env = {**env, "GH_QUOTA_OMNIGENT": str(driver)}
+    env["PATH"] += f":{Path(sys.executable).parent}"
+    assert call(env, "pr", "create").returncode == 0
+    assert seen.read_text() == "own-pr o/r#7\n"

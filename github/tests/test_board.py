@@ -85,8 +85,51 @@ def test_an_approved_spec_is_ready_whatever_earlier_column_the_board_shows() -> 
     assert board.column_of(_repo(["P"], [("P", "Build")], ("approved:spec",))) == "Build"
 
 
-def test_the_owner_moving_a_parked_spec_to_ready_shows() -> None:
-    assert board.column_of(_repo(["P"], [("P", "Ready")], ("needs-owner",))) == "Ready"
+def test_ready_on_the_board_alone_is_no_approval() -> None:
+    waits = lambda: "#5 has no approved spec"
+    shown = [("P", "Ready")]
+    assert board.column_of(_repo(["P"], shown, ("needs-owner",)), None, waits) == "Needs owner"
+    assert board.column_of(_repo(["P"], shown), None, waits) == "Intent"
+    # a spec the policy approves carries no label; a later column is not questioned
+    assert board.column_of(_repo(["P"], shown), None, lambda: None) == "Ready"
+    assert board.column_of(_repo(["P"], [("P", "Build")]), None, waits) == "Build"
+
+
+def test_a_parked_issue_reads_as_the_owners() -> None:
+    held = ("approved:spec", "loop:hold")
+    assert board.column_of(_repo(["P"], [("P", "Intent")], held)) == "Needs owner"
+
+
+@pytest.fixture
+def moves(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple]:
+    """Every board write, with `Ready` shown as `To do`; #5's spec is not approved, #6's is."""
+    calls: list[tuple] = []
+    (tmp_path / ".gatekeeper.yml").write_text("tracker:\n  board:\n    Ready: To do\n")
+    monkeypatch.setattr(board, "toplevel", lambda: tmp_path)
+    monkeypatch.setattr(board, "one_repo", lambda: None)
+    monkeypatch.setattr(board, "set_field", lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        board, "spec_unapproved", lambda n: "#5 has no approved spec" if n == 5 else None
+    )
+    return calls
+
+
+@pytest.mark.parametrize("args", [["Ready"], ["To do"], ["field", "Status", "To do"]])
+def test_an_unapproved_issue_is_refused_at_ready_and_nothing_is_written(
+    moves: list[tuple], capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    def main(number: str) -> int:
+        return board.main([number, *args] if len(args) == 1 else [args[0], number, *args[1:]])
+
+    assert main("5") == 1 and moves == []
+    assert "#5 has no approved spec" in capsys.readouterr().err
+    assert main("6") == 0 and moves == [(6, "Status", "To do")]
+
+
+def test_an_unapproved_issue_moves_to_any_other_column(moves: list[tuple]) -> None:
+    assert [board.main(["5", name]) for name in ("Intent", "Needs owner")] == [0, 0]
+    assert board.main(["field", "5", "Risk", "High"]) == 0
+    assert len(moves) == 3
 
 
 def test_a_landed_change_waiting_for_its_signoff_reads_after_verify() -> None:
@@ -102,21 +145,16 @@ def test_a_board_column_the_loop_does_not_name_is_printed_as_is() -> None:
     assert board.column_of(_repo(["P"], [("P", "Backlog")], ("approved:spec",))) == "Backlog"
 
 
-# --- the tracker file's mapping of loop columns to the board's ---
+# --- .gatekeeper.yml's tracker: mapping of loop columns to the board's ---
 
-MAPPED = """# Issue tracker
+MAPPED = """tracker:
+  board:
+    Build: In progress
+    Verify: In progress
+    Sign-off: In review
 
-## Settings
-
-```yaml
-board:
-  Build: In progress
-  Verify: In progress
-  Sign-off: In review
-
-components:
-  web: ""
-```
+  components:
+    web: ""
 """
 
 
@@ -126,7 +164,7 @@ def test_the_tracker_maps_loop_columns_to_board_columns() -> None:
         "Verify": "In progress",
         "Sign-off": "In review",
     }
-    assert board.mapping(None) == board.mapping("## Settings\n\n```yaml\n```\n") == {}
+    assert board.mapping(None) == board.mapping('tracker:\n  components:\n    web: ""\n') == {}
 
 
 def test_column_reads_a_shared_board_column_as_its_earliest_loop_column() -> None:
@@ -143,9 +181,9 @@ def test_column_reads_a_shared_board_column_as_its_earliest_loop_column() -> Non
 def test_a_move_takes_the_loops_name_and_sets_the_mapped_column(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(MAPPED)
+    (tmp_path / ".gatekeeper.yml").write_text(MAPPED)
     monkeypatch.setattr(board, "toplevel", lambda: tmp_path)
+    monkeypatch.setattr(board, "spec_unapproved", lambda _issue: None)
     moved: list[tuple[int, str]] = []
     monkeypatch.setattr(board, "move", lambda issue, column: moved.append((issue, column)))
     assert [board.main(["5", name]) for name in ("Verify", "Sign-off", "Ready", "Backlog")] == [

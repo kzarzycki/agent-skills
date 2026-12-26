@@ -1,10 +1,12 @@
-"""This repo's own docs/agents/ files parse with the approvals.py it ships and with the copy apm installed
+"""This repo's own .gatekeeper.yml parses with the approvals.py it ships and with the copy apm installed
 (.agents/plugins or .claude/skills), which is what lands this repo's PRs, so a settings change either copy can't read
 fails here instead of refusing every land in this repo (#548, #613)."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -37,6 +39,14 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
     monkeypatch.setattr(approvals, "toplevel", lambda: REPOSITORY)
+    if str(getattr(approvals, "POLICY", "")) != ".gatekeeper.yml":
+        # the installed pack is the released tag apm.yml pins: one before .gatekeeper.yml (#4039) reads the
+        # docs/agents/ files this repo no longer has, until the release and the pack bump
+        assert copy == "installed", "the shipped gatekeeper reads .gatekeeper.yml"
+        pytest.skip(f"the installed pack predates .gatekeeper.yml: it reads {approvals.POLICY}")
+    # the checkout's own file, not origin/main's: this repo's policy as the change ships it (the PR that adds the
+    # file has none on its base)
+    monkeypatch.setenv(approvals.WORKING_TREE_POLICY, "1")
     try:
         tracker, policy = approvals.project()
     except approvals.Refused as refusal:
@@ -45,12 +55,17 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
         if copy == "installed" and "unknown setting" in str(refusal):
             pytest.skip(f"the installed pack predates a setting the docs use: {refusal}")
         raise
-    assert approvals.settings(policy)["risk"]["paths"]
+    risk = approvals.settings(policy).get("risk", {})
+    if copy == "installed" and "levels" not in risk:
+        pytest.skip(
+            "the installed pack predates `risk.levels`: it ignores the table until the pin moves"
+        )
+    assert any(level.get("when", {}).get("paths") for level in risk["levels"])
     # settings() takes any string for `gate`; gate() is what local-ci refuses a malformed one with
     assert approvals.gate()[1]
     assert approvals.tracker_settings(tracker)
     assert approvals.label_names(tracker)["component"]
-    # qualify's QUALIFY_TIMEOUT exit (tools/capability_pack/cli.py), so a gate timed out on a loaded host is a
+    # qualify's QUALIFY_TIMEOUT exit (the vendoring tool's cli.py), so a gate timed out on a loaded host is a
     # machine fault local-ci refuses, never a red gate (#851)
     assert approvals.settings(policy).get("machine_exit") == 78
 
@@ -58,11 +73,17 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
 def test_hook_script_the_settings_name_is_tracked() -> None:
     """A fresh checkout must hold the script settings.json runs, or every Bash call fails (#1432)."""
     root = Path(__file__).resolve().parents[1]
-    script = ".claude/hooks/engineering-hooks/hooks/heavy_run_guard.py"
-    tracked = subprocess.run(
-        ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
-    )
-    assert tracked.stdout.strip() == script
+    settings = json.loads((root / ".claude" / "settings.json").read_text())
+    commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+    # every hook script the settings run, whatever package the pinned release ships it under
+    scripts = sorted({m for c in commands for m in re.findall(r"\.claude/hooks/[\w./-]+\.py", c)})
+    assert scripts, "settings.json names no .claude/hooks script"
+    for script in scripts:
+        assert (root / script).is_file(), f"{script} is named by settings.json but missing"
+        tracked = subprocess.run(
+            ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
+        )
+        assert tracked.stdout.strip() == script, f"{script} is not git-tracked"
     # --no-index: git skips ignore rules for a tracked path, so the plain command passes with the ignore line back
     ignored = subprocess.run(
         ["git", "check-ignore", "-q", "--no-index", ".claude/hooks"], cwd=root, check=False
@@ -79,7 +100,7 @@ def test_every_plugin_has_a_component() -> None:
     assert spec and spec.loader
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
-    tracker = (REPOSITORY / "docs/agents/issue-tracker.md").read_text()
+    tracker = (REPOSITORY / ".gatekeeper.yml").read_text()
     components = {
         name.removeprefix("area:") for name in approvals.label_names(tracker)["component"]
     }
@@ -97,7 +118,7 @@ def test_breakglass_smoke_is_the_gate_and_check_land_is_gone() -> None:
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
     # this checkout's file, not project()'s origin/main copy, so the test judges the change it ships with
-    policy = approvals.Policy((REPOSITORY / "docs" / "agents" / "gatekeeper.md").read_text())
+    policy = approvals.Policy((REPOSITORY / ".gatekeeper.yml").read_text())
     assert approvals.breakglass_settings(policy)["smoke"] == approvals.settings(policy)["gate"]
     assert "mise run check-fast" in approvals.settings(policy)["gate"]
     tasks = tomllib.loads((REPOSITORY / "mise.toml").read_text())["tasks"]
