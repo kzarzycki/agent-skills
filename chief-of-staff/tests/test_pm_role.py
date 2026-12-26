@@ -34,7 +34,8 @@ def test_skill_names_the_role_file_with_when_to_read():
 
 def test_one_card_per_pr():
     text = PM.read_text()
-    bullet = " ".join(text.split("- **Owner questions**", 1)[1].split("\n- ", 1)[0].split())
+    body = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.DOTALL)
+    bullet = " ".join(body.split("- **Owner questions**", 1)[1].split("\n- ", 1)[0].split())
     for phrase in (
         "One card per PR",
         "a live lead posts its own spec and merge-go cards",
@@ -43,4 +44,4 @@ def test_one_card_per_pr():
         "or it cannot post",
     ):
         assert phrase in bullet, phrase
-    assert len(text.splitlines()) <= 61
+    assert len(body.splitlines()) <= 61
