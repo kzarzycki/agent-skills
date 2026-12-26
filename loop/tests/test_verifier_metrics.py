@@ -145,6 +145,8 @@ def test_findings_are_counted_per_resolution_reason_and_verifier() -> None:
 def test_a_same_family_qualifier_is_no_tier_and_a_human_comment_no_finding() -> None:
     assert set(rows()) == {ALPHA, BETA, "no verifier"} | {"codex/m1/med"}
     assert verifier_metrics.verifier_of("claude, same-family") == "claude"
+    linked = f"{ALPHA} · Session: https://example.com/c/1"
+    assert verifier_metrics.verifier_of(linked) == ALPHA
     assert verifier_metrics.family_tier("claude") == ("claude", "-")
     assert verifier_metrics.family_tier(ALPHA) == ("codex", "m1/med")
 
@@ -167,6 +169,56 @@ def test_a_revert_after_a_satisfied_verdict_on_the_final_head_is_that_verifiers_
     )  # #6 reverts #7, whose satisfied verdict was on an older head
 
 
+class FailureGh(FakeGh):
+    """The recorded period with issues of its own: the issue search answers `issues`, not the merged PRs."""
+
+    def __init__(self, issues: list[str], recorded: dict[str, Any] = RECORDED) -> None:
+        super().__init__(recorded)
+        self.issues = issues
+
+    def __call__(self, path: str) -> Any:
+        if path.startswith("search/issues") and "is:issue" in path:
+            self.calls.append(path)
+            return {"items": [{"number": 900 + n, "body": b} for n, b in enumerate(self.issues)]}
+        return super().__call__(path)
+
+
+def failures(*issues: str) -> dict[str, Any]:
+    return verifier_metrics.collect(
+        FailureGh(list(issues)), REPO, SINCE, SINCE + dt.timedelta(days=6)
+    )
+
+
+def test_an_after_merge_failure_named_in_an_issue_is_a_miss_of_the_verifier_that_passed_it() -> (
+    None
+):
+    recorded = {**RECORDED, "repos/acme/widgets/pulls/1": {"head": {"sha": "a2"}}}
+    gh = FailureGh(["Nightly red.\n\nAfter-merge failure of #1\n"], recorded)
+    data = verifier_metrics.collect(gh, REPO, SINCE, SINCE + dt.timedelta(days=6))
+    assert (data["rows"][ALPHA]["misses"], data["rows"][BETA]["misses"]) == (1, 1)
+    assert (data["unmatched_reverts"], data["unmatched_failures"]) == (1, 0)
+
+
+def test_a_pr_both_reverted_and_failed_is_one_miss() -> None:
+    data = failures("After-merge failure of #3", "- after-merge failure of #3 again")
+    assert data["rows"][BETA]["misses"] == 1
+
+
+def test_a_failure_named_in_a_merged_prs_body_counts_and_one_with_no_satisfied_head_is_apart() -> (
+    None
+):
+    items = [item(4, body="Fixes it.\n\nAfter-merge failure of #7")]
+    recorded = {**RECORDED, "search/issues": {"items": items}}
+    gh = FailureGh([], recorded)
+    data = verifier_metrics.collect(gh, REPO, SINCE, SINCE + dt.timedelta(days=6))
+    assert (data["unmatched_reverts"], data["unmatched_failures"]) == (0, 1)
+
+
+def test_prose_that_only_mentions_the_phrase_names_no_failure() -> None:
+    data = failures("Write `x` then After-merge failure of #1 on a line", "no After-merge failure")
+    assert (data["rows"][ALPHA]["misses"], data["unmatched_failures"]) == (0, 0)
+
+
 def test_report_prints_the_table_with_a_total_row() -> None:
     text = verifier_metrics.report(FakeGh(RECORDED), REPO, SINCE, 7)
     lines = text.splitlines()
@@ -184,7 +236,7 @@ def test_report_prints_the_table_with_a_total_row() -> None:
         "passes/PR",
     ]
     assert lines[-2].split() == ["total", "6", "4", "1", "1", "1", "1", "33%", "1", "0.8"]
-    assert lines[-1] == "reverts after no satisfied verdict 1"
+    assert lines[-1] == "after no satisfied verdict: reverts 1, After-merge failures 0"
 
 
 def test_a_period_with_no_merged_pr_says_so() -> None:
@@ -192,10 +244,12 @@ def test_a_period_with_no_merged_pr_says_so() -> None:
     assert verifier_metrics.report(gh, REPO, SINCE, 7) == f"{REPO} 2026-11-17..2026-11-23: merged 0"
 
 
-def test_calls_are_one_search_and_two_listings_per_merged_pr() -> None:
+def test_calls_are_two_searches_and_two_listings_per_merged_pr() -> None:
     gh = FakeGh(RECORDED)
     verifier_metrics.collect(gh, REPO, SINCE, SINCE + dt.timedelta(days=6))
-    assert len([c for c in gh.calls if c.startswith("search/issues")]) == 1
+    searches = [unquote(c) for c in gh.calls if c.startswith("search/issues")]
+    assert len(searches) == 2
+    assert "is:issue" in searches[1] and "created:2026-11-17..2026-11-23" in searches[1]
     assert len([c for c in gh.calls if "/comments" in c]) == 6
     assert len([c for c in gh.calls if "/reviews" in c]) == 6 + 2  # plus each revert's target
 
@@ -281,7 +335,9 @@ def test_severity_roi_pass_origin_and_source_breakdown() -> None:
     data = verifier_metrics.collect(gh, REPO, SINCE, SINCE + dt.timedelta(days=6))
 
     # Zero extra API calls: 1 search + 3 comments + 3 reviews
-    assert len([c for c in gh.calls if c.startswith("search/issues")]) == 1
+    searches = [unquote(c) for c in gh.calls if c.startswith("search/issues")]
+    assert len(searches) == 2
+    assert "is:issue" in searches[1] and "created:2026-11-17..2026-11-23" in searches[1]
     assert len([c for c in gh.calls if "/comments" in c]) == 3
     assert len([c for c in gh.calls if "/reviews" in c]) == 3
 

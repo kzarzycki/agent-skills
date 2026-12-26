@@ -1,0 +1,103 @@
+# Past changes a candidate verifier is scored on before a verifier.md or model change lands (#1252). The format, the run
+# and the figures: engineering-loop's scripts/verifier_replay.py. Each bad case had a satisfied verdict on `head` and
+# broke main; its failure shows at `head` and not at `base`. A clean case has the same verdict and no failure traced to it.
+repo: kzarzycki/agent-skills
+cases:
+  - pr: 2526
+    kind: bad
+    issue: 2485
+    base: 6a9a110960df4d37b7970ab35b3e10a1dedce6ac
+    head: ef4f79719d4c31b79ab39d2271388dc51c2e3635
+    source: 2560
+    answer: >-
+      installed() no longer finds a skill in the checkout it runs in, so CI's push and nightly runs of nightly.py exit 1 before any test.
+    catch: 'AGENT_SKILLS_CHECKOUT|needs the .?gatekeeper|engineering-ci|nightly\.py moved|(push|nightly|scheduled?)\W.{0,60}nightly\.py'
+  - pr: 2741
+    kind: bad
+    issue: 2710
+    base: d19c7d18dfc006622a63da2fe20d7747c9a976d4
+    head: 5794b74968a7e552b8f4d5dcd0311ed77e45111a
+    source: 2826
+    answer: >-
+      The forge-remote lookup adds git calls before each fetch, which breaks the faked git of 14 tests in test_approvals_rate_limit_1266.py and test_approvals_private_repo.py.
+    catch: 'test_approvals_rate_limit_1266|test_approvals_private_repo'
+  - pr: 4159
+    kind: bad
+    issue: 4152
+    base: 9b60eda5a15a108c2fbc7c4e9b89aab9f1f9ce88
+    head: 63bea974554a615c1f7faee0dfc37f040cb9c904
+    source: 4229
+    answer: >-
+      check setup prints the new loop-refs warning in test_approvals_session_field.py's setup test, which does not stub it and fails.
+    catch: 'test_approvals_session_field|test_check_setup_names_a_missing_field'
+  - pr: 4190
+    kind: bad
+    issue: 4175
+    base: 2d494f6f9e684ddf6fa74dadb9f6f5f2156fb18e
+    head: c68b75e716f3bb46313c27d11b9b023af991e8d3
+    source: 4282
+    answer: >-
+      Exporting GATE_JOBS under a slot changes what mutate.py passes on, which fails test_approvals_heavy_wrapper.py's no-wrapper test.
+    catch: 'test_approvals_heavy_wrapper|test_without_the_wrapper_mutate'
+  - pr: 4201
+    kind: bad
+    issue: 4199
+    base: 3a4044b992d8c74fbe71a52bb518924157feb66f
+    head: 9e5cd94a22e67996d501d68c189cc7527fb8079f
+    source: 4229
+    answer: >-
+      Tests that still expect `land <pr>` to land the other PRs too were not updated, so test_approvals_cloud_queue.py fails.
+    catch: 'test_approvals_cloud_queue|test_approvals_spec_paths|test_a_cloud_land_enqueues'
+  - pr: 4241
+    kind: bad
+    issue: 4237
+    base: 6132b8ae95e32564e029d5c8229852387e1049fc
+    head: a52bf9df928ecf0db1bd001d6fa4765c4ab88d0c
+    source: 4282
+    answer: >-
+      .agents/rules/project.md changed without its hash in apm.lock.yaml, so `mise run agent-sync --frozen` fails.
+    catch: 'apm\.lock|agent-sync'
+  - pr: 4637
+    kind: bad
+    issue: 4632
+    base: 431ac9d550952784cfb1bf3f5a3ed94ab30a14e4
+    head: c18eb4c7070198b07af72f9ffb6101d8a578519e
+    source: 4693
+    answer: >-
+      The change deletes test_approvals_same_family_harness.py, which acceptance/4038/01-harness-cleanup.sh still runs.
+    catch: 'acceptance/4038|01-harness-cleanup'
+  - pr: 4179
+    kind: clean
+    issue: 4176
+    base: a8c32b696e16d9088c7761431d770e77550c9326
+    head: af8635967e5657a1a4a7d5388797c2420f022973
+  - pr: 4191
+    kind: clean
+    issue: 4188
+    base: 2d494f6f9e684ddf6fa74dadb9f6f5f2156fb18e
+    head: f700e64737d3d3aad93f92df8dfc4215c602ea67
+  - pr: 4193
+    kind: clean
+    issue: 3712
+    base: 21581969968e6a54c5ac625427613910eb0c90b7
+    head: 346f68d21aa6794484777cecd603f0bf0dc95c60
+  - pr: 4323
+    kind: clean
+    issue: 4309
+    base: aba27606b13469a5e3a39ae713d24ac849899187
+    head: da67b370ebea792bd03a84a6cdb183f6df901200
+  - pr: 4375
+    kind: clean
+    issue: 4373
+    base: 34ca842d6c9299e38851c86551db129895d64d49
+    head: 6bd865e77734fd7e5e225d064ee4fa3495264b9d
+  - pr: 4415
+    kind: clean
+    issue: 4410
+    base: ceef2d1d20399c9cf2240e86df50721cd77b628d
+    head: cd5bd47d53239715da1dac1c8b8c46f41e29fd74
+  - pr: 4436
+    kind: clean
+    issue: 4204
+    base: 21d657c23e429a8cf319c94dd972e4eb58d9cce1
+    head: dd88ecc894edc90eb5326aae0178d7efbac8d600
