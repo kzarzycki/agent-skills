@@ -10694,3 +10694,503 @@ def test_verifier_brief_pins_explicit_report_path(
         brief=brief,
     )
     assert "Report path:" not in worker
+
+
+@pytest.mark.parametrize(
+    ("session_extra", "history"),
+    [
+        # Archived while still in awaiting_approval (even with unread or brief-only history).
+        ({"archived": True, "status": "awaiting_approval"}, None),
+        # Archiving flips awaiting_approval -> idle with omnigent.intentionally_stopped=true
+        # and no assistant reply was ever produced (#5468).
+        (
+            {
+                "archived": True,
+                "status": "idle",
+                "labels": {
+                    "omni.role": "verifier",
+                    "omni.pr": "o/r#7",
+                    "omni.head": "a" * 40,
+                    "omnigent.intentionally_stopped": "true",
+                },
+            },
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+        ),
+        # Archived unbriefed verifier still does not block (#4778).
+        ({"archived": True, "status": "idle"}, [{"type": "resource_event"}]),
+        # Exact 4-item Codex stalled history: resource_event, user brief, commentary assistant
+        # preamble, and a function_call with no function_call_output or final_answer (#5468).
+        (
+            {
+                "archived": True,
+                "status": "idle",
+                "labels": {
+                    "omni.role": "verifier",
+                    "omni.pr": "o/r#7",
+                    "omni.head": "a" * 40,
+                    "omnigent.intentionally_stopped": "true",
+                },
+            },
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "I'll inspect the diff..."}],
+                },
+                {"type": "function_call", "name": "shell"},
+            ],
+        ),
+        # Unphased harness (Claude / Antigravity) mid-turn assistant preamble followed by a
+        # stalled function_call with no subsequent turn-ending assistant reply (#5468).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+        ),
+    ],
+)
+def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_extra: dict,
+    history: list[dict] | None,
+) -> None:
+    """An archived verifier that stalled in awaiting_approval or stopped before any assistant reply
+    does not block a fresh verifier start on the same (PR, head, harness) (#5468)."""
+    head = "a" * 40
+    sessions_path = "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
+    earlier = {
+        "id": "stalled-1",
+        "status": "idle",
+        "harness": "codex",
+        "labels": {"omni.role": "verifier", "omni.pr": "o/r#7", "omni.head": head},
+        **session_extra,
+    }
+    og = Posting()
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == sessions_path:
+            return {"data": [earlier]}
+        return real(method, path, *a)
+
+    og.call = call
+    if history is not None:
+        og.sessions["stalled-1"] = history
+    monkeypatch.setattr(omnigent_agent, "pr_head_sha", lambda ref: head if ref == "o/r#7" else "")
+    sid, _ = omnigent_agent.start(
+        og,
+        "codex",
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        "/x/engineering-loop/verifier.md",
+        0,
+        about=omnigent_agent.pr_ref("o/r#7"),
+    )
+    assert sid and sid != "stalled-1"
+
+
+@pytest.mark.parametrize(
+    ("session_extra", "history"),
+    [
+        # Live awaiting_approval verifier still blocks so concurrent starts never race.
+        (
+            {"archived": False, "status": "awaiting_approval"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+            ],
+        ),
+        # Archived idle verifier with a completed unphased assistant pass still blocks (#2987).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+            ],
+        ),
+        # Archived Codex verifier ending with phase="final_answer" still blocks (#5468).
+        (
+            {"archived": True, "status": "idle"},
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "verify PR"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "Checking diff..."}],
+                },
+                {"type": "function_call", "name": "shell"},
+                {"type": "function_call_output", "output": "ok"},
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: 0 blocker, 0 major"}],
+                },
+            ],
+        ),
+    ],
+)
+def test_live_awaiting_approval_or_completed_archived_verifier_still_blocks_5468(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_extra: dict,
+    history: list[dict],
+) -> None:
+    """Live awaiting_approval verifiers and archived verifiers with an assistant pass still block (#5468)."""
+    head = "a" * 40
+    sessions_path = "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
+    earlier = {
+        "id": "first",
+        "status": "idle",
+        "harness": "codex",
+        "labels": {"omni.role": "verifier", "omni.pr": "o/r#7", "omni.head": head},
+        **session_extra,
+    }
+    og = Posting()
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == sessions_path:
+            return {"data": [earlier]}
+        return real(method, path, *a)
+
+    og.call = call
+    og.sessions["first"] = history
+    monkeypatch.setattr(omnigent_agent, "pr_head_sha", lambda ref: head if ref == "o/r#7" else "")
+    with pytest.raises(
+        omnigent_agent.Fail, match=rf"PR o/r#7 head {head[:12]} .*{og.base}/c/first"
+    ):
+        omnigent_agent.start(
+            og,
+            "codex",
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            "/x/engineering-loop/verifier.md",
+            0,
+            about=omnigent_agent.pr_ref("o/r#7"),
+        )
+    assert not og.bodies
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        # 1. Terminal phase="commentary" with no following function_call -> no completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "Inspecting diff..."}],
+                },
+            ],
+            False,
+        ),
+        # 2. phase="final_answer" followed by later activity -> still counts as a completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+            True,
+        ),
+        # 3. Bare user brief with no assistant item -> no completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+            ],
+            False,
+        ),
+        # 4. Unphased assistant answer followed by a follow-up user turn that stalled -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "follow up"}],
+                },
+                {"type": "function_call", "name": "bash"},
+            ],
+            True,
+        ),
+        # 5. Trailing resource_event after a completed unphased assistant answer -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "resource_event"},
+            ],
+            True,
+        ),
+        # 6a. Trailing reasoning item after a completed unphased assistant answer -> completed pass.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {"type": "reasoning"},
+            ],
+            True,
+        ),
+        # 6b. Reasoning item between an unphased assistant preamble and a function_call -> preamble only.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Running checks..."}],
+                },
+                {"type": "reasoning"},
+                {"type": "function_call", "name": "bash"},
+            ],
+            False,
+        ),
+    ],
+)
+def test_turn_ending_assistant_and_completed_pass_cases_5468(
+    history: list[dict], expected: bool
+) -> None:
+    """_turn_ending_assistant and completed_pass agree on all edge cases (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [{**item, "id": f"i{idx}"} for idx, item in enumerate(history)]
+    assert omnigent_agent._turn_ending_assistant(history) is expected
+    assert omnigent_agent.completed_pass(og, "s0") is expected
+
+
+def _tool_turn(pairs: int) -> list[dict]:
+    """Synthetic tool-call/output pairs plus a trailing stalled call (2*pairs + 1 items)."""
+    items: list[dict] = []
+    for n in range(pairs):
+        items.append({"type": "function_call", "name": f"tool_{n}"})
+        items.append({"type": "function_call_output", "output": "ok"})
+    items.append({"type": "function_call", "name": "stalled"})
+    return items
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        # 1. Completed phase="final_answer" older than 100 newer items -> still blocks.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                *_tool_turn(52),
+            ],
+            True,
+        ),
+        # 2. Completed unphased turn older than 100 newer items -> still blocks.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "follow up"}],
+                },
+                *_tool_turn(52),
+            ],
+            True,
+        ),
+        # 3a. Unphased preamble at the end of the older page followed by a function_call at the
+        # start of the newer 100-item page (no subsequent completed turn) -> does NOT block.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                # Exactly 100 newer items so the preamble is the newest item of page 2 and the
+                # first function_call is the oldest item of page 1.
+                {"type": "function_call", "name": "first_on_page_1"},
+                {"type": "function_call_output", "output": "ok"},
+                *_tool_turn(48),
+                {"type": "function_call_output", "output": "ok"},
+            ],
+            False,
+        ),
+        # 3b. Same page boundary with a reasoning item at the start of the newer page before the
+        # function_call -> still recognized as a preamble, does NOT block.
+        (
+            [
+                {"type": "resource_event"},
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "go"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Let me run the checks..."}],
+                },
+                {"type": "reasoning"},
+                {"type": "function_call", "name": "after_reasoning"},
+                *_tool_turn(48),
+                {"type": "function_call_output", "output": "ok"},
+            ],
+            False,
+        ),
+    ],
+)
+def test_completed_pass_paginates_older_history_5468(history: list[dict], expected: bool) -> None:
+    """completed_pass walks older pages via Omnigent.older and carries next-item context across
+    page boundaries (>100 items) (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [{**item, "id": f"i{idx}"} for idx, item in enumerate(history)]
+    assert len(og.sessions["s0"]) > 100
+    assert omnigent_agent.completed_pass(og, "s0") is expected
+
+
+def test_completed_pass_older_page_read_failure_fails_closed_5468() -> None:
+    """A read failure while fetching an older page causes completed_pass to refuse conservatively
+    (return True) (#5468)."""
+    og = FakeOmnigent()
+    og.sessions["s0"] = [
+        {"id": f"i{idx}", "type": "function_call", "name": f"t{idx}"} for idx in range(105)
+    ]
+    real_older = og.older
+    calls: list[str] = []
+
+    def failing_second_page(sid: str, after: str = "") -> dict:
+        calls.append(after)
+        if after:
+            raise omnigent_agent.Fail(f"GET /v1/sessions/{sid}/items?after={after}: HTTP 503")
+        return real_older(sid, after)
+
+    og.older = failing_second_page
+    assert omnigent_agent.completed_pass(og, "s0") is True
+    assert len(calls) == 2 and calls[0] == "" and calls[1] != ""

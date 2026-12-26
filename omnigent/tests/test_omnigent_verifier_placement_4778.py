@@ -4,8 +4,9 @@ the head, and a host that had to wait for capacity takes a start only once its r
 
 What an earlier verifier session on the same head does to a Codex start, by its history:
 - only its opening `resource_event` (never briefed): no pass; the start goes ahead.
-- a brief (a user message), harness Codex, live or archived: refused, "a second codex pass".
-- a brief, harness unknown, live or archived: refused, "a second pass (its harness unknown)".
+- archived in `awaiting_approval`, or archived without a completed assistant turn (no assistant reply, only `phase="commentary"`, or only an unphased mid-turn preamble before a tool call; #5468): no pass; the start goes ahead.
+- a brief (a user message), harness Codex, live (or archived with a completed assistant turn: `phase="final_answer"` or a turn-ending unphased reply): refused, "a second codex pass".
+- a brief, harness unknown, live (or archived with a completed assistant turn: `phase="final_answer"` or a turn-ending unphased reply): refused, "a second pass (its harness unknown)".
 - a brief, another family (agy): no refusal, since that is #4566's cross-family pass.
 - a history that can't be read: refused before any session is made.
 - still being briefed when the start's own session appears: the later start abandons its session.
@@ -61,6 +62,11 @@ def test_land_needs_still_place_a_lead(repo: Path) -> None:
 
 
 BRIEF = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]}
+REPLY = {
+    "type": "message",
+    "role": "assistant",
+    "content": [{"type": "output_text", "text": "VERDICT: PASS"}],
+}
 
 
 @pytest.mark.parametrize(
@@ -91,7 +97,11 @@ def test_a_briefed_verifier_session_still_refuses_naming_the_harness_it_ran(
 ) -> None:
     og = base.Posting()
     listing(og, earlier(archived=archived, **({"harness": harness} if harness else {})))
-    og.sessions["first"] = [{"type": "resource_event"}, BRIEF]
+    og.sessions["first"] = (
+        [{"type": "resource_event"}, BRIEF, REPLY]
+        if archived
+        else [{"type": "resource_event"}, BRIEF]
+    )
     with pytest.raises(omnigent_agent.Fail) as refused:
         begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
     assert named in str(refused.value) and "Codex" not in str(refused.value)
@@ -233,11 +243,12 @@ def test_a_verifier_session_whose_history_cannot_be_read_still_refuses_before_an
     """The guard fails closed: an unread history counts as a delivered brief."""
     og = base.Posting()
     listing(og, earlier(archived=True))
+    og.sessions["first"] = [{"type": "resource_event"}]
 
-    def first_items(sid: str, n: int = 20) -> list[dict]:
+    def older(sid: str, after: str = "") -> dict:
         raise omnigent_agent.Fail(f"GET /v1/sessions/{sid}/items: timed out")
 
-    og.first_items = first_items
+    og.older = older
     with pytest.raises(omnigent_agent.Fail, match=r"already has a verifier session"):
         begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
     assert not og.bodies
