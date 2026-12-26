@@ -1903,6 +1903,11 @@ MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_MIN_AVAILABLE_MB") or 1536)
 # operator's word on every host.
 CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 250)
 CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
+# Joining an already-running shared runner (``shared_worker: true``) adds only ~25 MB instead of a
+# dedicated bridge and runner (~150 MB), so admit it on a lower floor (#5423).
+SHARED_CLOUD_MIN_AVAILABLE_MB = float(
+    os.environ.get("OMNIGENT_SHARED_CLOUD_MIN_AVAILABLE_MB") or 100
+)
 # start waits this long for room, then fails; a queue runner sets it longer
 CAPACITY_WAIT_SECONDS = float(os.environ.get("OMNIGENT_CAPACITY_WAIT_SECONDS") or 600)
 # A running session whose newest history item is older than this is stuck. A long foreground
@@ -5665,15 +5670,38 @@ def whole_mb(text: str) -> int:
     return value
 
 
-def min_available_mb(name: str, cloud: bool = False) -> float:
+def shared_runner_up(record: dict | None) -> bool:
+    """Whether a ``GET /v1/hosts`` ``record`` reports a shared runner a cloud start can join (#5423):
+    ``shared_runner_running`` decides when present as a bool; otherwise ``shared_worker is True``."""
+    if not isinstance(record, dict):
+        return False
+    running = record.get("shared_runner_running")
+    if isinstance(running, bool):
+        return running
+    return record.get("shared_worker") is True
+
+
+def min_available_mb(name: str, cloud: bool = False, record: dict | None = None) -> float:
     """The memory a start on host ``name`` needs free, the one place that decides it (``--needs-mb`` aside): a cloud
-    start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else its row's ``cloud_min_mb``, else
-    ``CLOUD_MIN_AVAILABLE_MB`` (#1671, #3413); a host start's is its row's
-    ``min_mb`` under its OMNIGENT_MIN_AVAILABLE_MB_<HOST> override, else ``MIN_AVAILABLE_MB``."""
-    if cloud:
-        row_mb = host_row(name).get("cloud_min_mb")
-        return CLOUD_MIN_AVAILABLE_MB if CLOUD_MIN_SET or row_mb is None else float(row_mb)
+    start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB_<HOST>``, else its
+    ``GET /v1/hosts`` ``record``'s ``cloud_min_mb``, else its row's ``cloud_min_mb``, else
+    ``SHARED_CLOUD_MIN_AVAILABLE_MB`` when ``shared_runner_up(record)``, else ``CLOUD_MIN_AVAILABLE_MB``
+    (#1671, #3413, #5423); a host start's is its row's ``min_mb`` under its ``OMNIGENT_MIN_AVAILABLE_MB_<HOST>``
+    override, else ``MIN_AVAILABLE_MB``."""
     key = re.sub(r"\W", "_", name.upper())
+    if cloud:
+        if CLOUD_MIN_SET:
+            return CLOUD_MIN_AVAILABLE_MB
+        env_mb = os.environ.get(f"OMNIGENT_CLOUD_MIN_AVAILABLE_MB_{key}")
+        if env_mb:
+            return float(env_mb)
+        rec_mb = (record or {}).get("cloud_min_mb")
+        if isinstance(rec_mb, (int, float)) and not isinstance(rec_mb, bool) and rec_mb >= 0:
+            return float(rec_mb)
+        row_mb = host_row(name).get("cloud_min_mb")
+        if row_mb is not None:
+            return float(row_mb)
+        return SHARED_CLOUD_MIN_AVAILABLE_MB if shared_runner_up(record) else CLOUD_MIN_AVAILABLE_MB
     min_mb = os.environ.get(f"OMNIGENT_MIN_AVAILABLE_MB_{key}") or host_row(name).get("min_mb")
     return MIN_AVAILABLE_MB if min_mb is None else float(min_mb)
 
@@ -5688,7 +5716,9 @@ def host_limits(
     max_load = (record or {}).get("max_load")
     if max_load is None:
         max_load = os.environ.get(f"OMNIGENT_MAX_LOAD_{key}") or row.get("max_load")
-    return min_available_mb(name, cloud), None if max_load is None else float(max_load)
+    return min_available_mb(name, cloud, record=record), None if max_load is None else float(
+        max_load
+    )
 
 
 def host_listing(og: Omnigent, host_id: str, folder: str, what: str) -> list[str]:
