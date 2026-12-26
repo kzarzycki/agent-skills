@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.197 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.196 - 2026-12-26
 
 - `claude_cloud.py run` and `setup` ask the session for a result commit whose subject is a Conventional Commit
