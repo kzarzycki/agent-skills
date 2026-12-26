@@ -195,7 +195,7 @@ file (a proof log, the previous report) beside its report there before its brief
 saying it left the far worktree's tracked changes unchecked, since the file API runs no git.
 ``start`` waits for room on the host the new session's load lands on: ``--host``'s, else this one,
 for a cloud start too, whose bridge runs there; another host is read through a live session on it. ``AGENT`` is a registered
-agent's name or id; a name several agents hold starts the newest when their records and configs match
+agent's name or id; a name several agents hold starts the newest when their records, configs and permission modes match
 apart from identity and bookkeeping (copies of one spec), else fails, listing their ids. A ``GET`` is retried on a timeout or reset; a ``POST`` never is. ``start`` refuses a
 brief with an empty backtick span (a name an unquoted heredoc ran). Every brief or message argument is a
 file or the text itself: one naming no file is the text when it holds whitespace, else exit 2;
@@ -213,6 +213,7 @@ import fcntl
 import hashlib
 import http.client
 import importlib.util
+import io
 import json
 import math
 import os
@@ -226,8 +227,10 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import zlib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -421,6 +424,7 @@ TRANSIENT = (
     ssl.SSLEOFError,
     socket.gaierror,  # name resolution on an overloaded host
 )
+NO_ROUTE = (404, 405)  # a server whose release lacks the route
 TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right now
 # A 503 revive waits these out: a cold-starting runner answers it until its session is initialized (#5052)
 REVIVE_BACKOFF = (15.0, 30.0)
@@ -2789,10 +2793,11 @@ class Omnigent:
         *,
         owner: bool = False,
         timeout: float | None = None,
-    ) -> dict:
+        raw: bool = False,
+    ) -> Any:
         """One request, each attempt allowed ``timeout`` seconds (``HTTP_SECONDS``); a ``GET`` is retried on a ``TRANSIENT`` error or a ``TRANSIENT_HTTP``
         status. A ``POST`` never is: it may have taken effect. A write to an ``APPROVAL_GATED``
-        path is refused unless the owner makes it (``owner=True``)."""
+        path is refused unless the owner makes it (``owner=True``). ``raw`` returns the body's bytes, not its JSON."""
         if method != "GET" and not owner and APPROVAL_GATED.match(path):
             raise Fail(
                 f"{method} {path}: an approval-gated write is the owner's to make (owner=True);"
@@ -2813,7 +2818,7 @@ class Omnigent:
             )
             try:
                 with urlopen(req, timeout=HTTP_SECONDS if timeout is None else timeout) as resp:
-                    return json.load(resp)
+                    return resp.read() if raw else json.load(resp)
             except HTTPError as e:
                 if e.code == 401 and not refreshed:
                     self._token, refreshed = "", True  # expired mid-run: refresh once
@@ -2848,6 +2853,43 @@ class Omnigent:
 
     def agent_id(self, name: str) -> str:
         return str(self.record(name)["id"])
+
+    def permission_mode_of(self, agent_id: str) -> str | None:
+        """The ``executor.config.permission_mode`` agent ``agent_id``'s downloaded spec declares (the outermost
+        ``config.yaml`` in ``GET /v1/agents/{id}/download``'s archive, since a sub-agent may carry its own), ``""`` when
+        it declares none, or None when the server has no such route (``NO_ROUTE``): neither the record nor ``/config``
+        carries the mode, and the server refuses a ``--permission-mode`` the spec declares no default for."""
+        try:
+            blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
+        except Fail as e:
+            if e.status in NO_ROUTE:
+                return None
+            raise
+        where = f"agent {agent_id}'s downloaded spec"
+        try:
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+                configs = [
+                    m
+                    for m in tar.getmembers()
+                    if m.isfile() and posixpath.basename(m.name) == "config.yaml"
+                ]
+                if not configs:
+                    return ""
+                outermost = min(configs, key=lambda m: posixpath.normpath(m.name).count("/"))
+                text = (
+                    (tar.extractfile(outermost) or io.BytesIO()).read().decode("utf-8", "replace")
+                )
+        except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
+            raise Fail(
+                f"agent {agent_id}: unreadable spec download ({type(e).__name__}: {e})"
+            ) from e
+        try:
+            node = LOOP_CONFIG.parse(text, f"{where}, {outermost.name}")
+        except LOOP_CONFIG.ConfigError as e:
+            raise Fail(str(e)) from e
+        for key in ("executor", "config", "permission_mode"):
+            node = node.get(key) if isinstance(node, dict) else None
+        return "" if node is None else str(node)
 
     def harness(self, name: str) -> str:
         return str(self.record(name).get("harness") or "")
@@ -2894,12 +2936,13 @@ class Omnigent:
         caller's own (``scope=user``, which ``GET /v1/agents`` leaves out), every page of each.
         An alias names the server's native agent, though the UI registers user copies of it.
         Each upload of one spec registers another agent under
-        its name, and an agent record has no host, so copies whose record and config
-        (``GET /v1/agents/{id}/config``) match apart from identity and bookkeeping (``IDENTITY``)
+        its name, and an agent record has no host, so copies whose record, config
+        (``GET /v1/agents/{id}/config``) and spec's permission mode match apart from identity and bookkeeping (``IDENTITY``)
         can't be told
         apart: the name resolves to the highest ``version``, then the newest by ``created_at``
         (a re-registered older definition has the later ``created_at`` but not the higher version). The record carries policies,
-        skills and terminals, the config instructions and model, so both are compared. Agents
+        skills and terminals, the config instructions and model, the spec the permission mode, so all three are
+        compared; a server with no download route has the first two compared, and stderr says so. Agents
         that differ are refused, listing their ids, rather than picked by order, and so is a
         server agent sharing its name with a user agent, since only a user agent has a config
         (the server's answers 404)."""
@@ -2935,15 +2978,29 @@ class Omnigent:
         if len(named) > 1 and on_server:
             raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
         if len(named) > 1:
+            configs = {i: self.call("GET", f"/v1/agents/{i}/config") for i in named}
             specs = [
                 [
-                    {k: v for k, v in d.items() if k not in IDENTITY}
-                    for d in (a, self.call("GET", f"/v1/agents/{i}/config"))
+                    *({k: v for k, v in d.items() if k not in IDENTITY} for d in (a, configs[i])),
+                    self.permission_mode_of(i),
                 ]
                 for i, a in named.items()
             ]
-            if any(spec != specs[0] for spec in specs):
-                raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
+            unread = any(spec[-1] is None for spec in specs)
+            differ = any(spec != specs[0] for spec in specs)
+            if differ or unread:
+                modes = ", ".join(
+                    f"{i} (version {a.get('version') or configs[i].get('version') or '?'},"
+                    f" permission mode {'unknown' if spec[-1] is None else spec[-1] or 'none'})"
+                    for (i, a), spec in zip(named.items(), specs)
+                )
+                if differ:
+                    raise Fail(f"agents {modes} are all called {name}: give the agent's id")
+                print(
+                    f"agents {modes} are all called {name} and this server serves no spec to"
+                    " compare permission modes: starting the newest; give an id to pick another",
+                    file=sys.stderr,
+                )
         return max(
             named.values(),
             key=lambda a: (a.get("version") or 0, a.get("created_at") or 0, str(a.get("id"))),
