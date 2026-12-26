@@ -52,7 +52,7 @@ src = [".", "vendoring/skills/vendoring/scripts"]
 extend-exclude = [".agents", ".claude"]
 # Shipped scripts run on a consumer's own `python3`; macOS ships 3.9.
 # The vendoring tool runs in this repo's uv environment, not on a consumer's `python3`.
-per-file-target-version = { "vendoring/skills/vendoring/scripts/capability_pack/*.py" = "py314", "*/skills/*/scripts/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "cloud-run-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
+per-file-target-version = { "vendoring/skills/vendoring/scripts/capability_pack/*.py" = "py314", "*/skills/*/scripts/*.py" = "py39", "*/skills/*/assets/*.py" = "py39", "guards-hooks/hooks/*.py" = "py39", "cloud-run-hooks/hooks/*.py" = "py39", "chief-of-staff/cos-ops/src/**/*.py" = "py311" }
 
 [tool.ruff.lint.per-file-ignores]
 # A module of approvals tests imports a non-autouse fixture it takes from the harness by name (with

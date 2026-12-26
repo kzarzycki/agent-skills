@@ -88,7 +88,8 @@ def md_to_html(text):
             if not in_ol:
                 out.append("<ol>")
                 in_ol = True
-            out.append(f"<li>{inline(re.sub(r'^\\d+\\. +', '', line))}</li>")
+            item = re.sub(r"^\\d+\\. +", "", line)
+            out.append(f"<li>{inline(item)}</li>")
         elif re.fullmatch(r"-{3,}", line.strip()):
             out.append("<hr>")
         else:
@@ -555,7 +556,7 @@ def main():
     if a.contract:
         try:
             display = json.loads(Path(a.contract).read_text(encoding="utf-8")).get("display", {})
-        except OSError, json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError):
             display = {}
     verdicts = json.loads(a.verdicts)
     chips = []

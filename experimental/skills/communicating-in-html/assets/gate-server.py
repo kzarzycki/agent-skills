@@ -42,7 +42,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path.split("?")[0] == "/gate/state":
             try:
                 self._json(200, json.loads(self.state_path.read_text()))
-            except OSError, json.JSONDecodeError:
+            except (OSError, json.JSONDecodeError):
                 self._json(200, {"state": "unknown", "version": 0})
             return
         super().do_GET()
@@ -54,7 +54,7 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(n) or b"{}")
-        except ValueError, OSError:
+        except (ValueError, OSError):
             self._json(400, {"ok": False, "error": "bad json"})
             return
         self.answers_dir.mkdir(parents=True, exist_ok=True)
