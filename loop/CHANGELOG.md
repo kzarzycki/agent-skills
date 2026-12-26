@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- engineering-loop: replaced stale `levels` and `risk.critical_paths` prose in `SKILL.md` with `risk.levels` (#4815); restored the `scripts/job.py` Linux/macOS phrase in `verifier.md` within its size and line ceilings.
+- `engineering-loop`'s `gatekeeper.py` and `approvals.py` entry points now run the `guards` skill's `approve_guard.py --check-role` before forwarding `approve` or `record approval`, refusing worker, verifier, and land sessions outside Claude Code (#5113).
+- `engineering-loop`: `loop.py brief` now allows a pass past `workflow.max_passes` (plus its one scoped pass) when the newest pass was satisfied with no blocker or major open and every commit added since is a merge of the base branch (including conflict resolutions), and scopes the brief to the merge (#5116).
+- engineering-loop: clarify in `lead.md` (`token-and-impl-lines`) that the PR body's `Impl:` signature line is the one sanctioned place for the model name, and add `no-worker-owner-cards` to `worker.md` and `verifier.md` forbidding direct `sys_ask_user_question` calls (#5167).
+- Align the `slow` test marker rule in `engineering-loop`'s `coding-standards.md` with `pyproject.toml`: tests that take seconds carry `@pytest.mark.slow` and the reason, while quick tests that must start a process stay in the PR's gate and state why they cannot use a stub (#5305).
+
 ## 0.37.199 - 2026-12-26
 
 - verify: the verifier runs every mutation patch before its verdict, reports each survivor as its own finding, and an unsatisfied report names what it did not read (#944).

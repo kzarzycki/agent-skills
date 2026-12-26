@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- vendoring: mark the NIST SHA-256(`b"abc"`) test vector in `update-delta-audit/test/test_hash_artifact.py` with `# pragma: allowlist secret` so consumers' `detect-secrets-hook` passes with no baseline (#5424).
+
 ## 0.37.199 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.200 - 2026-12-26
+
+- Fixed `resources/tests/test_shared_and_macos_memory.py::test_the_group_includes_grandchildren` to treat `ps -o stat=` zombie state codes (`Z`, `Z+`, `Zs`, etc.) and empty output as dead so the test passes reliably under `job.py` (#5117).
+
 ## 0.37.199 - 2026-12-26
 
 - No changes in this package; bumped in lockstep.
