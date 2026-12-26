@@ -11,6 +11,7 @@ from approvals_harness import approvals, git_in
 from approvals_repos import committed
 
 INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
+INSTALL_DEFAULT = "pre-commit install"
 
 
 @pytest.fixture(autouse=True)
@@ -67,9 +68,9 @@ def fake_pre_commit(where: dict[str, Path], monkeypatch: pytest.MonkeyPatch, pre
     return log
 
 
-def hook_of(cwd: Path) -> Path:
+def hook_of(cwd: Path, hook_type: str = "pre-commit") -> Path:
     """The hook path git resolves for this checkout: a linked worktree's is the main repo's (shared hooks)."""
-    return (cwd / git_in(cwd, "rev-parse", "--git-path", "hooks/pre-commit").strip()).resolve()
+    return (cwd / git_in(cwd, "rev-parse", "--git-path", f"hooks/{hook_type}").strip()).resolve()
 
 
 @pytest.mark.parametrize("kind", ["repo", "linked"])
@@ -122,3 +123,140 @@ def test_an_installed_hook_or_no_config_does_nothing(
     assert approvals.main(["check", "build", "--issue", "1"]) == 0
     err = capsys.readouterr().err
     assert not log.exists() and "git hooks" not in err and INSTALL not in err
+
+
+def _write_hook(cwd: Path, hook_type: str) -> Path:
+    hook = hook_of(cwd, hook_type)
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\n")
+    return hook
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_installs_when_any_configured_hook_is_missing(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [pre-commit, commit-msg, pre-push, post-checkout]\nrepos: []\n"
+    )
+    _write_hook(cwd, "pre-commit")
+    _write_hook(cwd, "commit-msg")
+    _write_hook(cwd, "pre-push")
+    assert not hook_of(cwd, "post-checkout").exists()
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert log.read_text().strip() == "install"
+    assert [line for line in err.splitlines() if "git hooks" in line] == [
+        f"installed the git hooks: `{INSTALL_DEFAULT}`"
+    ]
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_skips_when_all_configured_hooks_exist(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [pre-commit, commit-msg, pre-push, post-checkout]\nrepos: []\n"
+    )
+    for hook_type in ("pre-commit", "commit-msg", "pre-push", "post-checkout"):
+        _write_hook(cwd, hook_type)
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert not log.exists() and "git hooks" not in err and INSTALL_DEFAULT not in err
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_post_checkout_only(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [post-checkout]\nrepos: []\n"
+    )
+    # pre-commit hook present, but post-checkout missing -> runs plain `pre-commit install`
+    _write_hook(cwd, "pre-commit")
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert log.read_text().strip() == "install"
+    assert [line for line in err.splitlines() if "git hooks" in line] == [
+        f"installed the git hooks: `{INSTALL_DEFAULT}`"
+    ]
+
+    # post-checkout present, pre-commit absent -> does NOT run pre-commit
+    log.unlink()
+    hook_of(cwd, "pre-commit").unlink(missing_ok=True)
+    _write_hook(cwd, "post-checkout")
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert not log.exists() and "git hooks" not in err
+
+
+@pytest.mark.parametrize("kind", ["repo", "linked"])
+def test_default_install_hook_types_warns_with_plain_install_when_pre_commit_missing(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    fake_pre_commit(where, monkeypatch, present=False)
+    cwd = where[kind]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(
+        "default_install_hook_types: [pre-commit, post-checkout]\nrepos: []\n"
+    )
+    _write_hook(cwd, "pre-commit")
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if f"`{INSTALL_DEFAULT}`" in line
+    ]
+    assert len(warnings) == 1 and warnings[0].startswith("warning:")
+    assert INSTALL not in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "config_text",
+    [
+        "default_install_hook_types: []\nrepos: []\n",
+        "default_install_hook_types: pre-commit\nrepos: []\n",
+        "default_install_hook_types: ['../evil']\nrepos: []\n",
+        "default_install_hook_types: [pre-commit, 123]\nrepos: []\n",
+        ":::invalid yaml:::\n",
+    ],
+)
+def test_invalid_or_empty_default_install_hook_types_falls_back_to_precommit_install(
+    where: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config_text: str,
+) -> None:
+    log = fake_pre_commit(where, monkeypatch, present=True)
+    cwd = where["repo"]
+    monkeypatch.chdir(cwd)
+    (cwd / ".pre-commit-config.yaml").write_text(config_text)
+
+    assert approvals.main(["check", "build", "--issue", "1"]) == 0
+    err = capsys.readouterr().err
+    assert log.read_text().strip() == "install -t pre-commit -t commit-msg -t pre-push"
+    assert [line for line in err.splitlines() if "git hooks" in line] == [
+        f"installed the git hooks: `{INSTALL}`"
+    ]
