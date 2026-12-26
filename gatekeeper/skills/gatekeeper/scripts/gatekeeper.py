@@ -4747,6 +4747,27 @@ def tag_source(virtual: str, deployed: str) -> str | None:
     return None
 
 
+def is_skill_license(path: str) -> bool:
+    """Whether `path` is a LICENSE apm copies directly into a vendored skill folder (`.claude/skills/<skill>/LICENSE`)."""
+    found = VENDORED.fullmatch(path)
+    return bool(found and found[1].count("/") == 1 and found[1].endswith("/LICENSE"))
+
+
+def tag_matches(
+    want: str,
+    path: str,
+    blob: str | None,
+    tagged: dict[str, tuple[str, str]],
+) -> bool:
+    """Whether `path` (with blob SHA `blob`) equals its source `want` in `tagged`, or the tag's root LICENSE when
+    `path` is a LICENSE apm copied directly into a skill folder and `want` is absent from the tag (#5023)."""
+    if want in tagged:
+        return tagged[want][1] == blob
+    if is_skill_license(path) and "LICENSE" in tagged:
+        return tagged["LICENSE"][1] == blob
+    return False
+
+
 def harness_word(name: str | None) -> str:
     """The concrete harness (`claude`, `codex`, `agy`) a candidate record entry or verdict heading names by its first
     word (`cc` and `claude-cloud` are Claude Code's, the agent runner's `antigravity-native` agy's), else ''."""
@@ -4986,6 +5007,9 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         placed = tree(
             pull["headRefOid"]
         )  # one read of the head's tree, for deployed_is_tag() below
+        base_placed = tree(
+            pull["baseRefOid"]
+        )  # base tree, so uncommitted packs absent from both are skipped (#5024)
     except (
         subprocess.CalledProcessError,
         OSError,
@@ -4995,10 +5019,15 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         yaml.YAMLError,
     ):
         return None
-    if released is None or placed is None or released[0].lower() != str(commit).lower():
+    if (
+        released is None
+        or placed is None
+        or base_placed is None
+        or released[0].lower() != str(commit).lower()
+    ):
         return None
     files = released[1]
-    if not deployed_is_tag(deployed, packages, files, placed):
+    if not deployed_is_tag(deployed, packages, files, placed, base_placed):
         return None
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
@@ -5037,7 +5066,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         if status == "removed":
             if want in files:
                 return None
-        elif want not in files or files[want][1] != change.get("sha"):
+        elif not tag_matches(want, path, change.get("sha"), files):
             return None
     return tag
 
@@ -5047,10 +5076,13 @@ def deployed_is_tag(
     packages: list[str],
     tagged: dict[str, tuple[str, str]],
     placed: dict[str, tuple[str, str]],
+    base_placed: dict[str, tuple[str, str]] | None = None,
 ) -> bool:
     """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
-    entry that maps to the pack (VENDORED) is in the tag at the same blob SHA, each such entry names a file in the
-    head's tree, and every file the tag ships for those skills is in the head's tree under the entry's root and
+    entry that maps to the pack (VENDORED) is in the tag at the same blob SHA (or equals the tag's root LICENSE when
+    it is a LICENSE apm copies directly into a skill folder: #5023), each such entry names a file in the
+    head's tree (or is skipped when `base_placed` is given and the path is absent from both trees: #5024), and every
+    file the tag ships for those skills is in the head's tree under the entry's root and
     covered by an entry (a skill the tag ships that no entry deploys fails; a `skills/<name>/` folder with no SKILL.md,
     such as a package's script-only forwarders, is no skill, so apm deploys none of it and the lock need not:
     #4445). `deployed` is pinned_pack()'s
@@ -5062,11 +5094,36 @@ def deployed_is_tag(
     is read the same way against `<package>/` in the tag (tag_source), with no completeness check, since apm
     deploys only the files its manifests name there (#4419). Any other entry is none of the pack's files and is
     skipped."""
+
+    def in_tree(tree_files: dict[str, tuple[str, str]], entry: str) -> bool:
+        return any(p == entry or p.startswith(f"{entry}/") for p in tree_files)
+
+    def in_tag(virtual: str, entry: str) -> bool:
+        if (want := tag_source(virtual, entry)) is None:
+            return False
+        if want in tagged or any(p.startswith(f"{want}/") for p in tagged):
+            return True
+        return is_skill_license(entry) and "LICENSE" in tagged
+
+    mapped = [
+        (virtual, entry)
+        for virtual, entry in deployed
+        if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is not None
+    ]
+    uncommitted = (
+        base_placed is not None
+        and bool(mapped)
+        and not any(in_tree(placed, entry) or in_tree(base_placed, entry) for _, entry in mapped)
+    )
     for virtual, entry in deployed:
         if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is None:
             continue
         here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
-        if not here or any(
+        if not here:
+            if uncommitted and in_tag(virtual, entry):
+                continue  # uncommitted in both base and head (#5024)
+            return False
+        if any(
             (want := tag_source(virtual, path)) not in tagged or tagged[want][1] != placed[path][1]
             for path in here
         ):
@@ -5080,10 +5137,12 @@ def deployed_is_tag(
         roots.setdefault((virtual, found[1].split("/")[0]), set()).add(root)
         here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
         if not here:
+            if uncommitted and in_tag(virtual, entry):
+                continue  # uncommitted in both base and head (#5024)
             return False
         for path in here:
             want = f"{virtual}/skills/{path[len(root) + len('/skills/') :]}"
-            if want not in tagged or tagged[want][1] != placed[path][1]:
+            if not tag_matches(want, path, placed[path][1], tagged):
                 return False
     for virtual in dict.fromkeys(packages):
         prefix = f"{virtual}/skills/"
@@ -5100,7 +5159,9 @@ def deployed_is_tag(
             for root in roots[virtual, skill]:
                 path = f"{root}/skills/{skill}/{rest}"
                 covered = any(path == d or path.startswith(f"{d}/") for _, d, _ in entries)
-                if path not in placed or not covered:
+                if not covered:
+                    return False
+                if path not in placed and not uncommitted:
                     return False
     return True
 
