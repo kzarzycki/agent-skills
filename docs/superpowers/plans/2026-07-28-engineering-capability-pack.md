@@ -244,6 +244,7 @@ class FileHash:
     path: str
     sha256: str
 
+
 @dataclass(frozen=True)
 class Provenance:
     source_commit: str
@@ -253,6 +254,7 @@ class Provenance:
     patch_files: tuple[FileHash, ...]
     license_files: tuple[FileHash, ...]
     output_files: tuple[FileHash, ...]
+
 
 @dataclass(frozen=True)
 class QualificationResult:

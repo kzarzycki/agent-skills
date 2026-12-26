@@ -10664,3 +10664,33 @@ def test_observe_flags_a_user_needed_ending_with_no_open_ask(
 
     _, line = omnigent_agent.observe(Ended(), "s", {})
     assert (omnigent_agent.MISSED_ASK in line) is flagged
+
+
+def test_verifier_brief_pins_explicit_report_path(
+    tmp_path: Path, role_file: Callable[[str], str]
+) -> None:
+    """A custom report path passed for a verifier is pinned verbatim before the brief body (#4783)."""
+    custom = tmp_path / "sibling-worktree" / "custom-verify.md"
+    brief = "- Budget: 10 tool calls\n- Reviewed head: abcdef1\n"
+    verifier = omnigent_agent.first_message(
+        cloud=False,
+        top_level=False,
+        pr=None,
+        report=custom,
+        role=role_file("verifier.md"),
+        brief=brief,
+    )
+    pinned = f"Report path: {custom} — write your final report to this exact path,"
+    assert pinned in verifier
+    assert verifier.index(pinned) < verifier.index(brief)
+    assert "never to `<workspace>/tmp/loop/` unless that is this path." in verifier
+
+    worker = omnigent_agent.first_message(
+        cloud=False,
+        top_level=False,
+        pr=None,
+        report=custom,
+        role=role_file("worker.md"),
+        brief=brief,
+    )
+    assert "Report path:" not in worker
