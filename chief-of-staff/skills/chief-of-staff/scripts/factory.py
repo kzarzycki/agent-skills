@@ -1292,7 +1292,7 @@ def collect(og, asks, gh_cache, now, reconcile=False):
         gh_cache["at"], gh_cache["errors"] = now, {}
         for full in REPOS:
             try:
-                gh_cache[full] = gh_repo(full, now=now)
+                gh_cache[full] = gh_repo(full)
             except Exception as e:  # noqa: BLE001 — that repo keeps its last good data and shows its error until it next succeeds
                 gh_cache["errors"][f"github {full}"] = clean(str(e), 200)
     errors.update(gh_cache.get("errors", {}))
