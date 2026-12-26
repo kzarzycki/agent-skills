@@ -91,7 +91,7 @@ The issue and the board hold the state and the loop merges: a practice skill's o
 ### Approvals and proof
 
 <!-- rule: agents-never-approve -->
-Only people approve, never a bot, and no agent on its own judgment, since an agent approving its own work is no approval; where nobody was asked, the authority is the owner's policy in .gatekeeper.yml, which `approvals.py` evaluates from GitHub. `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` records a person's word, tied to the text's sha256 so an edit needs approving again; a person's own `approved:<point>` label added after the last edit counts too. The verifier only gives the verdict, which `approvals.py verdict <pr> <report>` posts as a review on the commit it reviewed. Which change needs whose approval or go (the `spec` and `plan` rules, `levels`, `risk.critical_paths`): references/approvals-and-merge.md, Policy keys and levels.
+Only people approve, never a bot, and no agent on its own judgment, since an agent approving its own work is no approval; where nobody was asked, the authority is the owner's policy in .gatekeeper.yml, which `approvals.py` evaluates from GitHub. `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` records a person's word, tied to the text's sha256 so an edit needs approving again; a person's own `approved:<point>` label added after the last edit counts too. The verifier only gives the verdict, which `approvals.py verdict <pr> <report>` posts as a review on the commit it reviewed. Which change needs whose approval or go (the `spec` and `plan` rules, `risk.levels`): references/approvals-and-merge.md, Policy keys and levels.
 
 ## References and roles
 

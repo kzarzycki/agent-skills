@@ -152,7 +152,7 @@ def test_check_merge_says_a_row_is_covered_on_stderr(
 ) -> None:
     """#4962: the credit says what the gate read, so it is never the first stdout line."""
     monkeypatch.setattr(approvals, "judge_with_base", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "gated", lambda *_a: ([], [child(parent=story())]))
+    monkeypatch.setattr(approvals, "gated", lambda *_a, **_k: ([], [child(parent=story())]))
     monkeypatch.setattr(approvals, "project", lambda: (None, POLICY))
     for name in ("late_gaps", "flag", "waits"):
         monkeypatch.setattr(approvals, name, lambda *_a, **_k: [])

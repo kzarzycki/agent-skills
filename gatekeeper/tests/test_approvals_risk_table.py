@@ -163,9 +163,12 @@ def test_raising_adds_the_flagged_levels_own_label_and_no_other(
     assert [(name, add) for _, name, add in added] == [("risk:medium", True)]
 
 
-def test_a_table_whose_flagged_level_has_no_label_is_never_flagged() -> None:
+def test_a_table_whose_flagged_level_has_no_label_is_never_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     text = loop_md(
-        "risk:\n  levels:\n    - name: a\n    - name: b\n      when: {paths: [app.py]}\n"
+        "risk:\n  levels:\n    - name: a\n    - name: b\n      when: {paths: [other.py]}\n"
     )
-    pr = judged_pr(judging("b — x"), labels=("bug",))
+    monkeypatch.setattr(approvals, "board_risk", lambda _number: ({}, "High"))
+    pr = judged_pr(judging("a — x"), labels=("bug",))
     assert approvals.flagged_as(pr, [], text) is pr

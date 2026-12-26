@@ -564,7 +564,7 @@ def test_check_build_before_the_pr_judges_the_issue(
         return {"number": 5, "labels": {"nodes": []}, "baseRefName": "main"}
 
     monkeypatch.setattr(approvals, "pull_request", pull_request)
-    monkeypatch.setattr(approvals, "gated", lambda *a: (["gated"], []))
+    monkeypatch.setattr(approvals, "gated", lambda *a, **k: (["gated"], []))
     assert build("2") == build("--issue", "2") == (1, unapproved)
     assert build("3") == build("--issue", "3") == (0, ["#3: every build proof holds; no PR yet"])
     assert build("5") == (1, ["gated"])

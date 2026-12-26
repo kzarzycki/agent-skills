@@ -149,6 +149,51 @@ def test_ask_secret_fails_at_eof_with_no_input_so_a_closed_stdin_stops_the_wizar
     assert result.stdout.strip().endswith("returned-1"), result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("fn", ["ask", "ask_secret"])
+def test_ask_reprompts_on_undecodable_saved_value_until_typed(
+    library: Path, tmp_path: Path, fn: str
+) -> None:
+    (tmp_path / ".env").write_text('KEY="a\\$b"\n')
+    result = bash(
+        library,
+        tmp_path,
+        f'{fn} KEY "Value:"; printf "<%s>\\n" "$KEY"',
+        stdin="\nfresh\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "couldn't read the saved KEY in .env, so enter it again" in result.stdout
+    assert "<fresh>" in result.stdout
+
+
+@pytest.mark.parametrize("fn", ["ask", "ask_secret"])
+def test_ask_keeps_decodable_saved_value_on_bare_enter(
+    library: Path, tmp_path: Path, fn: str
+) -> None:
+    (tmp_path / ".env").write_text('KEY="kept"\n')
+    result = bash(
+        library,
+        tmp_path,
+        f'{fn} KEY "Value:"; printf "<%s>\\n" "$KEY"',
+        stdin="\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "couldn't read the saved KEY" not in result.stdout
+    assert "<kept>" in result.stdout
+
+
+@pytest.mark.parametrize("fn", ["ask", "ask_secret"])
+def test_ask_fails_at_eof_with_undecodable_saved_value(
+    library: Path, tmp_path: Path, fn: str
+) -> None:
+    (tmp_path / ".env").write_text('KEY="a\\$b"\n')
+    result = bash(
+        library,
+        tmp_path,
+        f'if {fn} KEY "Value:" </dev/null; then echo returned-0; else echo returned-$?; fi',
+    )
+    assert result.stdout.strip().endswith("returned-1"), result.stdout + result.stderr
+
+
 def stub_bin(tmp_path: Path, scripts: dict[str, str]) -> Path:
     """A directory of stub commands, each a bash script, to put first on PATH."""
     bin_dir = tmp_path / "bin"
