@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.201 - 2026-12-26
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.200 - 2026-12-26
 
 - agent-hygiene: prunes stale ignored build and cache output directories untouched for 3 days inside checkouts with no live process (#952).

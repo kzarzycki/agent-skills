@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.201 - 2026-12-26
+
+- `chief-of-staff`: exclude `idea`-labelled sub-issues from parent epic `stories` and `progress` counts in `factory.py` and `factory_work.py` so they appear only in the folded Ideas section and do not count as remaining epic work (#5464).
+
 ## 0.37.200 - 2026-12-26
 
 - `chief-of-staff`: tightened **Delegate, don't investigate** in `SKILL.md` and `references/starting-leads.md` to delegate multi-file, log, session-list/history, and bulky report lookups (>~10 KB or >2 reads) to a `research` subagent or the owning PM/worker (#5168).
