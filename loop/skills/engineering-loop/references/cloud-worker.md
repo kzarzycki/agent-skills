@@ -174,7 +174,7 @@ or the owner's private network.
 - **Auto-fix stays off on loop PRs** (a cloud session that subscribes to its own PR), since it
   pushes fixes and replies on threads by its own judgment, which is the lead's triage, and the
   lead already briefs the worker on each fix.
-- **Multi-PR merge-check queue on `agy-cloud` (#5506).** To run a repo's cloud merge gate sequentially across a pinned
+- **Multi-PR merge-gate queue on `agy-cloud` (#5506).** To run a repo's cloud merge gate sequentially across a pinned
   batch of PRs on one `agy-cloud` VM, use the `cloud-run` skill's reusable template (`references/agy-cloud-gate-queue.md`)
   or render it with `scripts/gate_queue_brief.py`, and always pass `--model <model>` explicitly when launching the
   `agy-cloud` session so it never inherits a mismatched role default.
