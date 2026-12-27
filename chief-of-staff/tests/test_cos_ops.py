@@ -458,7 +458,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Disabled by default for BOTH read and issue tools
     disabled_ctx = CosOpsContext(home=cos_home, enable_tracker=False, http_json=fake_http)
-    assert len(list_tools(disabled_ctx)) == 10
+    assert len(list_tools(disabled_ctx)) == 13
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
     with pytest.raises(SecurityError, match="disabled"):
@@ -472,7 +472,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
-    assert len(list_tools(ctx)) == 12
+    assert len(list_tools(ctx)) == 15
 
     ctx.cos_tracker_read(repo="example/repo", kind="pr", number=42)
     ctx.cos_tracker_issue(
@@ -566,7 +566,7 @@ def test_mcp_server_survives_unexpected_tool_errors_and_cli_subparser_flags(
     rc = cli_main(["tools", "--home", str(cos_home), "--enable-tracker"])
     assert rc == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out) == 12
+    assert len(tools_out) == 15
 
 
 def test_source_contains_zero_shell_or_merge_endpoints() -> None:
@@ -712,7 +712,7 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
 
     scripts_dir = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
     vendored_dir = COS_OPS_SRC / "cos_ops" / "_vendored"
-    for filename in ("cos_values.py", "decisions.py"):
+    for filename in ("cos_values.py", "decisions.py", "rules.py"):
         vendored_src = (
             (vendored_dir / filename)
             .read_text(encoding="utf-8")
@@ -867,3 +867,626 @@ def test_start_gate_sends_the_runner_token_a_restricted_session_holds(
     monkeypatch.setenv("OMNIGENT_API_TOKEN", "explicit-token")
     ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert seen[-1][1]["Authorization"] == "Bearer explicit-token"
+
+
+# ── #5494: typed rule ledger tools (cos_rules_list / cos_rules_active)
+
+
+def test_cos_rules_list_and_active_tools(cos_home: Path) -> None:
+    (cos_home / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: global-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Keep boards short.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: expired-rule\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Pause deploys.\n"
+        "    source: chat 2026-11-10\n"
+        "    expires: 2026-11-20T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    proj_dir = cos_home / "projects" / "alpha"
+    proj_dir.mkdir(parents=True)
+    (proj_dir / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: alpha-wa\n"
+        "    scope: alpha\n"
+        "    kind: workaround\n"
+        "    rule: Skip flaky job.\n"
+        "    source: issue example/alpha#9\n"
+        "    until_closed: example/alpha#9\n",
+        encoding="utf-8",
+    )
+
+    ctx = CosOpsContext(home=cos_home)
+    listed = dispatch_tool(ctx, "cos_rules_list", {"now": "2026-11-25T12:00:00Z"})
+    assert listed["errors"] == []
+    assert [r["id"] for r in listed["rules"]] == ["global-rule", "expired-rule", "alpha-wa"]
+
+    active = dispatch_tool(
+        ctx, "cos_rules_active", {"scope": "alpha", "now": "2026-11-25T12:00:00Z"}
+    )
+    assert active["scope"] == "alpha"
+    assert [r["id"] for r in active["rules"]] == ["global-rule", "alpha-wa"]
+
+    # Path traversal in scope is refused by the jail
+    for bad_scope in ("../outside", "alpha/beta", ".."):
+        with pytest.raises(SecurityError, match="Invalid rule scope"):
+            ctx.cos_rules_active(scope=bad_scope)
+
+
+def test_cos_rules_update_add_update_retire_supersede_and_jail(
+    cos_home: Path, tmp_path: Path
+) -> None:
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    # 1. Add global and project rules
+    added = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "add",
+            "id": "global-policy",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Keep boards short.",
+            "source": "chat 2026-11-25",
+            "now": now,
+        },
+    )
+    assert added["action"] == "add"
+    assert added["rule"]["id"] == "global-policy"
+
+    # Schema validation errors are rejected
+    with pytest.raises(CosOpsError, match="until_closed"):
+        dispatch_tool(
+            ctx,
+            "cos_rules_update",
+            {
+                "action": "add",
+                "id": "bad-wa",
+                "scope": "alpha",
+                "kind": "workaround",
+                "rule": "Broken workaround.",
+                "source": "chat 2026-11-25",
+                "until_closed": "TBD",
+                "now": now,
+            },
+        )
+
+    # 2. Update existing rule
+    updated = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "update",
+            "id": "global-policy",
+            "rule": "Keep boards under 4 KB.",
+            "confirmed_at": "2026-11-25",
+            "now": now,
+        },
+    )
+    assert updated["rule"]["rule"] == "Keep boards under 4 KB."
+    assert updated["rule"]["confirmed_at"] == "2026-11-25"
+
+    # 3. Supersede replaces and archives the old rule atomically
+    superseded = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "supersede",
+            "id": "global-policy-v2",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Keep boards under 3 KB.",
+            "source": "chat 2026-11-25",
+            "supersedes": ["global-policy"],
+            "now": now,
+        },
+    )
+    assert superseded["retired_ids"] == ["global-policy"]
+    assert superseded["archive_file"] == "archive/rules-2026-11-25.yml"
+    active = dispatch_tool(ctx, "cos_rules_active", {"scope": "global", "now": now})
+    assert [r["id"] for r in active["rules"]] == ["global-policy-v2"]
+
+    # 4. Retire archives and removes the rule
+    retired = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "retire",
+            "id": "global-policy-v2",
+            "reason": "no longer needed",
+            "now": now,
+        },
+    )
+    assert retired["action"] == "retire"
+    assert dispatch_tool(ctx, "cos_rules_active", {"scope": "global", "now": now})["rules"] == []
+
+    # 5. Active conflict is rejected without modifying rules.yml (F16)
+    dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "add",
+            "id": "live-base",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Active base rule.",
+            "source": "chat 2026-11-25",
+            "now": now,
+        },
+    )
+    ledger_path = cos_home / "rules.yml"
+    ledger_before = ledger_path.read_text(encoding="utf-8")
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        dispatch_tool(
+            ctx,
+            "cos_rules_update",
+            {
+                "action": "add",
+                "id": "conflicting-add",
+                "scope": "global",
+                "kind": "permanent",
+                "rule": "Attempts to supersede active rule via add.",
+                "source": "chat 2026-11-25",
+                "supersedes": ["live-base"],
+                "now": now,
+            },
+        )
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+
+    # 6. Symlinked project rule file escaping cos_home is refused by resolved-path jail (F16)
+    outside = tmp_path / "outside-rules.yml"
+    outside_before = "rules: []\n"
+    outside.write_text(outside_before, encoding="utf-8")
+    evil_dir = cos_home / "projects" / "evil"
+    evil_dir.mkdir(parents=True)
+    (evil_dir / "rules.yml").symlink_to(outside)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_list(now=now)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_active(scope="evil", now=now)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_update(
+            action="add",
+            id="evil-rule",
+            scope="evil",
+            kind="permanent",
+            rule="Must not write outside jail.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_update(
+            action="add",
+            id="global-blocked-by-evil-symlink",
+            scope="global",
+            kind="permanent",
+            rule="Global add must also fail when an unrelated project ledger symlink escapes jail.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+    assert outside.read_text(encoding="utf-8") == outside_before
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+
+
+def test_cos_rules_update_rejects_bidirectional_supersedes_conflicts(cos_home: Path) -> None:
+    """F4: cos_rules_update validates the full proposed ledger bidirectionally like rules.py check."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+
+    # Seed an expired rule and an active replacement that supersedes it (valid state)
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old-temp\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Old temporary rule.\n"
+        "    source: chat 2026-11-10\n"
+        "    expires: 2026-11-20T00:00:00Z\n"
+        "  - id: new-replacement\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Active replacement.\n"
+        "    source: chat 2026-11-21\n"
+        "    supersedes:\n"
+        "      - old-temp\n"
+        "      - retired-target\n",
+        encoding="utf-8",
+    )
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+    before = ledger_path.read_text(encoding="utf-8")
+
+    # 1. Extending expires on old-temp would make it active alongside new-replacement -> rejected
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="update",
+            id="old-temp",
+            expires="2026-12-01T00:00:00Z",
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+
+    # 2. Adding retired-target (already named by active new-replacement) -> rejected
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="add",
+            id="retired-target",
+            scope="global",
+            kind="permanent",
+            rule="Re-introduced target.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+
+
+def test_cos_rules_retire_readded_id_preserves_both_archive_records(cos_home: Path) -> None:
+    """F1: retiring a re-added rule with the same id preserves both distinct archive entries."""
+    import yaml
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    ctx.cos_rules_update(
+        action="add",
+        id="same-id",
+        scope="global",
+        kind="permanent",
+        rule="Original rule text.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ctx.cos_rules_update(action="retire", id="same-id", reason="first retire", now=now)
+
+    ctx.cos_rules_update(
+        action="add",
+        id="same-id",
+        scope="global",
+        kind="permanent",
+        rule="Updated distinct rule text.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ctx.cos_rules_update(action="retire", id="same-id", reason="second retire", now=now)
+
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+    archived = yaml.safe_load(archive_file.read_text(encoding="utf-8"))["rules"]
+    assert [r["rule"] for r in archived] == [
+        "Original rule text.",
+        "Updated distinct rule text.",
+    ]
+
+
+def test_prune_preserves_concurrent_cos_rules_update_add(cos_home: Path) -> None:
+    """F14: a rule added via cos_rules_update during prune's forge lookup survives prune intact."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ctx.cos_rules_update(
+        action="add",
+        id="closing-workaround",
+        scope="global",
+        kind="workaround",
+        rule="Skip flaky test while upstream is broken.",
+        source="issue org/repo#42",
+        until_closed="org/repo#42",
+        now=now,
+    )
+
+    def _forge_with_concurrent_add(ref: str) -> str:
+        assert ref == "org/repo#42"
+        ctx.cos_rules_update(
+            action="add",
+            id="concurrently-added-rule",
+            scope="global",
+            kind="permanent",
+            rule="Added mid-prune via MCP.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+        return "closed"
+
+    res = _rules.prune_home(cos_home, now=now, forge_checker=_forge_with_concurrent_add)
+    assert [a["id"] for a in res["archived"]] == ["closing-workaround"]
+
+    active = ctx.cos_rules_active(scope="global", now=now)
+    assert [r["id"] for r in active["rules"]] == ["concurrently-added-rule"]
+
+
+def test_cos_rules_update_refuses_archive_symlink_to_live_ledger(cos_home: Path) -> None:
+    """F13: retire and supersede refuse when the daily archive symlink points at a live ledger."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ctx.cos_rules_update(
+        action="add",
+        id="live-rule",
+        scope="global",
+        kind="permanent",
+        rule="Must never be erased by an archive symlink.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ledger_path = cos_home / "rules.yml"
+    ledger_before = ledger_path.read_text(encoding="utf-8")
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    daily_archive = archive_dir / "rules-2026-11-25.yml"
+    daily_archive.symlink_to(ledger_path)
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(action="retire", id="live-rule", reason="try retire", now=now)
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "live-rule"
+    ]
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="live-rule-v2",
+            scope="global",
+            kind="permanent",
+            rule="Replacement must not run when archive symlink targets live ledger.",
+            source="chat 2026-11-25",
+            supersedes=["live-rule"],
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "live-rule"
+    ]
+
+
+def test_cos_rules_retire_validates_remaining_supersedes_conflicts(cos_home: Path) -> None:
+    """F19: retire succeeds when resolving a conflict and fails when leaving an unrelated conflict."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: base-a\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Base rule with an active conflict.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: repl-a\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Replacement conflicting with base-a.\n"
+        "    source: chat 2026-11-10\n"
+        "    supersedes:\n"
+        "      - base-a\n"
+        "  - id: unrelated-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Unrelated active rule.\n"
+        "    source: chat 2026-11-15\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+
+    # Retiring an unrelated rule leaves the base-a/repl-a conflict -> fails before any write
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(action="retire", id="unrelated-rule", now=now)
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert not archive_file.exists()
+
+    # Retiring base-a resolves the conflict -> succeeds
+    retired = ctx.cos_rules_update(action="retire", id="base-a", reason="resolve conflict", now=now)
+    assert retired["action"] == "retire"
+    assert retired["id"] == "base-a"
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "repl-a",
+        "unrelated-rule",
+    ]
+
+
+def test_cos_rules_supersede_rejects_remaining_active_rule_superseding_new_id(
+    cos_home: Path,
+) -> None:
+    """F22: supersede rejects when a remaining active rule supersedes the newly introduced ID."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Original rule to be superseded.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: blocker-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Already supersedes new-rule.\n"
+        "    source: chat 2026-11-10\n"
+        "    supersedes:\n"
+        "      - new-rule\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="new-rule",
+            scope="global",
+            kind="permanent",
+            rule="Attempts to introduce an ID already superseded by blocker-rule.",
+            source="chat 2026-11-25",
+            supersedes=["old-rule"],
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert not archive_file.exists()
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "old-rule",
+        "blocker-rule",
+    ]
+
+
+def test_cos_rules_supersede_refuses_dangling_archive_symlink_to_new_project_ledger(
+    cos_home: Path,
+) -> None:
+    """F13/F18: supersede into new project alpha refuses dangling daily archive symlink to absent projects/alpha/rules.yml."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Global rule that must remain intact when archive symlink targets absent project ledger.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    alpha_dir = cos_home / "projects" / "alpha"
+    assert not alpha_dir.exists()
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_link = archive_dir / "rules-2026-11-25.yml"
+    archive_link.symlink_to(alpha_dir / "rules.yml")
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="new-alpha",
+            scope="alpha",
+            kind="permanent",
+            rule="Attempts to supersede global old into new project alpha.",
+            source="chat 2026-11-25",
+            supersedes=["old"],
+            now=now,
+        )
+
+    assert not alpha_dir.exists()
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]
+
+
+def test_cos_rules_retire_holds_shared_rules_flock_during_writes(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F20: cos_rules_update(action='retire') holds the exact same <home>/.rules.lock flock as rules.py."""
+    import fcntl
+
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: retire-me\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Rule retired while verifying shared flock.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    lock_file = cos_home / ".rules.lock"
+    assert _rules.RULES_LOCK_NAME == ".rules.lock"
+    real_atomic_write = _rules._atomic_write_yaml
+    locked_writes: list[Path] = []
+
+    def _checking_atomic_write(path: Path, payload: object) -> None:
+        with lock_file.open("a+", encoding="utf-8") as probe, pytest.raises(BlockingIOError):
+            fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_writes.append(path.resolve())
+        real_atomic_write(path, payload)
+
+    monkeypatch.setattr(_rules, "_atomic_write_yaml", _checking_atomic_write)
+
+    res = ctx.cos_rules_update(action="retire", id="retire-me", reason="cleanup", now=now)
+    assert res["action"] == "retire"
+    expected_archive = (cos_home / "archive" / "rules-2026-11-25.yml").resolve()
+    assert expected_archive in locked_writes
+    assert ledger_path.resolve() in locked_writes
+
+    with lock_file.open("a+", encoding="utf-8") as probe:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+
+
+@pytest.mark.parametrize("layout", ["projects_symlink", "project_entry_dangling_symlink"])
+@pytest.mark.parametrize("action", ["supersede", "retire"])
+def test_cos_rules_update_refuses_archive_symlink_across_symlinked_projects(
+    cos_home: Path, layout: str, action: str
+) -> None:
+    """F13: supersede and retire refuse daily archive symlink -> projects/alpha/rules.yml under symlinked projects layouts."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Global rule that must remain intact when archive symlink targets symlinked project ledger.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+
+    if layout == "projects_symlink":
+        store = cos_home / "store"
+        store.mkdir()
+        (cos_home / "projects").symlink_to("store")
+        absent_target = store / "alpha"
+    else:
+        projects_dir = cos_home / "projects"
+        projects_dir.mkdir()
+        (projects_dir / "alpha").symlink_to("../alpha-data")
+        absent_target = cos_home / "alpha-data"
+
+    assert not absent_target.exists()
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_link = archive_dir / "rules-2026-11-25.yml"
+    archive_link.symlink_to(cos_home / "projects" / "alpha" / "rules.yml")
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        if action == "supersede":
+            ctx.cos_rules_update(
+                action="supersede",
+                id="new-alpha",
+                scope="alpha",
+                kind="permanent",
+                rule="Attempts to supersede global old into symlinked project alpha.",
+                source="chat 2026-11-25",
+                supersedes=["old"],
+                now=now,
+            )
+        else:
+            ctx.cos_rules_update(
+                action="retire",
+                id="old",
+                reason="cleanup",
+                now=now,
+            )
+
+    assert not absent_target.exists()
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]

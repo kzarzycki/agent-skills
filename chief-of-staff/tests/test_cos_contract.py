@@ -439,6 +439,9 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
     assert "mcp__cos-ops__cos_board_read" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_get" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_set" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_list" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_active" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_update" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_tracker_issue" in frontmatter["tools"]
     assert "Bash" not in frontmatter["tools"]
 
@@ -448,6 +451,9 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
     pm_fm = yaml.safe_load(pm_out["project-manager.md"].split("---", 2)[1])
     assert "skills" not in pm_fm
     assert "roles/pm.md" in pm_out["project-manager.md"]
+    assert "mcp__cos-ops__cos_rules_list" in pm_fm["tools"]
+    assert "mcp__cos-ops__cos_rules_active" in pm_fm["tools"]
+    assert "mcp__cos-ops__cos_rules_update" in pm_fm["tools"]
 
     # Project-wide settings MUST NOT strip tools from leads/users; hook matcher is '*'
     assert "permissions" not in settings
