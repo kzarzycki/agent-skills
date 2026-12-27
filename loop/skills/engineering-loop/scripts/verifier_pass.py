@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -66,7 +66,11 @@ _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _THEMATIC_BREAK = re.compile(r"^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 _SETEXT_UNDERLINE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
 _BLOCKQUOTE_LINE = re.compile(r"^[ ]{0,3}>")
+_BLOCKQUOTE_PREFIX = re.compile(r"^[ ]{0,3}>[ ]?")
 _LIST_ITEM_INTERRUPT = re.compile(r"^[ ]{0,3}(?:[-+*]|1[.)])[ \t]+\S")
+_LIST_MARKER_PREFIX = re.compile(
+    r"^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:([ ]{1,4})(?=\S)|([ ]+)(?=\S)|[ ]*$)"
+)
 _HTML_BLOCK_OPEN = re.compile(
     r"^[ ]{0,3}(?:"
     r"<!--"
@@ -222,37 +226,123 @@ def _find_closing_backticks(line: str, start: int, count: int) -> int:
     return -1
 
 
-def _interrupts_paragraph(line: str) -> bool:
+def _interrupts_paragraph(line: str, *, allow_setext: bool = True) -> bool:
     """Whether `line` terminates a CommonMark paragraph (blank line, ATX heading, fenced code opener,
-    thematic break, setext heading underline, blockquote, list item, or HTML block types 1-6)."""
+    thematic break, setext heading underline when not a lazy continuation, blockquote, list item, or
+    HTML block types 1-6)."""
     return bool(
         not line.strip()
         or NEXT_HEADING.match(line)
         or _fence_open(line) is not None
         or _THEMATIC_BREAK.match(line)
-        or _SETEXT_UNDERLINE.match(line)
+        or (allow_setext and _SETEXT_UNDERLINE.match(line))
         or _BLOCKQUOTE_LINE.match(line)
         or _LIST_ITEM_INTERRUPT.match(line)
         or _HTML_BLOCK_OPEN.match(line)
     )
 
 
+def _match_containers(line: str, containers: Sequence[tuple[str, int]]) -> tuple[int, int]:
+    """Match as many open CommonMark containers from `containers` (outer to inner) as `line`
+    satisfies, returning `(matched_count, inner_start_index)`."""
+    pos = 0
+    matched = 0
+    for kind, indent in containers:
+        rem = line[pos:]
+        if kind == "quote":
+            m = _BLOCKQUOTE_PREFIX.match(rem)
+            if not m:
+                break
+            pos += m.end()
+        else:
+            if not rem.startswith(" " * indent):
+                break
+            pos += indent
+        matched += 1
+    return matched, pos
+
+
+def _advance_containers(
+    line: str, containers: Sequence[tuple[str, int]], in_paragraph: bool
+) -> tuple[list[tuple[str, int]], str, bool]:
+    """Update the active CommonMark container stack for `line`, returning
+    `(next_containers, inner_line, next_in_paragraph)`."""
+    matched_count, pos = _match_containers(line, containers)
+    active = list(containers[:matched_count])
+    new_containers: list[tuple[str, int]] = []
+    can_interrupt_only = in_paragraph
+    while True:
+        rem = line[pos:]
+        if not rem.strip():
+            break
+        q = _BLOCKQUOTE_PREFIX.match(rem)
+        if q:
+            new_containers.append(("quote", 0))
+            pos += q.end()
+            can_interrupt_only = False
+            continue
+        if _THEMATIC_BREAK.match(rem):
+            break
+        if can_interrupt_only and not _LIST_ITEM_INTERRUPT.match(rem):
+            break
+        lm = _LIST_MARKER_PREFIX.match(rem)
+        if lm:
+            if lm.group(1) is not None:
+                indent = lm.end()
+                consume = lm.end()
+            elif lm.group(2) is not None:
+                indent = lm.start(2) + 1
+                consume = indent
+            else:
+                indent = len(rem[: lm.end()].rstrip(" ")) + 1
+                consume = lm.end()
+            new_containers.append(("list", indent))
+            pos += consume
+            can_interrupt_only = False
+            continue
+        break
+    inner = line[pos:]
+    if new_containers:
+        next_containers = active + new_containers
+        allow_setext = False
+    elif matched_count < len(containers):
+        if in_paragraph and not _interrupts_paragraph(inner, allow_setext=False):
+            return list(containers), inner, True
+        next_containers = active
+        allow_setext = False
+    else:
+        next_containers = active
+        allow_setext = in_paragraph
+    next_in_paragraph = bool(
+        inner.strip() and not _interrupts_paragraph(inner, allow_setext=allow_setext)
+    )
+    return next_containers, inner, next_in_paragraph
+
+
 def _find_closing_backticks_in_paragraph(
-    lines: list[str], line_idx: int, start: int, count: int
+    lines: list[str],
+    line_idx: int,
+    start: int,
+    count: int,
+    containers: Sequence[tuple[str, int]] = (),
+    line_inner: str | None = None,
 ) -> tuple[int, int] | None:
     """Return `(close_line, close_end)` for the next run of exact length `count` backticks within
-    the current paragraph (stopping at a blank line or any CommonMark block-interrupting line, and
-    never crossing out of a single-line ATX heading), else None."""
+    the current paragraph (stopping at a blank line or any CommonMark block-interrupting line
+    relative to `containers`, and never crossing out of a single-line ATX heading), else None."""
     close_idx = _find_closing_backticks(lines[line_idx], start, count)
     if close_idx != -1:
         return line_idx, close_idx + count
-    if NEXT_HEADING.match(lines[line_idx]):
+    head_check = lines[line_idx] if line_inner is None else line_inner
+    if NEXT_HEADING.match(head_check):
         return None
     for j in range(line_idx + 1, len(lines)):
         nxt = lines[j]
-        if _interrupts_paragraph(nxt):
+        matched_count, inner_start = _match_containers(nxt, containers)
+        rem = nxt[inner_start:]
+        if _interrupts_paragraph(rem, allow_setext=(matched_count == len(containers))):
             return None
-        close_idx = _find_closing_backticks(nxt, 0, count)
+        close_idx = _find_closing_backticks(nxt, inner_start, count)
         if close_idx != -1:
             return j, close_idx + count
     return None
@@ -266,6 +356,8 @@ def _iter_markdown_lines(body: str) -> Iterable[tuple[str, bool]]:
     fence: tuple[str, int] | None = None
     in_comment = False
     code_span_close: tuple[int, int] | None = None
+    containers: list[tuple[str, int]] = []
+    in_paragraph = False
     for line_idx, line in enumerate(lines):
         if fence is not None:
             if _is_fence_close(line, fence):
@@ -277,10 +369,17 @@ def _iter_markdown_lines(body: str) -> Iterable[tuple[str, bool]]:
             opened = _fence_open(line)
             if opened is not None:
                 fence = opened
+                containers = []
+                in_paragraph = False
                 continue
         if code_span_close is not None and line_idx < code_span_close[0]:
             yield line, False
             continue
+        line_inner = line
+        if not in_comment and code_span_close is None:
+            containers, line_inner, in_paragraph = _advance_containers(
+                line, containers, in_paragraph
+            )
         out: list[str] = []
         pos = 0
         length = len(line)
@@ -307,7 +406,9 @@ def _iter_markdown_lines(body: str) -> Iterable[tuple[str, bool]]:
                 while run_end < length and line[run_end] == "`":
                     run_end += 1
                 count = run_end - pos
-                match = _find_closing_backticks_in_paragraph(lines, line_idx, run_end, count)
+                match = _find_closing_backticks_in_paragraph(
+                    lines, line_idx, run_end, count, containers, line_inner
+                )
                 if match is not None:
                     close_line, close_end = match
                     if close_line == line_idx:
@@ -332,6 +433,8 @@ def _iter_markdown_lines(body: str) -> Iterable[tuple[str, bool]]:
             opened = _fence_open(cleaned)
             if opened is not None:
                 fence = opened
+                containers = []
+                in_paragraph = False
                 continue
         yield cleaned, False
 
