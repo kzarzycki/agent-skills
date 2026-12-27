@@ -28,7 +28,7 @@ CLI commands::
     role_directory.py set <role> --target ID [--backend NAME] [--previous ID]
                           [--reason TEXT] [--expected-etag ETAG] [--file PATH] [--json]
     role_directory.py resolve <role:name|name> [--file PATH] [--backend NAME] [--json]
-    role_directory.py takeover <role> --target NEW_ID [--backend NAME] [--board PATH]
+    role_directory.py takeover <role> --target NEW_ID [--backend NAME] [--board PATH | --no-board]
                                [--server URL] [--reason TEXT] [--expected-etag ETAG]
                                [--skip-rebind] [--file PATH] [--json]
 """
@@ -171,16 +171,11 @@ def _parse_directory_text(raw: str, path: Path) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise RoleDirectoryError(f"Role directory {path} must be a mapping.")
     raw_version = loaded.get("schema_version", SCHEMA_VERSION)
-    if isinstance(raw_version, bool):
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
         raise RoleDirectoryError(
             f"Role directory {path}: invalid schema_version {raw_version!r} (expected integer)."
         )
-    try:
-        schema_version = int(raw_version)
-    except (TypeError, ValueError) as exc:
-        raise RoleDirectoryError(
-            f"Role directory {path}: invalid schema_version {raw_version!r} (expected integer)."
-        ) from exc
+    schema_version = raw_version
     roles = loaded.get("roles")
     if roles is None:
         # Support flat {role_name: {backend, target_id, ...}} mappings as well.
@@ -440,39 +435,20 @@ def _prepare_board_update(
     return new_content, _sha256_text(new_content), pointer_line
 
 
-def _update_board_owner_contact(
-    board_path: Path,
-    *,
-    role: str,
-    backend: str,
-    target_id: str,
-    previous_id: str | None,
-    updated_at: str,
-) -> dict[str, Any]:
-    """Atomically update or insert the role's pointer line in ``board.md``."""
-    lock_path = board_path.with_name(f".{board_path.name}.lock")
-    with _file_lock(lock_path):
-        content = board_path.read_text(encoding="utf-8") if board_path.exists() else ""
-        new_content, etag, pointer_line = _prepare_board_update(
-            content,
-            role=role,
-            backend=backend,
-            target_id=target_id,
-            previous_id=previous_id,
-            updated_at=updated_at,
-        )
-        _atomic_write_text(board_path, new_content)
-    return {"updated": True, "path": str(board_path), "etag": etag, "line": pointer_line}
-
-
-def _find_board_path(roles_path: Path, explicit_board: Path | None) -> Path | None:
+def _find_board_path(
+    roles_path: Path, explicit_board: Path | None, *, no_board: bool = False
+) -> Path | None:
+    if no_board:
+        if explicit_board is not None:
+            raise RoleDirectoryError("Cannot combine --board with --no-board.")
+        return None
     if explicit_board is not None:
         return explicit_board.expanduser().resolve()
     for name in ("board.md", "chief-of-staff.md"):
         candidate = roles_path.parent / name
         if candidate.is_file():
             return candidate
-    return None
+    return (roles_path.parent / "board.md").resolve()
 
 
 def _restore_file(target: Path, existed: bool, content: str) -> None:
@@ -484,6 +460,20 @@ def _restore_file(target: Path, existed: bool, content: str) -> None:
 
 
 # ── Omnigent atomic rebind helper (with graceful fallback) ───────────────────
+
+
+def _validate_server_url(server: str) -> str:
+    cleaned = _validate_single_line(server, "server URL")
+    if any(ch.isspace() for ch in cleaned):
+        raise RoleDirectoryError(
+            f"Invalid Omnigent server URL {server!r}: whitespace is not allowed."
+        )
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise RoleDirectoryError(
+            f"Invalid Omnigent server URL {server!r}: expected an http:// or https:// URL with a host."
+        )
+    return cleaned
 
 
 def _discover_omnigent_server(explicit_server: str | None = None) -> str:
@@ -536,17 +526,21 @@ def _default_rebind_request(
     timeout: float = 15.0,
 ) -> tuple[int, dict[str, Any] | str]:
     """POST ``/v1/roles/{role}/rebind`` on the Omnigent server."""
-    url = f"{server.rstrip('/')}/v1/roles/{urllib.parse.quote(role, safe='')}/rebind"
+    validated_server = _validate_server_url(server)
+    url = f"{validated_server.rstrip('/')}/v1/roles/{urllib.parse.quote(role, safe='')}/rebind"
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    token = _load_omnigent_token(server)
+    token = _load_omnigent_token(validated_server)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+    except ValueError as exc:
+        raise RoleDirectoryError(f"Invalid Omnigent rebind request URL: {exc}") from exc
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -568,6 +562,7 @@ def takeover(
     backend: str = DEFAULT_BACKEND,
     path: Path | None = None,
     board_path: Path | None = None,
+    no_board: bool = False,
     server: str | None = None,
     reason: str = "",
     expected_etag: str | None = None,
@@ -577,9 +572,14 @@ def takeover(
     """Single-step atomic takeover: update role directory, ``board.md``, and Omnigent ``rebind``.
 
     Acquires locks in a consistent order (directory lock then board lock), validates
-    ``expected_etag`` and prepares both outputs before publishing either, and rolls
-    back file writes if the board replacement fails or if Omnigent's ``rebind``
-    returns a hard error (HTTP 409 / 4xx / 5xx other than 404/405/501).
+    ``expected_etag`` and the Omnigent server URL, prepares both outputs in memory,
+    and performs Omnigent's ``rebind`` BEFORE publishing ``roles.json`` and ``board.md``
+    to disk so concurrent readers never observe tentative or rejected targets. Rolls
+    back ``roles.json`` if the board replacement fails.
+
+    When ``board_path`` is omitted and no existing ``board.md``/``chief-of-staff.md``
+    is found beside the role directory, defaults to creating ``<roles_dir>/board.md``
+    unless ``no_board=True`` is explicitly passed.
 
     When ``backend == "omnigent"`` and *skip_rebind* is false, calls Omnigent's
     atomic ``POST /v1/roles/<role>/rebind`` endpoint (transferring subscriptions
@@ -593,9 +593,15 @@ def takeover(
     cleaned_reason = " ".join(reason.split())
 
     roles_path = (path or default_roles_path()).expanduser().resolve()
-    resolved_board = _find_board_path(roles_path, board_path)
+    resolved_board = _find_board_path(roles_path, board_path, no_board=no_board)
     if resolved_board is not None and resolved_board == roles_path:
         raise RoleDirectoryError("Board path must differ from the role directory path.")
+
+    resolved_server = ""
+    if cleaned_backend == "omnigent" and not skip_rebind:
+        resolved_server = _discover_omnigent_server(server)
+        if resolved_server:
+            resolved_server = _validate_server_url(resolved_server)
 
     roles_lock = roles_path.with_name(f".{roles_path.name}.lock")
     board_lock = (
@@ -626,8 +632,6 @@ def takeover(
             expected_etag=expected_etag,
         )
 
-        board_existed = False
-        prev_board_raw = ""
         new_board_content = ""
         new_board_etag = ""
         pointer_line = ""
@@ -643,23 +647,9 @@ def takeover(
                 updated_at=entry["updated_at"],
             )
 
-        # Publish directory, then board; roll back directory if board write fails.
-        _atomic_write_text(roles_path, new_roles_serialized)
-        if resolved_board is not None:
-            try:
-                _atomic_write_text(resolved_board, new_board_content)
-            except Exception:
-                _restore_file(roles_path, roles_existed, prev_roles_raw)
-                raise
-            board_result = {
-                "updated": True,
-                "path": str(resolved_board),
-                "etag": new_board_etag,
-                "line": pointer_line,
-            }
-
+        # Perform Omnigent rebind BEFORE publishing files so readers never observe
+        # tentative or rejected targets while the HTTP request is in flight.
         if entry["backend"] == "omnigent" and not skip_rebind:
-            resolved_server = _discover_omnigent_server(server)
             if not resolved_server:
                 rebind_status = "fallback"
                 rebind_detail = (
@@ -700,12 +690,24 @@ def takeover(
                             "over the file directory."
                         )
                     else:
-                        if resolved_board is not None:
-                            _restore_file(resolved_board, board_existed, prev_board_raw)
-                        _restore_file(roles_path, roles_existed, prev_roles_raw)
                         raise RoleDirectoryError(
                             f"Omnigent rebind failed with HTTP {status_code}: {body}"
                         )
+
+        # Publish directory, then board; roll back directory if board write fails.
+        _atomic_write_text(roles_path, new_roles_serialized)
+        if resolved_board is not None:
+            try:
+                _atomic_write_text(resolved_board, new_board_content)
+            except Exception:
+                _restore_file(roles_path, roles_existed, prev_roles_raw)
+                raise
+            board_result = {
+                "updated": True,
+                "path": str(resolved_board),
+                "etag": new_board_etag,
+                "line": pointer_line,
+            }
 
     return {
         "role": name,
@@ -783,7 +785,17 @@ def main(argv: list[str] | None = None) -> int:
     p_take.add_argument(
         "--backend", default=DEFAULT_BACKEND, help="Backend name (default: omnigent)"
     )
-    p_take.add_argument("--board", type=Path, default=None, help="Path to board.md to update")
+    p_take.add_argument(
+        "--board",
+        type=Path,
+        default=None,
+        help="Path to board.md to update (defaults to existing board.md/chief-of-staff.md or creates <roles_dir>/board.md)",
+    )
+    p_take.add_argument(
+        "--no-board",
+        action="store_true",
+        help="Skip updating board.md (directory-only takeover)",
+    )
     p_take.add_argument("--server", default=None, help="Omnigent server URL for atomic rebind")
     p_take.add_argument("--reason", default="", help="Optional handover/takeover reason")
     p_take.add_argument("--expected-etag", default=None, help="Optimistic lock sha256 etag")
@@ -855,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend=args.backend,
                 path=roles_file,
                 board_path=args.board,
+                no_board=args.no_board,
                 server=args.server,
                 reason=args.reason,
                 expected_etag=args.expected_etag,

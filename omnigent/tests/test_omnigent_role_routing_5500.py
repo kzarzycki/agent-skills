@@ -423,3 +423,103 @@ def test_cli_role_resolution_for_owner_said_withdraw_approve_wait_and_broadcast(
     )
     assert seen["broadcast"] == (["sess-pma-11"], ["sess-pmb-22"])
     capsys.readouterr()
+
+
+# ── P3 F7: Validation parity between role_directory.py and omnigent_agent.py ──
+
+
+@pytest.mark.parametrize(
+    "label,payload",
+    [
+        (
+            "embedded_newline_target_id",
+            {"schema_version": 1, "roles": {"cos": {"backend": "omnigent", "target_id": "s1\ns2"}}},
+        ),
+        (
+            "non_integer_schema_version_str",
+            {"schema_version": "not-a-number", "roles": {"cos": {"target_id": "s1"}}},
+        ),
+        (
+            "bool_schema_version",
+            {"schema_version": True, "roles": {"cos": {"target_id": "s1"}}},
+        ),
+        (
+            "float_schema_version",
+            {"schema_version": 1.5, "roles": {"cos": {"target_id": "s1"}}},
+        ),
+        (
+            "non_string_backend",
+            {"schema_version": 1, "roles": {"cos": {"backend": 123, "target_id": "s1"}}},
+        ),
+        (
+            "non_string_non_null_previous_id",
+            {
+                "schema_version": 1,
+                "roles": {"cos": {"backend": "omnigent", "target_id": "s1", "previous_id": 42}},
+            },
+        ),
+        (
+            "empty_previous_id",
+            {
+                "schema_version": 1,
+                "roles": {"cos": {"backend": "omnigent", "target_id": "s1", "previous_id": ""}},
+            },
+        ),
+    ],
+)
+def test_both_readers_reject_malformed_role_entries(
+    tmp_path: Path,
+    label: str,
+    payload: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cos_scripts = (
+        Path(__file__).resolve().parents[2]
+        / "chief-of-staff"
+        / "skills"
+        / "chief-of-staff"
+        / "scripts"
+    )
+    if str(cos_scripts) not in sys.path:
+        sys.path.insert(0, str(cos_scripts))
+    import role_directory
+
+    roles_file = tmp_path / f"{label}.json"
+    roles_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    # 1) role_directory.py rejects via API and CLI
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.resolve_role("role:cos", path=roles_file)
+    assert role_directory.main(["resolve", "role:cos", "--file", str(roles_file)]) == 1
+    assert "error:" in capsys.readouterr().err
+
+    # 2) omnigent_agent.py rejects via API and standalone CLI
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.resolve_role_target("role:cos", None, roles_file=roles_file)
+    rc = omnigent_agent.main(
+        ["resolve-role", "role:cos", "--standalone", "--roles-file", str(roles_file)]
+    )
+    assert rc != 0
+    capsys.readouterr()
+
+
+# ── P3 F8: Malformed YAML through omnigent_agent.py ──────────────────────────
+
+
+def test_omnigent_agent_rejects_malformed_yaml(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad_yml = tmp_path / "roles.yml"
+    bad_yml.write_text("schema_version: 1\nroles: [unclosed\n", encoding="utf-8")
+
+    with pytest.raises(omnigent_agent.Fail, match="malformed YAML"):
+        omnigent_agent.load_role_directory(bad_yml)
+
+    with pytest.raises(omnigent_agent.Fail, match="malformed YAML"):
+        omnigent_agent.resolve_role_target("role:cos", None, roles_file=bad_yml)
+
+    rc = omnigent_agent.main(
+        ["resolve-role", "role:cos", "--standalone", "--roles-file", str(bad_yml)]
+    )
+    assert rc != 0
+    assert "malformed YAML" in capsys.readouterr().err

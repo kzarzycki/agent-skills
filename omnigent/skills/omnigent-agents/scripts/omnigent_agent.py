@@ -2820,14 +2820,54 @@ def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, A
             loaded = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise Fail(f"role directory {resolved}: malformed JSON ({exc})") from exc
-    if not isinstance(loaded, dict):
+    if loaded is None:
         return {}
+    if not isinstance(loaded, dict):
+        raise Fail(f"role directory {resolved}: must be a mapping")
+    raw_version = loaded.get("schema_version", 1)
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+        raise Fail(
+            f"role directory {resolved}: invalid schema_version {raw_version!r} (expected integer)"
+        )
     roles = loaded.get("roles")
     if roles is None:
         roles = {k: v for k, v in loaded.items() if k != "schema_version" and isinstance(v, dict)}
     if not isinstance(roles, dict):
-        return {}
-    return {str(k): dict(v) for k, v in roles.items() if isinstance(v, dict)}
+        raise Fail(f"role directory {resolved}: 'roles' must be a mapping")
+    return {str(k): v for k, v in roles.items()}
+
+
+def _validate_role_single_line(value: str, field: str, role_name: str) -> str:
+    if any(ch in value for ch in ("\n", "\r", "\t")):
+        raise Fail(f"role {role_name!r}: invalid {field} (control characters are not allowed)")
+    cleaned = value.strip()
+    if not cleaned:
+        raise Fail(f"role {role_name!r}: {field!r} must be a non-empty string")
+    return cleaned
+
+
+def _validate_role_entry(role_name: str, entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise Fail(f"role {role_name!r}: entry must be a mapping")
+    raw_backend = entry.get("backend", "omnigent")
+    if not isinstance(raw_backend, str) or not raw_backend.strip():
+        raise Fail(f"role {role_name!r}: 'backend' must be a non-empty string")
+    backend = _validate_role_single_line(raw_backend, "backend", role_name)
+
+    raw_target = entry.get("target_id")
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        raise Fail(f"role {role_name!r}: 'target_id' must be a non-empty string")
+    target_id = _validate_role_single_line(raw_target, "target_id", role_name)
+
+    raw_prev = entry.get("previous_id")
+    if raw_prev is None:
+        previous_id: str | None = None
+    elif isinstance(raw_prev, str) and raw_prev.strip():
+        previous_id = _validate_role_single_line(raw_prev, "previous_id", role_name)
+    else:
+        raise Fail(f"role {role_name!r}: 'previous_id' must be null or a non-empty string")
+
+    return {"backend": backend, "target_id": target_id, "previous_id": previous_id}
 
 
 def resolve_role_target(
@@ -2849,11 +2889,9 @@ def resolve_role_target(
         if native:
             return native
     roles = load_role_directory(roles_file)
-    entry = roles.get(role_name)
-    if isinstance(entry, dict):
-        target_id = entry.get("target_id")
-        if isinstance(target_id, str) and target_id.strip():
-            return target_id.strip()
+    if role_name in roles:
+        validated = _validate_role_entry(role_name, roles[role_name])
+        return str(validated["target_id"])
     where = "Omnigent role aliases or role directory" if og is not None else "role directory"
     raise Fail(f"{target}: role {role_name!r} not found in {where}")
 

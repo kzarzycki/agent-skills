@@ -74,8 +74,9 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   target_id, previous_id, updated_at}`) managed by `scripts/role_directory.py` (`get`,
   `list`, `set`, `resolve`, `takeover`), so cross-role routing works with `role:<name>`
   independently of Omnigent or raw session IDs. At takeover, run
-  `python3 scripts/role_directory.py takeover <role> --target <new-id> [--backend <name>] [--board <board.md>]`
-  to atomically update `roles.json` and `board.md` in one step and invoke Omnigent's
+  `python3 scripts/role_directory.py takeover <role> --target <new-id> [--backend <name>] [--board <board.md> | --no-board]`
+  to atomically update `roles.json` and `board.md` in one step (creating `<roles-dir>/board.md`
+  when no existing board is found, unless `--no-board` is passed) and invoke Omnigent's
   `POST /v1/roles/<role>/rebind` when on the Omnigent backend (falling back cleanly to
   the file-only update if the server does not yet expose `rebind`).
 

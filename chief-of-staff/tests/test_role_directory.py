@@ -286,9 +286,10 @@ def test_cli_commands_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[s
 # ── F1: Atomic takeover transaction, lock serialization, and board failure rollback ──
 
 
-def test_takeover_serializes_overlapping_takeovers_without_drift(tmp_path: Path) -> None:
+def test_takeover_serializes_overlapping_takeovers_without_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
-    import time
 
     roles_file = tmp_path / "roles.json"
     board_file = tmp_path / "board.md"
@@ -299,6 +300,27 @@ def test_takeover_serializes_overlapping_takeovers_without_drift(tmp_path: Path)
 
     entered_rebind = threading.Event()
     release_rebind = threading.Event()
+    second_entering_flock = threading.Event()
+    second_acquired_flock = threading.Event()
+    second_ident: list[int] = []
+    acquired_before_release: list[bool] = []
+
+    real_flock = role_directory.fcntl.flock
+
+    def traced_flock(fd: int, operation: int) -> None:
+        is_second_ex = (
+            operation == role_directory.fcntl.LOCK_EX
+            and bool(second_ident)
+            and threading.get_ident() == second_ident[0]
+        )
+        if is_second_ex:
+            second_entering_flock.set()
+        real_flock(fd, operation)
+        if is_second_ex:
+            acquired_before_release.append(not release_rebind.is_set())
+            second_acquired_flock.set()
+
+    monkeypatch.setattr(role_directory.fcntl, "flock", traced_flock)
 
     def slow_rebind(
         _server: str, _role: str, _payload: dict[str, Any]
@@ -331,6 +353,7 @@ def test_takeover_serializes_overlapping_takeovers_without_drift(tmp_path: Path)
             errors["first"] = exc
 
     def run_second() -> None:
+        second_ident.append(threading.get_ident())
         assert entered_rebind.wait(timeout=5.0)
         try:
             results["second"] = role_directory.takeover(
@@ -351,11 +374,14 @@ def test_takeover_serializes_overlapping_takeovers_without_drift(tmp_path: Path)
     t1.start()
     t2.start()
     assert entered_rebind.wait(timeout=5.0)
-    time.sleep(0.05)  # Let t2 block on the directory lock before releasing t1
+    assert second_entering_flock.wait(timeout=5.0)
+    assert not second_acquired_flock.is_set()
     release_rebind.set()
     t1.join(timeout=5.0)
     t2.join(timeout=5.0)
 
+    assert second_acquired_flock.is_set()
+    assert acquired_before_release and all(not flag for flag in acquired_before_release)
     assert "first" in results
     assert isinstance(errors.get("second"), role_directory.RoleConflictError)
     # Neither roles.json nor board.md drifted
@@ -640,3 +666,309 @@ def test_read_validation_and_malformed_inputs_return_exit_1(
     rc = role_directory.main(["list", "--file", str(roles_file)])
     assert rc == 1
     assert "error:" in capsys.readouterr().err
+
+
+# ── P3 F1: Readers never observe tentative/rejected target during paused rebind ─
+
+
+def test_takeover_readers_never_see_rejected_target_during_paused_rebind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import http.server
+    import importlib.util
+    import threading
+
+    og_script = (
+        Path(__file__).resolve().parents[2]
+        / "omnigent"
+        / "skills"
+        / "omnigent-agents"
+        / "scripts"
+        / "omnigent_agent.py"
+    )
+    spec = importlib.util.spec_from_file_location("omnigent_agent_f1_check", og_script)
+    assert spec and spec.loader
+    og_mod = importlib.util.module_from_spec(spec)
+    sys.modules["omnigent_agent_f1_check"] = og_mod
+    spec.loader.exec_module(og_mod)
+
+    rebind_entered = threading.Event()
+    release_409 = threading.Event()
+
+    class Paused409Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            rebind_entered.set()
+            release_409.wait(timeout=5.0)
+            body = json.dumps({"error": "conflict"}).encode("utf-8")
+            self.send_response(409)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Paused409Handler)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    try:
+        roles_file = tmp_path / "roles.json"
+        board_file = tmp_path / "board.md"
+        board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-old`\n"
+        board_file.write_text(board_before, encoding="utf-8")
+        role_directory.set_role("cos", target_id="sess-old", backend="omnigent", path=roles_file)
+        roles_before = roles_file.read_text(encoding="utf-8")
+
+        errors: list[Exception] = []
+
+        def run_takeover() -> None:
+            try:
+                role_directory.takeover(
+                    "cos",
+                    target_id="sess-rejected",
+                    backend="omnigent",
+                    path=roles_file,
+                    board_path=board_file,
+                    server=base_url,
+                )
+            except role_directory.RoleDirectoryError as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=run_takeover)
+        worker.start()
+        assert rebind_entered.wait(timeout=5.0)
+
+        # While the 409 response is paused, both readers still see the old owner.
+        assert role_directory.resolve_role("role:cos", path=roles_file)["target_id"] == "sess-old"
+        assert og_mod.resolve_role_target("role:cos", None, roles_file=roles_file) == "sess-old"
+        assert (
+            og_mod.main(
+                ["resolve-role", "role:cos", "--standalone", "--roles-file", str(roles_file)]
+            )
+            == 0
+        )
+        assert capsys.readouterr().out.strip() == "sess-old"
+        assert board_file.read_text(encoding="utf-8") == board_before
+
+        release_409.set()
+        worker.join(timeout=5.0)
+
+        assert len(errors) == 1
+        assert "HTTP 409" in str(errors[0])
+        assert role_directory.resolve_role("role:cos", path=roles_file)["target_id"] == "sess-old"
+        assert og_mod.resolve_role_target("role:cos", None, roles_file=roles_file) == "sess-old"
+        assert roles_file.read_text(encoding="utf-8") == roles_before
+        assert board_file.read_text(encoding="utf-8") == board_before
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ── P3 F2: Default board.md creation and explicit --no-board opt-out ─────────
+
+
+def test_takeover_defaults_to_creating_board_and_supports_no_board(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    default_board = tmp_path / "board.md"
+    assert not default_board.exists()
+
+    rc = role_directory.main(
+        [
+            "takeover",
+            "cos",
+            "--target",
+            "sess-1",
+            "--file",
+            str(roles_file),
+            "--skip-rebind",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["board"]["updated"] is True
+    assert Path(out["board"]["path"]) == default_board.resolve()
+    assert default_board.is_file()
+    assert "- Role `cos`: `sess-1`" in default_board.read_text(encoding="utf-8")
+
+    # --no-board skips creating/updating board.md
+    no_board_dir = tmp_path / "isolated"
+    no_board_dir.mkdir()
+    nb_roles = no_board_dir / "roles.json"
+    rc_nb = role_directory.main(
+        [
+            "takeover",
+            "cos",
+            "--target",
+            "sess-2",
+            "--file",
+            str(nb_roles),
+            "--no-board",
+            "--skip-rebind",
+        ]
+    )
+    assert rc_nb == 0
+    assert "board=none" in capsys.readouterr().out
+    assert not (no_board_dir / "board.md").exists()
+
+    # Combining --board and --no-board fails cleanly without mutating roles.json
+    roles_snapshot = nb_roles.read_text(encoding="utf-8")
+    rc_bad = role_directory.main(
+        [
+            "takeover",
+            "cos",
+            "--target",
+            "sess-3",
+            "--file",
+            str(nb_roles),
+            "--board",
+            str(no_board_dir / "board.md"),
+            "--no-board",
+            "--skip-rebind",
+        ]
+    )
+    assert rc_bad == 1
+    assert "Cannot combine --board with --no-board" in capsys.readouterr().err
+    assert nb_roles.read_text(encoding="utf-8") == roles_snapshot
+
+
+# ── P3 F3: Malformed --server URL rejected before any writes ─────────────────
+
+
+def test_takeover_malformed_server_url_exits_1_without_mutating_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
+    board_file.write_text(board_before, encoding="utf-8")
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+    roles_before = roles_file.read_text(encoding="utf-8")
+
+    rc = role_directory.main(
+        [
+            "takeover",
+            "cos",
+            "--target",
+            "sess-2",
+            "--file",
+            str(roles_file),
+            "--board",
+            str(board_file),
+            "--server",
+            "missing-scheme.invalid",
+        ]
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "missing-scheme.invalid" in err
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+
+
+# ── P3 F8: Atomic os.replace failure & YAML-only directory CLI ───────────────
+
+
+def test_atomic_write_os_replace_failure_preserves_existing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
+    board_file.write_text(board_before, encoding="utf-8")
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+    roles_before = roles_file.read_text(encoding="utf-8")
+
+    def failing_replace(_src: Any, _dst: Any) -> None:
+        raise OSError("simulated os.replace failure")
+
+    monkeypatch.setattr(role_directory.os, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="simulated os.replace failure"):
+        role_directory.set_role("cos", target_id="sess-2", backend="omnigent", path=roles_file)
+
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    # Temp files created by mkstemp must be cleaned up on failure
+    stray_tmps = [
+        p
+        for p in tmp_path.iterdir()
+        if p.name.startswith(".roles.json.") and not p.name.endswith(".lock")
+    ]
+    assert stray_tmps == []
+
+    with pytest.raises(OSError, match="simulated os.replace failure"):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-3",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            skip_rebind=True,
+        )
+
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+
+
+def test_cli_yaml_only_input_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    roles_yml = tmp_path / "roles.yml"
+    board_file = tmp_path / "board.md"
+    board_file.write_text("# Board\n", encoding="utf-8")
+
+    assert (
+        role_directory.main(
+            [
+                "set",
+                "cos",
+                "--target",
+                "yaml-sess-1",
+                "--backend",
+                "herdr",
+                "--file",
+                str(roles_yml),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["target_id"] == "yaml-sess-1"
+
+    assert role_directory.main(["get", "cos", "--file", str(roles_yml), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["target_id"] == "yaml-sess-1"
+
+    assert role_directory.main(["list", "--file", str(roles_yml), "--json"]) == 0
+    assert "cos" in json.loads(capsys.readouterr().out)["roles"]
+
+    assert role_directory.main(["resolve", "role:cos", "--file", str(roles_yml)]) == 0
+    assert capsys.readouterr().out.strip() == "yaml-sess-1"
+
+    assert (
+        role_directory.main(
+            [
+                "takeover",
+                "cos",
+                "--target",
+                "yaml-sess-2",
+                "--backend",
+                "herdr",
+                "--file",
+                str(roles_yml),
+                "--board",
+                str(board_file),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    take = json.loads(capsys.readouterr().out)
+    assert take["target_id"] == "yaml-sess-2"
+    assert take["previous_id"] == "yaml-sess-1"
+    assert "`yaml-sess-2`" in board_file.read_text(encoding="utf-8")
