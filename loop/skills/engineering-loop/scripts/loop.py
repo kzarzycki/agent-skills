@@ -301,28 +301,72 @@ def merged_after_satisfied(pull: dict[str, Any]) -> tuple[int, str] | None:
     return last, since
 
 
+def pass_budget_extensions(pull: dict[str, Any], number: int) -> int:
+    """How many extra passes (#5566) recorded owner `Approved: pass` comments on `pull` grant, strictly +1 per
+    recorded go (never unlimited). Only comments by an approver (`gatekeeper.approver_note`) with `By: owner` count;
+    an optional `Pass: <n>` line must be a positive integer <= `number` and is deduplicated per pass number so a
+    repeated record for the same pass cannot grant a second extra pass. An approver's `Withdrawn: pass` (`By: owner`)
+    cancels its named `Pass:` or the newest extension."""
+    unnumbered = 0
+    numbered: set[int] = set()
+    for note in gatekeeper.notes(pull):
+        if not gatekeeper.approver_note(note):
+            continue
+        body = note.get("body") or ""
+        if (found := gatekeeper.parsed_withdrawn(body, "pass")) is not None:
+            if found.get("by") != "owner":
+                continue
+            raw_pass = found.get("pass")
+            if raw_pass is None:
+                if unnumbered > 0:
+                    unnumbered -= 1
+                elif numbered:
+                    numbered.remove(max(numbered))
+            elif re.fullmatch(r"[1-9]\d*", raw_pass):
+                numbered.discard(int(raw_pass))
+            continue
+        if (found := gatekeeper.parsed(body, "pass")) is None or found.get("by") != "owner":
+            continue
+        raw_pass = found.get("pass")
+        if raw_pass is None:
+            unnumbered += 1
+        elif re.fullmatch(r"[1-9]\d*", raw_pass):
+            target = int(raw_pass)
+            if target <= number:
+                numbered.add(target)
+    return unnumbered + len(numbered)
+
+
 def over_budget(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
-    """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass, the lead stops or redirects
-    (narrow the change and file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of
-    spending another pass. Passes the family policy cannot land (unlandable_passes) and passes on a commit the head
-    no longer contains (a force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not
-    counted, nor are passes on a head that only takes the base in (base_only_passes) or a re-check after a satisfied
-    pass when every added commit is a merge of the base (merged_after_satisfied), which still need their verdict; the
-    numbering stays as it is."""
+    """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass (and any recorded owner
+    `Approved: pass` extensions, strictly +1 pass per recorded go), the lead stops or redirects (narrow the change and
+    file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of spending another pass.
+    Passes the family policy cannot land (unlandable_passes) and passes on a commit the head no longer contains (a
+    force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not counted, nor are passes
+    on a head that only takes the base in (base_only_passes) or a re-check after a satisfied pass when every added
+    commit is a merge of the base (merged_after_satisfied), which still need their verdict; the numbering stays as it
+    is."""
     budget = max_passes()
     if number <= budget + 1 or merged_after_satisfied(pull) is not None:
         return None
     every, kept = contained_passes(pull)
     free = base_only_passes(pull, number)
+    extensions = pass_budget_extensions(pull, number)
     if (
         number - len((every - kept) | free) - unlandable_passes(pull, loop, kept - free)
-        <= budget + 1
+        <= budget + 1 + extensions
     ):
         return None
+    extra = (
+        f" and {extensions} recorded owner extension{'s' if extensions != 1 else ''}"
+        if extensions
+        else ""
+    )
     return (
-        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect"
-        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate for a go,"
-        " or park or close the PR"
+        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass{extra}: stop or redirect"
+        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate to the"
+        " owner to record `Approved: pass` (`By: owner`) on this PR for one more pass, or park or close the PR"
+        " (never open a replacement PR to reset the pass budget)"
     )
 
 
