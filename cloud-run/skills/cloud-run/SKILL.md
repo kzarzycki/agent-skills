@@ -16,6 +16,7 @@ Run one command in a Claude cloud session and get its exit code back. It needs t
 | `python3 scripts/claude_cloud.py run [--checkout DIR] [--timeout S] -- <command...>` | runs the command in a cloud session on HEAD, prints the last 30 lines of its output and exits with its code; **125** when the cloud route itself failed or was refused (a command's own code is never 125 here) |
 | `python3 scripts/claude_cloud.py setup [--secret-as-variable] [--no-proof]` | makes or updates the project's cloud environment from the committed `.claude/claude-cloud-environment.json`, pins the checkout to it (the untracked `.claude/settings.local.json`) and proves it with one run |
 | `python3 scripts/claude_cloud.py start <task file> [--branch <b>]` | starts a cloud session on a task with no terminal; its results come back through the branch and its PR |
+| `python3 scripts/gate_queue_brief.py --repo <owner>/<repo> --gate-command <cmd> --pr <n>=<sha>...` | renders a parameterized multi-PR merge-check (cloud gate) queue brief for an `agy-cloud` session (see `references/agy-cloud-gate-queue.md`); always pass `--model <model>` explicitly when launching the session |
 
 `start`, `run` and `setup` send the checkout to Claude, so where the omnigent-agents skill is installed they refuse before
 anything is launched or changed when its `harnesses:` list, read for that checkout, leaves `claude` out, or with no list
