@@ -427,3 +427,84 @@ def test_gate_record_asks_select_for_paths_keyed_step_with_no_record(
     assert approvals.main(["gate-record", head, "--", *picked["commands"]["build"].split()]) == 0
     assert f"not selected: `{picked['commands']['build']}`" in capsys.readouterr().out
     assert len(picked["asked"]()) == 1
+
+
+def test_select_picks_disables_post_checkout_hook(picked: dict[str, Any], tmp_path: Path) -> None:
+    """#5598: throwaway selection worktrees pass `-c core.hooksPath=/dev/null` so `post-checkout` never runs."""
+    marker = tmp_path / "hook-ran"
+    hook = picked["repo"] / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"#!/bin/sh\necho ran > '{marker}'\n")
+    hook.chmod(0o755)
+    head = picked["commit"]({"docs/readme.md": "# hook check\n"})
+    try:
+        chosen, line = approvals.select_picks(head, picked["base"], build_step())
+    finally:
+        approvals.clear_select_worktrees()
+    assert not chosen and "not selected" in line
+    assert not marker.exists(), "select_picks triggered the repo post-checkout hook"
+
+
+def test_multiple_select_steps_reuse_one_worktree_per_base_and_cleanup_removes_it(
+    picked: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5598: multiple `select` steps on the same `base` reuse one detached worktree, and cleanup removes it."""
+    text = gatekeeper_md(
+        "loop:\n  gate_steps:\n"
+        f"    - name: build\n      command: {picked['commands']['build']}\n      where: any\n"
+        f"      select: {picked['select']}\n"
+        f"    - name: test\n      command: {picked['commands']['lint']}\n      where: any\n"
+        f"      select: {picked['select']}\n"
+    )
+    picked["base"] = picked["bases"]["base"] = picked["commit"]({POLICY: text})
+    picked["commit"]({"docs/readme.md": "# reuse check\n"})
+    adds: list[tuple[str, ...]] = []
+    real_git = approvals.git
+
+    def spy_git(*args: str, **kwargs: Any) -> str:
+        if "worktree" in args and "add" in args:
+            adds.append(args)
+        return real_git(*args, **kwargs)
+
+    monkeypatch.setattr(approvals, "git", spy_git)
+    try:
+        assert approvals.main(["local-ci", "--record"]) == 0
+        asked = picked["asked"]()
+        assert len(asked) == 2
+        assert asked[0][2] == asked[1][2]  # both selectors ran in the exact same worktree path
+        cached_worktree = Path(asked[0][2])
+        assert cached_worktree.is_dir()
+        assert len(adds) == 1
+        assert adds[0][:4] == ("-c", "core.hooksPath=/dev/null", "worktree", "add")
+    finally:
+        approvals.clear_select_worktrees()
+    assert not cached_worktree.exists()
+    assert len(git_in(picked["repo"], "worktree", "list").strip().splitlines()) == 1
+
+
+def test_select_picks_worktree_add_failure_does_not_poison_cache(
+    picked: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5598: if `worktree add` fails once, select_picks returns (True, ...) and does not poison the cache."""
+    import subprocess
+
+    head = picked["commit"]({"docs/readme.md": "# failure path\n"})
+    real_git = approvals.git
+    calls = {"adds": 0}
+
+    def flaky_git(*args: str, **kwargs: Any) -> str:
+        if "worktree" in args and "add" in args:
+            calls["adds"] += 1
+            if calls["adds"] == 1:
+                raise subprocess.CalledProcessError(1, ["git", *args], stderr="boom")
+        return real_git(*args, **kwargs)
+
+    monkeypatch.setattr(approvals, "git", flaky_git)
+    try:
+        chosen, line = approvals.select_picks(head, picked["base"], build_step())
+        assert chosen and "could not run from the base" in line
+        chosen2, line2 = approvals.select_picks(head, picked["base"], build_step())
+        assert not chosen2 and "not selected" in line2
+        assert calls["adds"] == 2
+    finally:
+        approvals.clear_select_worktrees()
