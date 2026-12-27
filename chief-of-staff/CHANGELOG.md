@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.205 - 2026-12-27
+
+- `chief-of-staff`: added a standing **Compaction hygiene** rule in `SKILL.md` (cross-referenced from `roles/pm.md`) keeping durable state in `board.md`/repo files, capping `/compact` focus to a ~5–10 line pointer without verbatim summary preservation, and specifying the 3-way compaction choice by role (`shake` -> capped `handoff` for long-lived coordinators; `shake` -> native `summarize` mid-problem and `handoff` at phase/task boundaries for single-task leads) (#5490).
+
+## 0.37.204 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.203 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.

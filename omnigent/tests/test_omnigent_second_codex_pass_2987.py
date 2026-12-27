@@ -40,6 +40,7 @@ def begin(og, tmp_path: Path, head: str, agent: str = "codex", monkeypatch=None)
         tmp_path / "r.md",
         VERIFIER,
         0,
+        workspace=str(tmp_path),
         about=omnigent_agent.pr_ref("o/r#7"),
     )
 
