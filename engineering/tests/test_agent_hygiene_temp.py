@@ -129,7 +129,7 @@ def test_restricted_flagged_dir_is_skipped_silently(tmp_path, monkeypatch):
         hygiene.Path, "lstat", lambda self: Flagged(real(self)) if self == sip else real(self)
     )
     removed = []
-    monkeypatch.setattr(hygiene.shutil, "rmtree", removed.append)
+    monkeypatch.setattr(hygiene.shutil, "rmtree", lambda path, **_: removed.append(path))
     run = hygiene.Run(False, tmp_path / "log")
     hygiene.temp_dirs(run, (set(), []), roots=[root])
     assert removed == [] and sip.exists() and not run.failed
@@ -142,7 +142,7 @@ def test_eperm_owned_dir_without_restricted_flag_still_fails(tmp_path, monkeypat
     root = tmp_path / "tmp"
     owned = make(root, "owned", 30)
 
-    def refuse(path):
+    def refuse(path, **_):
         raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(hygiene.shutil, "rmtree", refuse)
@@ -161,7 +161,7 @@ def sweep_refusing(
     refused, stale = make(root, name, 30), make(root, "zz-stale", 30)
     real = hygiene.shutil.rmtree
 
-    def rmtree(path):
+    def rmtree(path, **_):
         if path == refused:
             raise OSError(code, os.strerror(code), str(path))
         real(path)
@@ -199,3 +199,28 @@ def test_macos_daemon_dir_refused_with_eperm_is_named_and_the_round_passes(
 def test_any_other_refused_remove_still_fails_the_round(tmp_path, monkeypatch, name, case):
     run, refused, log = sweep_refusing(tmp_path, monkeypatch, name, **case)
     assert run.failed and f"FAIL tmp {refused}: " in log
+
+
+def test_readonly_nested_temp_dir_is_removed_cleanly(tmp_path, monkeypatch):
+    hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_readonly")
+    root = tmp_path / "tmp"
+    readonly = root / "tmp.readonly"
+    sub = readonly / "sub"
+    sub.mkdir(parents=True)
+    nested_file = sub / "file"
+    nested_file.write_text("fixture")
+    then = time.time() - 10 * DAY
+    for item in (nested_file, sub, readonly):
+        os.utime(item, (then, then))
+    os.chmod(nested_file, 0o444)
+    os.chmod(sub, 0o555)
+    run = hygiene.Run(False, tmp_path / "log")
+    try:
+        hygiene.temp_dirs(run, (set(), []), roots=[root])
+    finally:
+        if sub.exists():
+            os.chmod(sub, 0o755)
+    log = (tmp_path / "log").read_text()
+    assert not readonly.exists()
+    assert f"removed tmp {readonly}" in log
+    assert not run.failed
