@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.213 - 2026-12-27
+
+- `gatekeeper.py` now line-buffers stdout/stderr, flushes stdout before post-land sweeps, skips `sweep_records()` and `sweep_upgrade()` on refused `land`, and bounds sweep CPU/subprocess cost by hoisting `forge()`, listing each tree once in `live_input_keys()`, reading record commit bodies in one `git for-each-ref`, short-circuiting `upgrade_sweep()` on `SWEPT`, and batching ref deletes (#5556).
+
 ## 0.37.212 - 2026-12-27
 
 - gatekeeper: cache parsed policy YAML blocks in `block()` (bounded `lru_cache(maxsize=64)` with deep-copy isolation) and build `yaml12()` on `yaml.CSafeLoader` when libyaml is available (#5555).
