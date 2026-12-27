@@ -169,3 +169,177 @@ def test_the_start_guard_loads_the_shared_predicate_from_the_loop_beside_it_4681
     assert shared is not None
     assert Path(shared.__file__).parent.parent.name == "engineering-loop"
     assert shared.earlier_codex_pass([], [], "e" * 40) is None
+
+
+def test_codex_pass_on_head_allows_evidence_reverify_after_satisfied_no_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = "f" * 40
+    reviews = [
+        {
+            "user": {"login": "writer"},
+            "commit_id": head,
+            "submitted_at": "2026-12-27T01:00:00Z",
+            "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: no\n",
+        }
+    ]
+    comments = [
+        {
+            "user": {"login": "author"},
+            "created_at": "2026-12-27T01:05:00Z",
+            "body": "Manual: simulator pass log.",
+        }
+    ]
+    answers = {
+        "repos/{owner}/{repo}/pulls/7": json.dumps(
+            {"head": {"sha": head}, "user": {"login": "author"}}
+        ),
+        "repos/{owner}/{repo}/pulls/7/reviews": json.dumps(reviews),
+        "repos/{owner}/{repo}/issues/7/comments": json.dumps(comments),
+        "user": json.dumps({"login": "runner"}),
+    }
+
+    def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+    monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+    monkeypatch.setattr(omnigent_agent, "_can_write", lambda login: login == "writer")
+    assert omnigent_agent.codex_pass_on_head(7) is None
+
+    # Earlier SATISFIED: yes followed by SATISFIED: no + proof still refuses
+    answers["repos/{owner}/{repo}/pulls/7/reviews"] = json.dumps(
+        [
+            {
+                "user": {"login": "writer"},
+                "commit_id": head,
+                "submitted_at": "2026-12-27T00:50:00Z",
+                "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: yes\n",
+            },
+            {
+                "user": {"login": "writer"},
+                "commit_id": head,
+                "submitted_at": "2026-12-27T01:00:00Z",
+                "body": "Verifier (codex/terra-6.1/med), pass 2\nVERDICT: 0 blocker\nSATISFIED: no\n",
+            },
+        ]
+    )
+    why_yes = omnigent_agent.codex_pass_on_head(7)
+    assert why_yes and "codex/terra-6.1/med, pass 2" in why_yes
+
+    # Removing the new comment restores the refusal
+    answers["repos/{owner}/{repo}/pulls/7/reviews"] = json.dumps(reviews)
+    answers["repos/{owner}/{repo}/issues/7/comments"] = "[]"
+    why = omnigent_agent.codex_pass_on_head(7)
+    assert why and "codex/terra-6.1/med, pass 1" in why
+
+
+def test_codex_pass_on_head_validates_pr_metadata_and_verdict_value_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-only `codex_pass_on_head` refuses blank reviews (vs literal []), empty `pull.user.login` even
+    when the proof author has write permission, and absent/unknown `SATISFIED:` values (#5470)."""
+    head = "f" * 40
+    folded_no = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "body": (
+            f"## Verifier report\nHead: {head}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {head}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    proof = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:05:00Z",
+        "body": "Manual: simulator pass log.",
+    }
+
+    def run_with(reviews_out: str, comments_out: str, author_login: str = "author") -> str | None:
+        answers = {
+            "repos/{owner}/{repo}/pulls/7": json.dumps(
+                {"head": {"sha": head}, "user": {"login": author_login}}
+            ),
+            "repos/{owner}/{repo}/pulls/7/reviews": reviews_out,
+            "repos/{owner}/{repo}/issues/7/comments": comments_out,
+            "user": json.dumps({"login": "runner"}),
+        }
+
+        def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+        monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+        monkeypatch.setattr(omnigent_agent, "_can_write", lambda login: login == "writer")
+        return omnigent_agent.codex_pass_on_head(7)
+
+    # Blank reviews response with folded negative verdict in comments -> REFUSED
+    why_blank = run_with("", json.dumps([folded_no, proof]))
+    assert why_blank and "codex/sol-6.1/high, pass 1" in why_blank
+
+    # Literal [] reviews response with folded negative verdict in comments -> ALLOWED
+    assert run_with("[]", json.dumps([folded_no, proof])) is None
+
+    # Empty pull.user.login with proof author having independent write permission -> REFUSED
+    why_empty_author = run_with("[]", json.dumps([folded_no, proof]), author_login="")
+    assert why_empty_author and "codex/sol-6.1/high, pass 1" in why_empty_author
+
+    # Dated review with absent or unknown SATISFIED: value + newer proof -> REFUSED
+    for body in (
+        "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\n",
+        "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: maybe\n",
+    ):
+        rev = {
+            "user": {"login": "writer"},
+            "commit_id": head,
+            "submitted_at": "2026-12-27T01:00:00Z",
+            "body": body,
+        }
+        why_bad = run_with(json.dumps([rev]), json.dumps([proof]))
+        assert why_bad and "codex/terra-6.1/med, pass 1" in why_bad
+
+    # Partial/malformed pagination after a usable first page or non-JSON reviews -> REFUSED
+    for bad_reviews, bad_comments in (
+        ("not-json", json.dumps([folded_no, proof])),
+        ("{}", json.dumps([folded_no, proof])),
+        ("[]", json.dumps([folded_no, proof]) + " not-json"),
+        ("[]", json.dumps([folded_no, proof]) + "{}"),
+    ):
+        why_partial = run_with(bad_reviews, bad_comments)
+        assert why_partial and "codex/sol-6.1/high, pass 1" in why_partial
+
+
+def test_codex_pass_on_head_keeps_refusal_with_legacy_verifier_pass_signature_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When an older `loop` package's `verifier_pass.earlier_codex_pass` lacks `allow_evidence_reverify`,
+    incomplete metadata (e.g. blank comments) must not raise TypeError and swallow a recorded SATISFIED: yes pass."""
+    head = "f" * 40
+    sat_yes = {
+        "user": {"login": "writer"},
+        "commit_id": head,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: yes\n",
+    }
+    answers = {
+        "repos/{owner}/{repo}/pulls/7": json.dumps(
+            {"head": {"sha": head}, "user": {"login": "author"}}
+        ),
+        "repos/{owner}/{repo}/pulls/7/reviews": json.dumps([sat_yes]),
+        "repos/{owner}/{repo}/issues/7/comments": "",
+        "user": json.dumps({"login": "runner"}),
+    }
+
+    def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+    def legacy_earlier_codex_pass(reviews, comments, target_head, logins=(), writer=None):
+        assert reviews and target_head == head
+        return ("codex/terra-6.1/med", "1")
+
+    legacy_shared = SimpleNamespace(
+        earlier_codex_pass=legacy_earlier_codex_pass,
+        can_write=lambda perm: perm.strip() in ("admin", "maintain", "write"),
+    )
+    monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+    monkeypatch.setattr(omnigent_agent, "_load_verifier_pass", lambda: legacy_shared)
+    why = omnigent_agent.codex_pass_on_head(7)
+    assert why and "codex/terra-6.1/med, pass 1" in why
