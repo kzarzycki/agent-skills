@@ -1239,7 +1239,16 @@ def test_git_ceiling_directories_suppresses_stale_outer_pack_behind_while_keepin
     assert warning is not None and "1 commit(s) changed this script" in warning
     assert Path(git_in(inner, "rev-parse", "--show-toplevel").strip()).resolve() == inner.resolve()
 
-    # Same ceiling pattern `gate_faked` uses: the parent of the scripts directory.
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(script.parents[1]))
+    # Exercise `gate_faked` directly with `SCRIPTS` pointing into the stale outer checkout: removing
+    # `GIT_CEILING_DIRECTORIES` from `gate_faked` leaves `pack_behind` warning on `script`.
+    monkeypatch.setitem(gate_faked.__globals__, "SCRIPTS", script.parent)
+    faked_root = outer / "faked"
+    faked_root.mkdir()
+    repo, _, env = gate_faked(faked_root)
+    if "GIT_CEILING_DIRECTORIES" in env:
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", env["GIT_CEILING_DIRECTORIES"])
+    else:
+        monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
     assert approvals.pack_behind(script) is None
     assert Path(git_in(inner, "rev-parse", "--show-toplevel").strip()).resolve() == inner.resolve()
+    assert Path(git_in(repo, "rev-parse", "--show-toplevel").strip()).resolve() == repo.resolve()
