@@ -49,7 +49,17 @@ def test_a_second_session_of_a_pr_and_role_is_refused_while_the_first_runs(
     with pytest.raises(
         omnigent_agent.Fail, match=r"PR o/r#7 already has a running .*first.*reap --force first"
     ):
-        omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", role, 0, **kwargs)
+        omnigent_agent.start(
+            og,
+            "claude-cloud",
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            role,
+            0,
+            workspace=str(tmp_path),
+            **kwargs,
+        )
     assert not og.bodies  # no session was made
 
 
@@ -73,6 +83,7 @@ def test_a_start_goes_on_beside_no_running_twin(tmp_path: Path, other) -> None:
         tmp_path / "r.md",
         WORKER,
         0,
+        workspace=str(tmp_path),
         pr=omnigent_agent.pr_ref("o/r#7"),
     )
     assert sid and og.bodies
@@ -161,6 +172,7 @@ def test_a_lead_with_a_pr_starts_beside_a_running_lead_of_that_pr(tmp_path: Path
         tmp_path / "r.md",
         "/x/engineering-loop/lead.md",
         0,
+        workspace=str(tmp_path),
         pr=omnigent_agent.pr_ref("o/r#7"),
     )
     assert sid and og.bodies
