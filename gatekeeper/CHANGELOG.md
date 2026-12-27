@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.215 - 2026-12-27
+
+- Fix `gate_plan()` so a non-stepped policy's narrowed `checks.changed` run only matches `select.unkeyed` against the narrowed command (not `checks.full`), and update `test_run_prefix_unset_local_ci_records_with_no_wait` for the recorded `runner` field (#5579).
+
 ## 0.37.214 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
