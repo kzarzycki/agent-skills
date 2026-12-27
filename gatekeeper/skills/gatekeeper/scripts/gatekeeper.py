@@ -1897,11 +1897,18 @@ def exempt(pull: dict[str, Any], loop: str | None) -> bool:
 
 
 def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
-    """The body/spec requirements a matching `bot_lanes.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
-    Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves),
-    whatever its `verifier` asks: a `required` lane waives them and keeps its level's review (#4459)."""
+    """The body/spec requirements a matching `bot_lanes.<name>` section waives (`waive`: `issue`, `evidence`).
+    Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves, or
+    under `tag-pin` the verified tag proof), whatever its `verifier` asks: a `required` lane waives what it lists and
+    keeps its level's review (#4459); a verified `tag-pin` lane automatically waives `issue` and `evidence` because the
+    released tag's bytes are the proof (#5479)."""
     bot = laning(pull, loop)
-    return set(bot.get("waive", ())) if bot is not None else set()
+    if bot is None:
+        return set()
+    waived = set(bot.get("waive", ()))
+    if bot.get("verifier") == "tag-pin":
+        waived |= {"issue", "evidence"}
+    return waived
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
@@ -5002,8 +5009,20 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         tag = sha_tag(ref) if COMMIT_SHA.fullmatch(ref) else ref
         if tag is None or not PACK_TAG.fullmatch(tag):
             return None
-        if not pins(file_at(pull["headRefOid"], "apm.yml"), ref):
+        head_manifest = file_at(pull["headRefOid"], "apm.yml")
+        if not pins(head_manifest, ref):
             return None
+        base_manifest = file_at(pull["baseRefOid"], "apm.yml")
+        head_selected = selected_skills(head_manifest)
+        if base_manifest is not None:
+            base_selected = selected_skills(base_manifest)
+            if base_selected != head_selected:
+                return None  # skill or package selection changed; not a pure pin bump (#5479)
+            selected: dict[str, set[str] | None] | None = base_selected
+        elif any(wanted is not None for wanted in head_selected.values()):
+            return None  # subset selection requires a base apm.yml proving it was already selected (#5479)
+        else:
+            selected = None
         base = pinned_pack(file_at(pull["baseRefOid"], "apm.lock.yaml"))
         released = tag_tree(PACK_REPO, tag)
         placed = tree(
@@ -5029,7 +5048,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     ):
         return None
     files = released[1]
-    if not deployed_is_tag(deployed, packages, files, placed, base_placed):
+    if not deployed_is_tag(deployed, packages, files, placed, base_placed, selected=selected):
         return None
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
@@ -5079,6 +5098,8 @@ def deployed_is_tag(
     tagged: dict[str, tuple[str, str]],
     placed: dict[str, tuple[str, str]],
     base_placed: dict[str, tuple[str, str]] | None = None,
+    *,
+    selected: dict[str, set[str] | None] | None = None,
 ) -> bool:
     """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
     entry that maps to the pack (VENDORED) is in the tag at the same blob SHA (or equals the tag's root LICENSE when
@@ -5146,7 +5167,17 @@ def deployed_is_tag(
             want = f"{virtual}/skills/{path[len(root) + len('/skills/') :]}"
             if not tag_matches(want, path, placed[path][1], tagged):
                 return False
+    if selected is not None:
+        for virtual, skill in roots:
+            wanted = selected.get(virtual)
+            if wanted is not None and skill not in wanted:
+                return False  # extra skill deployed outside the base's selected subset (#5479)
+        for virtual in dict.fromkeys(packages):
+            wanted = selected.get(virtual)
+            if wanted is not None and any((virtual, skill) not in roots for skill in wanted):
+                return False  # a selected skill is missing from deployed files (#5479)
     for virtual in dict.fromkeys(packages):
+        wanted = selected.get(virtual) if selected is not None else None
         prefix = f"{virtual}/skills/"
         for want in tagged:
             if not want.startswith(prefix):
@@ -5154,6 +5185,8 @@ def deployed_is_tag(
             skill, _, rest = want.removeprefix(prefix).partition("/")
             if not rest:
                 continue
+            if wanted is not None and skill not in wanted:
+                continue  # skill is intentionally omitted by the base's subset selection (#5479)
             if (virtual, skill) not in roots:
                 if f"{prefix}{skill}/SKILL.md" not in tagged:
                     continue  # a folder with no SKILL.md is no skill, so apm deploys none of it (#4445)
@@ -5298,6 +5331,75 @@ def pinned_pack(
                 ],
             )
     return None
+
+
+def selected_skills(manifest: str | None) -> dict[str, set[str] | None]:
+    """Per-package skill selection declared in `apm.yml` for `PACK_REPO` dependencies (#5479): maps `virtual_path`
+    (`engineering`, `resources`, ...) to `None` when the full package is selected (no `skills:` filter) or a `set[str]`
+    of selected skill names when restricted by `skills: [...]` or a `<pkg>/skills/<name>` subpath. Raises `ValueError`
+    on malformed entries."""
+    data = yaml.safe_load(manifest) if manifest else None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise TypeError("apm.yml is not a mapping")
+    deps = data.get("dependencies")
+    if deps is None:
+        return {}
+    if not isinstance(deps, dict):
+        raise TypeError("apm.yml dependencies is not a mapping")
+    entries = deps.get("apm") or []
+    if not isinstance(entries, list):
+        raise TypeError("apm.yml dependencies.apm is not a list")
+    prefix = f"{PACK_REPO}/"
+    selected: dict[str, set[str] | None] = {}
+
+    def record(pkg: str, skills: set[str] | None) -> None:
+        if skills is None or (pkg in selected and selected[pkg] is None):
+            selected[pkg] = None
+        elif pkg in selected:
+            selected[pkg] = selected[pkg] | skills  # type: ignore[operator]
+        else:
+            selected[pkg] = set(skills)
+
+    for entry in entries:
+        if isinstance(entry, str):
+            target = entry.split("#", 1)[0].removesuffix(".git")
+            if not target.startswith(prefix):
+                continue
+            parts = target.removeprefix(prefix).split("/")
+            if len(parts) == 1 and parts[0]:
+                record(parts[0], None)
+            elif len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
+                record(parts[0], {parts[2]})
+            else:
+                raise ValueError(f"unsupported apm.yml pack path: {target}")
+        elif isinstance(entry, dict):
+            raw_git = entry.get("git")
+            if not isinstance(raw_git, str):
+                continue
+            target = raw_git.removesuffix(".git")
+            if not target.startswith(prefix):
+                continue
+            parts = target.removeprefix(prefix).split("/")
+            raw_skills = entry.get("skills")
+            if raw_skills is not None:
+                if not isinstance(raw_skills, list) or not all(
+                    isinstance(s, str) and s and "/" not in s for s in raw_skills
+                ):
+                    raise ValueError(f"malformed skills list for {target}")
+                chosen: set[str] | None = set(raw_skills)
+            else:
+                chosen = None
+            if len(parts) == 1 and parts[0]:
+                record(parts[0], chosen)
+            elif len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
+                if chosen is not None:
+                    raise ValueError(f"subpath entry {target} cannot also set skills:")
+                record(parts[0], {parts[2]})
+            else:
+                raise ValueError(f"unsupported apm.yml pack path: {target}")
+    return selected
 
 
 def pins(manifest: str | None, tag: str) -> bool:

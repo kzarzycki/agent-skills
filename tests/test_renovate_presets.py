@@ -167,9 +167,41 @@ def test_a_package_ignores_other_packages_tags():
 
 
 def test_dev_lifts_the_unstable_filter():
-    rules = json.loads((ROOT / "dev.json").read_text())["packageRules"]
-    assert any(r.get("ignoreUnstable") is False for r in rules)
-    assert "packageRules" not in json.loads((ROOT / "stable.json").read_text())
+    dev_rules = json.loads((ROOT / "dev.json").read_text())["packageRules"]
+    stable_rules = json.loads((ROOT / "stable.json").read_text())["packageRules"]
+    assert any(r.get("ignoreUnstable") is False for r in dev_rules)
+    assert not any(r.get("ignoreUnstable") is False for r in stable_rules)
+
+
+@pytest.mark.parametrize("line", ["stable", "dev"])
+def test_presets_uncap_and_prioritize_pack_and_copier_rules(line: str):
+    """#5479: both pack and copier-template packageRules uncap concurrency/hourly limits and set high prPriority."""
+    rules = json.loads((ROOT / f"{line}.json").read_text())["packageRules"]
+
+    pack_rules = [
+        r
+        for r in rules
+        if "custom.regex" in r.get("matchManagers", []) and "apm.yml" in r.get("matchFileNames", [])
+    ]
+    assert len(pack_rules) == 1
+    pack = pack_rules[0]
+    assert pack["prConcurrentLimit"] == 0
+    assert pack["prHourlyLimit"] == 0
+    assert pack["prPriority"] >= 90
+    assert "draftPR" not in pack
+    assert "automerge" not in pack
+    assert "verify" not in pack.get("addLabels", [])
+    assert "verify" not in pack.get("labels", [])
+
+    copier_rules = [r for r in rules if "copier" in r.get("matchManagers", [])]
+    assert len(copier_rules) == 1
+    copier = copier_rules[0]
+    assert copier["prConcurrentLimit"] == 0
+    assert copier["prHourlyLimit"] == 0
+    assert copier["prPriority"] >= 90
+    assert copier["draftPR"] is True
+    assert copier["automerge"] is False
+    assert pack["prPriority"] > copier["prPriority"]
 
 
 def test_next_is_the_old_name_of_dev():

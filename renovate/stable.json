@@ -17,5 +17,31 @@
       "extractVersionTemplate": "^{{{package}}}-v(?<version>\\d+\\.\\d+\\.\\d+)$",
       "versioningTemplate": "semver"
     }
+  ],
+  "packageRules": [
+    {
+      "description": "Never starve pack bumps behind library PR limits",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        "**/apm.yml",
+        "apm.yml"
+      ],
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0,
+      "prPriority": 100
+    },
+    {
+      "description": "Never starve copier-template bumps behind library PR limits; keep them as drafts for an agent since they can conflict",
+      "matchManagers": [
+        "copier"
+      ],
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0,
+      "prPriority": 90,
+      "draftPR": true,
+      "automerge": false
+    }
   ]
 }
