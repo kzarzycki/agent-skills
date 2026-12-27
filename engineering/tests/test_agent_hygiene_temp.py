@@ -224,3 +224,27 @@ def test_readonly_nested_temp_dir_is_removed_cleanly(tmp_path, monkeypatch):
     assert not readonly.exists()
     assert f"removed tmp {readonly}" in log
     assert not run.failed
+
+
+def test_0000_nested_temp_dir_is_removed_cleanly(tmp_path, monkeypatch):
+    hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_0000")
+    root = tmp_path / "tmp"
+    locked = root / "tmp.locked"
+    sub = locked / "sub"
+    sub.mkdir(parents=True)
+    nested_file = sub / "file"
+    nested_file.write_text("fixture")
+    then = time.time() - 10 * DAY
+    for item in (nested_file, sub, locked):
+        os.utime(item, (then, then))
+    os.chmod(sub, 0o000)
+    run = hygiene.Run(False, tmp_path / "log")
+    try:
+        hygiene.temp_dirs(run, (set(), []), roots=[root])
+    finally:
+        if sub.exists():
+            os.chmod(sub, 0o755)
+    log = (tmp_path / "log").read_text()
+    assert not locked.exists()
+    assert f"removed tmp {locked}" in log
+    assert not run.failed

@@ -928,17 +928,19 @@ def rmtree_owned(path):
 
     def restore(target):
         if not target:
-            return
+            return False
         real = os.path.realpath(target)
         if real != top and not real.startswith(top + os.sep):
-            return
+            return False
         try:
             info = os.lstat(target)
         except OSError:
-            return
+            return False
         mode = stat.S_IMODE(info.st_mode)
         if info.st_uid == uid and not stat.S_ISLNK(info.st_mode) and (mode & stat.S_IRWXU) != stat.S_IRWXU:
             os.chmod(target, mode | stat.S_IRWXU)
+            return True
+        return False
 
     def onexc(func, failing, exc):
         if not isinstance(exc, PermissionError):
@@ -949,9 +951,17 @@ def rmtree_owned(path):
             raise exc
         if info.st_uid != uid:
             raise exc
-        restore(os.path.dirname(failing))
-        restore(failing)
-        func(failing)
+        changed = restore(os.path.dirname(failing))
+        changed = restore(failing) or changed
+        if not changed:
+            raise exc
+        if not stat.S_ISLNK(info.st_mode) and (func in (os.open, os.scandir, os.listdir) or stat.S_ISDIR(info.st_mode)):
+            real = os.path.realpath(failing)
+            if real != top and not real.startswith(top + os.sep):
+                raise exc
+            rmtree_owned(failing)
+        else:
+            func(failing)
 
     if sys.version_info >= (3, 12):
         shutil.rmtree(path, onexc=onexc)
