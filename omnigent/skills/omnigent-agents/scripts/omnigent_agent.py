@@ -213,6 +213,7 @@ import fcntl
 import hashlib
 import http.client
 import importlib.util
+import inspect
 import io
 import json
 import math
@@ -6237,11 +6238,18 @@ def earlier_codex_pass(
     shared = _load_verifier_pass()
     if not shared:
         return None
-    if allow_evidence_reverify:
-        return shared.earlier_codex_pass(reviews, comments, head, logins, _can_write)
-    return shared.earlier_codex_pass(
-        reviews, comments, head, logins, _can_write, allow_evidence_reverify=False
-    )
+    if not allow_evidence_reverify:
+        try:
+            params = inspect.signature(shared.earlier_codex_pass).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "allow_evidence_reverify" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return shared.earlier_codex_pass(
+                reviews, comments, head, logins, _can_write, allow_evidence_reverify=False
+            )
+    return shared.earlier_codex_pass(reviews, comments, head, logins, _can_write)
 
 
 def codex_pass_on_head(pr: int | None) -> str | None:

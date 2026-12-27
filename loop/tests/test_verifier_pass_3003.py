@@ -5,9 +5,15 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "skills" / "engineering-loop" / "scripts")
 )
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "gatekeeper" / "skills" / "gatekeeper" / "scripts")
+)
+import folding
 import verifier_pass as vp
 
 HEAD = "a" * 40
@@ -311,39 +317,50 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "## Evidence pending\nStill running tests.",
         "## Evidence\n## Status\ntext",
         "## Evidence\n   \n## Status\ntext",
+        "## Evidence\n\n  ## Status\nStill waiting.",
+        "## Evidence\n\n##\nStill waiting.",
         "Manual:\n## Status\ntext",
         "Evidence:   \n## Status\ntext",
         "Proof:\n## Status\ntext",
         "- Manual:\n  next line only",
+        "Template:\n```markdown\nManual: <paste simulator output here>\n```",
+        "Template:\n~~~text\nEvidence: <placeholder>\n~~~",
+        "```markdown\n## Evidence\nPlaceholder log\n```",
+        "## Evidence\n```\n```\n## Status\nStill waiting.",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
         assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
         assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
 
-    # Complete ## Evidence heading with non-blank body before the next heading IS accepted
-    good = _evidence_comment(
-        "2026-12-27T01:05:00Z",
-        body="## Evidence\nLog attached.\n## Status\nready for re-verify",
-        login="author",
-    )
-    assert found([v1], [good], logins={"author"}) is None
-    assert vp.evidence_reverify_at([v1], [good], HEAD, {"author"}, writes) is not None
+    # Complete ## Evidence heading with non-blank text or fenced log content IS accepted
+    for good_body in (
+        "## Evidence\nLog attached.\n## Status\nready for re-verify",
+        "## Evidence\n```text\nPASS 12/12\n```",
+        "## Evidence\n~~~\nPASS 12/12\n~~~",
+    ):
+        good = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
+        assert found([v1], [good], logins={"author"}) is None, good_body
+        assert vp.evidence_reverify_at([v1], [good], HEAD, {"author"}, writes) is not None
 
 
 def test_evidence_reverify_nested_and_unclosed_details_cannot_override_satisfied_yes_5470() -> None:
     proof = _evidence_comment("2026-12-27T01:05:00Z")
+    # Real gatekeeper folding.fold() with a nested <details><summary>Log</summary>...</details>
+    # followed by a fenced SATISFIED: no example inside Criteria
+    folded_nested_body = folding.fold(
+        "Verifier (codex/terra-6.1/med), pass 1 on abc",
+        summary="VERDICT: 0 blocker\nSATISFIED: yes",
+        details=(
+            "### Criteria\n\n"
+            "<details><summary>Log</summary>\n\ninner log output\n\n</details>\n\n"
+            "Example failure:\n```\nSATISFIED: no\n```\n"
+        ),
+    )
     nested_review = {
         "commit_id": HEAD,
         "submitted_at": "2026-12-27T01:00:00Z",
         "user": {"login": "writer"},
-        "body": (
-            "Verifier (codex/terra-6.1/med), pass 1 on abc\n"
-            "VERDICT: 0 blocker\nSATISFIED: yes\n\n"
-            "<details><summary>Outer</summary>\n"
-            "<details><summary>Inner</summary>\ninner text\n</details>\n"
-            "SATISFIED: no\n"
-            "</details>\n"
-        ),
+        "body": folded_nested_body,
     }
     assert found([nested_review], [proof]) == ("codex/terra-6.1/med", "1")
     assert vp.evidence_reverify_at([nested_review], [proof], HEAD, (), writes) is None
@@ -360,6 +377,42 @@ def test_evidence_reverify_nested_and_unclosed_details_cannot_override_satisfied
     }
     assert found([unclosed_review], [proof]) == ("codex/terra-6.1/med", "1")
     assert vp.evidence_reverify_at([unclosed_review], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_rejects_mismatched_head_stamp_and_accepts_matching_or_unstamped_5470() -> (
+    None
+):
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    other_head = "b" * 40
+    # Conflicting Head: stamp (full or short SHA) is ignored even with valid evidence markers
+    for bad_body in (
+        f"Head: {other_head}\nManual: verified on device.",
+        f"Head: {other_head[:7]}\n## Evidence\nSimulator log attached.",
+        f"  Head: {other_head[:12]}\nProof: run log 12345.",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
+        assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
+
+    # Matching full/short Head:, unstamped proof, and fenced Head: inside log are accepted
+    for good_body in (
+        "Manual: verified on device.",
+        f"Head: {HEAD}\nManual: verified on device.",
+        f"Head: {HEAD[:12]}\nManual: verified on device.",
+        f"Head: {HEAD[:7].upper()}\nEvidence: screenshot attached.",
+        f"## Evidence\n```text\nHead: {other_head}\nPASS\n```",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
+        assert found([v1], [c], logins={"author"}) is None, good_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is not None
+
+
+def test_parse_json_arrays_rejects_partial_or_malformed_pagination_5470() -> None:
+    assert vp.parse_json_arrays("[]") == []
+    assert vp.parse_json_arrays('[{"a": 1}][{"b": 2}]') == [{"a": 1}, {"b": 2}]
+    for bad in ("", "   ", "not-json", "{}", '[{"a": 1}] not-json', '[{"a": 1}]{}'):
+        with pytest.raises((ValueError, TypeError)):
+            vp.parse_json_arrays(bad)
 
 
 def test_evidence_reverify_extreme_iso_timestamps_fail_closed_without_overflow_5470() -> None:

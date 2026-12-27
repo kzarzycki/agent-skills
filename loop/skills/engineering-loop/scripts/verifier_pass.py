@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 try:
-    from folding import machine, visible
+    from folding import machine
 except (
     ImportError
 ):  # a caller that loaded this file alone: the gatekeeper skill's folding.py, beside this tree's
@@ -32,7 +32,7 @@ except (
     from _installed import installed
 
     sys.path.insert(0, str(installed("gatekeeper")))
-    from folding import machine, visible
+    from folding import machine
 
 # gatekeeper.py's PASS, with the Codex family (including qualifiers such as `, same-family`): a review's heading,
 # which is the start of the body
@@ -51,11 +51,11 @@ SATISFIED_LINE = re.compile(r"^SATISFIED:\s*(\S+)", re.MULTILINE)
 # override a visible review verdict
 _DETAILS_TAG = re.compile(r"<(/?)details(?=[\s/>])[^>]*>", re.IGNORECASE)
 # explicit proof/evidence markers required for a newly created PR comment to authorize evidence-only re-verify (#5470)
-EVIDENCE_HEADING = re.compile(r"^#{1,6}[ \t]+Evidence[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
-NEXT_HEADING = re.compile(r"^#{1,6}[ \t]+", re.MULTILINE)
-EVIDENCE_LABEL = re.compile(
-    r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE | re.MULTILINE
-)
+EVIDENCE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+Evidence[ \t]*$", re.IGNORECASE)
+NEXT_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
+EVIDENCE_LABEL = re.compile(r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE)
+HEAD_STAMP_LINE = re.compile(r"^[ ]{0,3}Head:[ \t]+([0-9a-fA-F]{7,40})\b")
+_FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 # GitHub's collaborator permissions that write
 WRITE = ("admin", "maintain", "write")
 _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
@@ -144,7 +144,7 @@ def _strip_details(text: str) -> str:
 
 def _visible_body(body: str) -> str:
     """The visible part of `body` with folded `<details>...</details>` blocks removed."""
-    return _strip_details(visible(body))
+    return _strip_details(body)
 
 
 def _satisfied_value(body: str) -> str:
@@ -180,18 +180,75 @@ def _is_verifier_comment(body: str) -> bool:
     )
 
 
+def _fence_open(line: str) -> tuple[str, int] | None:
+    """If `line` opens a CommonMark fenced code block (``` or ~~~ with 0-3 leading spaces), return `(char, length)`."""
+    m = _FENCE_OPEN.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker)
+
+
+def _is_fence_close(line: str, fence: tuple[str, int]) -> bool:
+    """Whether `line` closes `fence` (0-3 leading spaces, same char, >= length, optional trailing spaces)."""
+    char, length = fence
+    return bool(re.match(rf"^[ ]{{0,3}}{re.escape(char)}{{{length},}}[ \t]*$", line))
+
+
 def _has_evidence_marker(body: str) -> bool:
     """Whether `body` explicitly carries proof/evidence via a documented marker (a complete `## Evidence` heading
     with non-blank content before the next markdown heading, or a `Manual:`, `Evidence:`, or `Proof:` line with
-    non-whitespace content on the same line)."""
-    if EVIDENCE_LABEL.search(body):
-        return True
-    for m in EVIDENCE_HEADING.finditer(body):
-        rest = body[m.end() :]
-        nxt = NEXT_HEADING.search(rest)
-        section = rest[: nxt.start()] if nxt else rest
-        if section.strip():
+    non-whitespace content on the same line), ignoring headings and labels inside fenced code blocks while
+    counting fenced log blocks inside an already-opened `## Evidence` section as valid evidence content."""
+    fence: tuple[str, int] | None = None
+    in_evidence = False
+    for line in body.splitlines():
+        if fence is not None:
+            if _is_fence_close(line, fence):
+                fence = None
+            elif in_evidence and line.strip():
+                return True
+            continue
+        opened = _fence_open(line)
+        if opened is not None:
+            fence = opened
+            continue
+        if EVIDENCE_LABEL.match(line):
             return True
+        if EVIDENCE_HEADING.match(line):
+            in_evidence = True
+            continue
+        if in_evidence:
+            if NEXT_HEADING.match(line):
+                in_evidence = False
+                continue
+            if line.strip():
+                return True
+    return False
+
+
+def _has_mismatched_head_stamp(body: str, head: str) -> bool:
+    """Whether `body` carries an unfenced `Head: <sha>` line targeting a different commit than `head`."""
+    target = head.strip().lower()
+    if not target:
+        return False
+    fence: tuple[str, int] | None = None
+    for line in body.splitlines():
+        if fence is not None:
+            if _is_fence_close(line, fence):
+                fence = None
+            continue
+        opened = _fence_open(line)
+        if opened is not None:
+            fence = opened
+            continue
+        m = HEAD_STAMP_LINE.match(line)
+        if m:
+            stamp = m.group(1).lower()
+            if not (target.startswith(stamp) or stamp.startswith(target)):
+                return True
     return False
 
 
@@ -281,17 +338,24 @@ def latest_evidence_after(
     verdict_at: datetime,
     logins: Iterable[str] = (),
     writer: Callable[[str], bool] = lambda login: False,
+    head: str = "",
 ) -> datetime | None:
     """The newest UTC `created_at` timestamp of a newly created trusted non-verifier PR comment carrying an explicit
     evidence marker (`## Evidence`, `Manual:`, `Evidence:`, or `Proof:`) strictly after `verdict_at`, else None.
-    Comment edits (`updated_at` alone), plain status updates, and `## Verifier question` comments do not qualify."""
+    Comment edits (`updated_at` alone), plain status updates, `## Verifier question` comments, and comments whose
+    explicit `Head: <sha>` stamp targets another commit do not qualify."""
     logins = set(logins)
     newest: datetime | None = None
     for item in comments:
         if not isinstance(item, dict):
             continue
         body = item.get("body") or ""
-        if not body.strip() or _is_verifier_comment(body) or not _has_evidence_marker(body):
+        if (
+            not body.strip()
+            or _is_verifier_comment(body)
+            or _has_mismatched_head_stamp(body, head)
+            or not _has_evidence_marker(body)
+        ):
             continue
         ts = parse_timestamp(item.get("created_at"))
         if ts is None or ts <= verdict_at:
@@ -323,6 +387,7 @@ def _codex_passes(
 def _evidence_reverify_from_passes(
     passes: list[_PassInfo],
     comments: list[Any],
+    head: str,
     logins: set[str],
     writer: Callable[[str], bool],
 ) -> datetime | None:
@@ -339,7 +404,7 @@ def _evidence_reverify_from_passes(
     if highest_pass.satisfied != "no":
         return None
     # Require evidence strictly newer than EVERY relevant verdict timestamp on `head`
-    return latest_evidence_after(comments, latest_ts, logins, writer)
+    return latest_evidence_after(comments, latest_ts, logins, writer, head=head)
 
 
 def evidence_reverify_at(
@@ -355,7 +420,7 @@ def evidence_reverify_at(
     ended `SATISFIED: yes`; else None (fail closed)."""
     logins_set = set(logins)
     passes = _codex_passes(reviews, comments, head, logins_set, writer)
-    return _evidence_reverify_from_passes(passes, comments, logins_set, writer)
+    return _evidence_reverify_from_passes(passes, comments, head, logins_set, writer)
 
 
 def earlier_codex_pass(
@@ -379,7 +444,7 @@ def earlier_codex_pass(
         return None
     if (
         allow_evidence_reverify
-        and _evidence_reverify_from_passes(passes, comments, logins_set, writer) is not None
+        and _evidence_reverify_from_passes(passes, comments, head, logins_set, writer) is not None
     ):
         return None
     best = max(passes, key=lambda p: (p.pass_num, p.timestamp or _MIN_UTC))

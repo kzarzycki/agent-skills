@@ -654,3 +654,16 @@ def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_
         _mock_pr_api(monkeypatch, [bad_review], [writer_proof])
         with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
             begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+
+    # Partial/malformed pagination after a usable first page or non-JSON reviews -> REFUSED
+    import json
+
+    for bad_reviews, bad_comments in (
+        ("not-json", [folded_no, writer_proof]),
+        ("{}", [folded_no, writer_proof]),
+        ("[]", json.dumps([folded_no, writer_proof]) + " not-json"),
+        ("[]", json.dumps([folded_no, writer_proof]) + "{}"),
+    ):
+        _mock_pr_api(monkeypatch, bad_reviews, bad_comments)
+        with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
+            begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)

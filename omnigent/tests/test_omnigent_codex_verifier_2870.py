@@ -295,3 +295,51 @@ def test_codex_pass_on_head_validates_pr_metadata_and_verdict_value_5470(
         }
         why_bad = run_with(json.dumps([rev]), json.dumps([proof]))
         assert why_bad and "codex/terra-6.1/med, pass 1" in why_bad
+
+    # Partial/malformed pagination after a usable first page or non-JSON reviews -> REFUSED
+    for bad_reviews, bad_comments in (
+        ("not-json", json.dumps([folded_no, proof])),
+        ("{}", json.dumps([folded_no, proof])),
+        ("[]", json.dumps([folded_no, proof]) + " not-json"),
+        ("[]", json.dumps([folded_no, proof]) + "{}"),
+    ):
+        why_partial = run_with(bad_reviews, bad_comments)
+        assert why_partial and "codex/sol-6.1/high, pass 1" in why_partial
+
+
+def test_codex_pass_on_head_keeps_refusal_with_legacy_verifier_pass_signature_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When an older `loop` package's `verifier_pass.earlier_codex_pass` lacks `allow_evidence_reverify`,
+    incomplete metadata (e.g. blank comments) must not raise TypeError and swallow a recorded SATISFIED: yes pass."""
+    head = "f" * 40
+    sat_yes = {
+        "user": {"login": "writer"},
+        "commit_id": head,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: yes\n",
+    }
+    answers = {
+        "repos/{owner}/{repo}/pulls/7": json.dumps(
+            {"head": {"sha": head}, "user": {"login": "author"}}
+        ),
+        "repos/{owner}/{repo}/pulls/7/reviews": json.dumps([sat_yes]),
+        "repos/{owner}/{repo}/issues/7/comments": "",
+        "user": json.dumps({"login": "runner"}),
+    }
+
+    def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+    def legacy_earlier_codex_pass(reviews, comments, target_head, logins=(), writer=None):
+        assert reviews and target_head == head
+        return ("codex/terra-6.1/med", "1")
+
+    legacy_shared = SimpleNamespace(
+        earlier_codex_pass=legacy_earlier_codex_pass,
+        can_write=lambda perm: perm.strip() in ("admin", "maintain", "write"),
+    )
+    monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+    monkeypatch.setattr(omnigent_agent, "_load_verifier_pass", lambda: legacy_shared)
+    why = omnigent_agent.codex_pass_on_head(7)
+    assert why and "codex/terra-6.1/med, pass 1" in why

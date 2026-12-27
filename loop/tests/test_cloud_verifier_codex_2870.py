@@ -236,3 +236,14 @@ def test_pr_only_metadata_validation_blocks_blank_reviews_and_empty_author_5470(
     mock_gh("[]", json.dumps([folded_no, proof]), "")
     with pytest.raises(cv.Refused, match=r"codex/sol-6.1/high, pass 1"):
         cv.refuse_repeat_codex_pass(7, head)
+
+    # Partial/malformed pagination after a usable first page or non-JSON reviews -> REFUSED
+    for bad_reviews, bad_comments in (
+        ("not-json", json.dumps([folded_no, proof])),
+        ("{}", json.dumps([folded_no, proof])),
+        ("[]", json.dumps([folded_no, proof]) + " not-json"),
+        ("[]", json.dumps([folded_no, proof]) + "{}"),
+    ):
+        mock_gh(bad_reviews, bad_comments, "author")
+        with pytest.raises(cv.Refused, match=r"codex/sol-6.1/high, pass 1"):
+            cv.refuse_repeat_codex_pass(7, head)
