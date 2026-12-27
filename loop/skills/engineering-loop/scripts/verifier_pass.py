@@ -66,11 +66,9 @@ _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _THEMATIC_BREAK = re.compile(r"^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 _SETEXT_UNDERLINE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
 _BLOCKQUOTE_LINE = re.compile(r"^[ ]{0,3}>")
-_BLOCKQUOTE_PREFIX = re.compile(r"^[ ]{0,3}>[ ]?")
 _LIST_ITEM_INTERRUPT = re.compile(r"^[ ]{0,3}(?:[-+*]|1[.)])[ \t]+\S")
-_LIST_MARKER_PREFIX = re.compile(
-    r"^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:([ ]{1,4})(?=\S)|([ ]+)(?=\S)|[ ]*$)"
-)
+_LIST_MARKER_TOKEN = re.compile(r"[-+*]|\d{1,9}[.)]")
+_LIST_SIBLING_MARKER = re.compile(r"^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
 _HTML_BLOCK_OPEN = re.compile(
     r"^[ ]{0,3}(?:"
     r"<!--"
@@ -226,10 +224,12 @@ def _find_closing_backticks(line: str, start: int, count: int) -> int:
     return -1
 
 
-def _interrupts_paragraph(line: str, *, allow_setext: bool = True) -> bool:
+def _interrupts_paragraph(
+    line: str, *, allow_setext: bool = True, allow_sibling_list: bool = False
+) -> bool:
     """Whether `line` terminates a CommonMark paragraph (blank line, ATX heading, fenced code opener,
-    thematic break, setext heading underline when not a lazy continuation, blockquote, list item, or
-    HTML block types 1-6)."""
+    thematic break, setext heading underline when not a lazy continuation, blockquote, list item
+    — including sibling ordered/bullet markers at an active list's margin — or HTML block types 1-6)."""
     return bool(
         not line.strip()
         or NEXT_HEADING.match(line)
@@ -238,28 +238,131 @@ def _interrupts_paragraph(line: str, *, allow_setext: bool = True) -> bool:
         or (allow_setext and _SETEXT_UNDERLINE.match(line))
         or _BLOCKQUOTE_LINE.match(line)
         or _LIST_ITEM_INTERRUPT.match(line)
+        or (allow_sibling_list and _LIST_SIBLING_MARKER.match(line))
         or _HTML_BLOCK_OPEN.match(line)
     )
 
 
-def _match_containers(line: str, containers: Sequence[tuple[str, int]]) -> tuple[int, int]:
+def _consume_columns(
+    line: str, pos: int, col: int, vs: int, count: int
+) -> tuple[int, int, int] | None:
+    """Consume exactly `count` columns of leading spaces/tabs (4-column tab stops, per CommonMark
+    0.31.2 #tabs) from `(pos, col, vs)`, returning the updated `(pos, col, vs)` or None."""
+    take = min(vs, count)
+    vs -= take
+    col += take
+    count -= take
+    length = len(line)
+    while count > 0 and pos < length:
+        ch = line[pos]
+        if ch == " ":
+            pos += 1
+            col += 1
+            count -= 1
+        elif ch == "\t":
+            step = 4 - (col % 4)
+            pos += 1
+            if step <= count:
+                col += step
+                count -= step
+            else:
+                col += count
+                vs = step - count
+                count = 0
+        else:
+            return None
+    return (pos, col, vs) if count == 0 else None
+
+
+def _leading_ws(line: str, pos: int, col: int, vs: int) -> tuple[int, int, int]:
+    """Return `(ws_cols, end_pos, end_col)` for all leading spaces/tabs from `(pos, col, vs)`."""
+    ws_cols = vs
+    cur_col = col + vs
+    length = len(line)
+    while pos < length:
+        ch = line[pos]
+        if ch == " ":
+            ws_cols += 1
+            cur_col += 1
+            pos += 1
+        elif ch == "\t":
+            step = 4 - (cur_col % 4)
+            ws_cols += step
+            cur_col += step
+            pos += 1
+        else:
+            break
+    return ws_cols, pos, cur_col
+
+
+def _expand_leading_indent(line: str, pos: int, col: int, vs: int) -> str:
+    """Expand leading spaces/tabs (including virtual spaces from a partially consumed tab) from
+    `(pos, col, vs)` into exact column spaces, leaving the remainder of `line` verbatim."""
+    ws_cols, end_pos, _ = _leading_ws(line, pos, col, vs)
+    return (" " * ws_cols) + line[end_pos:]
+
+
+def _match_blockquote_prefix(line: str, pos: int, col: int, vs: int) -> tuple[int, int, int] | None:
+    """Match a CommonMark blockquote marker (0-3 leading columns, `>`, optional 1 column of
+    whitespace) from `(pos, col, vs)`, returning the updated `(pos, col, vs)` or None."""
+    ws_cols, non_ws, non_ws_col = _leading_ws(line, pos, col, vs)
+    if ws_cols > 3 or non_ws >= len(line) or line[non_ws] != ">":
+        return None
+    next_pos, next_col, next_vs = non_ws + 1, non_ws_col + 1, 0
+    after_opt = _consume_columns(line, next_pos, next_col, next_vs, 1)
+    return after_opt if after_opt is not None else (next_pos, next_col, next_vs)
+
+
+def _match_list_marker(
+    line: str, pos: int, col: int, vs: int, *, can_interrupt_only: bool
+) -> tuple[int, int, int, int] | None:
+    """Match a CommonMark list item marker at `(pos, col, vs)`, returning
+    `(indent_cols, next_pos, next_col, next_vs)` or None."""
+    ws_cols, marker_pos, marker_col = _leading_ws(line, pos, col, vs)
+    if ws_cols > 3 or marker_pos >= len(line):
+        return None
+    m = _LIST_MARKER_TOKEN.match(line, marker_pos)
+    if not m:
+        return None
+    marker = m.group(0)
+    after_marker_pos = m.end()
+    after_marker_col = marker_col + len(marker)
+    post_ws_cols, content_pos, content_col = _leading_ws(
+        line, after_marker_pos, after_marker_col, 0
+    )
+    if content_pos == len(line):
+        if can_interrupt_only:
+            return None
+        return ws_cols + len(marker) + 1, content_pos, content_col, 0
+    if post_ws_cols == 0:
+        return None
+    if can_interrupt_only and marker[0].isdigit() and marker[:-1] != "1":
+        return None
+    if post_ws_cols <= 4:
+        return ws_cols + len(marker) + post_ws_cols, content_pos, content_col, 0
+    consumed = _consume_columns(line, after_marker_pos, after_marker_col, 0, 1)
+    assert consumed is not None
+    next_pos, next_col, next_vs = consumed
+    return ws_cols + len(marker) + 1, next_pos, next_col, next_vs
+
+
+def _match_containers(
+    line: str, containers: Sequence[tuple[str, int]]
+) -> tuple[int, int, int, int]:
     """Match as many open CommonMark containers from `containers` (outer to inner) as `line`
-    satisfies, returning `(matched_count, inner_start_index)`."""
-    pos = 0
+    satisfies, returning `(matched_count, pos, col, virtual_spaces)`."""
+    pos = col = vs = 0
     matched = 0
     for kind, indent in containers:
-        rem = line[pos:]
         if kind == "quote":
-            m = _BLOCKQUOTE_PREFIX.match(rem)
-            if not m:
-                break
-            pos += m.end()
+            nxt = _match_blockquote_prefix(line, pos, col, vs)
         else:
-            if not rem.startswith(" " * indent):
-                break
-            pos += indent
+            nxt = _consume_columns(line, pos, col, vs, indent)
+        if nxt is None:
+            break
+        pos, col, vs = nxt
         matched += 1
-    return matched, pos
+    return matched, pos, col, vs
 
 
 def _advance_containers(
@@ -267,45 +370,42 @@ def _advance_containers(
 ) -> tuple[list[tuple[str, int]], str, bool]:
     """Update the active CommonMark container stack for `line`, returning
     `(next_containers, inner_line, next_in_paragraph)`."""
-    matched_count, pos = _match_containers(line, containers)
+    matched_count, pos, col, vs = _match_containers(line, containers)
     active = list(containers[:matched_count])
     new_containers: list[tuple[str, int]] = []
-    can_interrupt_only = in_paragraph
+    at_list_margin = matched_count < len(containers) and containers[matched_count][0] == "list"
+    can_interrupt_only = in_paragraph and not at_list_margin
     while True:
-        rem = line[pos:]
+        rem = _expand_leading_indent(line, pos, col, vs)
         if not rem.strip():
             break
-        q = _BLOCKQUOTE_PREFIX.match(rem)
-        if q:
+        q = _match_blockquote_prefix(line, pos, col, vs)
+        if q is not None:
             new_containers.append(("quote", 0))
-            pos += q.end()
+            pos, col, vs = q
             can_interrupt_only = False
             continue
         if _THEMATIC_BREAK.match(rem):
             break
-        if can_interrupt_only and not _LIST_ITEM_INTERRUPT.match(rem):
-            break
-        lm = _LIST_MARKER_PREFIX.match(rem)
-        if lm:
-            if lm.group(1) is not None:
-                indent = lm.end()
-                consume = lm.end()
-            elif lm.group(2) is not None:
-                indent = lm.start(2) + 1
-                consume = indent
-            else:
-                indent = len(rem[: lm.end()].rstrip(" ")) + 1
-                consume = lm.end()
+        lm = _match_list_marker(line, pos, col, vs, can_interrupt_only=can_interrupt_only)
+        if lm is not None:
+            indent, pos, col, vs = lm
             new_containers.append(("list", indent))
-            pos += consume
             can_interrupt_only = False
             continue
         break
-    inner = line[pos:]
+    inner = _expand_leading_indent(line, pos, col, vs)
     if new_containers:
         next_containers = active + new_containers
         allow_setext = False
     elif matched_count < len(containers):
+        if not inner.strip():
+            preserved = list(active)
+            for kind, indent in containers[matched_count:]:
+                if kind != "list":
+                    break
+                preserved.append((kind, indent))
+            return preserved, inner, False
         if in_paragraph and not _interrupts_paragraph(inner, allow_setext=False):
             return list(containers), inner, True
         next_containers = active
@@ -338,11 +438,16 @@ def _find_closing_backticks_in_paragraph(
         return None
     for j in range(line_idx + 1, len(lines)):
         nxt = lines[j]
-        matched_count, inner_start = _match_containers(nxt, containers)
-        rem = nxt[inner_start:]
-        if _interrupts_paragraph(rem, allow_setext=(matched_count == len(containers))):
+        matched_count, inner_pos, inner_col, inner_vs = _match_containers(nxt, containers)
+        rem = _expand_leading_indent(nxt, inner_pos, inner_col, inner_vs)
+        at_list_margin = matched_count < len(containers) and containers[matched_count][0] == "list"
+        if _interrupts_paragraph(
+            rem,
+            allow_setext=(matched_count == len(containers)),
+            allow_sibling_list=at_list_margin,
+        ):
             return None
-        close_idx = _find_closing_backticks(nxt, inner_start, count)
+        close_idx = _find_closing_backticks(nxt, inner_pos, count)
         if close_idx != -1:
             return j, close_idx + count
     return None
