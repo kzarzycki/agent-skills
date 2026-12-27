@@ -69,6 +69,15 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   lacks. Carry on without greeting the owner again. Read no transcript or report to rebuild
   state, since that is what the file saves; read one only when a lead's notice or the
   owner's question needs it.
+- **Role directory and atomic `takeover`.** Keep logical coordinator targets (`cos`,
+  `project-a-pm`, `project-b-pm`, …) in a Git-tracked `roles.json` (`role -> {backend,
+  target_id, previous_id, updated_at}`) managed by `scripts/role_directory.py` (`get`,
+  `list`, `set`, `resolve`, `takeover`), so cross-role routing works with `role:<name>`
+  independently of Omnigent or raw session IDs. At takeover, run
+  `python3 scripts/role_directory.py takeover <role> --target <new-id> [--backend <name>] [--board <board.md>]`
+  to atomically update `roles.json` and `board.md` in one step and invoke Omnigent's
+  `POST /v1/roles/<role>/rebind` when on the Omnigent backend (falling back cleanly to
+  the file-only update if the server does not yet expose `rebind`).
 
 ## Context rotation
 

@@ -2769,6 +2769,127 @@ def mcp_registry_services_for(services: Iterable[str] | None = None) -> list[str
     return list(dict.fromkeys(s for s in (x.strip() for x in raw) if s))
 
 
+ROLE_PREFIX = "role:"
+ROLE_DIRECTORY_FILES = ("roles.json", "roles.yml", "roles.yaml")
+ROLE_DIRECTORY_ENV = ("ROLE_DIRECTORY_FILE", "COS_ROLES_FILE")
+
+
+def find_role_directory(
+    explicit: Path | str | None = None, *, start: Path | None = None
+) -> Path | None:
+    """Locate the file-based role routing directory (explicit path, env var, or cwd)."""
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    for env_var in ROLE_DIRECTORY_ENV:
+        configured = os.environ.get(env_var, "").strip()
+        if configured:
+            return Path(configured).expanduser().resolve()
+    base = (start or Path.cwd()).resolve()
+    for name in ROLE_DIRECTORY_FILES:
+        candidate = base / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _parse_simple_yaml_roles(raw: str) -> dict[str, dict[str, Any]]:
+    """Minimal stdlib-only parser for two-level ``roles:`` YAML mappings when PyYAML is absent."""
+    roles: dict[str, dict[str, Any]] = {}
+    in_roles = False
+    current_role: str | None = None
+    for raw_line in raw.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        stripped = line.strip()
+        if indent == 0:
+            if stripped == "roles:":
+                in_roles = True
+                current_role = None
+            elif stripped.startswith("schema_version:"):
+                in_roles = False
+                current_role = None
+            elif stripped.endswith(":"):
+                in_roles = True
+                current_role = stripped[:-1].strip().strip("'\"")
+                roles.setdefault(current_role, {})
+            else:
+                in_roles = False
+                current_role = None
+            continue
+        if not in_roles:
+            continue
+        if stripped.endswith(":") and ":" not in stripped[:-1]:
+            current_role = stripped[:-1].strip().strip("'\"")
+            roles.setdefault(current_role, {})
+        elif current_role is not None and ":" in stripped:
+            key, val = stripped.split(":", 1)
+            cleaned_val = val.strip().strip("'\"")
+            roles[current_role][key.strip()] = (
+                None if cleaned_val.lower() in ("null", "none", "~", "") else cleaned_val
+            )
+    return roles
+
+
+def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
+    """Load the file-based role routing directory (JSON or YAML), returning ``{role: entry}``."""
+    resolved = find_role_directory(path)
+    if resolved is None or not resolved.is_file():
+        return {}
+    raw = resolved.read_text(encoding="utf-8")
+    if not raw.strip():
+        return {}
+    if resolved.suffix.lower() in (".yml", ".yaml"):
+        try:
+            import yaml  # type: ignore[import-untyped]
+
+            loaded = yaml.safe_load(raw)
+        except ImportError:
+            return _parse_simple_yaml_roles(raw)
+    else:
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise Fail(f"role directory {resolved}: malformed JSON ({exc})") from exc
+    if not isinstance(loaded, dict):
+        return {}
+    roles = loaded.get("roles")
+    if roles is None:
+        roles = {k: v for k, v in loaded.items() if k != "schema_version" and isinstance(v, dict)}
+    if not isinstance(roles, dict):
+        return {}
+    return {str(k): dict(v) for k, v in roles.items() if isinstance(v, dict)}
+
+
+def resolve_role_target(
+    target: str,
+    og: Omnigent | None = None,
+    *,
+    roles_file: Path | str | None = None,
+) -> str:
+    """Resolve ``role:<name>`` through Omnigent's native role alias when available,
+    falling back to the file-based role directory (or using the file directory directly
+    when running standalone / outside Omnigent). Non-``role:`` targets pass through."""
+    if not target.startswith(ROLE_PREFIX):
+        return target
+    role_name = target[len(ROLE_PREFIX) :].strip()
+    if not role_name:
+        raise Fail(f"{target}: empty role name")
+    if og is not None:
+        native = og.resolve_role_alias(role_name)
+        if native:
+            return native
+    roles = load_role_directory(roles_file)
+    entry = roles.get(role_name)
+    if isinstance(entry, dict):
+        target_id = entry.get("target_id")
+        if isinstance(target_id, str) and target_id.strip():
+            return target_id.strip()
+    where = "Omnigent role aliases or role directory" if og is not None else "role directory"
+    raise Fail(f"{target}: role {role_name!r} not found in {where}")
+
+
 class Omnigent:
     def __init__(self, named: str = "") -> None:
         text = CONFIG.read_text()
@@ -3264,11 +3385,56 @@ class Omnigent:
         cursor = f"&after={quote(after, safe='')}" if after else ""
         return self.call("GET", f"/v1/sessions/{sid}/items?limit=100&order=desc{cursor}")
 
+    def resolve_role_alias(self, role: str) -> str | None:
+        """Resolve a logical role name via Omnigent's native role alias endpoint.
+        Returns the bound session/target ID, or None if the server does not support
+        role aliases (HTTP 404/405/501) or the role is unbound."""
+        try:
+            data = self.call("GET", f"/v1/roles/{quote(role, safe='')}")
+        except Fail as e:
+            if e.status in (*NO_ROUTE, 501):
+                return None
+            raise
+        if isinstance(data, dict):
+            resolved = data.get("target_id") or data.get("session_id")
+            if isinstance(resolved, str) and resolved.strip():
+                return resolved.strip()
+        return None
+
+    def rebind_role(
+        self,
+        role: str,
+        target_id: str,
+        previous_id: str | None = None,
+        *,
+        transfer_subscriptions: bool = True,
+        set_superseded_by: bool = True,
+    ) -> dict | None:
+        """Atomically rebind a role alias on Omnigent (transferring subscriptions and
+        marking ``superseded_by`` on the previous session). Returns the response dict,
+        or None if the server does not yet expose the rebind route (HTTP 404/405/501)."""
+        body: dict[str, Any] = {
+            "target_id": target_id,
+            "transfer_subscriptions": transfer_subscriptions,
+            "set_superseded_by": set_superseded_by,
+        }
+        if previous_id:
+            body["previous_id"] = previous_id
+        try:
+            return self.call("POST", f"/v1/roles/{quote(role, safe='')}/rebind", body)
+        except Fail as e:
+            if e.status in (*NO_ROUTE, 501):
+                return None
+            raise
+
     def session_id(self, sid: str) -> str:
-        """The session ``sid`` names: a hex string shorter than a whole id is a prefix, resolved
-        among every session the caller sees (archived ones, sub-agents and side chats included,
-        since a lead relays to its children and to other leads); anything else is taken as it
-        is. A prefix no session or several sessions share fails, naming the matches."""
+        """The session ``sid`` names: ``role:<name>`` resolves through Omnigent's native role alias
+        (falling back to the file-based role directory); a hex string shorter than a whole id is a
+        prefix, resolved among every session the caller sees (archived ones, sub-agents and side
+        chats included, since a lead relays to its children and to other leads); anything else is
+        taken as it is. A prefix no session or several sessions share fails, naming the matches."""
+        if sid.startswith(ROLE_PREFIX):
+            return resolve_role_target(sid, self, roles_file=getattr(self, "roles_file", None))
         if not re.fullmatch(r"[0-9a-f]{1,31}", sid):
             return sid
         path = "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -5135,6 +5301,8 @@ def relay(
     sent, not an answer, opens with a ``RELAYED`` line. With ``unarchive``, an archived session is
     unarchived first and resumes with its history. ``exclude``: sessions an
     archived session's note never lists as its sub-agents."""
+    if sid.startswith(ROLE_PREFIX):
+        sid = resolve_role_target(sid, og, roles_file=getattr(og, "roles_file", None))
     if source:
         text = f"{RELAY_FROM.format(source=source)}\n{text}"
     info = og.info(sid)
@@ -11918,6 +12086,12 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help="Omnigent server URL to act on; default: this session's ($RUNNER_SERVER_URL), else the one login",
     )
+    ap.add_argument(
+        "--roles-file",
+        type=Path,
+        default=None,
+        help="Path to file-based role routing directory (roles.json / roles.yml) for role:<name> resolution",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("run", "start"):
         p = sub.add_parser(
@@ -12141,6 +12315,28 @@ def parser() -> argparse.ArgumentParser:
         choices=("steer", "queue_on_idle"),
         default=None,
         help="delivery mode for the message event (default: server default)",
+    )
+    p.add_argument(
+        "--roles-file",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Path to file-based role routing directory (roles.json / roles.yml)",
+    )
+    p = sub.add_parser(
+        "resolve-role",
+        description="resolve a role:<name> routing target via Omnigent alias or file-based role directory",
+    )
+    p.add_argument("target", help="role:<name> target (or raw session id)")
+    p.add_argument(
+        "--roles-file",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Path to file-based role routing directory (roles.json / roles.yml)",
+    )
+    p.add_argument(
+        "--standalone",
+        action="store_true",
+        help="resolve strictly from the file-based role directory without querying Omnigent",
     )
     p = sub.add_parser("broadcast", description="relay one message file to many sessions at once")
     p.add_argument("message", help="the message, a file or the text itself; it owes no report")
@@ -12724,7 +12920,18 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
             sys.stdout.write(body)
             return 0
+        if args.cmd == "resolve-role":
+            roles_file = getattr(args, "roles_file", None)
+            og_client: Omnigent | None = None
+            if not args.standalone:
+                try:
+                    og_client = Omnigent(args.server) if args.server else Omnigent()
+                except (Fail, OSError):
+                    og_client = None
+            print(resolve_role_target(args.target, og_client, roles_file=roles_file))
+            return 0
         og = Omnigent(args.server) if args.server else Omnigent()
+        og.roles_file = getattr(args, "roles_file", None)
         if args.cmd in ("send", "relay"):
             og.expires = args.expires
             og.delivery = args.delivery
@@ -12764,8 +12971,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             ok, line = host_capacity(og, target, name, cpu=not args.cloud)
             print(unchecked(name, line) if ok is None else f"{name}: {line}")
             return 1 if ok is False else 0
-        if args.cmd in ("relay", "send", "report"):
+        if args.cmd in ("relay", "send", "report", "owner-said", "withdraw", "approve", "wait"):
             sid = args.session = og.session_id(args.session)
+        if args.cmd == "broadcast":
+            args.include = [og.session_id(s) for s in args.include]
+            args.exclude = [og.session_id(s) for s in args.exclude]
         if args.cmd == "status":
             args.sessions = [og.session_id(s) for s in args.sessions]
         if args.cmd == "usage":
