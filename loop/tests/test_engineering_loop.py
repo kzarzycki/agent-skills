@@ -236,51 +236,56 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """#5507: coding-standards.md '## Tests and evidence' requires offline test isolation and its isolated_env snippet
-    actually hides host/checkout-local Git config, inherited GIT_* vars, global .gitconfig, and host PATH tools."""
+    actually hides host/checkout-local Git config, inherited GIT_* vars, global/system config, templates, and host PATH."""
     raw = (LOOP / "coding-standards.md").read_text()
     section_match = re.search(r"(?ms)^## Tests and evidence\s*\n(.*?)(?=^## |\Z)", raw)
     assert section_match is not None, "coding-standards.md missing '## Tests and evidence' section"
     section = section_match.group(1)
-    section_flat = " ".join(section.split())
+
+    code_matches = [
+        m
+        for m in re.finditer(r"```python\n(.*?)```", section, flags=re.DOTALL)
+        if "def isolated_env(" in m.group(1)
+    ]
+    assert len(code_matches) == 1, (
+        "expected one isolated_env Python block in '## Tests and evidence'"
+    )
+    prose_before_code = " ".join(section[: code_matches[0].start()].split())
 
     for required in (
+        "MUST isolate host state",
         "HOME",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
+        "GIT_*",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_*",
+        "GIT_CONFIG_VALUE_*",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG",
         "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_SYSTEM",
         "GIT_TEMPLATE_DIR",
         "GIT_CEILING_DIRECTORIES",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_TERMINAL_PROMPT",
         "PATH",
         "~/.agents/loop.yml",
-        "isolated_env",
         "separate temporary repository under `tmp_path`",
     ):
-        assert required in section_flat, (
-            f"coding-standards.md '## Tests and evidence' missing {required!r}"
+        assert required in prose_before_code, (
+            f"coding-standards.md '## Tests and evidence' prose before code block missing {required!r}"
         )
 
-    code_blocks = re.findall(r"```python\n(.*?)```", section, flags=re.DOTALL)
-    fixture_blocks = [
-        textwrap.dedent(block) for block in code_blocks if "def isolated_env(" in block
-    ]
-    assert len(fixture_blocks) == 1, (
-        "expected one isolated_env Python block in '## Tests and evidence'"
-    )
-
+    fixture_code = textwrap.dedent(code_matches[0].group(1))
     snippet_path = tmp_path / "isolated_env_snippet.py"
     snippet_path.write_text(
+        "import os\n"
         "from pathlib import Path\n"
         "import types\n"
         "import pytest as _pytest\n"
         "pytest = types.SimpleNamespace(fixture=lambda fn: fn, MonkeyPatch=_pytest.MonkeyPatch)\n\n"
-        + fixture_blocks[0]
+        + fixture_code
     )
     spec = importlib.util.spec_from_file_location("isolated_env_snippet", snippet_path)
     assert spec is not None and spec.loader is not None
@@ -292,13 +297,26 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
     git_bin = shutil.which("git")
     assert git_bin is not None, "git must be available to verify isolated_env behavior"
 
-    # Set up a hostile synthetic host: fake global .gitconfig, fake adb on PATH, and a developer repo with gpgsign=true.
+    # Set up a hostile synthetic host: fake global/system/dev gitconfig, rejecting hooks, template marker, fake adb,
+    # and a developer repo with gpgsign=true.
     host = tmp_path / "host"
     fake_home = host / "home"
     fake_home.mkdir(parents=True)
     (fake_home / ".gitconfig").write_text(
         "[user]\n\tname = Host Leak User\n\temail = host-leak@example.com\n[commit]\n\tgpgsign = true\n"
     )
+    fake_system_config = host / "system-gitconfig"
+    fake_system_config.write_text("[core]\n\tcommentChar = %\n")
+    fake_dev_config = host / "dev-gitconfig"
+    fake_dev_config.write_text("[commit]\n\tgpgsign = true\n[user]\n\tname = Dev Config User\n")
+    fake_hooks = host / "reject-hooks"
+    fake_hooks.mkdir()
+    reject_pre_commit = fake_hooks / "pre-commit"
+    reject_pre_commit.write_text("#!/bin/sh\necho 'host hook leaked' >&2\nexit 1\n")
+    reject_pre_commit.chmod(0o755)
+    fake_templates = host / "host-templates"
+    fake_templates.mkdir()
+    (fake_templates / "template-marker").write_text("leaked-from-host-template\n")
     fake_bin = host / "bin"
     fake_bin.mkdir()
     fake_adb = fake_bin / "adb"
@@ -338,34 +356,71 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
         env=setup_env,
     )
 
-    git_selector_vars = (
+    injected_git_vars = (
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
         "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG",
     )
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("XDG_CACHE_HOME", str(fake_home / ".cache"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_home / ".config"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_home / ".gitconfig"))
     monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(fake_system_config))
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(fake_templates))
     monkeypatch.setenv("GIT_DIR", str(dev_repo / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(dev_repo))
     monkeypatch.setenv("GIT_COMMON_DIR", str(dev_repo / ".git"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(dev_repo / ".git" / "index"))
     monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(dev_repo / ".git" / "objects"))
     monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(dev_repo / ".git" / "objects"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(fake_hooks))
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'commit.gpgsign=true'")
+    monkeypatch.setenv("GIT_CONFIG", str(fake_dev_config))
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.chdir(dev_repo)
 
     # Confirm the hostile environment leaks before applying isolated_env.
     assert shutil.which("adb") == str(fake_adb)
+    pre_dev_cfg = subprocess.run(
+        [git_bin, "config", "--get", "user.name"], capture_output=True, text=True, check=False
+    )
+    assert pre_dev_cfg.returncode == 0 and pre_dev_cfg.stdout.strip() == "Dev Config User"
+    env_without_git_config = {k: v for k, v in os.environ.items() if k != "GIT_CONFIG"}
     pre_gpgsign = subprocess.run(
-        [git_bin, "config", "--get", "commit.gpgsign"], capture_output=True, text=True, check=False
+        [git_bin, "config", "--get", "commit.gpgsign"],
+        env=env_without_git_config,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert pre_gpgsign.returncode == 0 and pre_gpgsign.stdout.strip() == "true"
+    pre_hooks = subprocess.run(
+        [git_bin, "config", "--get", "core.hooksPath"],
+        env=env_without_git_config,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pre_hooks.returncode == 0 and pre_hooks.stdout.strip() == str(fake_hooks)
+    pre_system = subprocess.run(
+        [git_bin, "config", "--get", "core.commentChar"],
+        env=env_without_git_config,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pre_system.returncode == 0 and pre_system.stdout.strip() == "%"
 
     # Place isolated_root inside dev_repo so both chdir and GIT_CEILING_DIRECTORIES are verified.
     isolated_root = dev_repo / "isolated"
@@ -373,15 +428,15 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
     returned_home = isolated_env(monkeypatch, isolated_root)
     assert returned_home == Path(os.environ["HOME"])
 
-    for env_var in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
+    for env_var in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "GIT_TEMPLATE_DIR"):
         assert Path(os.environ[env_var]).is_relative_to(isolated_root), (
             f"{env_var} must be inside tmp_path"
         )
-    for env_var in git_selector_vars:
+    for env_var in injected_git_vars:
         assert env_var not in os.environ, f"{env_var} must be cleared by isolated_env"
     assert shutil.which("adb") is None
 
-    for key in ("commit.gpgsign", "user.name", "user.email"):
+    for key in ("commit.gpgsign", "core.hooksPath", "core.commentChar", "user.name", "user.email"):
         probe = subprocess.run(
             [git_bin, "config", "--get", key], capture_output=True, text=True, check=False
         )
@@ -389,10 +444,28 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
             f"{key} leaked: {probe.stdout!r}"
         )
 
-    # A fresh temporary repo under tmp_path also inherits neither checkout-local gpgsign nor fake global identity.
+    # Even with a system config file present, GIT_CONFIG_NOSYSTEM=1 must prevent reading it.
+    system_probe = subprocess.run(
+        [git_bin, "config", "--get", "core.commentChar"],
+        env={**os.environ, "GIT_CONFIG_SYSTEM": str(fake_system_config)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert system_probe.returncode != 0 and system_probe.stdout.strip() == "", (
+        f"system config leaked despite GIT_CONFIG_NOSYSTEM: {system_probe.stdout!r}"
+    )
+
+    # A fresh temporary repo under tmp_path inherits no host config, hooks, templates, or signing, and can commit.
     temp_repo = isolated_root / "temp-repo"
     subprocess.run([git_bin, "init", "-q", str(temp_repo)], check=True)
-    for key in ("commit.gpgsign", "user.name", "user.email"):
+    assert not (temp_repo / ".git" / "template-marker").exists(), (
+        "inherited GIT_TEMPLATE_DIR marker leaked into temp repo"
+    )
+    assert list((temp_repo / ".git" / "hooks").iterdir()) == [], (
+        "default host git templates leaked into temp repo hooks"
+    )
+    for key in ("commit.gpgsign", "core.hooksPath", "core.commentChar", "user.name", "user.email"):
         probe = subprocess.run(
             [git_bin, "-C", str(temp_repo), "config", "--get", key],
             capture_output=True,
@@ -402,3 +475,24 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
         assert probe.returncode != 0 and probe.stdout.strip() == "", (
             f"{key} leaked into temp repo: {probe.stdout!r}"
         )
+
+    (temp_repo / "sample.txt").write_text("isolated commit\n")
+    subprocess.run([git_bin, "-C", str(temp_repo), "add", "sample.txt"], check=True)
+    commit = subprocess.run(
+        [
+            git_bin,
+            "-C",
+            str(temp_repo),
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "test isolated commit",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert commit.returncode == 0, f"git commit failed under isolated_env: {commit.stderr}"
