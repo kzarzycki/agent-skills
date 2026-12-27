@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.212 - 2026-12-27
+
+- gatekeeper: cache parsed policy YAML blocks in `block()` (bounded `lru_cache(maxsize=64)` with deep-copy isolation) and build `yaml12()` on `yaml.CSafeLoader` when libyaml is available (#5555).
+
 ## 0.37.211 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
