@@ -54,7 +54,7 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 DEFAULT_FILE_NAME = "roles.json"
-ENV_FILE_VARS = ("COS_ROLES_FILE", "ROLE_DIRECTORY_FILE")
+ENV_FILE_VARS = ("ROLE_DIRECTORY_FILE", "COS_ROLES_FILE")
 ROLE_PREFIX = "role:"
 DEFAULT_BACKEND = "omnigent"
 _ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -157,7 +157,10 @@ def _parse_directory_text(raw: str, path: Path) -> dict[str, Any]:
             raise RoleDirectoryError(
                 f"{path} is YAML, which requires PyYAML (or use a .json roles file)."
             ) from exc
-        loaded = yaml.safe_load(raw)
+        try:
+            loaded = yaml.safe_load(raw)
+        except yaml.YAMLError as exc:
+            raise RoleDirectoryError(f"Malformed YAML in {path}: {exc}") from exc
     else:
         try:
             loaded = json.loads(raw)
@@ -167,6 +170,17 @@ def _parse_directory_text(raw: str, path: Path) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "roles": {}}
     if not isinstance(loaded, dict):
         raise RoleDirectoryError(f"Role directory {path} must be a mapping.")
+    raw_version = loaded.get("schema_version", SCHEMA_VERSION)
+    if isinstance(raw_version, bool):
+        raise RoleDirectoryError(
+            f"Role directory {path}: invalid schema_version {raw_version!r} (expected integer)."
+        )
+    try:
+        schema_version = int(raw_version)
+    except (TypeError, ValueError) as exc:
+        raise RoleDirectoryError(
+            f"Role directory {path}: invalid schema_version {raw_version!r} (expected integer)."
+        ) from exc
     roles = loaded.get("roles")
     if roles is None:
         # Support flat {role_name: {backend, target_id, ...}} mappings as well.
@@ -174,7 +188,7 @@ def _parse_directory_text(raw: str, path: Path) -> dict[str, Any]:
     if not isinstance(roles, dict):
         raise RoleDirectoryError(f"Role directory {path}: 'roles' must be a mapping.")
     return {
-        "schema_version": int(loaded.get("schema_version", SCHEMA_VERSION)),
+        "schema_version": schema_version,
         "roles": dict(roles),
     }
 
@@ -195,11 +209,37 @@ def _serialize_directory(data: dict[str, Any], path: Path) -> str:
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
+def _normalize_entry(role_name: str, entry: Any, path: Path) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise RoleDirectoryError(f"Role {role_name!r} in {path} must be a mapping.")
+    raw_backend = entry.get("backend", DEFAULT_BACKEND)
+    if not isinstance(raw_backend, str) or not raw_backend.strip():
+        raise RoleDirectoryError(
+            f"Role {role_name!r} in {path}: 'backend' must be a non-empty string."
+        )
+    backend = _validate_single_line(raw_backend, "backend")
+
+    raw_target = entry.get("target_id")
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        raise RoleDirectoryError(
+            f"Role {role_name!r} in {path}: 'target_id' must be a non-empty string."
+        )
+    target_id = _validate_single_line(raw_target, "target_id")
+
+    raw_prev = entry.get("previous_id")
+    if raw_prev is None:
+        previous_id: str | None = None
+    elif isinstance(raw_prev, str) and raw_prev.strip():
+        previous_id = _validate_single_line(raw_prev, "previous_id")
+    else:
+        raise RoleDirectoryError(
+            f"Role {role_name!r} in {path}: 'previous_id' must be null or a non-empty string."
+        )
+
     out: dict[str, Any] = {
-        "backend": str(entry.get("backend") or DEFAULT_BACKEND),
-        "target_id": entry.get("target_id"),
-        "previous_id": entry.get("previous_id"),
+        "backend": backend,
+        "target_id": target_id,
+        "previous_id": previous_id,
         "updated_at": entry.get("updated_at"),
     }
     if entry.get("reason"):
@@ -212,7 +252,7 @@ def load_directory(path: Path | None = None) -> dict[str, Any]:
     target = (path or default_roles_path()).expanduser().resolve()
     raw = target.read_text(encoding="utf-8") if target.exists() else ""
     parsed = _parse_directory_text(raw, target)
-    roles = {str(k): _normalize_entry(v) for k, v in parsed["roles"].items() if isinstance(v, dict)}
+    roles = {str(k): _normalize_entry(str(k), v, target) for k, v in parsed["roles"].items()}
     return {
         "exists": target.exists(),
         "path": str(target),
@@ -240,6 +280,49 @@ def get_role(role: str, *, path: Path | None = None) -> dict[str, Any]:
 def list_roles(*, path: Path | None = None) -> dict[str, Any]:
     """Return every registered role and the directory metadata."""
     return load_directory(path)
+
+
+def _prepare_role_update(
+    current_raw: str,
+    target_path: Path,
+    name: str,
+    *,
+    cleaned_target: str,
+    cleaned_backend: str,
+    cleaned_prev: str | None,
+    cleaned_reason: str,
+    expected_etag: str | None,
+) -> tuple[dict[str, Any], str, str]:
+    """Validate etag, compute the updated role entry, and serialize without writing."""
+    current_etag = _sha256_text(current_raw)
+    if expected_etag is not None and expected_etag != current_etag:
+        raise RoleConflictError(
+            f"role directory etag mismatch: expected {expected_etag!r}, "
+            f"current is {current_etag!r}. Re-read before retrying."
+        )
+    parsed = _parse_directory_text(current_raw, target_path)
+    existing = parsed["roles"].get(name)
+    resolved_prev = cleaned_prev
+    if resolved_prev is None and isinstance(existing, dict):
+        old_target = existing.get("target_id")
+        if isinstance(old_target, str) and old_target.strip() and old_target != cleaned_target:
+            resolved_prev = old_target.strip()
+        else:
+            prev = existing.get("previous_id")
+            resolved_prev = prev if isinstance(prev, str) and prev.strip() else None
+
+    entry: dict[str, Any] = {
+        "backend": cleaned_backend,
+        "target_id": cleaned_target,
+        "previous_id": resolved_prev,
+        "updated_at": _now_iso(),
+    }
+    if cleaned_reason:
+        entry["reason"] = cleaned_reason
+    parsed["roles"][name] = entry
+    serialized = _serialize_directory(parsed, target_path)
+    new_etag = _sha256_text(serialized)
+    return entry, serialized, new_etag
 
 
 def set_role(
@@ -270,34 +353,17 @@ def set_role(
     lock_path = target_path.with_name(f".{target_path.name}.lock")
     with _file_lock(lock_path):
         current_raw = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
-        current_etag = _sha256_text(current_raw)
-        if expected_etag is not None and expected_etag != current_etag:
-            raise RoleConflictError(
-                f"role directory etag mismatch: expected {expected_etag!r}, "
-                f"current is {current_etag!r}. Re-read before retrying."
-            )
-        parsed = _parse_directory_text(current_raw, target_path)
-        existing = parsed["roles"].get(name)
-        if cleaned_prev is None and isinstance(existing, dict):
-            old_target = existing.get("target_id")
-            if isinstance(old_target, str) and old_target.strip() and old_target != cleaned_target:
-                cleaned_prev = old_target.strip()
-            else:
-                prev = existing.get("previous_id")
-                cleaned_prev = prev if isinstance(prev, str) and prev.strip() else None
-
-        entry: dict[str, Any] = {
-            "backend": cleaned_backend,
-            "target_id": cleaned_target,
-            "previous_id": cleaned_prev,
-            "updated_at": _now_iso(),
-        }
-        if cleaned_reason:
-            entry["reason"] = cleaned_reason
-        parsed["roles"][name] = entry
-        serialized = _serialize_directory(parsed, target_path)
+        entry, serialized, new_etag = _prepare_role_update(
+            current_raw,
+            target_path,
+            name,
+            cleaned_target=cleaned_target,
+            cleaned_backend=cleaned_backend,
+            cleaned_prev=cleaned_prev,
+            cleaned_reason=cleaned_reason,
+            expected_etag=expected_etag,
+        )
         _atomic_write_text(target_path, serialized)
-        new_etag = _sha256_text(serialized)
 
     return {
         "updated": True,
@@ -321,12 +387,57 @@ def resolve_role(
         raise RoleDirectoryError(
             f"Role {name!r} is bound to backend {entry['backend']!r}, not {backend!r}."
         )
-    if not entry.get("target_id"):
+    if not isinstance(entry.get("target_id"), str) or not entry["target_id"].strip():
         raise RoleNotFoundError(f"Role {name!r} has no active target_id in {entry['path']}.")
     return entry
 
 
 # ── Board update helper for atomic takeover ──────────────────────────────────
+
+
+def _prepare_board_update(
+    content: str,
+    *,
+    role: str,
+    backend: str,
+    target_id: str,
+    previous_id: str | None,
+    updated_at: str,
+) -> tuple[str, str, str]:
+    """Compute the updated ``board.md`` text, scoping replacement to ``## Owner contact``."""
+    prev_display = previous_id or "none"
+    pointer_line = (
+        f"- Role `{role}`: `{target_id}` (backend: `{backend}`, "
+        f"previous: `{prev_display}`, updated: {updated_at})"
+    )
+    role_line_re = re.compile(rf"^- Role `{re.escape(role)}`:.*$", re.MULTILINE)
+    heading_re = re.compile(r"^##\s+Owner contact\s*$", re.MULTILINE | re.IGNORECASE)
+    next_heading_re = re.compile(r"^#{1,2}\s+", re.MULTILINE)
+
+    if match := heading_re.search(content):
+        section_start = match.end()
+        next_match = next_heading_re.search(content, section_start)
+        section_end = next_match.start() if next_match else len(content)
+        before_section = content[:section_start]
+        section_body = content[section_start:section_end]
+        after_section = content[section_end:]
+        if role_line_re.search(section_body):
+            new_section_body = role_line_re.sub(lambda _m: pointer_line, section_body, count=1)
+        elif section_body.startswith("\n"):
+            new_section_body = f"\n{pointer_line}{section_body}"
+        else:
+            new_section_body = f"\n{pointer_line}\n{section_body}"
+        new_content = f"{before_section}{new_section_body}{after_section}"
+    else:
+        sep = "\n\n" if content and not content.endswith("\n\n") else ""
+        if content and not content.endswith("\n"):
+            sep = "\n\n"
+        elif content.endswith("\n") and not content.endswith("\n\n"):
+            sep = "\n"
+        new_content = f"{content}{sep}## Owner contact\n\n{pointer_line}\n"
+    if not new_content.endswith("\n"):
+        new_content += "\n"
+    return new_content, _sha256_text(new_content), pointer_line
 
 
 def _update_board_owner_contact(
@@ -340,37 +451,17 @@ def _update_board_owner_contact(
 ) -> dict[str, Any]:
     """Atomically update or insert the role's pointer line in ``board.md``."""
     lock_path = board_path.with_name(f".{board_path.name}.lock")
-    prev_display = previous_id or "none"
-    pointer_line = (
-        f"- Role `{role}`: `{target_id}` (backend: `{backend}`, "
-        f"previous: `{prev_display}`, updated: {updated_at})"
-    )
-    role_line_re = re.compile(rf"^- Role `{re.escape(role)}`:.*$", re.MULTILINE)
-    heading_re = re.compile(r"^##\s+Owner contact\s*$", re.MULTILINE | re.IGNORECASE)
-
     with _file_lock(lock_path):
         content = board_path.read_text(encoding="utf-8") if board_path.exists() else ""
-        if role_line_re.search(content):
-            new_content = role_line_re.sub(pointer_line, content, count=1)
-        elif match := heading_re.search(content):
-            insert_at = match.end()
-            before = content[:insert_at]
-            after = content[insert_at:]
-            if after.startswith("\n"):
-                new_content = f"{before}\n{pointer_line}{after}"
-            else:
-                new_content = f"{before}\n{pointer_line}\n{after}"
-        else:
-            sep = "\n\n" if content and not content.endswith("\n\n") else ""
-            if content and not content.endswith("\n"):
-                sep = "\n\n"
-            elif content.endswith("\n") and not content.endswith("\n\n"):
-                sep = "\n"
-            new_content = f"{content}{sep}## Owner contact\n\n{pointer_line}\n"
-        if not new_content.endswith("\n"):
-            new_content += "\n"
+        new_content, etag, pointer_line = _prepare_board_update(
+            content,
+            role=role,
+            backend=backend,
+            target_id=target_id,
+            previous_id=previous_id,
+            updated_at=updated_at,
+        )
         _atomic_write_text(board_path, new_content)
-        etag = _sha256_text(new_content)
     return {"updated": True, "path": str(board_path), "etag": etag, "line": pointer_line}
 
 
@@ -384,7 +475,35 @@ def _find_board_path(roles_path: Path, explicit_board: Path | None) -> Path | No
     return None
 
 
+def _restore_file(target: Path, existed: bool, content: str) -> None:
+    if existed:
+        _atomic_write_text(target, content)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            target.unlink()
+
+
 # ── Omnigent atomic rebind helper (with graceful fallback) ───────────────────
+
+
+def _discover_omnigent_server(explicit_server: str | None = None) -> str:
+    """Resolve the Omnigent server URL: explicit flag, ``$RUNNER_SERVER_URL``,
+    else the single login in ``~/.omnigent/auth_tokens.json`` (matching
+    ``omnigent_agent._logged_in_server``)."""
+    if explicit_server and explicit_server.strip():
+        return explicit_server.strip()
+    env_server = os.environ.get("RUNNER_SERVER_URL", "").strip()
+    if env_server:
+        return env_server
+    auth_file = Path.home() / ".omnigent" / "auth_tokens.json"
+    try:
+        data = json.loads(auth_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return ""
+    if isinstance(data, dict) and len(data) == 1:
+        sole = next(iter(data.keys()))
+        return sole.strip() if isinstance(sole, str) else ""
+    return ""
 
 
 def _load_omnigent_token(server: str) -> str:
@@ -457,80 +576,145 @@ def takeover(
 ) -> dict[str, Any]:
     """Single-step atomic takeover: update role directory, ``board.md``, and Omnigent ``rebind``.
 
+    Acquires locks in a consistent order (directory lock then board lock), validates
+    ``expected_etag`` and prepares both outputs before publishing either, and rolls
+    back file writes if the board replacement fails or if Omnigent's ``rebind``
+    returns a hard error (HTTP 409 / 4xx / 5xx other than 404/405/501).
+
     When ``backend == "omnigent"`` and *skip_rebind* is false, calls Omnigent's
     atomic ``POST /v1/roles/<role>/rebind`` endpoint (transferring subscriptions
     and marking ``superseded_by``). If the server does not yet expose ``rebind``
     (HTTP 404/405/501) or no server URL is configured, falls back gracefully to
     the file-only update without failing the takeover.
     """
+    name = normalize_role_name(role)
+    cleaned_target = _validate_single_line(target_id, "target_id")
+    cleaned_backend = _validate_single_line(backend, "backend")
+    cleaned_reason = " ".join(reason.split())
+
     roles_path = (path or default_roles_path()).expanduser().resolve()
-    role_result = set_role(
-        role,
-        target_id=target_id,
-        backend=backend,
-        reason=reason,
-        expected_etag=expected_etag,
-        path=roles_path,
+    resolved_board = _find_board_path(roles_path, board_path)
+    if resolved_board is not None and resolved_board == roles_path:
+        raise RoleDirectoryError("Board path must differ from the role directory path.")
+
+    roles_lock = roles_path.with_name(f".{roles_path.name}.lock")
+    board_lock = (
+        resolved_board.with_name(f".{resolved_board.name}.lock")
+        if resolved_board is not None
+        else None
     )
 
-    resolved_board = _find_board_path(roles_path, board_path)
     board_result: dict[str, Any] | None = None
-    if resolved_board is not None:
-        board_result = _update_board_owner_contact(
-            resolved_board,
-            role=role_result["role"],
-            backend=role_result["backend"],
-            target_id=role_result["target_id"],
-            previous_id=role_result["previous_id"],
-            updated_at=role_result["updated_at"],
-        )
-
     rebind_status = "skipped"
     rebind_detail: Any = None
-    if role_result["backend"] == "omnigent" and not skip_rebind:
-        resolved_server = (server or os.environ.get("RUNNER_SERVER_URL", "")).strip()
-        if not resolved_server:
-            rebind_status = "fallback"
-            rebind_detail = "no Omnigent server configured; completed file-only takeover"
-        else:
-            payload: dict[str, Any] = {
-                "target_id": role_result["target_id"],
-                "transfer_subscriptions": True,
-                "set_superseded_by": True,
-            }
-            if role_result["previous_id"]:
-                payload["previous_id"] = role_result["previous_id"]
-            if reason.strip():
-                payload["reason"] = " ".join(reason.split())
-            caller = rebind_fn or _default_rebind_request
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_file_lock(roles_lock))
+        if board_lock is not None and board_lock != roles_lock:
+            stack.enter_context(_file_lock(board_lock))
+
+        roles_existed = roles_path.exists()
+        prev_roles_raw = roles_path.read_text(encoding="utf-8") if roles_existed else ""
+        entry, new_roles_serialized, new_roles_etag = _prepare_role_update(
+            prev_roles_raw,
+            roles_path,
+            name,
+            cleaned_target=cleaned_target,
+            cleaned_backend=cleaned_backend,
+            cleaned_prev=None,
+            cleaned_reason=cleaned_reason,
+            expected_etag=expected_etag,
+        )
+
+        board_existed = False
+        prev_board_raw = ""
+        new_board_content = ""
+        new_board_etag = ""
+        pointer_line = ""
+        if resolved_board is not None:
+            board_existed = resolved_board.exists()
+            prev_board_raw = resolved_board.read_text(encoding="utf-8") if board_existed else ""
+            new_board_content, new_board_etag, pointer_line = _prepare_board_update(
+                prev_board_raw,
+                role=name,
+                backend=entry["backend"],
+                target_id=entry["target_id"],
+                previous_id=entry["previous_id"],
+                updated_at=entry["updated_at"],
+            )
+
+        # Publish directory, then board; roll back directory if board write fails.
+        _atomic_write_text(roles_path, new_roles_serialized)
+        if resolved_board is not None:
             try:
-                status_code, body = caller(resolved_server, role_result["role"], payload)
-            except (OSError, urllib.error.URLError) as exc:
+                _atomic_write_text(resolved_board, new_board_content)
+            except Exception:
+                _restore_file(roles_path, roles_existed, prev_roles_raw)
+                raise
+            board_result = {
+                "updated": True,
+                "path": str(resolved_board),
+                "etag": new_board_etag,
+                "line": pointer_line,
+            }
+
+        if entry["backend"] == "omnigent" and not skip_rebind:
+            resolved_server = _discover_omnigent_server(server)
+            if not resolved_server:
                 rebind_status = "fallback"
-                rebind_detail = f"Omnigent server unreachable ({exc}); completed file-only takeover"
+                rebind_detail = (
+                    "no Omnigent server configured; completed file-only takeover. "
+                    "Note: if native GET role alias resolution is bound on the server, "
+                    "it still takes precedence over the file directory."
+                )
             else:
-                if 200 <= status_code < 300:
-                    rebind_status = "rebound"
-                    rebind_detail = body
-                elif status_code in _UNSUPPORTED_REBIND_STATUSES:
+                payload: dict[str, Any] = {
+                    "target_id": entry["target_id"],
+                    "transfer_subscriptions": True,
+                    "set_superseded_by": True,
+                }
+                if entry["previous_id"]:
+                    payload["previous_id"] = entry["previous_id"]
+                if cleaned_reason:
+                    payload["reason"] = cleaned_reason
+                caller = rebind_fn or _default_rebind_request
+                try:
+                    status_code, body = caller(resolved_server, name, payload)
+                except (OSError, urllib.error.URLError) as exc:
                     rebind_status = "fallback"
                     rebind_detail = (
-                        f"Omnigent rebind endpoint unavailable (HTTP {status_code}); "
-                        "completed file-only takeover"
+                        f"Omnigent server unreachable ({exc}); completed file-only takeover. "
+                        "Note: if native GET role alias resolution is bound on the server, "
+                        "it still takes precedence over the file directory."
                     )
                 else:
-                    raise RoleDirectoryError(
-                        f"Omnigent rebind failed with HTTP {status_code}: {body}"
-                    )
+                    if 200 <= status_code < 300:
+                        rebind_status = "rebound"
+                        rebind_detail = body
+                    elif status_code in _UNSUPPORTED_REBIND_STATUSES:
+                        rebind_status = "fallback"
+                        rebind_detail = (
+                            f"Omnigent rebind endpoint unavailable (HTTP {status_code}); "
+                            "completed file-only takeover. Note: if native GET role alias "
+                            "resolution is bound on the server, it still takes precedence "
+                            "over the file directory."
+                        )
+                    else:
+                        if resolved_board is not None:
+                            _restore_file(resolved_board, board_existed, prev_board_raw)
+                        _restore_file(roles_path, roles_existed, prev_roles_raw)
+                        raise RoleDirectoryError(
+                            f"Omnigent rebind failed with HTTP {status_code}: {body}"
+                        )
 
     return {
-        "role": role_result["role"],
-        "backend": role_result["backend"],
-        "target_id": role_result["target_id"],
-        "previous_id": role_result["previous_id"],
-        "updated_at": role_result["updated_at"],
-        "etag": role_result["etag"],
-        "path": role_result["path"],
+        "role": name,
+        "backend": entry["backend"],
+        "target_id": entry["target_id"],
+        "previous_id": entry["previous_id"],
+        "updated_at": entry["updated_at"],
+        "etag": new_roles_etag,
+        "path": str(roles_path),
         "board": board_result,
         "rebind_status": rebind_status,
         "rebind_detail": rebind_detail,
@@ -546,7 +730,10 @@ def _add_file_flags(parser: argparse.ArgumentParser) -> None:
         dest="roles_file",
         type=Path,
         default=argparse.SUPPRESS,
-        help=f"Path to role directory file (default: $COS_ROLES_FILE or ./{DEFAULT_FILE_NAME})",
+        help=(
+            "Path to role directory file "
+            f"(default: $ROLE_DIRECTORY_FILE, $COS_ROLES_FILE, or ./{DEFAULT_FILE_NAME})"
+        ),
     )
     parser.add_argument(
         "--json",
@@ -684,8 +871,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"{result['target_id']} (backend={result['backend']}, "
                     f"rebind={result['rebind_status']}{board_note})"
                 )
+                if result["rebind_status"] == "fallback" and result.get("rebind_detail"):
+                    print(f"note: {result['rebind_detail']}")
             return 0
-    except RoleDirectoryError as exc:
+    except (RoleDirectoryError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

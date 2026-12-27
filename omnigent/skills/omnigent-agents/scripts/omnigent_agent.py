@@ -2792,48 +2792,11 @@ def find_role_directory(
     return None
 
 
-def _parse_simple_yaml_roles(raw: str) -> dict[str, dict[str, Any]]:
-    """Minimal stdlib-only parser for two-level ``roles:`` YAML mappings when PyYAML is absent."""
-    roles: dict[str, dict[str, Any]] = {}
-    in_roles = False
-    current_role: str | None = None
-    for raw_line in raw.splitlines():
-        line = raw_line.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        stripped = line.strip()
-        if indent == 0:
-            if stripped == "roles:":
-                in_roles = True
-                current_role = None
-            elif stripped.startswith("schema_version:"):
-                in_roles = False
-                current_role = None
-            elif stripped.endswith(":"):
-                in_roles = True
-                current_role = stripped[:-1].strip().strip("'\"")
-                roles.setdefault(current_role, {})
-            else:
-                in_roles = False
-                current_role = None
-            continue
-        if not in_roles:
-            continue
-        if stripped.endswith(":") and ":" not in stripped[:-1]:
-            current_role = stripped[:-1].strip().strip("'\"")
-            roles.setdefault(current_role, {})
-        elif current_role is not None and ":" in stripped:
-            key, val = stripped.split(":", 1)
-            cleaned_val = val.strip().strip("'\"")
-            roles[current_role][key.strip()] = (
-                None if cleaned_val.lower() in ("null", "none", "~", "") else cleaned_val
-            )
-    return roles
-
-
 def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
-    """Load the file-based role routing directory (JSON or YAML), returning ``{role: entry}``."""
+    """Load the file-based role routing directory (JSON or YAML), returning ``{role: entry}``.
+
+    JSON is stdlib-only; ``.yml``/``.yaml`` files require PyYAML (matching ``role_directory.py``).
+    """
     resolved = find_role_directory(path)
     if resolved is None or not resolved.is_file():
         return {}
@@ -2843,10 +2806,15 @@ def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, A
     if resolved.suffix.lower() in (".yml", ".yaml"):
         try:
             import yaml  # type: ignore[import-untyped]
-
+        except ImportError as exc:
+            raise Fail(
+                f"role directory {resolved} is YAML, which requires PyYAML "
+                "(or use a .json role directory file)"
+            ) from exc
+        try:
             loaded = yaml.safe_load(raw)
-        except ImportError:
-            return _parse_simple_yaml_roles(raw)
+        except yaml.YAMLError as exc:
+            raise Fail(f"role directory {resolved}: malformed YAML ({exc})") from exc
     else:
         try:
             loaded = json.loads(raw)

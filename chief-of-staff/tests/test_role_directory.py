@@ -281,3 +281,362 @@ def test_cli_commands_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[s
     # Unknown role exits 1 cleanly
     assert role_directory.main(["get", "missing", "--file", str(roles_file)]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+# ── F1: Atomic takeover transaction, lock serialization, and board failure rollback ──
+
+
+def test_takeover_serializes_overlapping_takeovers_without_drift(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_file.write_text("# Board\n\n## Owner contact\n\n- Session: init\n", encoding="utf-8")
+    initial = role_directory.set_role(
+        "cos", target_id="sess-init", backend="omnigent", path=roles_file
+    )
+
+    entered_rebind = threading.Event()
+    release_rebind = threading.Event()
+
+    def slow_rebind(
+        _server: str, _role: str, _payload: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        entered_rebind.set()
+        release_rebind.wait(timeout=5.0)
+        return 200, {"ok": True}
+
+    def fast_rebind(
+        _server: str, _role: str, _payload: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        return 200, {"ok": True}
+
+    results: dict[str, Any] = {}
+    errors: dict[str, Exception] = {}
+
+    def run_first() -> None:
+        try:
+            results["first"] = role_directory.takeover(
+                "cos",
+                target_id="sess-winner",
+                backend="omnigent",
+                path=roles_file,
+                board_path=board_file,
+                server="https://omnigent.example",
+                expected_etag=initial["etag"],
+                rebind_fn=slow_rebind,
+            )
+        except role_directory.RoleDirectoryError as exc:  # pragma: no cover - defensive
+            errors["first"] = exc
+
+    def run_second() -> None:
+        assert entered_rebind.wait(timeout=5.0)
+        try:
+            results["second"] = role_directory.takeover(
+                "cos",
+                target_id="sess-loser",
+                backend="omnigent",
+                path=roles_file,
+                board_path=board_file,
+                server="https://omnigent.example",
+                expected_etag=initial["etag"],
+                rebind_fn=fast_rebind,
+            )
+        except role_directory.RoleDirectoryError as exc:
+            errors["second"] = exc
+
+    t1 = threading.Thread(target=run_first)
+    t2 = threading.Thread(target=run_second)
+    t1.start()
+    t2.start()
+    assert entered_rebind.wait(timeout=5.0)
+    time.sleep(0.05)  # Let t2 block on the directory lock before releasing t1
+    release_rebind.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert "first" in results
+    assert isinstance(errors.get("second"), role_directory.RoleConflictError)
+    # Neither roles.json nor board.md drifted
+    assert role_directory.get_role("cos", path=roles_file)["target_id"] == "sess-winner"
+    board_text = board_file.read_text(encoding="utf-8")
+    assert "`sess-winner`" in board_text
+    assert "`sess-loser`" not in board_text
+
+
+def test_takeover_rolls_back_directory_when_board_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-old` (backend: `omnigent`)\n"
+    board_file.write_text(board_before, encoding="utf-8")
+    role_directory.set_role("cos", target_id="sess-old", backend="omnigent", path=roles_file)
+    roles_before = roles_file.read_text(encoding="utf-8")
+
+    real_atomic_write = role_directory._atomic_write_text
+
+    def failing_board_write(target: Path, content: str) -> None:
+        if target == board_file.resolve():
+            raise OSError("simulated board write failure")
+        real_atomic_write(target, content)
+
+    monkeypatch.setattr(role_directory, "_atomic_write_text", failing_board_write)
+
+    with pytest.raises(OSError, match="simulated board write failure"):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-new",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            skip_rebind=True,
+        )
+
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+
+
+# ── F2: Board replacement scoped strictly to ## Owner contact ────────────────
+
+
+def test_takeover_board_update_scoped_to_owner_contact_section(tmp_path: Path) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_file.write_text(
+        "# Coordinator Board\n\n"
+        "## Owner contact\n\n"
+        "- Session: one\n\n"
+        "## Follow\n\n"
+        "- Role `cos`: historical\n",
+        encoding="utf-8",
+    )
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+
+    role_directory.takeover(
+        "cos",
+        target_id="sess-2",
+        backend="omnigent",
+        path=roles_file,
+        board_path=board_file,
+        skip_rebind=True,
+    )
+    text_1 = board_file.read_text(encoding="utf-8")
+    owner_part, follow_part = text_1.split("## Follow", 1)
+    assert "- Session: one" in owner_part
+    assert "- Role `cos`: `sess-2` (backend: `omnigent`, previous: `sess-1`" in owner_part
+    assert "- Role `cos`: historical" in follow_part
+    assert "`sess-2`" not in follow_part
+
+    # Subsequent takeover updates only the line inside ## Owner contact
+    role_directory.takeover(
+        "cos",
+        target_id="sess-3",
+        backend="omnigent",
+        path=roles_file,
+        board_path=board_file,
+        skip_rebind=True,
+    )
+    text_2 = board_file.read_text(encoding="utf-8")
+    owner_part_2, follow_part_2 = text_2.split("## Follow", 1)
+    assert owner_part_2.count("- Role `cos`:") == 1
+    assert "`sess-3`" in owner_part_2
+    assert "- Role `cos`: historical" in follow_part_2
+
+
+# ── F3 & F8: Single-login discovery, fallback note, and real local HTTP server ──
+
+
+def test_takeover_real_http_server_rebind_200_and_409_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import http.server
+    import threading
+
+    requests_seen: list[dict[str, Any]] = []
+    next_response: dict[str, Any] = {
+        "status": 200,
+        "body": {"ok": True, "transferred_subscriptions": 4, "superseded_by": "sess-2"},
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            requests_seen.append(
+                {
+                    "method": "POST",
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "payload": json.loads(raw),
+                }
+            )
+            status = next_response["status"]
+            body_bytes = json.dumps(next_response["body"]).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # Configure single-login auth_tokens.json to exercise single-login discovery (F3)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("RUNNER_SERVER_URL", raising=False)
+        monkeypatch.delenv("OMNIGENT_TOKEN", raising=False)
+        monkeypatch.delenv("OMNIGENT_API_TOKEN", raising=False)
+        monkeypatch.delenv("OMNIGENT_RUNNER_TOKEN", raising=False)
+        auth_dir = tmp_path / ".omnigent"
+        auth_dir.mkdir(parents=True, exist_ok=True)
+        (auth_dir / "auth_tokens.json").write_text(
+            json.dumps({base_url: {"access_token": "tok-real-http"}}),
+            encoding="utf-8",
+        )
+
+        roles_file = tmp_path / "roles.json"
+        board_file = tmp_path / "board.md"
+        board_file.write_text("# Board\n\n## Owner contact\n\n- Host: local\n", encoding="utf-8")
+        role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+
+        # 1) 200 success via production _default_rebind_request + single-login discovery
+        res = role_directory.takeover(
+            "cos",
+            target_id="sess-2",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            reason="live rotation",
+        )
+        assert res["rebind_status"] == "rebound"
+        assert res["rebind_detail"]["transferred_subscriptions"] == 4
+        assert len(requests_seen) == 1
+        req = requests_seen[0]
+        assert req["method"] == "POST"
+        assert req["path"] == "/v1/roles/cos/rebind"
+        assert req["auth"] == "Bearer tok-real-http"
+        assert req["payload"] == {
+            "target_id": "sess-2",
+            "previous_id": "sess-1",
+            "transfer_subscriptions": True,
+            "set_superseded_by": True,
+            "reason": "live rotation",
+        }
+        assert role_directory.get_role("cos", path=roles_file)["target_id"] == "sess-2"
+        assert "`sess-2`" in board_file.read_text(encoding="utf-8")
+
+        # 2) 409 conflict rolls back both roles.json and board.md and exits 1 in CLI
+        roles_snapshot = roles_file.read_text(encoding="utf-8")
+        board_snapshot = board_file.read_text(encoding="utf-8")
+        next_response["status"] = 409
+        next_response["body"] = {"error": "stale generation"}
+
+        rc = role_directory.main(
+            [
+                "takeover",
+                "cos",
+                "--target",
+                "sess-3",
+                "--file",
+                str(roles_file),
+                "--board",
+                str(board_file),
+            ]
+        )
+        assert rc == 1
+        assert "HTTP 409" in capsys.readouterr().err
+        assert roles_file.read_text(encoding="utf-8") == roles_snapshot
+        assert board_file.read_text(encoding="utf-8") == board_snapshot
+        assert len(requests_seen) == 2
+        assert requests_seen[1]["payload"]["target_id"] == "sess-3"
+
+        # 3) 404 fallback notes native GET alias precedence in output
+        next_response["status"] = 404
+        next_response["body"] = {"error": "not found"}
+        rc_fallback = role_directory.main(
+            [
+                "takeover",
+                "cos",
+                "--target",
+                "sess-4",
+                "--file",
+                str(roles_file),
+                "--board",
+                str(board_file),
+            ]
+        )
+        assert rc_fallback == 0
+        out_fallback = capsys.readouterr().out
+        assert "rebind=fallback" in out_fallback
+        assert "native GET role alias resolution" in out_fallback
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ── F4: Env var precedence ───────────────────────────────────────────────────
+
+
+def test_env_var_precedence_prefers_role_directory_file_over_cos_roles_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p_role = tmp_path / "role_dir.json"
+    p_cos = tmp_path / "cos_roles.json"
+    monkeypatch.setenv("ROLE_DIRECTORY_FILE", str(p_role))
+    monkeypatch.setenv("COS_ROLES_FILE", str(p_cos))
+    assert role_directory.default_roles_path(tmp_path) == p_role.resolve()
+
+    monkeypatch.delenv("ROLE_DIRECTORY_FILE")
+    assert role_directory.default_roles_path(tmp_path) == p_cos.resolve()
+
+
+# ── F7: Read validation, malformed YAML, and non-numeric schema_version ──────
+
+
+@pytest.mark.parametrize(
+    "filename,content",
+    [
+        ("roles.yml", "roles: [unclosed\n"),
+        ("roles.json", json.dumps({"schema_version": "not-a-number", "roles": {}})),
+        ("roles.json", json.dumps({"schema_version": True, "roles": {}})),
+        ("roles.json", json.dumps({"schema_version": 1, "roles": {"cos": {"target_id": ""}}})),
+        ("roles.json", json.dumps({"schema_version": 1, "roles": {"cos": {"target_id": 123}}})),
+        (
+            "roles.json",
+            json.dumps({"schema_version": 1, "roles": {"cos": {"target_id": "s1", "backend": ""}}}),
+        ),
+        (
+            "roles.json",
+            json.dumps(
+                {"schema_version": 1, "roles": {"cos": {"target_id": "s1", "previous_id": ""}}}
+            ),
+        ),
+        (
+            "roles.json",
+            json.dumps(
+                {"schema_version": 1, "roles": {"cos": {"target_id": "s1", "previous_id": 42}}}
+            ),
+        ),
+    ],
+)
+def test_read_validation_and_malformed_inputs_return_exit_1(
+    tmp_path: Path, filename: str, content: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    roles_file = tmp_path / filename
+    roles_file.write_text(content, encoding="utf-8")
+
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.load_directory(roles_file)
+
+    rc = role_directory.main(["list", "--file", str(roles_file)])
+    assert rc == 1
+    assert "error:" in capsys.readouterr().err

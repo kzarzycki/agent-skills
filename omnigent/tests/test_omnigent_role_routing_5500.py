@@ -192,3 +192,234 @@ def test_resolve_role_cli_standalone(tmp_path: Path, capsys: pytest.CaptureFixtu
     )
     assert rc == 0
     assert capsys.readouterr().out.strip() == "herdr-cos-1"
+
+
+# ── F4: Env-var precedence aligned with role_directory.py ────────────────────
+
+
+def test_env_var_precedence_both_set_matches_role_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cos_scripts = (
+        Path(__file__).resolve().parents[2]
+        / "chief-of-staff"
+        / "skills"
+        / "chief-of-staff"
+        / "scripts"
+    )
+    if str(cos_scripts) not in sys.path:
+        sys.path.insert(0, str(cos_scripts))
+    import role_directory
+
+    dir_file = _write_roles(
+        tmp_path / "dir_roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "from-role-dir-env", "previous_id": None}},
+    )
+    cos_file = _write_roles(
+        tmp_path / "cos_roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "from-cos-env", "previous_id": None}},
+    )
+    monkeypatch.setenv("ROLE_DIRECTORY_FILE", str(dir_file))
+    monkeypatch.setenv("COS_ROLES_FILE", str(cos_file))
+
+    assert omnigent_agent.find_role_directory() == dir_file.resolve()
+    assert role_directory.default_roles_path() == dir_file.resolve()
+    assert omnigent_agent.resolve_role_target("role:cos", None) == "from-role-dir-env"
+
+    rc = omnigent_agent.main(["resolve-role", "role:cos", "--standalone"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "from-role-dir-env"
+
+    monkeypatch.delenv("ROLE_DIRECTORY_FILE")
+    assert omnigent_agent.find_role_directory() == cos_file.resolve()
+    assert role_directory.default_roles_path() == cos_file.resolve()
+    assert omnigent_agent.resolve_role_target("role:cos", None) == "from-cos-env"
+
+
+# ── F5: YAML # preservation and PyYAML requirement ───────────────────────────
+
+
+def test_resolve_role_yaml_preserves_hash_in_target_id(tmp_path: Path) -> None:
+    roles_yml = tmp_path / "roles.yml"
+    roles_yml.write_text(
+        'schema_version: 1\nroles:\n  cos:\n    backend: native\n    target_id: "team#2"\n'
+        "  pm:\n    backend: native\n    target_id: team#2\n",
+        encoding="utf-8",
+    )
+    assert omnigent_agent.resolve_role_target("role:cos", None, roles_file=roles_yml) == "team#2"
+    assert omnigent_agent.resolve_role_target("role:pm", None, roles_file=roles_yml) == "team#2"
+
+
+def test_resolve_role_yaml_requires_pyyaml_while_json_stays_stdlib(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles_yml = tmp_path / "roles.yml"
+    roles_yml.write_text(
+        "schema_version: 1\nroles:\n  cos:\n    backend: native\n    target_id: team#2\n",
+        encoding="utf-8",
+    )
+    roles_json = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "native", "target_id": "json-cos-1", "previous_id": None}},
+    )
+
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    with pytest.raises(omnigent_agent.Fail, match="requires PyYAML"):
+        omnigent_agent.load_role_directory(roles_yml)
+
+    # JSON remains 100% stdlib-only even when PyYAML is absent
+    assert (
+        omnigent_agent.resolve_role_target("role:cos", None, roles_file=roles_json) == "json-cos-1"
+    )
+
+
+# ── F8: Remaining mutation gaps ──────────────────────────────────────────────
+
+
+def test_find_role_directory_yaml_only_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ROLE_DIRECTORY_FILE", raising=False)
+    monkeypatch.delenv("COS_ROLES_FILE", raising=False)
+    roles_yml = tmp_path / "roles.yml"
+    roles_yml.write_text(
+        "schema_version: 1\nroles:\n  cos:\n    backend: herdr\n    target_id: yaml-only-1\n",
+        encoding="utf-8",
+    )
+    found = omnigent_agent.find_role_directory(start=tmp_path)
+    assert found == roles_yml.resolve()
+    assert omnigent_agent.resolve_role_target("role:cos", None, roles_file=found) == "yaml-only-1"
+
+
+def test_resolve_role_falls_back_when_native_alias_is_unbound(tmp_path: Path) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "file-fallback-cos", "previous_id": None}},
+    )
+    # Server supports GET /v1/roles/<role> (HTTP 200) but role is unbound (target_id: None)
+    og = _StubOmnigent({("GET", "/v1/roles/cos"): {"role": "cos", "target_id": None}})
+    og.roles_file = roles_file
+    assert og.session_id("role:cos") == "file-fallback-cos"
+
+
+def test_resolve_role_cli_standalone_does_not_connect_to_omnigent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "native", "target_id": "standalone-cos", "previous_id": None}},
+    )
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Omnigent() must not be constructed in --standalone mode")
+
+    monkeypatch.setattr(omnigent_agent, "Omnigent", boom)
+    rc = omnigent_agent.main(
+        ["resolve-role", "role:cos", "--standalone", "--roles-file", str(roles_file)]
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "standalone-cos"
+
+
+def test_cli_role_resolution_for_owner_said_withdraw_approve_wait_and_broadcast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {
+            "cos": {"backend": "omnigent", "target_id": "sess-cos-99", "previous_id": None},
+            "pm-a": {"backend": "omnigent", "target_id": "sess-pma-11", "previous_id": None},
+            "pm-b": {"backend": "omnigent", "target_id": "sess-pmb-22", "previous_id": None},
+        },
+    )
+    og = _StubOmnigent(
+        {
+            (
+                "GET",
+                f"/v1/sessions/sess-cos-99{omnigent_agent.SLIM}",
+            ): {"id": "sess-cos-99", "host_id": "host-1", "workspace": str(tmp_path)},
+        }
+    )
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *_a, **_kw: og)
+
+    seen: dict[str, Any] = {}
+
+    def fake_owner_said(_og: Any, sid: str, quote: str) -> tuple[bool, str]:
+        seen["owner-said"] = (sid, quote)
+        return True, f"matched {sid}"
+
+    def fake_withdraw(_og: Any, sid: str, card: str | None) -> list[str]:
+        seen["withdraw"] = (sid, card)
+        return [f"withdrew {sid}"]
+
+    def fake_approve(_og: Any, sid: str, decline: bool) -> tuple[list[str], bool]:
+        seen["approve"] = (sid, decline)
+        return [f"approved {sid}"], False
+
+    def fake_cover(_og: Any, sid: str, _ended: dict[str, str]) -> None:
+        seen["wait_cover"] = sid
+
+    def fake_wait(_og: Any, sid: str, *_args: Any, **_kwargs: Any) -> str:
+        seen["wait"] = sid
+        return f"waited {sid}"
+
+    def fake_broadcast_targets(
+        _og: Any,
+        _leads: Any,
+        _active_hours: Any,
+        include: list[str],
+        _project: Any,
+        _host: Any,
+        exclude: list[str],
+    ) -> tuple[list[tuple[str, str]], list[str]]:
+        seen["broadcast"] = (list(include), list(exclude))
+        return [(s, s) for s in include if s not in exclude], []
+
+    monkeypatch.setattr(omnigent_agent, "owner_said", fake_owner_said)
+    monkeypatch.setattr(omnigent_agent, "withdraw", fake_withdraw)
+    monkeypatch.setattr(omnigent_agent, "approve", fake_approve)
+    monkeypatch.setattr(omnigent_agent, "cover", fake_cover)
+    monkeypatch.setattr(omnigent_agent, "wait", fake_wait)
+    monkeypatch.setattr(omnigent_agent, "told_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(omnigent_agent, "report_cold_start", lambda *_a, **_kw: None)
+    monkeypatch.setattr(omnigent_agent, "finish_delivered", lambda *_a, **_kw: None)
+    monkeypatch.setattr(omnigent_agent, "broadcast_targets", fake_broadcast_targets)
+
+    assert (
+        omnigent_agent.main(["--roles-file", str(roles_file), "owner-said", "role:cos", "ship it"])
+        == 0
+    )
+    assert seen["owner-said"] == ("sess-cos-99", "ship it")
+
+    assert omnigent_agent.main(["--roles-file", str(roles_file), "withdraw", "role:cos"]) == 0
+    assert seen["withdraw"] == ("sess-cos-99", "")
+
+    assert omnigent_agent.main(["--roles-file", str(roles_file), "approve", "role:cos"]) == 0
+    assert seen["approve"] == ("sess-cos-99", False)
+
+    report_path = tmp_path / "report.md"
+    assert (
+        omnigent_agent.main(["--roles-file", str(roles_file), "wait", "role:cos", str(report_path)])
+        == 0
+    )
+    assert seen["wait_cover"] == "sess-cos-99"
+    assert seen["wait"] == "sess-cos-99"
+
+    assert (
+        omnigent_agent.main(
+            [
+                "--roles-file",
+                str(roles_file),
+                "broadcast",
+                "stop now",
+                "--dry-run",
+                "--include",
+                "role:pm-a",
+                "--exclude",
+                "role:pm-b",
+            ]
+        )
+        == 0
+    )
+    assert seen["broadcast"] == (["sess-pma-11"], ["sess-pmb-22"])
+    capsys.readouterr()
