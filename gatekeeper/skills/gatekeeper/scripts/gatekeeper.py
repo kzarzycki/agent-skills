@@ -2572,13 +2572,69 @@ def risk(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     return None
 
 
+FETCH_BATCH_SIZE = 100
+
+_RECORD_LISTING_CACHE: contextvars.ContextVar[
+    dict[tuple[str, tuple[str, ...]], list[tuple[str, str]]] | None
+] = contextvars.ContextVar("_RECORD_LISTING_CACHE", default=None)
+
+
+@contextlib.contextmanager
+def record_listing_scope() -> Iterator[None]:
+    """Scope an in-process cache for `record_listing()` to one read-only evaluation (#5583).
+    Entering starts a fresh cache dict; exiting restores the outer scope so neither `land --wait`
+    poll rounds nor tests leak stale listings."""
+    token = _RECORD_LISTING_CACHE.set({})
+    try:
+        yield
+    finally:
+        _RECORD_LISTING_CACHE.reset(token)
+
+
+def invalidate_record_listing_cache() -> None:
+    """Clear the active `record_listing()` cache, if any (#5583). Called on every gate-ref write, push, or delete."""
+    cache = _RECORD_LISTING_CACHE.get()
+    if cache is not None:
+        cache.clear()
+
+
+def _has_local_commit(commit: str) -> bool:
+    """Whether `commit` is already a commit object in the local git object store (#5583)."""
+    try:
+        git("cat-file", "-e", f"{commit}^{{commit}}")
+        return True
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
+def _fetch_missing_records(listed: Sequence[tuple[str, str]]) -> None:
+    """Batch-fetch any `(commit, ref)` record commits not yet in the local git object store (#5583)."""
+    missing = [
+        (ref, ref.rsplit("/", 1)[1]) for commit, ref in listed if not _has_local_commit(commit)
+    ]
+    for start in range(0, len(missing), FETCH_BATCH_SIZE):
+        chunk = missing[start : start + FETCH_BATCH_SIZE]
+        git(
+            "fetch",
+            "-q",
+            "--no-tags",
+            forge(),
+            *(f"+{ref}:refs/loop/records/{name}" for ref, name in chunk),
+        )
+
+
 def record_listing(*tails: str) -> list[tuple[str, str]]:
     """Origin's records whose name matches one of the globs `tails` (`<tree>-*`, `*-<key>`), under refs/loop/gate/
     and as `loop-gate/` branches, as (commit, ref); a name held under both forms is listed once, as refs/loop/gate/.
     Raises what `ls-remote` raises."""
+    remote = forge()
+    cache = _RECORD_LISTING_CACHE.get()
+    key = (remote, tails)
+    if cache is not None and key in cache:
+        return list(cache[key])
     found: dict[str, tuple[str, str]] = {}
     patterns = [form.format(tail) for tail in tails for form in (RECORD_REF, RECORD_BRANCH)]
-    out = git("ls-remote", forge(), *patterns)
+    out = git("ls-remote", remote, *patterns)
     for line in out.splitlines():
         commit, _, ref = line.partition("\t")
         name = ref.rsplit("/", 1)[-1]
@@ -2586,7 +2642,10 @@ def record_listing(*tails: str) -> list[tuple[str, str]]:
             continue
         if name not in found or ref.startswith("refs/loop/"):
             found[name] = (commit, ref)
-    return list(found.values())
+    result = list(found.values())
+    if cache is not None:
+        cache[key] = list(result)
+    return result
 
 
 def reruns(held: str) -> list[tuple[str, str]]:
@@ -2596,9 +2655,11 @@ def reruns(held: str) -> list[tuple[str, str]]:
     --rerun` writes. Who pushed it is rerun_gap's question, not this one's. origin unreadable: none."""
     found = []
     try:
-        for commit, ref in record_listing(f"{held}-*"):
-            name = ref.rsplit("/", 1)[1]
-            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{name}")
+        listed = record_listing(f"{held}-*")
+        if not listed:
+            return []
+        _fetch_missing_records(listed)
+        for commit, ref in listed:
             header, _, message = git("cat-file", "commit", commit).partition("\n\n")
             fields = [line.split(" ", 1) for line in header.splitlines()]
             parents = [value for key, value in fields if key == "parent"]
@@ -9337,41 +9398,42 @@ def check(point: str, pr: int | None, issue: int | None = None, *, write: bool =
     branch's. Without `write`, `check merge` judges read-only and writes no approval record, label, comment or board
     field."""
     toplevel()  # outside a checkout, refused before GitHub is asked
-    if point == "stalled":
-        return stalled()
-    if point == "rerun":
-        if pr is None:
-            raise Refused("check rerun needs a PR: it reads that PR's rating")
-        pull = pull_request(pr)
-        with policy_from(pull["baseRefName"]):
-            return rerun_state(pull)
-    if point == "build":
-        full_check_line()
-        precommit_hook_line()
-    if issue is not None:
-        return unbuilt(issue, *project())
-    if pr is None and (pr := current_pr()) is None:
-        project()  # a policy off its schema is refused here too
+    with record_listing_scope():
+        if point == "stalled":
+            return stalled()
+        if point == "rerun":
+            if pr is None:
+                raise Refused("check rerun needs a PR: it reads that PR's rating")
+            pull = pull_request(pr)
+            with policy_from(pull["baseRefName"]):
+                return rerun_state(pull)
         if point == "build":
-            if (issue := branch_issue()) is None:
-                print(
-                    "no PR for this branch yet, and its name holds no issue number: pass --issue <n>, since a build"
-                    " needs an approved spec"
-                )
-                return 1
+            full_check_line()
+            precommit_hook_line()
+        if issue is not None:
             return unbuilt(issue, *project())
-        print("no PR for this branch yet: nothing to gate")
-        return 0
-    try:
-        pull = pull_request(pr)
-    except subprocess.CalledProcessError as exc:
-        if point == "build" and any(text in (exc.stderr or "") for text in NO_PULL):
-            return unbuilt(
-                pr, *project()
-            )  # a number no PR has is the issue's, as `--issue` reads it
-        raise
-    with policy_from(pull["baseRefName"]):
-        return checked(point, pull, command=True, write=write)
+        if pr is None and (pr := current_pr()) is None:
+            project()  # a policy off its schema is refused here too
+            if point == "build":
+                if (issue := branch_issue()) is None:
+                    print(
+                        "no PR for this branch yet, and its name holds no issue number: pass --issue <n>, since a build"
+                        " needs an approved spec"
+                    )
+                    return 1
+                return unbuilt(issue, *project())
+            print("no PR for this branch yet: nothing to gate")
+            return 0
+        try:
+            pull = pull_request(pr)
+        except subprocess.CalledProcessError as exc:
+            if point == "build" and any(text in (exc.stderr or "") for text in NO_PULL):
+                return unbuilt(
+                    pr, *project()
+                )  # a number no PR has is the issue's, as `--issue` reads it
+            raise
+        with policy_from(pull["baseRefName"]):
+            return checked(point, pull, command=True, write=write)
 
 
 JSON_POINTS = ("build", "merge")
@@ -9965,7 +10027,7 @@ def auto_land(pr: int, dry_run: bool = False) -> int:
     if pull.get("isDraft"):
         print(f"PR #{pr}: draft; skipping auto-land")
         return 0
-    with policy_from(pull["baseRefName"]):
+    with policy_from(pull["baseRefName"]), record_listing_scope():
         _, loop = project()
         land_cfg = settings(loop).get("land", {})
         if not land_cfg.get("auto_land", False):
@@ -10697,15 +10759,16 @@ def landing(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int, bo
     RECORDS_DROPPED[0] = False
     merged_heads.clear()
     OUTCOMES.clear()  # a wait's last round alone says where each PR stands
-    JUDGED.clear()
-    code, again = landing_run(pr, only)
-    if (
-        code == 0 and not again
-    ):  # a round a wait will repeat sweeps once, at its end; refusals skip sweeps (#5556)
-        sys.stdout.flush()
-        sweep_records()
-        sweep_upgrade()
-    return code, again
+    with record_listing_scope():
+        JUDGED.clear()
+        code, again = landing_run(pr, only)
+        if (
+            code == 0 and not again
+        ):  # a round a wait will repeat sweeps once, at its end; refusals skip sweeps (#5556)
+            sys.stdout.flush()
+            sweep_records()
+            sweep_upgrade()
+        return code, again
 
 
 def sweep_upgrade() -> None:
@@ -19008,20 +19071,13 @@ def input_candidates(command: str, key: str, why: list[str] | None = None) -> li
     try:
         # an inputs-keyed pass a cloud session pushed holds `-<inputs>` after the key (fallback_name, #4373)
         key_of = gate_key(command)
-        listed = [[commit, ref] for commit, ref in record_listing(f"*-{key_of}", f"*-{key_of}-*")]
+        listed = record_listing(f"*-{key_of}", f"*-{key_of}-*")
         if not listed:
             return []
-        names = {ref: ref.rsplit("/", 1)[1] for _, ref in listed}
-        git(
-            "fetch",
-            "-q",
-            "--no-tags",
-            forge(),
-            *(f"+{ref}:refs/loop/records/{name}" for ref, name in names.items()),
-        )
+        _fetch_missing_records(listed)
         for commit, ref in listed:
             message = git("cat-file", "commit", commit).partition("\n\n")[2]
-            tree = names[ref].split("-", 1)[0]
+            tree = ref.rsplit("/", 1)[1].split("-", 1)[0]
             if f"{INPUTS}{key}" in message.splitlines()[1:] and tree not in trees:
                 trees.append(tree)
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
@@ -19222,7 +19278,8 @@ def read_record(
     this pass of `command` under `env` on `held` (or that it could not be read)."""
     tail = ref.rsplit("/", 1)[1]
     try:
-        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{tail}")
+        if not _has_local_commit(commit):
+            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{tail}")
         body = git("cat-file", "commit", commit)
     except (subprocess.CalledProcessError, OSError) as exc:
         cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
@@ -19338,8 +19395,10 @@ def record_held(ref: str, record: dict[str, Any]) -> bool:
         listed = git("ls-remote", forge(), ref).split()
         if ref not in listed[1::2]:
             return False
-        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
-        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+        commit = listed[listed.index(ref) - 1]
+        if not _has_local_commit(commit):
+            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
+        body = git("cat-file", "commit", commit)
     except (subprocess.CalledProcessError, OSError):
         return False
     header, _, message = body.partition("\n\n")
@@ -19376,26 +19435,29 @@ def push_record(record: dict[str, Any]) -> str:
     commit = record_commit(record)
     ref = RECORD_REF.format(name)
     try:
-        git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
-        if RERUN_VAR in (record.get("env") or {}):
-            mirror_rerun(commit, name)
-    except (
-        subprocess.CalledProcessError
-    ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
-        if record_held(ref, record):
-            print(f"record already in origin as {ref}: nothing to push")
-            return ref
-        fallback = fallback_name(name, record)
-        if fallback == name and ref in git("ls-remote", forge(), ref).split()[1::2]:
-            raise  # origin holds the ref with other content and the branch has its name: no way round it
-        ref = RECORD_BRANCH.format(fallback)
         try:
             git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
-        except subprocess.CalledProcessError:
+            if RERUN_VAR in (record.get("env") or {}):
+                mirror_rerun(commit, name)
+        except (
+            subprocess.CalledProcessError
+        ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
             if record_held(ref, record):
                 print(f"record already in origin as {ref}: nothing to push")
                 return ref
-            raise
+            fallback = fallback_name(name, record)
+            if fallback == name and ref in git("ls-remote", forge(), ref).split()[1::2]:
+                raise  # origin holds the ref with other content and the branch has its name: no way round it
+            ref = RECORD_BRANCH.format(fallback)
+            try:
+                git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+            except subprocess.CalledProcessError:
+                if record_held(ref, record):
+                    print(f"record already in origin as {ref}: nothing to push")
+                    return ref
+                raise
+    finally:
+        invalidate_record_listing_cache()
     return ref
 
 
@@ -19412,6 +19474,8 @@ def mirror_rerun(commit: str, name: str) -> None:
             f"warning: the rerun record is in origin as {RECORD_REF.format(name)} but could not be mirrored to {branch},"
             f" which a base branch on an older gatekeeper reads: run `git push {forge()} {commit}:{branch}` to bridge it"
         )
+    finally:
+        invalidate_record_listing_cache()
 
 
 def fallback_name(name: str, record: dict[str, Any]) -> str:
@@ -19527,19 +19591,23 @@ def upgrade_sweep(force: bool = False) -> None:
                 moves[ref] = f"refs/loop/{ref.removeprefix(prefix)}"
     gone: list[str] = []
     refused = False
-    for ref, dest in sorted(moves.items()):
-        try:
-            if dest not in listed:
-                git("fetch", "-q", "--no-tags", remote, f"+{ref}:refs/loop/upgrading")
-                git("push", "-q", "--no-verify", remote, f"refs/loop/upgrading:{dest}")
-            git("push", "-q", "--no-verify", remote, f":{ref}")
-            gone.append(ref)
-        except subprocess.CalledProcessError as exc:
-            refused = True
-            why = " ".join((exc.stderr or "").split())
-            print(f"{ref} was not moved to {dest}: {why}")
-            if DELETE_REFUSED.search(why):
-                break
+    try:
+        for ref, dest in sorted(moves.items()):
+            try:
+                if dest not in listed:
+                    git("fetch", "-q", "--no-tags", remote, f"+{ref}:refs/loop/upgrading")
+                    git("push", "-q", "--no-verify", remote, f"refs/loop/upgrading:{dest}")
+                git("push", "-q", "--no-verify", remote, f":{ref}")
+                gone.append(ref)
+            except subprocess.CalledProcessError as exc:
+                refused = True
+                why = " ".join((exc.stderr or "").split())
+                print(f"{ref} was not moved to {dest}: {why}")
+                if DELETE_REFUSED.search(why):
+                    break
+    finally:
+        if moves:
+            invalidate_record_listing_cache()
     with contextlib.suppress(subprocess.CalledProcessError):
         git("update-ref", "-d", "refs/loop/upgrading")
     branches = sorted(
@@ -19810,36 +19878,40 @@ def drop_records(heads: list[str]) -> None:
         ):
             continue
         to_delete.append(target)
-    for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
-        chunk = to_delete[start : start + DELETE_BATCH_SIZE]
-        try:
-            git("push", "-q", "--no-verify", remote, *(f":{target}" for target in chunk))
-            continue
-        except subprocess.CalledProcessError as exc:
-            why = " ".join((exc.stderr or "").split())
-            if DELETE_REFUSED.search(why):
-                # a cloud session's proxy refuses every ref delete (#4204): one line naming the host fallback, and no
-                # push per branch that would fail the same way
-                print(
-                    f"the record branches were not deleted, origin refused this session the delete ({why}): they"
-                    f" stay for {PRUNE_RECORDS}"
-                )
-                return
-            if len(chunk) == 1:
-                print(f"the record branch {chunk[0]} was not deleted: {why}")
-                continue
-        for target in chunk:
+    try:
+        for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
+            chunk = to_delete[start : start + DELETE_BATCH_SIZE]
             try:
-                git("push", "-q", "--no-verify", remote, f":{target}")
+                git("push", "-q", "--no-verify", remote, *(f":{target}" for target in chunk))
+                continue
             except subprocess.CalledProcessError as exc:
                 why = " ".join((exc.stderr or "").split())
                 if DELETE_REFUSED.search(why):
+                    # a cloud session's proxy refuses every ref delete (#4204): one line naming the host fallback, and no
+                    # push per branch that would fail the same way
                     print(
                         f"the record branches were not deleted, origin refused this session the delete ({why}): they"
                         f" stay for {PRUNE_RECORDS}"
                     )
                     return
-                print(f"the record branch {target} was not deleted: {why}")
+                if len(chunk) == 1:
+                    print(f"the record branch {chunk[0]} was not deleted: {why}")
+                    continue
+            for target in chunk:
+                try:
+                    git("push", "-q", "--no-verify", remote, f":{target}")
+                except subprocess.CalledProcessError as exc:
+                    why = " ".join((exc.stderr or "").split())
+                    if DELETE_REFUSED.search(why):
+                        print(
+                            f"the record branches were not deleted, origin refused this session the delete ({why}): they"
+                            f" stay for {PRUNE_RECORDS}"
+                        )
+                        return
+                    print(f"the record branch {target} was not deleted: {why}")
+    finally:
+        if to_delete:
+            invalidate_record_listing_cache()
 
 
 def stated(
