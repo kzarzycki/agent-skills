@@ -745,6 +745,61 @@ def _resolve_board_path(home: Path, board: Path | None) -> Path | None:
     return resolve_board_path(home, board)
 
 
+def resolve_decisions_path(
+    home: Path,
+    decisions_file: Path | None = None,
+) -> Path | None:
+    """Resolve configured ``decisions.file`` under *home*, returning None when unconfigured."""
+    if decisions_file is not None:
+        return decisions_file.expanduser()
+    try:
+        values = cos_values.load(home=home)
+        if values.is_set("decisions.file"):
+            return values.path("decisions.file")
+    except cos_values.ValuesError:
+        pass
+    return None
+
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _sanitize_decision_text(text: str) -> str:
+    """Collapse control characters and whitespace runs into single spaces for JSONL fields."""
+    return " ".join(_CONTROL_CHAR_RE.sub(" ", text).split())
+
+
+def emit_policy_decision(
+    decisions_path: Path | None,
+    *,
+    scope: str,
+    summary: str,
+    why: str,
+    undo: str,
+    actor: str = "cos",
+    refs: Iterable[str] = (),
+    now: dt.datetime | str | None = None,
+) -> Any:
+    """Emit a ``kind='policy'`` decision-log entry when *decisions_path* is configured."""
+    if decisions_path is None:
+        return None
+    import decisions as _decisions
+
+    ts_str = _iso_z(_utc_now(now)) if now is not None else None
+    clean_refs = [c for r in refs if (c := _sanitize_decision_text(str(r)))]
+    return _decisions.append(
+        decisions_path,
+        what=_sanitize_decision_text(summary),
+        why=_sanitize_decision_text(why),
+        undo=_sanitize_decision_text(undo),
+        actor=actor,
+        scope=scope,
+        kind="policy",
+        refs=clean_refs,
+        now=ts_str,
+    )
+
+
 def _load_archive_rules(archive_path: Path) -> list[dict[str, Any]]:
     """Validate an existing archive destination and return its archived rule list."""
     if archive_path.exists():
@@ -875,6 +930,8 @@ def prune_home(
     stale_days: int = DEFAULT_STALE_PERMANENT_DAYS,
     board: Path | None = None,
     configured_board: Path | None = None,
+    decisions_file: Path | None = None,
+    actor: str = "cos",
 ) -> dict[str, Any]:
     """Archive expired temporary rules and closed workarounds; surface stale permanent rules and board sprawl."""
     now_dt = _utc_now(now)
@@ -1065,6 +1122,29 @@ def prune_home(
                         payload["rules"] = kept
                         _atomic_write_yaml(path, payload)
 
+    if not dry_run and archived_records:
+        dec_path = resolve_decisions_path(root, decisions_file)
+        if dec_path is not None:
+            try:
+                archive_ref = str(target_archive.resolve().relative_to(root))
+            except ValueError:
+                archive_ref = str(target_archive)
+            for rec in archived_records:
+                refs = [f"{rec['archived_from']}#{rec['id']}", archive_ref]
+                uc = rec.get("until_closed")
+                if isinstance(uc, str) and GH_REF_RE.match(uc):
+                    refs.append(uc)
+                emit_policy_decision(
+                    dec_path,
+                    scope=rec["scope"],
+                    summary=f"Pruned rule {rec['id']} ({rec['kind']})",
+                    why=rec["archive_reason"],
+                    undo=f"Restore rule {rec['id']} from {archive_ref} to {rec['archived_from']}",
+                    actor=actor,
+                    refs=refs,
+                    now=now_dt,
+                )
+
     not_reached = [*forge_errors, *read_errors]
     board_path = resolve_board_path(root, board, configured_board=configured_board)
     board_sprawl = check_board_sprawl(board_path) if board_path is not None else []
@@ -1151,6 +1231,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="board.md path to check for untyped standing-rule sprawl",
     )
+    p_prune.add_argument(
+        "--decisions-file",
+        default=None,
+        help="optional decisions log path to emit kind=policy entries on prune (default: configured decisions.file if set)",
+    )
     return ap
 
 
@@ -1209,6 +1294,7 @@ def main(argv: list[str] | None = None) -> int:
                 no_forge=args.no_forge,
                 stale_days=args.stale_days,
                 board=Path(args.board) if args.board else None,
+                decisions_file=Path(args.decisions_file) if args.decisions_file else None,
             )
         except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
             print(f"error: {exc}", file=sys.stderr)
