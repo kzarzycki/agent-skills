@@ -42,7 +42,7 @@ def test_a_pr_naming_no_issue_is_left_to_the_no_issue_refusal() -> None:
 
 
 def test_a_verified_release_pin_bump_is_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(approvals, "pin_target", lambda _pull: "engineering-v1.0.0")
+    monkeypatch.setattr(approvals, "full_pin_target", lambda _pull: "engineering-v1.0.0")
     assert refusal("Part of #1") == []
 
 

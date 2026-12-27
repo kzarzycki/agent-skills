@@ -105,7 +105,7 @@ def test_a_rename_the_tag_makes_is_proven_and_one_unproven_still_refuses(
     )  # GraphQL gives the new path only
     assert approvals.exempt(agent_bump(shown, moved=(VENDORED,)), PACK_BUMP)
     # unproven, a rename refuses whoever committed it
-    monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
+    monkeypatch.setattr(approvals, "full_pin_target", lambda _pull: None)
     assert not approvals.exempt(
         agent_bump(shown, moved=(VENDORED,), commits=((None, None),)), PACK_BUMP
     )
