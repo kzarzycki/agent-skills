@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.218 - 2026-12-27
+
+- Fixed `agent-hygiene` `/tmp` cleanup to restore owner `rwx` permissions on owned read-only fixture directories before retrying removal, instead of failing with `PermissionError`. (#5605)
+
 ## 0.37.217 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
