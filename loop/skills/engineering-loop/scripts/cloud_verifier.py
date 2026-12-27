@@ -1272,9 +1272,9 @@ def relay_exec(cmd: list[str], brief: str, keep: Path | None = None) -> int:
         threads.append(
             threading.Thread(target=relay, args=(child.stderr, sys.stderr, None), daemon=True)
         )
+    RELAYED[0] = RAN[0] = ""
     for thread in threads:
         thread.start()
-    RELAYED[0] = RAN[0] = ""
     code = child.wait()
     # a background descendant of the CLI can hold the pipe open long after it exits: wait only briefly for the tail
     for thread in threads:
@@ -1552,6 +1552,7 @@ def review(
     # an earlier pass's file is not this pass's answer: one counts only when this pass wrote it
     before = {p: written(p) for p in (report, question) if p}
     code, wrote, stuck, started, ended, ran = 1, {}, "", None, None, ""
+    RELAYED[0] = RAN[0] = ""
     try:
         started = time.time()
         code = (
