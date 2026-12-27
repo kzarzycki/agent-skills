@@ -681,3 +681,82 @@ def test_evidence_reverify_hidden_stamps_verdict_ordering_and_comment_edits_5470
         vp.evidence_reverify_at([], [edited_verdict, proof_after_edit], HEAD, (), writes)
         is not None
     )
+
+
+def test_evidence_reverify_non_ascii_digits_and_container_edge_cases_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    other_head = "b" * 40
+
+    # F27: CommonMark ordered list markers allow only ASCII digits 0-9; non-ASCII digits (e.g. Arabic-Indic
+    # `٢.` or fullwidth `２.`) must continue a paragraph rather than interrupting it or opening a list container.
+    for good_body in (
+        "1. Unfinished `note\n٢. literal <!-- hidden `stale`\nManual: preview passed\n-->",
+        "1. Unfinished `note\n２. literal <!-- hidden `stale`\nManual: preview passed\n-->",
+        "２. Unfinished `note\n    ## Checklist\nliteral <!-- hidden `stale`\nManual: preview passed\n-->",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
+        assert found([v1], [c], logins={"author"}) is None, good_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is not None
+
+    for bad_body in (
+        f"Manual: OK\n1. Unfinished `note\n٢. literal <!-- hidden `stale`\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\n1. Unfinished `note\n２. literal <!-- hidden `stale`\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\n２. Unfinished `note\n    ## Checklist\nliteral <!-- hidden `stale`\nHead: {other_head[:7]}\n-->",
+        "٢. Manual: preview passed",
+        "２. Manual: preview passed",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
+        assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
+
+    # F28 (blank-end & blank-quote): a blank line with an active list closes the open paragraph while keeping
+    # the list container (without an enclosing quote), and an unquoted blank line closes an enclosing quote.
+    assert vp._advance_containers("", [("list", 2)], True) == ([("list", 2)], "", False)
+    assert vp._advance_containers("", [("quote", 0), ("list", 2)], True) == ([], "", False)
+    assert vp._advance_containers(">", [("quote", 0), ("list", 2)], True) == (
+        [("quote", 0), ("list", 2)],
+        "",
+        False,
+    )
+
+    # End-to-end blank-end: after `- First\n\n`, `  2. ` starts a nested list (indent 3) so `       ## Checklist`
+    # has 2 inner spaces and interrupts the paragraph; keeping in_paragraph=True would block `2. ` from opening.
+    blank_end_bad = (
+        "- First\n\n  2. Unfinished `note\n       ## Checklist\n"
+        "     literal <!-- template for `device`\nManual: passed\n-->"
+    )
+    c_blank_end = _evidence_comment("2026-12-27T01:05:00Z", body=blank_end_bad, login="author")
+    assert found([v1], [c_blank_end], logins={"author"}) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([v1], [c_blank_end], HEAD, {"author"}, writes) is None
+
+    # End-to-end blank-quote: an unquoted blank line after `> - First` closes the quote and its list, so a new
+    # `>   Unfinished` quote has no active list and `>     ## Checklist` (4 spaces) does NOT interrupt the paragraph.
+    blank_quote_good = (
+        "> - First\n\n>   Unfinished `note\n>     ## Checklist\n"
+        ">   literal <!-- hidden `stale`\nManual: preview passed\n-->"
+    )
+    c_blank_quote = _evidence_comment("2026-12-27T01:05:00Z", body=blank_quote_good, login="author")
+    assert found([v1], [c_blank_quote], logins={"author"}) is None
+    assert vp.evidence_reverify_at([v1], [c_blank_quote], HEAD, {"author"}, writes) is not None
+
+    # F28 (tab-consume & tab-residual): consuming 1 column of a tab after `>` at column 1 advances to column 2
+    # with exactly 2 virtual spaces remaining (not 3 as if every tab were 4 columns, and not 0).
+    assert vp._consume_columns(">\tx", 1, 1, 0, 1) == (2, 2, 2)
+    assert vp._match_blockquote_prefix(">\tx", 0, 0, 0) == (2, 2, 2)
+
+    # End-to-end tab-consume: `>\t ## Checklist` expands to 2 virtual + 1 literal = 3 spaces (ATX heading).
+    tab_consume_bad = "> Unfinished `note\n>\t ## Checklist\n> literal <!-- template for `device`\nManual: passed\n-->"
+    c_tab_consume = _evidence_comment("2026-12-27T01:05:00Z", body=tab_consume_bad, login="author")
+    assert found([v1], [c_tab_consume], logins={"author"}) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([v1], [c_tab_consume], HEAD, {"author"}, writes) is None
+
+    # End-to-end tab-residual: `>\t  ## Checklist` expands to 2 virtual + 2 literal = 4 spaces (not ATX heading).
+    tab_residual_good = (
+        "> Unfinished `note\n>\t  ## Checklist\n"
+        "> literal <!-- hidden `stale`\nManual: preview passed\n-->"
+    )
+    c_tab_residual = _evidence_comment(
+        "2026-12-27T01:05:00Z", body=tab_residual_good, login="author"
+    )
+    assert found([v1], [c_tab_residual], logins={"author"}) is None
+    assert vp.evidence_reverify_at([v1], [c_tab_residual], HEAD, {"author"}, writes) is not None

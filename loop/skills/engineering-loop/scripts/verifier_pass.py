@@ -54,10 +54,10 @@ _DETAILS_OPEN = re.compile(r"<details(?=[\s/>])", re.IGNORECASE)
 EVIDENCE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+Evidence[ \t]*$", re.IGNORECASE)
 NEXT_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
 EVIDENCE_LABEL = re.compile(
-    r"^(?:(?:[-*+]|\d+[.)])\s+)?(?:Manual|Evidence|Proof):\s+\S", re.IGNORECASE
+    r"^(?:(?:[-*+]|[0-9]+[.)])\s+)?(?:Manual|Evidence|Proof):\s+\S", re.IGNORECASE
 )
 EMPTY_EVIDENCE_LABEL = re.compile(
-    r"^(?:(?:[-*+]|\d+[.)])\s+)?(?:Manual|Evidence|Proof):$", re.IGNORECASE
+    r"^(?:(?:[-*+]|[0-9]+[.)])\s+)?(?:Manual|Evidence|Proof):$", re.IGNORECASE
 )
 HEAD_STAMP_LINE = re.compile(
     r"^[ ]{0,3}Head:[ \t]+(?:`([0-9a-fA-F]{7,40})`(?!`)|([0-9a-fA-F]{7,40})\b(?!`))"
@@ -67,8 +67,8 @@ _THEMATIC_BREAK = re.compile(r"^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_
 _SETEXT_UNDERLINE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
 _BLOCKQUOTE_LINE = re.compile(r"^[ ]{0,3}>")
 _LIST_ITEM_INTERRUPT = re.compile(r"^[ ]{0,3}(?:[-+*]|1[.)])[ \t]+\S")
-_LIST_MARKER_TOKEN = re.compile(r"[-+*]|\d{1,9}[.)]")
-_LIST_SIBLING_MARKER = re.compile(r"^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
+_LIST_MARKER_TOKEN = re.compile(r"[-+*]|[0-9]{1,9}[.)]")
+_LIST_SIBLING_MARKER = re.compile(r"^[ ]{0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)")
 _HTML_BLOCK_OPEN = re.compile(
     r"^[ ]{0,3}(?:"
     r"<!--"
