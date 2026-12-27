@@ -1242,13 +1242,15 @@ def test_git_ceiling_directories_suppresses_stale_outer_pack_behind_while_keepin
     # Exercise `gate_faked` directly with `SCRIPTS` pointing into the stale outer checkout: removing
     # `GIT_CEILING_DIRECTORIES` from `gate_faked` leaves `pack_behind` warning on `script`.
     monkeypatch.setitem(gate_faked.__globals__, "SCRIPTS", script.parent)
+    existing_ceiling = str(tmp_path / "existing-ceiling")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", existing_ceiling)
     faked_root = outer / "faked"
     faked_root.mkdir()
     repo, _, env = gate_faked(faked_root)
-    if "GIT_CEILING_DIRECTORIES" in env:
-        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", env["GIT_CEILING_DIRECTORIES"])
-    else:
-        monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+    ceilings = env.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep)
+    assert str(script.parents[1]) in ceilings
+    assert existing_ceiling in ceilings
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", env["GIT_CEILING_DIRECTORIES"])
     assert approvals.pack_behind(script) is None
     assert Path(git_in(inner, "rev-parse", "--show-toplevel").strip()).resolve() == inner.resolve()
     assert Path(git_in(repo, "rev-parse", "--show-toplevel").strip()).resolve() == repo.resolve()

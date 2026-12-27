@@ -47,7 +47,7 @@ check 7 'sys_session_message' 'sys_session_send' 'parent'
 # Point 2 must pair backticked `bypassPermissions` with the parent's `permission_mode` condition and backticked
 # `auto` with the `otherwise` fallback (not a bare substring like 'automatically', not swapped modes, and not negated).
 check_permission_mode() {
-  printf '%s\n' "$1" | grep -q -E '`permission_mode`[^;]*`bypassPermissions`[^;]*when your `permission_mode` is (that|`bypassPermissions`)([^a-zA-Z0-9_;][^;]*)?`auto` otherwise'
+  printf '%s\n' "$1" | grep -q -E '`permission_mode`, `bypassPermissions` when your `permission_mode` is (that|`bypassPermissions`) and `auto` otherwise'
 }
 p2=${points[1]:-}
 if check_permission_mode "$p2"; then
@@ -59,6 +59,9 @@ if check_permission_mode "$p2"; then
   fi
   if check_permission_mode "$(printf '%s\n' "$p2" | sed 's/when your `permission_mode` is /when your `permission_mode` is not /')"; then
     miss "point 2 self-check: negated 'is not that' condition must fail"
+  fi
+  if check_permission_mode "$(printf '%s\n' "$p2" | sed 's/`bypassPermissions` when /`bypassPermissions` except when /')"; then
+    miss "point 2 self-check: negated 'except when' condition must fail"
   fi
 else
   miss "point 2: permission_mode must set \`bypassPermissions\` when your \`permission_mode\` is that and \`auto\` otherwise"
