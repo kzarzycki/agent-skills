@@ -512,3 +512,19 @@ def test_recurring_finding_class_triggers_design_rethink() -> None:
     assert "same class of finding returns in a second review pass" in worker
     assert "stop stacking point guards" in worker
     assert "(SKILL.md, Triage)" in worker
+
+
+def test_pre_pass_1_concurrency_interleaving_checklist() -> None:
+    """#5565: both lead.md and worker.md list the pre-Pass-1 concurrency/stateful interleaving orderings and require a
+    deterministic test per ordering before Pass 1."""
+    required_orderings = ("crash", "timeout", "retry", "disconnect", "delete", "two at once")
+    for role in ("lead.md", "worker.md"):
+        text = " ".join((LOOP / role).read_text().split()).lower()
+        assert "before pass 1" in text and "concurrent/stateful code" in text, (
+            f"{role} missing pre-Pass-1 handoff trigger"
+        )
+        for ordering in required_orderings:
+            assert ordering in text, f"{role} missing interleaving ordering {ordering!r}"
+        assert "deterministic test per ordering" in text, (
+            f"{role} missing deterministic test per ordering requirement"
+        )
