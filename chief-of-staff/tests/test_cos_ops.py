@@ -1490,3 +1490,134 @@ def test_cos_rules_update_refuses_archive_symlink_across_symlinked_projects(
     assert not absent_target.exists()
     assert ledger_path.read_text(encoding="utf-8") == before
     assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]
+
+
+def test_cos_decision_log_and_digest_structured_jsonl_parity(cos_home: Path) -> None:
+    """cos_decision_log and cos_decision_digest support structured JSONL fields and HTML/markdown grouping."""
+    ctx = CosOpsContext(home=cos_home)
+    res1 = dispatch_tool(
+        ctx,
+        "cos_decision_log",
+        {
+            "what": "Restarted cache daemon on worker host",
+            "why": "Disk cache reached 95%",
+            "undo": "Re-enable warm cache flag in host config",
+            "actor": "cos",
+            "scope": "global",
+            "kind": "ops",
+            "refs": ["https://example.test/ops/1", "host-a#cache"],
+            "now": "2026-11-30T22:00:00Z",
+        },
+    )
+    assert res1["logged"] is True
+    assert res1["kind"] == "ops"
+    assert res1["actor"] == "cos"
+    assert res1["scope"] == "global"
+    assert res1["refs"] == ["https://example.test/ops/1", "host-a#cache"]
+    assert res1["file"] == "decisions-2026-11.jsonl"
+
+    res2 = dispatch_tool(
+        ctx,
+        "cos_decision_log",
+        {
+            "what": "Delegated go on alpha#99",
+            "why": "Within standing policy",
+            "undo": "Revert commit on main",
+            "actor": "pm",
+            "scope": "alpha",
+            "kind": "delegated_go",
+            "refs": ["https://example.test/pr/99"],
+            "now": "2026-12-01T08:00:00Z",
+        },
+    )
+    assert res2["file"] == "decisions-2026-12.jsonl"
+
+    # Validation rejects invalid actor/kind/control chars
+    with pytest.raises(CosOpsError, match="--actor"):
+        ctx.cos_decision_log(what="w", why="y", undo="u", actor="unknown")
+    with pytest.raises(CosOpsError, match="--kind"):
+        ctx.cos_decision_log(what="w", why="y", undo="u", kind="routine_merge")
+    with pytest.raises(CosOpsError, match="control characters"):
+        ctx.cos_decision_log(what="bad\nline", why="y", undo="u")
+
+    md_dig = dispatch_tool(ctx, "cos_decision_digest", {"format": "markdown"})
+    assert md_dig["format"] == "markdown"
+    assert "### Delegated Go" in md_dig["digest"]
+    assert "### Ops" in md_dig["digest"]
+    assert md_dig["digest"].index("### Delegated Go") < md_dig["digest"].index("### Ops")
+
+    html_dig = dispatch_tool(ctx, "cos_decision_digest", {"format": "html"})
+    assert html_dig["format"] == "html"
+    assert html_dig["digest"].lstrip().startswith("<!doctype html>")
+    assert 'data-kind="delegated_go"' in html_dig["digest"]
+    assert 'data-kind="ops"' in html_dig["digest"]
+
+
+def test_cos_rules_update_auto_emits_policy_decisions_when_configured(
+    cos_home: Path, tmp_path: Path
+) -> None:
+    """cos_rules_update emits kind='policy' JSONL entries when decisions.file is configured and stays standalone otherwise."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    ctx.cos_rules_update(
+        action="add",
+        id="hold-deploys",
+        scope="global",
+        kind="temporary",
+        rule="Hold deploys during migration.",
+        source="owner chat 2026-11-25",
+        expires="2026-12-01T00:00:00Z",
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="update",
+        id="hold-deploys",
+        rule="Hold prod deploys during migration.",
+        reason="Narrowed to prod only",
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="supersede",
+        id="hold-deploys-v2",
+        scope="global",
+        kind="permanent",
+        rule="Require smoke test before prod deploy.",
+        source="owner chat 2026-11-25",
+        supersedes=["hold-deploys"],
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="retire",
+        id="hold-deploys-v2",
+        reason="Replaced by CI check",
+        now=now,
+    )
+
+    jsonl_path = cos_home / "decisions-2026-11.jsonl"
+    assert jsonl_path.is_file()
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 4
+    assert all(r["kind"] == "policy" and r["actor"] == "cos" for r in records)
+    assert [r["summary"].split()[0] for r in records] == [
+        "Added",
+        "Updated",
+        "Superseded",
+        "Retired",
+    ]
+
+    # Standalone home without decisions.file configured emits nothing
+    bare_home = tmp_path / "bare-rules-home"
+    bare_home.mkdir()
+    (bare_home / "cos.yml").write_text("board: board.md\n", encoding="utf-8")
+    bare_ctx = CosOpsContext(home=bare_home)
+    bare_ctx.cos_rules_update(
+        action="add",
+        id="standalone-rule",
+        scope="global",
+        kind="permanent",
+        rule="Keep standalone.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    assert not list(bare_home.rglob("decisions-*.jsonl"))
