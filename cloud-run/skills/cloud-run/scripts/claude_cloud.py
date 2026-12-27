@@ -54,12 +54,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 
@@ -726,14 +727,96 @@ def run_command(
     return int(found.group(1))
 
 
-def check(path: str = ".", say: Out | None = None) -> int:
-    """Whether ``run`` can run here: a cloud environment (``resolve``), a clean pushed HEAD. One line per finding; 0 when
-    it can. It pins nothing."""
+AGY_CLOUD_ROOT = Path("/opt/antigravity")
+AGY_CLOUD_ENV_VARS = ("ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_CLOUD")
+AGY_REQUIRED_TOOLS = ("git", "python3", "gh")
+AGY_PRESET_SDK_VARS = (
+    "ANDROID_HOME",
+    "JAVA_HOME",
+    "GOPATH",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "FLUTTER_HOME",
+    "DOTNET_ROOT",
+)
+
+
+def is_agy_cloud(
+    env: Mapping[str, str] | None = None,
+    agy_root: Path | None = None,
+) -> bool:
+    """Whether this process is running inside an Antigravity cloud VM (``agy-cloud``).
+
+    A Claude Code session (``CLAUDECODE`` or ``CLAUDE_CODE_REMOTE`` set) is never
+    treated as ``agy-cloud``, even if Antigravity paths exist on the host.
+    """
+    environ = os.environ if env is None else env
+    if environ.get("CLAUDECODE") or environ.get("CLAUDE_CODE_REMOTE"):
+        return False
+    if any(environ.get(var) for var in AGY_CLOUD_ENV_VARS):
+        return True
+    marker = AGY_CLOUD_ROOT if agy_root is None else agy_root
+    return marker.is_dir()
+
+
+def check_agy_cloud(
+    path: str = ".",
+    say: Out | None = None,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> int:
+    """Validate an ``agy-cloud`` VM checkout, required baseline tools, and report preset VM SDK env vars.
+
+    Does not require a Claude Code login, ``claude`` CLI, or ``.claude/settings.local.json`` pin.
+    """
     say = say or Out()
+    environ = os.environ if env is None else env
+    try:
+        root = checkout(path)
+        branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
+        missing = [tool for tool in AGY_REQUIRED_TOOLS if not which(tool)]
+        if missing:
+            raise Refused(
+                f"missing required tools on agy-cloud VM: {', '.join(missing)};"
+                " install required CLI tools explicitly in your setup or gate script"
+            )
+    except (Refused, OSError, subprocess.CalledProcessError) as e:
+        say(f"claude-cloud check: {e}", err=True)
+        return 1
+    preset = []
+    for var in AGY_PRESET_SDK_VARS:
+        val = environ.get(var, "").strip()
+        if val:
+            suffix = "" if Path(val).exists() else " (missing)"
+            preset.append(f"{var}={val}{suffix}")
+    if preset:
+        say(
+            f"claude-cloud check: note: preset VM env vars ({', '.join(preset)});"
+            " setup and gate scripts should explicitly export project-owned SDK paths"
+        )
+    ref_label = "detached" if branch == "HEAD" else branch
+    say(f"claude-cloud check: ok, agy-cloud VM, {ref_label} at {head[:12]}")
+    return 0
+
+
+def check(
+    path: str = ".",
+    say: Out | None = None,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    agy_root: Path | None = None,
+) -> int:
+    """Whether ``run`` can run here: on an ``agy-cloud`` VM, validates the VM checkout and required tools; otherwise
+    checks for a Claude cloud environment (``resolve``) and a clean pushed HEAD. One line per finding; 0 when it can.
+    It pins nothing."""
+    say = say or Out()
+    if is_agy_cloud(env=env, agy_root=agy_root):
+        return check_agy_cloud(path=path, say=say, env=env, which=which)
     try:
         root = checkout(path)
         refuse_unlisted(root)
-        env, found = resolve(root, _run, say)
+        env_id, found = resolve(root, _run, say)
         branch = _run("git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         head = _run("git", "-C", str(root), "rev-parse", "HEAD").stdout.strip()
         if branch == "HEAD":
@@ -742,7 +825,7 @@ def check(path: str = ".", say: Out | None = None) -> int:
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         say(f"claude-cloud check: {e}", err=True)
         return 1
-    say(f"claude-cloud check: ok, environment {env} ({found}), {branch} at {head[:12]}")
+    say(f"claude-cloud check: ok, environment {env_id} ({found}), {branch} at {head[:12]}")
     return 0
 
 
