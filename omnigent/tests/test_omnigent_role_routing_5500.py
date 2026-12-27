@@ -2,26 +2,13 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-_SPEC = importlib.util.spec_from_file_location(
-    "omnigent_agent",
-    Path(__file__).resolve().parents[1]
-    / "skills"
-    / "omnigent-agents"
-    / "scripts"
-    / "omnigent_agent.py",
-)
-assert _SPEC and _SPEC.loader
-omnigent_agent = importlib.util.module_from_spec(_SPEC)
-sys.modules["omnigent_agent"] = omnigent_agent
-_SPEC.loader.exec_module(omnigent_agent)
+from test_omnigent_agent import omnigent_agent
 
 
 class _StubOmnigent(omnigent_agent.Omnigent):

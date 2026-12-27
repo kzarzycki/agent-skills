@@ -6236,6 +6236,9 @@ class Fleet:
     def listing(self) -> list[dict]:
         return self.rows
 
+    def session_id(self, sid: str) -> str:
+        return sid
+
     def harness(self, agent: str) -> str:
         if agent not in self.harnesses:
             raise omnigent_agent.Fail(f"agent {agent} not registered")
