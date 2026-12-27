@@ -69,3 +69,7 @@ Antigravity cloud VMs (`agy-cloud`) differ from Claude cloud VMs (`claude-cloud`
 ### Environment check on `agy-cloud`
 
 In Claude mode, `check` predicts whether `run` can launch a Claude cloud session. When `python3 scripts/claude_cloud.py check [--checkout DIR] [--agy-cloud]` runs inside an `agy-cloud` VM (detected from a truthy `ANTIGRAVITY_CLOUD` or non-empty `JULES_SESSION_ID` when not in a Claude Code session) or with `--agy-cloud`, it instead runs a local VM diagnostic: it validates the git checkout and required baseline tools (`git`, `python3`, `gh`) and prints an advisory note listing any preset VM SDK environment variables (and whether each path is missing or unavailable) so scripts know to override them. It does not require a Claude Code login, `claude` CLI, or `.claude/settings.local.json` pin.
+
+### Turn boundaries on multi-item queues
+
+Any cloud session working a multi-item queue over an ACP bridge **MUST** end its turn cleanly between items — never stay inside one mega-turn polling background scripts — so queued steers and priority updates reach the model promptly at turn boundaries.

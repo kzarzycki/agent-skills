@@ -178,3 +178,6 @@ or the owner's private network.
   batch of PRs on one `agy-cloud` VM, use the `cloud-run` skill's reusable template (`references/agy-cloud-gate-queue.md`)
   or render it with `scripts/gate_queue_brief.py`, and always pass `--model <model>` explicitly when launching the
   `agy-cloud` session so it never inherits a mismatched role default.
+- **End turns between queue items (#5607).** Any cloud session working a multi-item queue over an ACP bridge
+  MUST end its turn cleanly between items — never stay inside one mega-turn polling background scripts — because
+  queued steers and priority updates reach the model only at turn boundaries.
