@@ -10666,20 +10666,20 @@ RECORDS_DROPPED: list[bool] = [False]
 
 
 def landing(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int, bool]:
-    """landing_run(), then the record sweep of every land, whatever path it took (a local merge, a hand-over to
-    Mergify or GitHub's queue, a refusal): the record branches no open PR's head needs, and those of each named PR
-    that is merged by now, are deleted from origin (#1869). A failed delete or read is one warning line, never a
+    """landing_run(), then the record and upgrade sweeps of every successful land (a local merge, a hand-over to
+    Mergify or GitHub's queue): the record branches no open PR's head needs, and those of each named PR
+    that is merged by now, are deleted from origin (#1869). Refused lands (non-zero return or raised
+    exception) skip the post-land sweeps (#5556). A failed delete or read is one warning line, never a
     failure of the land."""
     RECORDS_DROPPED[0] = False
     merged_heads.clear()
     OUTCOMES.clear()  # a wait's last round alone says where each PR stands
     JUDGED.clear()
-    try:
-        code, again = landing_run(pr, only)
-    except Exception:
-        sweep_records()
-        raise
-    if not again:  # a round a wait will repeat sweeps once, at its end, not on every poll
+    code, again = landing_run(pr, only)
+    if (
+        code == 0 and not again
+    ):  # a round a wait will repeat sweeps once, at its end; refusals skip sweeps (#5556)
+        sys.stdout.flush()
         sweep_records()
         sweep_upgrade()
     return code, again
@@ -15473,6 +15473,32 @@ def skipped(step: dict[str, Any]) -> str:
     )
 
 
+def _tree_entries(tree: str) -> list[tuple[str, str]] | None:
+    """List `(raw_entry, path)` pairs of `tree` via one `git ls-tree -r -z --full-tree` call, or None if unreadable."""
+    try:
+        listed = git("ls-tree", "-r", "-z", "--full-tree", tree)
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return [(entry, entry.split("\t", 1)[1]) for entry in listed.split("\0") if "\t" in entry]
+
+
+def _inputs_key_from_entries(entries: list[tuple[str, str]], step: dict[str, Any]) -> str | None:
+    """Compute a gate step's inputs key from pre-listed `(raw_entry, path)` tree entries (#5556)."""
+    globs = step.get("paths")
+    if not globs:
+        return None
+    read = [
+        entry for entry, path in entries if any(fnmatch.fnmatchcase(path, glob) for glob in globs)
+    ]
+    if not read:
+        return None
+    digest = hashlib.sha256()
+    runs = {field: step[field] for field in ("command", "where")}
+    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
+        digest.update(part.encode() + b"\0")
+    return digest.hexdigest()
+
+
 def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     """A gate step's inputs key on `tree` (#963): a digest of how this step runs (its command, which holds the variables
     it sets, and its `where`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
@@ -15482,26 +15508,12 @@ def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     recorded) and this key, so any tree with the same key reuses it. A change outside the step's paths, to another step,
     or to its globs that matches the same files runs nothing again, while a change to how the step runs, the command a
     head proof runs (gate) or a file the step reads gives another."""
-    globs = step.get("paths")
-    if not globs:
+    if not step.get("paths"):
         return None
-    try:
-        listed = git("ls-tree", "-r", "-z", "--full-tree", tree)
-    except (subprocess.CalledProcessError, OSError):
+    entries = _tree_entries(tree)
+    if entries is None:
         return None
-    read = [
-        entry
-        for entry in listed.split("\0")
-        if "\t" in entry
-        and any(fnmatch.fnmatchcase(entry.split("\t", 1)[1], glob) for glob in globs)
-    ]
-    if not read:
-        return None
-    digest = hashlib.sha256()
-    runs = {field: step[field] for field in ("command", "where")}
-    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
-        digest.update(part.encode() + b"\0")
-    return digest.hexdigest()
+    return _inputs_key_from_entries(entries, step)
 
 
 def here(step: dict[str, Any]) -> bool:
@@ -19434,6 +19446,10 @@ SWEPT = "refs/loop/swept"
 EVENT_BRANCHES = ("refs/heads/loop-event/", "refs/heads/claude/loop-event/")
 
 
+# how many remote refs one `git push` deletes at a time in sweeps (#5556)
+DELETE_BATCH_SIZE = 50
+
+
 def upgrade_sweep(force: bool = False) -> None:
     """The one sweep an existing repo needs after the move of records and events off `refs/heads/` (#2821), run by the
     first `land` that finds no `SWEPT` marker on origin, and by `prune-records` at any time (`force`):
@@ -19443,11 +19459,19 @@ def upgrade_sweep(force: bool = False) -> None:
        deleted. A branch that never had a PR may be unlanded work: it stays, and the line says how many.
     Only a host deletes: a refusal is said and the branch stays for the next sweep, which the marker is not written
     before. Origin or GitHub unreadable: nothing is done, silently, since a land must never fail on it."""
+    remote = forge()
+    if not force:
+        # Check the single SWEPT marker ref first so already-swept repos skip listing hundreds of refs (#5556).
+        try:
+            if SWEPT in sha_by_ref_of(git("ls-remote", remote, SWEPT)):
+                return
+        except (subprocess.CalledProcessError, OSError):
+            return
     try:
         listed = sha_by_ref_of(
             git(
                 "ls-remote",
-                forge(),
+                remote,
                 SWEPT,
                 "refs/heads/loop-gate/*",
                 *(f"{p}*" for p in EVENT_BRANCHES),
@@ -19466,7 +19490,7 @@ def upgrade_sweep(force: bool = False) -> None:
     held_open: set[str | None] | None = None
     if any(ref.startswith("refs/heads/loop-gate/") for ref in listed):
         try:
-            held_open = {tree_of(head) for head in open_heads()}
+            held_open = {tree_of(head) for head in dict.fromkeys(open_heads())}
         except (subprocess.CalledProcessError, OSError, ValueError):
             held_open = None
     for ref in listed:
@@ -19483,13 +19507,16 @@ def upgrade_sweep(force: bool = False) -> None:
     for ref, dest in sorted(moves.items()):
         try:
             if dest not in listed:
-                git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/upgrading")
-                git("push", "-q", "--no-verify", forge(), f"refs/loop/upgrading:{dest}")
-            git("push", "-q", "--no-verify", forge(), f":{ref}")
+                git("fetch", "-q", "--no-tags", remote, f"+{ref}:refs/loop/upgrading")
+                git("push", "-q", "--no-verify", remote, f"refs/loop/upgrading:{dest}")
+            git("push", "-q", "--no-verify", remote, f":{ref}")
             gone.append(ref)
         except subprocess.CalledProcessError as exc:
             refused = True
-            print(f"{ref} was not moved to {dest}: {' '.join((exc.stderr or '').split())}")
+            why = " ".join((exc.stderr or "").split())
+            print(f"{ref} was not moved to {dest}: {why}")
+            if DELETE_REFUSED.search(why):
+                break
     with contextlib.suppress(subprocess.CalledProcessError):
         git("update-ref", "-d", "refs/loop/upgrading")
     branches = sorted(
@@ -19510,17 +19537,43 @@ def upgrade_sweep(force: bool = False) -> None:
             return  # whether a PR is open is unknown: no claude/ branch is touched
         opened = {p["ref"] for p in pulls if p["state"] == "open"}
         done = {p["ref"] for p in pulls if p["state"] != "open"} - opened
+        to_delete: list[str] = []
         for ref in branches:
             name = ref.removeprefix("refs/heads/")
             if name not in done:
                 kept += name not in opened
                 continue
+            to_delete.append(ref)
+        stop_deletes = False
+        for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
+            if stop_deletes:
+                break
+            chunk = to_delete[start : start + DELETE_BATCH_SIZE]
             try:
-                git("push", "-q", "--no-verify", forge(), f":{ref}")
-                deleted += 1
+                git("push", "-q", "--no-verify", remote, *(f":{ref}" for ref in chunk))
+                deleted += len(chunk)
+                continue
             except subprocess.CalledProcessError as exc:
-                refused = True
-                print(f"{ref} was not deleted: {' '.join((exc.stderr or '').split())}")
+                why = " ".join((exc.stderr or "").split())
+                if DELETE_REFUSED.search(why):
+                    refused = True
+                    print(f"{chunk[0]} was not deleted: {why}")
+                    break
+                if len(chunk) == 1:
+                    refused = True
+                    print(f"{chunk[0]} was not deleted: {why}")
+                    continue
+            for ref in chunk:
+                try:
+                    git("push", "-q", "--no-verify", remote, f":{ref}")
+                    deleted += 1
+                except subprocess.CalledProcessError as exc:
+                    refused = True
+                    why = " ".join((exc.stderr or "").split())
+                    print(f"{ref} was not deleted: {why}")
+                    if DELETE_REFUSED.search(why):
+                        stop_deletes = True
+                        break
     if gone or deleted or kept:
         print(
             f"upgrade sweep: {len(gone)} loop-gate/loop-event branches moved, {deleted} merged or closed claude/ "
@@ -19541,7 +19594,7 @@ def upgrade_sweep(force: bool = False) -> None:
                 text=True,
                 env=os.environ | RECORDER,
             ).stdout.strip()
-            git("push", "-q", "--no-verify", forge(), f"{marker}:{SWEPT}")
+            git("push", "-q", "--no-verify", remote, f"{marker}:{SWEPT}")
 
 
 def sha_by_ref_of(listing: str) -> dict[str, str]:
@@ -19553,7 +19606,9 @@ def sha_by_ref_of(listing: str) -> dict[str, str]:
     }
 
 
-def live_input_keys(open_trees: Iterable[str | None] | None) -> set[str] | None:
+def live_input_keys(
+    open_trees: Iterable[str | None] | None, *, remote: str | None = None
+) -> set[str] | None:
     """The `inputs_key` values of every gate step declaring `paths` across the default branch and readable open PRs
     (#4162, #4176): a record carrying one of these `Inputs:` keys remains reusable while within INPUTS_RECORD_AGE.
     Returns None (fail closed) whenever `gate_plan()`, `origin/<default_branch>`, or its `inputs_key` cannot be read
@@ -19565,18 +19620,44 @@ def live_input_keys(open_trees: Iterable[str | None] | None) -> set[str] | None:
     if not steps:
         return set()
     try:
-        base_tree = tree_of(f"{forge()}/{default_branch()}")
+        base_tree = tree_of(f"{remote or forge()}/{default_branch()}")
     except (subprocess.CalledProcessError, OSError, ValueError):
         return None
     if not base_tree:
         return None
     trees: set[str] = {base_tree} | {tree for tree in (open_trees or set()) if tree}
     try:
-        return {
-            key for tree in trees for step in steps if (key := inputs_key(tree, step)) is not None
-        }
+        keys: set[str] = set()
+        # List each unique tree once and match all paths-bearing steps against it (#5556).
+        for tree in trees:
+            entries = _tree_entries(tree)
+            if entries is None:
+                continue
+            for step in steps:
+                if (key := _inputs_key_from_entries(entries, step)) is not None:
+                    keys.add(key)
+        return keys
     except (subprocess.CalledProcessError, OSError, ValueError):
         return None
+
+
+def _parse_record_meta(msg: str, rest: str) -> tuple[bool, str | None, bool]:
+    """Parse a record commit message's `(is_rerun, inputs_key, readable)` (#4176, #5556)."""
+    if "-" in rest and not INPUTS_TAIL.fullmatch(rest[rest.index("-") :]):
+        return (
+            True,
+            None,
+            True,
+        )  # a rerun's name ends in a run id; an inputs tail (#4373) is no rerun
+    lines = msg.splitlines()[1:]
+    for line in lines:
+        if line.startswith("Env: "):
+            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                env = json.loads(line[5:])
+                if isinstance(env, dict) and RERUN_VAR in env:
+                    return True, None, True
+    rec_inputs = [line[len(INPUTS) :] for line in lines if line.startswith(INPUTS)]
+    return False, (rec_inputs[0] if rec_inputs else None), True
 
 
 def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
@@ -19592,15 +19673,7 @@ def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
         msg = git("show", "-s", "--format=%B", mirror)
     except (subprocess.CalledProcessError, OSError):
         return False, None, False
-    lines = msg.splitlines()[1:]
-    for line in lines:
-        if line.startswith("Env: "):
-            with contextlib.suppress(json.JSONDecodeError, TypeError):
-                env = json.loads(line[5:])
-                if isinstance(env, dict) and RERUN_VAR in env:
-                    return True, None, True
-    rec_inputs = [line[len(INPUTS) :] for line in lines if line.startswith(INPUTS)]
-    return False, (rec_inputs[0] if rec_inputs else None), True
+    return _parse_record_meta(msg, rest)
 
 
 # a ref delete refused for want of permission, as a cloud session's GitHub proxy answers it, not a race or a hook's
@@ -19620,18 +19693,19 @@ def drop_records(heads: list[str]) -> None:
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
     RECORDS_DROPPED[0] = True
-    landed = {held for head in heads if (held := tree_of(head))}
+    remote = forge()
+    landed = {held for head in dict.fromkeys(heads) if (held := tree_of(head))}
     known_open: set[str] = set()
     open_complete = True
     try:
-        for head in open_heads():
+        for head in dict.fromkeys(open_heads()):
             if (held := tree_of(head)) is None:
                 open_complete = False
             else:
                 known_open.add(held)
     except (subprocess.CalledProcessError, OSError, ValueError):
         open_complete = False
-    live_inputs = live_input_keys(known_open)
+    live_inputs = live_input_keys(known_open, remote=remote)
     if live_inputs is None:
         return  # fail closed when origin/<default_branch> or gate_plan cannot be read (#4176)
     try:
@@ -19641,16 +19715,37 @@ def drop_records(heads: list[str]) -> None:
             "-q",
             "--prune",
             "--no-tags",
-            forge(),
+            remote,
             f"+{RECORD_BRANCH.format('*')}:refs/loop/records/*",
             f"+{RECORD_REF.format('*')}:refs/loop/records-ref/*",
         )
-        listed = git(
-            "for-each-ref",
-            "--format=%(refname) %(committerdate:unix)",
-            "refs/loop/records/",
-            "refs/loop/records-ref/",
-        )
+        # When inputs-keyed retention is active, read all commit bodies in one for-each-ref call instead of
+        # spawning one `git show` subprocess per record ref (#5556).
+        listed_rows: list[tuple[str, str, str | None]] = []
+        if live_inputs:
+            raw = git(
+                "for-each-ref",
+                "--format=%(refname)%00%(committerdate:unix)%00%(contents)%00",
+                "refs/loop/records/",
+                "refs/loop/records-ref/",
+            )
+            parts = raw.split("\0")
+            for idx in range(0, len(parts) - 2, 3):
+                mirror = parts[idx].lstrip("\n")
+                when_s = parts[idx + 1]
+                if mirror and when_s.isdigit():
+                    listed_rows.append((mirror, when_s, parts[idx + 2]))
+        else:
+            listed = git(
+                "for-each-ref",
+                "--format=%(refname) %(committerdate:unix)",
+                "refs/loop/records/",
+                "refs/loop/records-ref/",
+            )
+            for line in listed.splitlines():
+                cols = line.split()
+                if len(cols) == 2 and cols[1].isdigit():
+                    listed_rows.append((cols[0], cols[1], None))
     except (subprocess.CalledProcessError, OSError):
         return
     now = time.time()
@@ -19658,7 +19753,7 @@ def drop_records(heads: list[str]) -> None:
     inputs_cutoff = now - INPUTS_RECORD_AGE
     entries: list[tuple[str, str, str, str, int, bool, str | None, bool]] = []
     newest_by_key: dict[tuple[str, str], tuple[int, str]] = {}
-    for mirror, when_s in (line.split() for line in listed.splitlines() if len(line.split()) == 2):
+    for mirror, when_s, body in listed_rows:
         by_ref = mirror.startswith("refs/loop/records-ref/")
         name = mirror.removeprefix("refs/loop/records-ref/" if by_ref else "refs/loop/records/")
         if by_ref and not RECORD_NAME.fullmatch(name):
@@ -19668,7 +19763,7 @@ def drop_records(heads: list[str]) -> None:
         step_key = rest.split("-", 1)[0]
         when = int(when_s)
         is_rerun, rec_input, readable = (
-            _record_meta(mirror, rest) if live_inputs else (False, None, True)
+            _parse_record_meta(body, rest) if body is not None else (False, None, True)
         )
         if not is_rerun and rec_input and rec_input in live_inputs and when >= inputs_cutoff:
             slot = (step_key, rec_input)
@@ -19676,6 +19771,7 @@ def drop_records(heads: list[str]) -> None:
             if slot not in newest_by_key or candidate > newest_by_key[slot]:
                 newest_by_key[slot] = candidate
         entries.append((mirror, target, held, step_key, when, is_rerun, rec_input, readable))
+    to_delete: list[str] = []
     for mirror, target, held, step_key, when, is_rerun, rec_input, readable in entries:
         if held in known_open:
             continue
@@ -19690,8 +19786,12 @@ def drop_records(heads: list[str]) -> None:
             and newest_by_key.get((step_key, rec_input)) == (when, mirror)
         ):
             continue
+        to_delete.append(target)
+    for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
+        chunk = to_delete[start : start + DELETE_BATCH_SIZE]
         try:
-            git("push", "-q", "--no-verify", forge(), f":{target}")
+            git("push", "-q", "--no-verify", remote, *(f":{target}" for target in chunk))
+            continue
         except subprocess.CalledProcessError as exc:
             why = " ".join((exc.stderr or "").split())
             if DELETE_REFUSED.search(why):
@@ -19702,7 +19802,21 @@ def drop_records(heads: list[str]) -> None:
                     f" stay for {PRUNE_RECORDS}"
                 )
                 return
-            print(f"the record branch {target} was not deleted: {why}")
+            if len(chunk) == 1:
+                print(f"the record branch {chunk[0]} was not deleted: {why}")
+                continue
+        for target in chunk:
+            try:
+                git("push", "-q", "--no-verify", remote, f":{target}")
+            except subprocess.CalledProcessError as exc:
+                why = " ".join((exc.stderr or "").split())
+                if DELETE_REFUSED.search(why):
+                    print(
+                        f"the record branches were not deleted, origin refused this session the delete ({why}): they"
+                        f" stay for {PRUNE_RECORDS}"
+                    )
+                    return
+                print(f"the record branch {target} was not deleted: {why}")
 
 
 def stated(
@@ -20299,6 +20413,11 @@ MOVED = {
 
 
 def main(argv: list[str]) -> int:
+    # Line-buffer redirected stdout/stderr so refusal and verdict lines appear immediately (#5556).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                stream.reconfigure(line_buffering=True)
     if argv[:1] and argv[0] in MOVED:
         print(MOVED[argv[0]])
         return 1

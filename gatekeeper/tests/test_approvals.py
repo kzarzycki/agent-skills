@@ -8112,9 +8112,9 @@ def test_prune_records_leaves_origin_no_record_of_a_pr_merged_or_closed_without_
 def test_every_land_ends_with_the_record_sweep_and_a_failed_sweep_never_fails_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """#1869: a land that handed its PR to a queue, or was refused, sweeps too: the merged named PR's head goes to
-    drop_records, an unmerged one's does not (its record is what the queue's check reads), a round a wait repeats
-    sweeps not at all, and a sweep that raises is one warning line with the land's own exit."""
+    """#1869 / #5556: a successful land sweeps (the merged named PR's head goes to drop_records, an unmerged one's
+    does not since its record is what the queue's check reads); a refused land or a round a wait repeats skips sweeps,
+    and a sweep that raises is one warning line with the land's own exit."""
     swept: list[list[str]] = []
     monkeypatch.setattr(approvals, "drop_records", lambda heads: swept.append(list(heads)))
     state = {"1": "MERGED", "2": "OPEN"}
@@ -8132,10 +8132,13 @@ def test_every_land_ends_with_the_record_sweep_and_a_failed_sweep_never_fails_it
 
     monkeypatch.setattr(approvals, "landing_run", run(1, False))
     assert approvals.landing(None) == (1, False)
-    assert swept == [["a" * 40]]
+    assert swept == []
     monkeypatch.setattr(approvals, "landing_run", run(3, True))
     assert approvals.landing(None) == (3, True)
-    assert len(swept) == 1
+    assert swept == []
+    monkeypatch.setattr(approvals, "landing_run", run(0, False))
+    assert approvals.landing(None) == (0, False)
+    assert swept == [["a" * 40]]
 
     def refused(_heads: list[str]) -> None:
         raise OSError("proxy refuses deletes")
