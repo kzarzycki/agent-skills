@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shlex
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -471,10 +472,13 @@ def test_repo_without_lock_or_with_committed_skills_is_unaffected(
 @pytest.mark.parametrize(
     ("lock_data", "expected_match"),
     [
+        ({"dependencies": None}, "non-list `dependencies`"),
         ({"dependencies": "not-a-list"}, "non-list `dependencies`"),
         ({"dependencies": ["not-a-mapping"]}, "non-mapping entry in `dependencies`"),
+        ({"dependencies": [{"deployed_files": None}]}, "non-list `deployed_files`"),
         ({"dependencies": [{"deployed_files": "not-a-list"}]}, "non-list `deployed_files`"),
         ({"dependencies": [{"deployed_files": [123]}]}, "non-string deployed path"),
+        ({"dependencies": [{"deployed_file_hashes": None}]}, "non-mapping `deployed_file_hashes`"),
         (
             {"dependencies": [{"deployed_file_hashes": ["not-a-mapping"]}]},
             "non-mapping `deployed_file_hashes`",
@@ -644,3 +648,217 @@ def test_symlinks_in_caller_are_not_copied_and_symlinks_in_work_are_refused(
     with pytest.raises(approvals.Refused, match="traverses a symlink"):
         approvals.ensure_batch_packs(work3, caller=caller3)
     assert not (work3 / TOOL_REL).exists()
+
+
+def test_symlinked_work_apm_modules_refused_without_caller_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F10: A symlinked `work/apm_modules` is refused once missing deployments are detected, even when `caller` has no
+    `apm.lock.yaml` (so copy would fall back to the installer)."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    outside = tmp_path / "outside"
+    caller.mkdir()
+    work.mkdir()
+    outside.mkdir()
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"print('ok')\n"}))
+    (work / "apm_modules").symlink_to(outside)
+
+    monkeypatch.setattr(
+        approvals,
+        "_install_batch_packs",
+        lambda *_a: pytest.fail("installer must not run when work/apm_modules is a symlink"),
+    )
+    with pytest.raises(approvals.Refused, match="traverses a symlink"):
+        approvals.ensure_batch_packs(work, caller=caller)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses chmod 0o000 permissions")
+def test_unreadable_file_and_dir_in_caller_apm_modules_fall_back_without_partial_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F5: Both an unreadable file and an unreadable directory inside `caller/apm_modules` cleanly fall back to the
+    installer with no partial deployed files or `apm_modules` written into `work`."""
+    expected = b"print('pinned')\n"
+    lock_text = _lock_yaml({TOOL_REL: expected})
+
+    # 1. Unreadable file in caller/apm_modules
+    caller1 = tmp_path / "caller1"
+    work1 = tmp_path / "work1"
+    caller1.mkdir()
+    work1.mkdir()
+    (work1 / "apm.lock.yaml").write_text(lock_text)
+    (caller1 / "apm.lock.yaml").write_text(lock_text)
+    (caller1 / TOOL_REL).parent.mkdir(parents=True, exist_ok=True)
+    (caller1 / TOOL_REL).write_bytes(expected)
+    unreadable_file = caller1 / "apm_modules/pkg/unreadable.txt"
+    unreadable_file.parent.mkdir(parents=True, exist_ok=True)
+    unreadable_file.write_text("secret\n")
+    unreadable_file.chmod(0o000)
+
+    installed1: list[tuple[Path, bool, bool]] = []
+
+    def fake_install1(w: Path, _paths: list[Path], _hashes: dict[Path, str]) -> None:
+        installed1.append((w, (w / TOOL_REL).exists(), (w / "apm_modules").exists()))
+
+    try:
+        monkeypatch.setattr(approvals, "_install_batch_packs", fake_install1)
+        approvals.ensure_batch_packs(work1, caller=caller1)
+    finally:
+        unreadable_file.chmod(0o644)
+    assert installed1 == [(work1, False, False)]
+
+    # 2. Unreadable subdirectory in caller/apm_modules
+    caller2 = tmp_path / "caller2"
+    work2 = tmp_path / "work2"
+    caller2.mkdir()
+    work2.mkdir()
+    (work2 / "apm.lock.yaml").write_text(lock_text)
+    (caller2 / "apm.lock.yaml").write_text(lock_text)
+    (caller2 / TOOL_REL).parent.mkdir(parents=True, exist_ok=True)
+    (caller2 / TOOL_REL).write_bytes(expected)
+    unreadable_dir = caller2 / "apm_modules/pkg/locked_dir"
+    unreadable_dir.mkdir(parents=True, exist_ok=True)
+    (unreadable_dir / "nested.txt").write_text("inside\n")
+    unreadable_dir.chmod(0o000)
+
+    installed2: list[tuple[Path, bool, bool]] = []
+
+    def fake_install2(w: Path, _paths: list[Path], _hashes: dict[Path, str]) -> None:
+        installed2.append((w, (w / TOOL_REL).exists(), (w / "apm_modules").exists()))
+
+    try:
+        monkeypatch.setattr(approvals, "_install_batch_packs", fake_install2)
+        approvals.ensure_batch_packs(work2, caller=caller2)
+    finally:
+        unreadable_dir.chmod(0o755)
+    assert installed2 == [(work2, False, False)]
+
+
+def test_copy_oserror_mid_apm_modules_rolls_back_partial_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F5: An `OSError` raised during the `apm_modules` copy phase rolls back already-written deployed files and
+    directories before falling back to `_install_batch_packs`."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    expected = b"print('pinned')\n"
+    lock_text = _lock_yaml({TOOL_REL: expected})
+    (work / "apm.lock.yaml").write_text(lock_text)
+    (caller / "apm.lock.yaml").write_text(lock_text)
+    (caller / TOOL_REL).parent.mkdir(parents=True, exist_ok=True)
+    (caller / TOOL_REL).write_bytes(expected)
+    marker = caller / "apm_modules/pkg/marker.txt"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("ok\n")
+
+    real_copy2 = shutil.copy2
+
+    def failing_copy2(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        if "apm_modules" in Path(src).parts:
+            raise PermissionError("simulated unreadable file during copy")
+        return real_copy2(src, dst, *args, **kwargs)
+
+    installed: list[tuple[Path, bool, bool]] = []
+
+    def fake_install(w: Path, _paths: list[Path], _hashes: dict[Path, str]) -> None:
+        installed.append((w, (w / TOOL_REL).exists(), (w / "apm_modules").exists()))
+
+    monkeypatch.setattr(approvals.shutil, "copy2", failing_copy2)
+    monkeypatch.setattr(approvals, "_install_batch_packs", fake_install)
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert installed == [(work, False, False)]
+
+
+@pytest.mark.parametrize(
+    ("write_file", "tool_bytes", "expected_match"),
+    [
+        (False, b"", "missing:"),
+        (True, b"raise SystemExit(0)  # stale frozen output\n", "digest mismatch"),
+    ],
+)
+def test_frozen_apm_missing_or_stale_output_is_refused_before_pre_land(
+    lands: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    write_file: bool,
+    tool_bytes: bytes,
+    expected_match: str,
+) -> None:
+    """F9: When `apm install --frozen` exits 0 but leaves required files missing or with a wrong digest,
+    `ensure_batch_packs` refuses clearly before `land.pre_land` runs."""
+    runs = _setup_installed_skills_repo(lands)
+    work = lands["work"]
+    apm_log = tmp_path / "apm.log"
+    fake_bin = _make_fake_apm(
+        tmp_path, tool_bytes=tool_bytes, log_path=apm_log, exit_code=0, write_file=write_file
+    )
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    lands["open"](7, {"7.txt": "7\n"})
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"# force frozen installer\n"}))
+
+    assert approvals.main(["check", "merge", "7"]) == 1
+    assert expected_match in capsys.readouterr().out
+    assert apm_log.read_text().strip() == "install --frozen"
+    assert not runs.exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_match"),
+    [
+        ("dir", "not a regular file"),
+        ("symlink_parent", "traverses a symlink"),
+    ],
+)
+def test_project_installer_dir_or_symlink_parent_at_hashed_path_refused_before_pre_land(
+    lands: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    expected_match: str,
+) -> None:
+    """F9: When a project install script exits 0 after creating a directory or a symlinked parent at a hashed file
+    path, `ensure_batch_packs` refuses clearly before `land.pre_land` runs."""
+    if mode == "dir":
+        installer_body = (
+            f"#!{sys.executable}\n"
+            "from pathlib import Path\n"
+            f"Path({TOOL_REL!r}).mkdir(parents=True, exist_ok=True)\n"
+        )
+    else:
+        outside = tmp_path / "outside_skills"
+        outside.mkdir()
+        installer_body = (
+            f"#!{sys.executable}\n"
+            "from pathlib import Path\n"
+            "Path('.agents').mkdir(parents=True, exist_ok=True)\n"
+            f"Path('.agents/skills').symlink_to({str(outside)!r})\n"
+            f"dst = Path({TOOL_REL!r})\n"
+            "dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            f"dst.write_text({TOOL_SCRIPT!r})\n"
+        )
+    runs = _setup_installed_skills_repo(
+        lands,
+        extra_base_files={".agents/scripts/_install_packs.sh": installer_body},
+    )
+    work = lands["work"]
+    script_path = work / ".agents/scripts/_install_packs.sh"
+    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR)
+    git_in(work, "add", ".agents/scripts/_install_packs.sh")
+    git_in(work, "commit", "-qm", "mark bad installer executable")
+    git_in(work, "push", "-q", "origin", "HEAD:main")
+    git_in(work, "fetch", "-q", "origin")
+
+    monkeypatch.setenv("CI", "true")
+    lands["open"](7, {"7.txt": "7\n"})
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"# force installer\n"}))
+
+    assert approvals.main(["check", "merge", "7"]) == 1
+    assert expected_match in capsys.readouterr().out
+    assert not runs.exists()

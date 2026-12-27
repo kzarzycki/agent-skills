@@ -11828,26 +11828,26 @@ def _lock_deployed_entries(text: bytes) -> tuple[list[Path], dict[Path, str]]:
         return [], {}
     if not isinstance(data, dict):
         raise Refused(f"{PACK_LOCK[0]} is not a mapping")
-    raw_deps = data.get("dependencies")
-    if raw_deps is None:
-        deps: list[Any] = []
-    elif isinstance(raw_deps, list):
-        deps = raw_deps
+    if "dependencies" in data:
+        raw_deps = data["dependencies"]
+        if not isinstance(raw_deps, list):
+            raise Refused(f"{PACK_LOCK[0]} has non-list `dependencies`")
+        deps: list[Any] = raw_deps
     else:
-        raise Refused(f"{PACK_LOCK[0]} has non-list `dependencies`")
+        deps = []
     paths: dict[Path, None] = {}
     hashes: dict[Path, str] = {}
     for dep in deps:
         if not isinstance(dep, dict):
             raise Refused(f"{PACK_LOCK[0]} has non-mapping entry in `dependencies`")
-        raw_files = dep.get("deployed_files")
-        if raw_files is not None:
+        if "deployed_files" in dep:
+            raw_files = dep["deployed_files"]
             if not isinstance(raw_files, list):
                 raise Refused(f"{PACK_LOCK[0]} has non-list `deployed_files`")
             for raw in raw_files:
                 paths[_safe_lock_relpath(raw)] = None
-        raw_hashes = dep.get("deployed_file_hashes")
-        if raw_hashes is not None:
+        if "deployed_file_hashes" in dep:
+            raw_hashes = dep["deployed_file_hashes"]
             if not isinstance(raw_hashes, dict):
                 raise Refused(f"{PACK_LOCK[0]} has non-mapping `deployed_file_hashes`")
             for raw, digest in raw_hashes.items():
@@ -11878,13 +11878,21 @@ def _no_symlink_components(root: Path, rel: Path) -> bool:
 
 def _collect_safe_tree(src_root: Path, rel_dir: Path) -> tuple[list[Path], list[Path]] | None:
     """Walk `src_root / rel_dir` without following symlinks; returns `(dirs, files)` relative to `src_root`, or None
-    if any symlink or path escaping `src_root` is encountered."""
+    if any symlink, unreadable entry, or path escaping `src_root` is encountered."""
     src_dir = src_root / rel_dir
     if not _no_symlink_components(src_root, rel_dir) or not src_dir.is_dir():
         return None
     dirs_to_make: list[Path] = [rel_dir]
     files_to_copy: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False):
+    walk_error = False
+
+    def _on_walk_error(_exc: OSError) -> None:
+        nonlocal walk_error
+        walk_error = True
+
+    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False, onerror=_on_walk_error):
+        if walk_error:
+            return None
         cur_rel = Path(dirpath).relative_to(src_root)
         for name in dirnames:
             child_rel = cur_rel / name
@@ -11895,11 +11903,17 @@ def _collect_safe_tree(src_root: Path, rel_dir: Path) -> tuple[list[Path], list[
             dirs_to_make.append(child_rel)
         for name in filenames:
             child_rel = cur_rel / name
-            if (src_root / child_rel).is_symlink() or not _no_symlink_components(
-                src_root, child_rel
-            ):
+            child_path = src_root / child_rel
+            if child_path.is_symlink() or not _no_symlink_components(src_root, child_rel):
+                return None
+            try:
+                with child_path.open("rb"):
+                    pass
+            except OSError:
                 return None
             files_to_copy.append(child_rel)
+    if walk_error:
+        return None
     return dirs_to_make, files_to_copy
 
 
@@ -11918,25 +11932,33 @@ def _validate_dst_tree(dst_root: Path, collected: tuple[list[Path], list[Path]])
             )
 
 
+def _mkdir_tracked(root: Path, rel: Path, created_dirs: list[Path]) -> None:
+    """Create `root / rel` and any missing parents, appending each newly created directory to `created_dirs`."""
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if not cur.exists():
+            cur.mkdir()
+            created_dirs.append(cur)
+
+
 def _write_safe_tree(
-    src_root: Path, dst_root: Path, collected: tuple[list[Path], list[Path]]
+    src_root: Path,
+    dst_root: Path,
+    collected: tuple[list[Path], list[Path]],
+    created_dirs: list[Path],
+    created_files: list[Path],
 ) -> None:
-    """Write a pre-validated `(dirs_to_make, files_to_copy)` tree from `src_root` into `dst_root`."""
+    """Write a pre-validated `(dirs_to_make, files_to_copy)` tree from `src_root` into `dst_root`, tracking every
+    created directory and file for clean rollback on `OSError`."""
     dirs_to_make, files_to_copy = collected
     for d in dirs_to_make:
-        (dst_root / d).mkdir(parents=True, exist_ok=True)
+        _mkdir_tracked(dst_root, d, created_dirs)
     for f in files_to_copy:
-        shutil.copy2(src_root / f, dst_root / f)
-
-
-def _copy_safe_tree(src_root: Path, dst_root: Path, rel_dir: Path) -> bool:
-    """Copy directory `src_root / rel_dir` into `dst_root / rel_dir`, refusing symlinks and paths outside either root."""
-    collected = _collect_safe_tree(src_root, rel_dir)
-    if collected is None:
-        return False
-    _validate_dst_tree(dst_root, collected)
-    _write_safe_tree(src_root, dst_root, collected)
-    return True
+        dst_file = dst_root / f
+        if not dst_file.exists():
+            created_files.append(dst_file)
+        shutil.copy2(src_root / f, dst_file)
 
 
 def _copy_batch_packs(
@@ -11948,8 +11970,9 @@ def _copy_batch_packs(
     missing: list[Path],
 ) -> bool:
     """Copy missing deployed pack files (and `apm_modules` when present) from `caller` into `work` when `caller`'s
-    `apm.lock.yaml` matches `work_lock` byte-for-byte and every missing file is present, symlink-free, and matches its
-    locked digest. Returns True when copied, False to fall back to a clean install."""
+    `apm.lock.yaml` matches `work_lock` byte-for-byte and every missing file is present, symlink-free, readable, and
+    matches its locked digest. Returns True when copied, False (after rolling back any partial writes) to fall back to
+    a clean install."""
     if caller.resolve() == work.resolve():
         return False
     caller_lock_path = caller / PACK_LOCK[0]
@@ -11975,10 +11998,17 @@ def _copy_batch_packs(
         if rel in hashes:
             if not src.is_file() or src.is_symlink():
                 return False
-            if deployed_digest(src) != hashes[rel]:
+            try:
+                if deployed_digest(src) != hashes[rel]:
+                    return False
+            except OSError:
                 return False
         elif src.is_file() and not src.is_symlink():
-            pass
+            try:
+                with src.open("rb"):
+                    pass
+            except OSError:
+                return False
         elif src.is_dir() and not src.is_symlink():
             if rel not in has_children:
                 collected = _collect_safe_tree(caller, rel)
@@ -11989,10 +12019,6 @@ def _copy_batch_packs(
         else:
             return False
     apm_modules = Path("apm_modules")
-    if not _no_symlink_components(work, apm_modules):
-        raise Refused(
-            f"{PACK_LOCK[0]} target {apm_modules.as_posix()!r} traverses a symlink in batch worktree"
-        )
     caller_apm = caller / apm_modules
     apm_tree: tuple[list[Path], list[Path]] | None = None
     if (caller_apm.exists() or caller_apm.is_symlink()) and not (work / apm_modules).exists():
@@ -12000,18 +12026,32 @@ def _copy_batch_packs(
         if apm_tree is None:
             return False
         _validate_dst_tree(work, apm_tree)
-    for rel in missing:
-        src, dst = caller / rel, work / rel
-        if src.is_dir():
-            if rel in has_children:
-                dst.mkdir(parents=True, exist_ok=True)
+    created_dirs: list[Path] = []
+    created_files: list[Path] = []
+    try:
+        for rel in missing:
+            src, dst = caller / rel, work / rel
+            if src.is_dir():
+                if rel in has_children:
+                    _mkdir_tracked(work, rel, created_dirs)
+                else:
+                    _write_safe_tree(caller, work, dir_trees[rel], created_dirs, created_files)
             else:
-                _write_safe_tree(caller, work, dir_trees[rel])
-        else:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-    if apm_tree is not None:
-        _write_safe_tree(caller, work, apm_tree)
+                if rel.parent != Path("."):
+                    _mkdir_tracked(work, rel.parent, created_dirs)
+                if not dst.exists():
+                    created_files.append(dst)
+                shutil.copy2(src, dst)
+        if apm_tree is not None:
+            _write_safe_tree(caller, work, apm_tree, created_dirs, created_files)
+    except OSError:
+        for f in reversed(created_files):
+            with contextlib.suppress(OSError):
+                f.unlink()
+        for d in reversed(created_dirs):
+            with contextlib.suppress(OSError):
+                d.rmdir()
+        return False
     return True
 
 
@@ -12032,12 +12072,6 @@ def _batch_pack_apm_command() -> list[str] | None:
     if shutil.which("mise"):
         return ["mise", "exec", "--", "apm", "install", "--frozen"]
     return None
-
-
-def _batch_pack_install_command(work: Path) -> list[str] | None:
-    """Command to install pinned packs into `work` when they cannot be copied from the caller checkout: the repo's
-    pack-install script if present in `work`, else `apm install --frozen`, else `mise exec -- apm install --frozen`."""
-    return _batch_pack_script_command(work) or _batch_pack_apm_command()
 
 
 def _run_batch_pack_command(work: Path, cmd: list[str]) -> None:
@@ -12161,6 +12195,11 @@ def ensure_batch_packs(work: Path, caller: Path | None = None) -> None:
             missing.append(rel)
     if not missing:
         return
+    apm_modules = Path("apm_modules")
+    if not _no_symlink_components(work, apm_modules):
+        raise Refused(
+            f"{PACK_LOCK[0]} target {apm_modules.as_posix()!r} traverses a symlink in batch worktree"
+        )
     src = caller if caller is not None else toplevel()
     if _copy_batch_packs(src, work, work_lock, paths, hashes, missing):
         return
