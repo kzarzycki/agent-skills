@@ -206,8 +206,9 @@ def test_run_prefix_unset_local_ci_records_with_no_wait(
     assert "waiting" not in capsys.readouterr().err
     record = json.loads(approvals.recorded(steps["tree"], command).read_text())
     assert isinstance(record["seconds"], int)
+    assert record["runner"] == approvals.current_runner()
     assert set(record) == {
-        "head", "tree", "command", "exit", "env", "time", "host", "seconds", "load_1m", "swap_used_mb",
+        "head", "tree", "command", "exit", "env", "time", "host", "runner", "seconds", "load_1m", "swap_used_mb",
     }  # fmt: skip
 
 
