@@ -116,6 +116,14 @@ def default_roles_path(start: Path | None = None) -> Path:
     return base / DEFAULT_FILE_NAME
 
 
+def _lock_path_for(target: Path) -> Path:
+    candidate = f".{target.name}.lock"
+    if len(candidate.encode("utf-8")) <= 255:
+        return target.with_name(candidate)
+    digest = hashlib.sha256(target.name.encode("utf-8")).hexdigest()[:24]
+    return target.with_name(f".{digest}.lock")
+
+
 @contextlib.contextmanager
 def _file_lock(lock_path: Path) -> Iterator[None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,19 +135,36 @@ def _file_lock(lock_path: Path) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _atomic_write_text(target: Path, content: str) -> None:
+def _stage_temp_text(target: Path, content: str, *, prefix: str = ".tmp.") -> Path:
+    """Write and fsync *content* into a short-named temp file in *target*'s directory."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{prefix}{os.getpid()}.", dir=str(target.parent))
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
     except Exception:
         with contextlib.suppress(OSError):
             tmp_path.unlink()
+        raise
+    return tmp_path
+
+
+def _cleanup_staged(*paths: Path | None) -> None:
+    for path in paths:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
+def _atomic_write_text(target: Path, content: str, *, prefix: str = ".tmp.") -> None:
+    tmp_path = _stage_temp_text(target, content, prefix=prefix)
+    try:
+        os.replace(tmp_path, target)
+    except Exception:
+        _cleanup_staged(tmp_path)
         raise
 
 
@@ -247,7 +272,14 @@ def load_directory(path: Path | None = None) -> dict[str, Any]:
     target = (path or default_roles_path()).expanduser().resolve()
     raw = target.read_text(encoding="utf-8") if target.exists() else ""
     parsed = _parse_directory_text(raw, target)
-    roles = {str(k): _normalize_entry(str(k), v, target) for k, v in parsed["roles"].items()}
+    roles: dict[str, dict[str, Any]] = {}
+    for raw_k, v in parsed["roles"].items():
+        k = str(raw_k)
+        if not isinstance(raw_k, str) or not _ROLE_NAME_RE.match(k) or ".." in k:
+            raise RoleDirectoryError(
+                f"Invalid role name {raw_k!r} in {target} (expected alphanumeric/._-, 1-64 chars)."
+            )
+        roles[k] = _normalize_entry(k, v, target)
     return {
         "exists": target.exists(),
         "path": str(target),
@@ -345,7 +377,7 @@ def set_role(
     cleaned_reason = " ".join(reason.split())
 
     target_path = (path or default_roles_path()).expanduser().resolve()
-    lock_path = target_path.with_name(f".{target_path.name}.lock")
+    lock_path = _lock_path_for(target_path)
     with _file_lock(lock_path):
         current_raw = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
         entry, serialized, new_etag = _prepare_role_update(
@@ -358,7 +390,7 @@ def set_role(
             cleaned_reason=cleaned_reason,
             expected_etag=expected_etag,
         )
-        _atomic_write_text(target_path, serialized)
+        _atomic_write_text(target_path, serialized, prefix=".roles.tmp.")
 
     return {
         "updated": True,
@@ -468,10 +500,18 @@ def _validate_server_url(server: str) -> str:
         raise RoleDirectoryError(
             f"Invalid Omnigent server URL {server!r}: whitespace is not allowed."
         )
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise RoleDirectoryError(f"Invalid Omnigent server URL {server!r}: {exc}") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise RoleDirectoryError(
             f"Invalid Omnigent server URL {server!r}: expected an http:// or https:// URL with a host."
+        )
+    if parsed.query or parsed.fragment:
+        raise RoleDirectoryError(
+            f"Invalid Omnigent server URL {server!r}: query strings and fragments are not allowed."
         )
     return cleaned
 
@@ -603,12 +643,8 @@ def takeover(
         if resolved_server:
             resolved_server = _validate_server_url(resolved_server)
 
-    roles_lock = roles_path.with_name(f".{roles_path.name}.lock")
-    board_lock = (
-        resolved_board.with_name(f".{resolved_board.name}.lock")
-        if resolved_board is not None
-        else None
-    )
+    roles_lock = _lock_path_for(roles_path)
+    board_lock = _lock_path_for(resolved_board) if resolved_board is not None else None
 
     board_result: dict[str, Any] | None = None
     rebind_status = "skipped"
@@ -647,67 +683,99 @@ def takeover(
                 updated_at=entry["updated_at"],
             )
 
-        # Perform Omnigent rebind BEFORE publishing files so readers never observe
-        # tentative or rejected targets while the HTTP request is in flight.
-        if entry["backend"] == "omnigent" and not skip_rebind:
-            if not resolved_server:
-                rebind_status = "fallback"
-                rebind_detail = (
-                    "no Omnigent server configured; completed file-only takeover. "
-                    "Note: if native GET role alias resolution is bound on the server, "
-                    "it still takes precedence over the file directory."
+        staged_roles: Path | None = None
+        staged_board: Path | None = None
+        try:
+            # Stage and fsync both temp files BEFORE calling Omnigent rebind so disk/name
+            # errors fail before mutating server state, and readers never see tentative files.
+            staged_roles = _stage_temp_text(roles_path, new_roles_serialized, prefix=".roles.tmp.")
+            if resolved_board is not None:
+                staged_board = _stage_temp_text(
+                    resolved_board, new_board_content, prefix=".board.tmp."
                 )
-            else:
-                payload: dict[str, Any] = {
-                    "target_id": entry["target_id"],
-                    "transfer_subscriptions": True,
-                    "set_superseded_by": True,
-                }
-                if entry["previous_id"]:
-                    payload["previous_id"] = entry["previous_id"]
-                if cleaned_reason:
-                    payload["reason"] = cleaned_reason
-                caller = rebind_fn or _default_rebind_request
-                try:
-                    status_code, body = caller(resolved_server, name, payload)
-                except (OSError, urllib.error.URLError) as exc:
+
+            # Perform Omnigent rebind BEFORE replacing live files so readers never observe
+            # tentative or rejected targets while the HTTP request is in flight.
+            if entry["backend"] == "omnigent" and not skip_rebind:
+                if not resolved_server:
                     rebind_status = "fallback"
                     rebind_detail = (
-                        f"Omnigent server unreachable ({exc}); completed file-only takeover. "
+                        "no Omnigent server configured; completed file-only takeover. "
                         "Note: if native GET role alias resolution is bound on the server, "
                         "it still takes precedence over the file directory."
                     )
                 else:
-                    if 200 <= status_code < 300:
-                        rebind_status = "rebound"
-                        rebind_detail = body
-                    elif status_code in _UNSUPPORTED_REBIND_STATUSES:
+                    payload: dict[str, Any] = {
+                        "target_id": entry["target_id"],
+                        "transfer_subscriptions": True,
+                        "set_superseded_by": True,
+                    }
+                    if entry["previous_id"]:
+                        payload["previous_id"] = entry["previous_id"]
+                    if cleaned_reason:
+                        payload["reason"] = cleaned_reason
+                    caller = rebind_fn or _default_rebind_request
+                    try:
+                        status_code, body = caller(resolved_server, name, payload)
+                    except (OSError, urllib.error.URLError) as exc:
                         rebind_status = "fallback"
                         rebind_detail = (
-                            f"Omnigent rebind endpoint unavailable (HTTP {status_code}); "
-                            "completed file-only takeover. Note: if native GET role alias "
-                            "resolution is bound on the server, it still takes precedence "
-                            "over the file directory."
+                            f"Omnigent server unreachable ({exc}); completed file-only takeover. "
+                            "Note: if native GET role alias resolution is bound on the server, "
+                            "it still takes precedence over the file directory."
                         )
                     else:
-                        raise RoleDirectoryError(
-                            f"Omnigent rebind failed with HTTP {status_code}: {body}"
-                        )
+                        if 200 <= status_code < 300:
+                            rebind_status = "rebound"
+                            rebind_detail = body
+                        elif status_code in _UNSUPPORTED_REBIND_STATUSES:
+                            rebind_status = "fallback"
+                            rebind_detail = (
+                                f"Omnigent rebind endpoint unavailable (HTTP {status_code}); "
+                                "completed file-only takeover. Note: if native GET role alias "
+                                "resolution is bound on the server, it still takes precedence "
+                                "over the file directory."
+                            )
+                        else:
+                            raise RoleDirectoryError(
+                                f"Omnigent rebind failed with HTTP {status_code}: {body}"
+                            )
 
-        # Publish directory, then board; roll back directory if board write fails.
-        _atomic_write_text(roles_path, new_roles_serialized)
-        if resolved_board is not None:
+            # Atomically replace directory, then board; report server split if rebind already
+            # succeeded, or roll back directory when board replace fails on a local-only takeover.
             try:
-                _atomic_write_text(resolved_board, new_board_content)
-            except Exception:
-                _restore_file(roles_path, roles_existed, prev_roles_raw)
+                os.replace(staged_roles, roles_path)
+                staged_roles = None
+            except OSError as exc:
+                if rebind_status == "rebound":
+                    raise RoleDirectoryError(
+                        f"server already rebound role:{name} to {entry['target_id']}; "
+                        f"local file {roles_path} failed to replace: {exc}; "
+                        "re-run takeover --skip-rebind to reconcile"
+                    ) from exc
                 raise
-            board_result = {
-                "updated": True,
-                "path": str(resolved_board),
-                "etag": new_board_etag,
-                "line": pointer_line,
-            }
+
+            if resolved_board is not None and staged_board is not None:
+                try:
+                    os.replace(staged_board, resolved_board)
+                    staged_board = None
+                except OSError as exc:
+                    if rebind_status == "rebound":
+                        raise RoleDirectoryError(
+                            f"server already rebound role:{name} to {entry['target_id']}; "
+                            f"local file {resolved_board} failed to replace: {exc}; "
+                            "re-run takeover --skip-rebind to reconcile"
+                        ) from exc
+                    _restore_file(roles_path, roles_existed, prev_roles_raw)
+                    raise
+                board_result = {
+                    "updated": True,
+                    "path": str(resolved_board),
+                    "etag": new_board_etag,
+                    "line": pointer_line,
+                }
+        finally:
+            _cleanup_staged(staged_roles, staged_board)
 
     return {
         "role": name,

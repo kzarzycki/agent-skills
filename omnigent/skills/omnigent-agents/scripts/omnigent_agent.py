@@ -2772,6 +2772,16 @@ def mcp_registry_services_for(services: Iterable[str] | None = None) -> list[str
 ROLE_PREFIX = "role:"
 ROLE_DIRECTORY_FILES = ("roles.json", "roles.yml", "roles.yaml")
 ROLE_DIRECTORY_ENV = ("ROLE_DIRECTORY_FILE", "COS_ROLES_FILE")
+_ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _validate_role_name(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.startswith(ROLE_PREFIX):
+        cleaned = cleaned[len(ROLE_PREFIX) :].strip()
+    if not cleaned or not _ROLE_NAME_RE.match(cleaned) or ".." in cleaned:
+        raise Fail(f"invalid role name {raw!r} (expected alphanumeric/._-, 1-64 chars)")
+    return cleaned
 
 
 def find_role_directory(
@@ -2792,10 +2802,44 @@ def find_role_directory(
     return None
 
 
+def _validate_role_single_line(value: str, field: str, role_name: str) -> str:
+    if any(ch in value for ch in ("\n", "\r", "\t")):
+        raise Fail(f"role {role_name!r}: invalid {field} (control characters are not allowed)")
+    cleaned = value.strip()
+    if not cleaned:
+        raise Fail(f"role {role_name!r}: {field!r} must be a non-empty string")
+    return cleaned
+
+
+def _validate_role_entry(role_name: str, entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise Fail(f"role {role_name!r}: entry must be a mapping")
+    raw_backend = entry.get("backend", "omnigent")
+    if not isinstance(raw_backend, str) or not raw_backend.strip():
+        raise Fail(f"role {role_name!r}: 'backend' must be a non-empty string")
+    backend = _validate_role_single_line(raw_backend, "backend", role_name)
+
+    raw_target = entry.get("target_id")
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        raise Fail(f"role {role_name!r}: 'target_id' must be a non-empty string")
+    target_id = _validate_role_single_line(raw_target, "target_id", role_name)
+
+    raw_prev = entry.get("previous_id")
+    if raw_prev is None:
+        previous_id: str | None = None
+    elif isinstance(raw_prev, str) and raw_prev.strip():
+        previous_id = _validate_role_single_line(raw_prev, "previous_id", role_name)
+    else:
+        raise Fail(f"role {role_name!r}: 'previous_id' must be null or a non-empty string")
+
+    return {"backend": backend, "target_id": target_id, "previous_id": previous_id}
+
+
 def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
     """Load the file-based role routing directory (JSON or YAML), returning ``{role: entry}``.
 
     JSON is stdlib-only; ``.yml``/``.yaml`` files require PyYAML (matching ``role_directory.py``).
+    Validates every role name and entry in the directory for parity with ``role_directory.py``.
     """
     resolved = find_role_directory(path)
     if resolved is None or not resolved.is_file():
@@ -2834,40 +2878,16 @@ def load_role_directory(path: Path | str | None = None) -> dict[str, dict[str, A
         roles = {k: v for k, v in loaded.items() if k != "schema_version" and isinstance(v, dict)}
     if not isinstance(roles, dict):
         raise Fail(f"role directory {resolved}: 'roles' must be a mapping")
-    return {str(k): v for k, v in roles.items()}
-
-
-def _validate_role_single_line(value: str, field: str, role_name: str) -> str:
-    if any(ch in value for ch in ("\n", "\r", "\t")):
-        raise Fail(f"role {role_name!r}: invalid {field} (control characters are not allowed)")
-    cleaned = value.strip()
-    if not cleaned:
-        raise Fail(f"role {role_name!r}: {field!r} must be a non-empty string")
-    return cleaned
-
-
-def _validate_role_entry(role_name: str, entry: Any) -> dict[str, Any]:
-    if not isinstance(entry, dict):
-        raise Fail(f"role {role_name!r}: entry must be a mapping")
-    raw_backend = entry.get("backend", "omnigent")
-    if not isinstance(raw_backend, str) or not raw_backend.strip():
-        raise Fail(f"role {role_name!r}: 'backend' must be a non-empty string")
-    backend = _validate_role_single_line(raw_backend, "backend", role_name)
-
-    raw_target = entry.get("target_id")
-    if not isinstance(raw_target, str) or not raw_target.strip():
-        raise Fail(f"role {role_name!r}: 'target_id' must be a non-empty string")
-    target_id = _validate_role_single_line(raw_target, "target_id", role_name)
-
-    raw_prev = entry.get("previous_id")
-    if raw_prev is None:
-        previous_id: str | None = None
-    elif isinstance(raw_prev, str) and raw_prev.strip():
-        previous_id = _validate_role_single_line(raw_prev, "previous_id", role_name)
-    else:
-        raise Fail(f"role {role_name!r}: 'previous_id' must be null or a non-empty string")
-
-    return {"backend": backend, "target_id": target_id, "previous_id": previous_id}
+    validated: dict[str, dict[str, Any]] = {}
+    for raw_k, entry in roles.items():
+        k = str(raw_k)
+        if not isinstance(raw_k, str) or not _ROLE_NAME_RE.match(k) or ".." in k:
+            raise Fail(
+                f"role directory {resolved}: invalid role name {raw_k!r} "
+                "(expected alphanumeric/._-, 1-64 chars)"
+            )
+        validated[k] = _validate_role_entry(k, entry)
+    return validated
 
 
 def resolve_role_target(
@@ -2881,17 +2901,14 @@ def resolve_role_target(
     when running standalone / outside Omnigent). Non-``role:`` targets pass through."""
     if not target.startswith(ROLE_PREFIX):
         return target
-    role_name = target[len(ROLE_PREFIX) :].strip()
-    if not role_name:
-        raise Fail(f"{target}: empty role name")
+    role_name = _validate_role_name(target)
     if og is not None:
         native = og.resolve_role_alias(role_name)
         if native:
             return native
     roles = load_role_directory(roles_file)
     if role_name in roles:
-        validated = _validate_role_entry(role_name, roles[role_name])
-        return str(validated["target_id"])
+        return str(roles[role_name]["target_id"])
     where = "Omnigent role aliases or role directory" if og is not None else "role directory"
     raise Fail(f"{target}: role {role_name!r} not found in {where}")
 

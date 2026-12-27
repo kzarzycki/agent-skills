@@ -465,6 +465,26 @@ def test_cli_role_resolution_for_owner_said_withdraw_approve_wait_and_broadcast(
                 "roles": {"cos": {"backend": "omnigent", "target_id": "s1", "previous_id": ""}},
             },
         ),
+        (
+            "invalid_sibling_entry_pm_target_id_42",
+            {
+                "schema_version": 1,
+                "roles": {
+                    "cos": {"backend": "omnigent", "target_id": "s1"},
+                    "pm": {"backend": "omnigent", "target_id": 42},
+                },
+            },
+        ),
+        (
+            "invalid_role_key_double_dot",
+            {
+                "schema_version": 1,
+                "roles": {
+                    "cos": {"backend": "omnigent", "target_id": "s1"},
+                    "a..b": {"backend": "omnigent", "target_id": "s2"},
+                },
+            },
+        ),
     ],
 )
 def test_both_readers_reject_malformed_role_entries(
@@ -498,6 +518,44 @@ def test_both_readers_reject_malformed_role_entries(
         omnigent_agent.resolve_role_target("role:cos", None, roles_file=roles_file)
     rc = omnigent_agent.main(
         ["resolve-role", "role:cos", "--standalone", "--roles-file", str(roles_file)]
+    )
+    assert rc != 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("bad_target", ["role:a..b", "role:../escape", "role:bad name", "role:"])
+def test_both_readers_reject_invalid_role_name_targets(
+    tmp_path: Path,
+    bad_target: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cos_scripts = (
+        Path(__file__).resolve().parents[2]
+        / "chief-of-staff"
+        / "skills"
+        / "chief-of-staff"
+        / "scripts"
+    )
+    if str(cos_scripts) not in sys.path:
+        sys.path.insert(0, str(cos_scripts))
+    import role_directory
+
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "s1", "previous_id": None}},
+    )
+
+    # 1) role_directory.py rejects invalid role target via API and CLI
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.resolve_role(bad_target, path=roles_file)
+    assert role_directory.main(["resolve", bad_target, "--file", str(roles_file)]) == 1
+    assert "error:" in capsys.readouterr().err
+
+    # 2) omnigent_agent.py rejects invalid role target via API and standalone CLI
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.resolve_role_target(bad_target, None, roles_file=roles_file)
+    rc = omnigent_agent.main(
+        ["resolve-role", bad_target, "--standalone", "--roles-file", str(roles_file)]
     )
     assert rc != 0
     capsys.readouterr()

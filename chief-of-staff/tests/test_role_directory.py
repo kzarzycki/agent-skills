@@ -376,6 +376,16 @@ def test_takeover_serializes_overlapping_takeovers_without_drift(
     assert entered_rebind.wait(timeout=5.0)
     assert second_entering_flock.wait(timeout=5.0)
     assert not second_acquired_flock.is_set()
+
+    # F8: During paused rebind, both lock files must independently reject nonblocking LOCK_EX.
+    for lock_file in (tmp_path / ".roles.json.lock", tmp_path / ".board.md.lock"):
+        assert lock_file.exists()
+        with lock_file.open("a+", encoding="utf-8") as probe, pytest.raises(BlockingIOError):
+            real_flock(
+                probe.fileno(),
+                role_directory.fcntl.LOCK_EX | role_directory.fcntl.LOCK_NB,
+            )
+
     release_rebind.set()
     t1.join(timeout=5.0)
     t2.join(timeout=5.0)
@@ -401,14 +411,14 @@ def test_takeover_rolls_back_directory_when_board_write_fails(
     role_directory.set_role("cos", target_id="sess-old", backend="omnigent", path=roles_file)
     roles_before = roles_file.read_text(encoding="utf-8")
 
-    real_atomic_write = role_directory._atomic_write_text
+    real_replace = role_directory.os.replace
 
-    def failing_board_write(target: Path, content: str) -> None:
-        if target == board_file.resolve():
+    def failing_board_replace(src: Any, dst: Any) -> None:
+        if Path(dst).resolve() == board_file.resolve():
             raise OSError("simulated board write failure")
-        real_atomic_write(target, content)
+        real_replace(src, dst)
 
-    monkeypatch.setattr(role_directory, "_atomic_write_text", failing_board_write)
+    monkeypatch.setattr(role_directory.os, "replace", failing_board_replace)
 
     with pytest.raises(OSError, match="simulated board write failure"):
         role_directory.takeover(
@@ -839,19 +849,69 @@ def test_takeover_defaults_to_creating_board_and_supports_no_board(
     assert nb_roles.read_text(encoding="utf-8") == roles_snapshot
 
 
-# ── P3 F3: Malformed --server URL rejected before any writes ─────────────────
+# ── P3/P4 F3: Malformed --server URL rejected before locks or rebind ─────────
 
 
+@pytest.mark.parametrize(
+    "bad_server",
+    [
+        "missing-scheme.invalid",
+        "http://:8080",
+        "http://127.0.0.1:8080#dashboard",
+        "http://127.0.0.1:8080?x=1",
+        "http://127.0.0.1:abc",
+        "http://[::1",
+    ],
+)
 def test_takeover_malformed_server_url_exits_1_without_mutating_files(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, bad_server: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     roles_file = tmp_path / "roles.json"
     board_file = tmp_path / "board.md"
     board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
     board_file.write_text(board_before, encoding="utf-8")
-    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
-    roles_before = roles_file.read_text(encoding="utf-8")
+    roles_before = (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "roles": {
+                    "cos": {
+                        "backend": "omnigent",
+                        "target_id": "sess-1",
+                        "previous_id": None,
+                        "updated_at": "2026-12-27T00:00:00Z",
+                    }
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    roles_file.write_text(roles_before, encoding="utf-8")
 
+    # 1) Direct API call must reject before creating lock files or invoking rebind_fn
+    rebind_called = False
+
+    def should_not_call(*_args: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal rebind_called
+        rebind_called = True
+        return 200, {}
+
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-2",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            server=bad_server,
+            rebind_fn=should_not_call,
+        )
+    assert rebind_called is False
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".lock")] == []
+
+    # 2) CLI exits 1 cleanly without creating lock files or mutating either file
     rc = role_directory.main(
         [
             "takeover",
@@ -863,18 +923,19 @@ def test_takeover_malformed_server_url_exits_1_without_mutating_files(
             "--board",
             str(board_file),
             "--server",
-            "missing-scheme.invalid",
+            bad_server,
         ]
     )
     assert rc == 1
     err = capsys.readouterr().err
     assert "error:" in err
-    assert "missing-scheme.invalid" in err
+    assert bad_server in err
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".lock")] == []
     assert roles_file.read_text(encoding="utf-8") == roles_before
     assert board_file.read_text(encoding="utf-8") == board_before
 
 
-# ── P3 F8: Atomic os.replace failure & YAML-only directory CLI ───────────────
+# ── P3/P4 F8 & F9: Atomic os.replace failure, pre-rebind staging, long names & YAML CLI ─
 
 
 def test_atomic_write_os_replace_failure_preserves_existing_files(
@@ -898,9 +959,7 @@ def test_atomic_write_os_replace_failure_preserves_existing_files(
     assert roles_file.read_text(encoding="utf-8") == roles_before
     # Temp files created by mkstemp must be cleaned up on failure
     stray_tmps = [
-        p
-        for p in tmp_path.iterdir()
-        if p.name.startswith(".roles.json.") and not p.name.endswith(".lock")
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
     ]
     assert stray_tmps == []
 
@@ -916,12 +975,150 @@ def test_atomic_write_os_replace_failure_preserves_existing_files(
 
     assert roles_file.read_text(encoding="utf-8") == roles_before
     assert board_file.read_text(encoding="utf-8") == board_before
+    stray_tmps_after = [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ]
+    assert stray_tmps_after == []
+
+
+def test_takeover_long_basename_files_avoid_enametoolong(tmp_path: Path) -> None:
+    # 250-byte filenames are near the 255-byte POSIX NAME_MAX limit.
+    roles_file = tmp_path / ("r" * 245 + ".json")
+    board_file = tmp_path / ("b" * 247 + ".md")
+    board_file.write_text("# Board\n", encoding="utf-8")
+
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+    res = role_directory.takeover(
+        "cos",
+        target_id="sess-2",
+        backend="omnigent",
+        path=roles_file,
+        board_path=board_file,
+        skip_rebind=True,
+    )
+    assert res["target_id"] == "sess-2"
+    assert res["previous_id"] == "sess-1"
+    assert role_directory.resolve_role("role:cos", path=roles_file)["target_id"] == "sess-2"
+    assert "`sess-2`" in board_file.read_text(encoding="utf-8")
+    stray_tmps = [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ]
+    assert stray_tmps == []
+
+
+@pytest.mark.parametrize("fail_target", ["roles", "board"])
+def test_takeover_stages_before_rebind_and_reports_server_split_on_replace_failure(
+    tmp_path: Path,
+    fail_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
+    board_file.write_text(board_before, encoding="utf-8")
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+    roles_before = roles_file.read_text(encoding="utf-8")
+
+    staged_during_rebind: list[list[str]] = []
+
+    def inspecting_409_rebind(
+        _server: str, _role: str, _payload: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        tmps = sorted(
+            p.name for p in tmp_path.iterdir() if p.name.startswith((".roles.tmp.", ".board.tmp."))
+        )
+        staged_during_rebind.append(tmps)
+        return 409, {"error": "conflict"}
+
+    # 1) On HTTP 409, both temp files were staged pre-rebind and then unlinked cleanly.
+    with pytest.raises(role_directory.RoleDirectoryError, match="HTTP 409"):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-409",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            server="https://omnigent.example",
+            rebind_fn=inspecting_409_rebind,
+        )
+    assert len(staged_during_rebind) == 1
+    assert any(n.startswith(".roles.tmp.") for n in staged_during_rebind[0])
+    assert any(n.startswith(".board.tmp.") for n in staged_during_rebind[0])
+    assert [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ] == []
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+
+    # 2) On HTTP 200 followed by os.replace failure, report server split + --skip-rebind repair.
+    staged_during_rebind.clear()
+
+    def inspecting_200_rebind(
+        _server: str, _role: str, _payload: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        tmps = sorted(
+            p.name for p in tmp_path.iterdir() if p.name.startswith((".roles.tmp.", ".board.tmp."))
+        )
+        staged_during_rebind.append(tmps)
+        return 200, {"ok": True}
+
+    target_to_fail = roles_file.resolve() if fail_target == "roles" else board_file.resolve()
+    real_replace = role_directory.os.replace
+
+    def failing_replace(src: Any, dst: Any) -> None:
+        if Path(dst).resolve() == target_to_fail:
+            raise OSError("simulated post-rebind replace failure")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(role_directory.os, "replace", failing_replace)
+    monkeypatch.setattr(role_directory, "_default_rebind_request", inspecting_200_rebind)
+
+    rc = role_directory.main(
+        [
+            "takeover",
+            "cos",
+            "--target",
+            "sess-2",
+            "--file",
+            str(roles_file),
+            "--board",
+            str(board_file),
+            "--server",
+            "https://omnigent.example",
+        ]
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "server already rebound role:cos to sess-2" in err
+    assert f"local file {target_to_fail} failed to replace" in err
+    assert "re-run takeover --skip-rebind to reconcile" in err
+    # Both temp files were staged BEFORE rebind and cleaned up AFTER replace failure.
+    assert len(staged_during_rebind) == 1
+    assert any(n.startswith(".roles.tmp.") for n in staged_during_rebind[0])
+    assert any(n.startswith(".board.tmp.") for n in staged_during_rebind[0])
+    assert [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ] == []
 
 
 def test_cli_yaml_only_input_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     roles_yml = tmp_path / "roles.yml"
     board_file = tmp_path / "board.md"
     board_file.write_text("# Board\n", encoding="utf-8")
+
+    # F8: Seed with hand-written block YAML (not created via `set`) and resolve before any write.
+    roles_yml.write_text(
+        "schema_version: 1\n"
+        "roles:\n"
+        "  cos:\n"
+        "    backend: herdr\n"
+        "    target_id: yaml-seed-0\n"
+        "    previous_id: null\n",
+        encoding="utf-8",
+    )
+    assert role_directory.main(["resolve", "role:cos", "--file", str(roles_yml)]) == 0
+    assert capsys.readouterr().out.strip() == "yaml-seed-0"
 
     assert (
         role_directory.main(
@@ -939,7 +1136,9 @@ def test_cli_yaml_only_input_end_to_end(tmp_path: Path, capsys: pytest.CaptureFi
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["target_id"] == "yaml-sess-1"
+    set_out = json.loads(capsys.readouterr().out)
+    assert set_out["target_id"] == "yaml-sess-1"
+    assert set_out["previous_id"] == "yaml-seed-0"
 
     assert role_directory.main(["get", "cos", "--file", str(roles_yml), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["target_id"] == "yaml-sess-1"
