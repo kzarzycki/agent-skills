@@ -842,7 +842,7 @@ def test_a_rule_names_the_suite_of_a_mapped_test(repo, capsys) -> None:
         "",
         "not json",
         "[]",
-        "[" * 100_000,
+        pytest.param("[" * 100_000, id="deeply_nested"),
         '{"generated_at": "NOW"}',
         '{"generated_at": "NOW", "files": []}',
         '{"generated_at": "NOW", "files": {"lib/money.x": "shop/cart_test.x"}}',

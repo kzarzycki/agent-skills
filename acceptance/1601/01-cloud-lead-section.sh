@@ -37,7 +37,7 @@ check() { # <point number> <term>...
 }
 
 check 1 'claude-cloud' '/root/.ccr/README.md'
-check 2 'placement: child' 'permission_mode: auto' 'sys_session_update(archived: true)' '8,000'
+check 2 'placement: child' 'permission_mode' 'bypassPermissions' 'auto' 'sys_session_update(archived: true)' '8,000'
 check 3 'required_capabilities' 'subscribe: true' 'sys_session_message' 'cloud_verifier.py verify' '--harness claude'
 check 4 'sys_session_subscribe' 'sys_pr_watch' 'loop:dequeued' 'wait-for --pr'
 check 5 '## Lead state' 'created_by_session_id' 'Never write a session id' 'git fetch' "turn's start"

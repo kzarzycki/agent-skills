@@ -933,6 +933,12 @@ def test_skill_mds_settings_examples_pass_their_schema() -> None:
             "paths": ["uv.lock"],
         },
         {
+            "login": "renovate-pack-bump",
+            "branch": "renovate/agent-packages",
+            "verifier": "tag-pin",
+            "paths": ["apm.yml", "apm.lock.yaml", ".agents/**", ".claude/**"],
+        },
+        {
             "login": "pack-bump",
             "branch": "claude/ready-pack-bump-",
             "verifier": "tag-pin",
@@ -4739,7 +4745,19 @@ def gate_faked(
         + f"echo gate done\necho run >> {tmp_path / 'runs'}\nexit {exit_code}\n"
     )
     fake.chmod(0o755)
-    return repo, head, {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    # Keep subprocess `pack_behind` from reading the outer agent-skills checkout's upstream state (#4770).
+    ceilings = os.pathsep.join(
+        filter(None, [str(SCRIPTS.parent), os.environ.get("GIT_CEILING_DIRECTORIES", "")])
+    )
+    return (
+        repo,
+        head,
+        {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GIT_CEILING_DIRECTORIES": ceilings,
+        },
+    )
 
 
 def caller(repo: Path, env: dict[str, str], *args: str) -> subprocess.Popen[str]:
