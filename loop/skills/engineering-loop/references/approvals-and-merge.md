@@ -61,7 +61,12 @@ pass is satisfied with no blocker or major, and the required checks are green on
 gatekeeper skill's verbs-records.md, local-ci, records, selection and verdict).
 
 A second pass of one family on a head it already reviewed is refused by `record verdict`; `--force` posts it anyway
-(the same section).
+(the same section). When a prior Codex pass on an unchanged head ended `SATISFIED: no` solely for missing external
+proof (such as a `Manual:` or live evidence comment), post the proof as a new PR comment and start a fresh verifier
+pass: both `verifier_pass.py` and `omnigent_agent.py` allow a fresh Codex pass on an unchanged head once the prior
+session is archived, the latest Codex verdict on that head ended `SATISFIED: no` (never `SATISFIED: yes`), and a
+trusted non-verifier PR comment was posted strictly after that verdict's timestamp; record the updated verdict with
+`record verdict --force`.
 
 ## PRs: concerns, stacks and takeovers
 

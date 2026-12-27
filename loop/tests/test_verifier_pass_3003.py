@@ -74,3 +74,100 @@ def test_can_write_reads_collaborator_permissions() -> None:
         False,
         False,
     ]
+
+
+def _verdict_review(
+    satisfied: str,
+    submitted_at: str | None,
+    pass_num: int = 1,
+    login: str = "writer",
+    head: str = HEAD,
+) -> dict:
+    item: dict = {
+        "commit_id": head,
+        "body": f"Verifier (codex/terra-6.1/med), pass {pass_num} on abc\n\nVERDICT: 0 blocker\nSATISFIED: {satisfied}\n",
+        "user": {"login": login},
+    }
+    if submitted_at is not None:
+        item["submitted_at"] = submitted_at
+    return item
+
+
+def _evidence_comment(
+    created_at: str | None,
+    body: str = "Manual proof: verified on device.",
+    login: str = "writer",
+    updated_at: str | None = None,
+) -> dict:
+    item: dict = {"body": body, "user": {"login": login}}
+    if created_at is not None:
+        item["created_at"] = created_at
+    if updated_at is not None:
+        item["updated_at"] = updated_at
+    return item
+
+
+def test_evidence_reverify_allowed_after_satisfied_no_and_newer_comment_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    proof = _evidence_comment("2026-12-27T01:05:00Z", login="author")
+    assert found([v1], [proof], logins={"author"}) is None
+    assert vp.evidence_reverify_at([v1], [proof], HEAD, {"author"}, writes) is not None
+
+
+def test_evidence_reverify_allowed_for_folded_verifier_comment_5470() -> None:
+    folded = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "body": (
+            f"## Verifier report\nHead: {HEAD}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {HEAD}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    proof = _evidence_comment("2026-12-27T01:05:00Z", login="writer")
+    assert found([], [folded, proof]) is None
+
+
+def test_evidence_reverify_refused_without_strictly_newer_trusted_comment_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    # no comment at all
+    assert found([v1], []) == ("codex/terra-6.1/med", "1")
+    # comment before or equal to verdict timestamp
+    before = _evidence_comment("2026-12-27T00:59:59Z")
+    same_ts = _evidence_comment("2026-12-27T01:00:00Z")
+    assert found([v1], [before, same_ts]) == ("codex/terra-6.1/med", "1")
+    # untrusted commenter after verdict
+    stranger = _evidence_comment("2026-12-27T01:05:00Z", login="stranger")
+    assert found([v1], [stranger]) == ("codex/terra-6.1/med", "1")
+    # another verifier's report comment does not count as new evidence
+    other_verifier = _evidence_comment(
+        "2026-12-27T01:05:00Z",
+        body="Verifier (claude/sonnet/med), pass 1 on abc\nSATISFIED: yes\n",
+    )
+    assert found([v1], [other_verifier]) == ("codex/terra-6.1/med", "1")
+
+
+def test_evidence_reverify_refused_after_satisfied_yes_even_with_newer_comment_5470() -> None:
+    v1 = _verdict_review("yes", "2026-12-27T01:00:00Z", pass_num=1)
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    assert found([v1], [proof]) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([v1], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_refused_when_verdict_timestamp_missing_or_ambiguous_5470() -> None:
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    missing_ts = _verdict_review("no", None, pass_num=1)
+    naive_ts = _verdict_review("no", "2026-12-27T01:00:00", pass_num=1)
+    assert found([missing_ts], [proof]) == ("codex/terra-6.1/med", "1")
+    assert found([naive_ts], [proof]) == ("codex/terra-6.1/med", "1")
+
+
+def test_evidence_reverify_compares_against_latest_verdict_on_head_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    proof1 = _evidence_comment("2026-12-27T01:05:00Z")
+    v2 = _verdict_review("no", "2026-12-27T01:10:00Z", pass_num=2)
+    # no new comment after v2 -> refused, naming pass 2
+    assert found([v1, v2], [proof1]) == ("codex/terra-6.1/med", "2")
+    # new comment strictly after v2 -> allowed again
+    proof2 = _evidence_comment("2026-12-27T01:15:00Z")
+    assert found([v1, v2], [proof1, proof2]) is None

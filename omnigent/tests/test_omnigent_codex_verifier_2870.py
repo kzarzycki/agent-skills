@@ -169,3 +169,44 @@ def test_the_start_guard_loads_the_shared_predicate_from_the_loop_beside_it_4681
     assert shared is not None
     assert Path(shared.__file__).parent.parent.name == "engineering-loop"
     assert shared.earlier_codex_pass([], [], "e" * 40) is None
+
+
+def test_codex_pass_on_head_allows_evidence_reverify_after_satisfied_no_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = "f" * 40
+    reviews = [
+        {
+            "user": {"login": "writer"},
+            "commit_id": head,
+            "submitted_at": "2026-12-27T01:00:00Z",
+            "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: no\n",
+        }
+    ]
+    comments = [
+        {
+            "user": {"login": "author"},
+            "created_at": "2026-12-27T01:05:00Z",
+            "body": "Manual proof: simulator pass log.",
+        }
+    ]
+    answers = {
+        "repos/{owner}/{repo}/pulls/7": json.dumps(
+            {"head": {"sha": head}, "user": {"login": "author"}}
+        ),
+        "repos/{owner}/{repo}/pulls/7/reviews": json.dumps(reviews),
+        "repos/{owner}/{repo}/issues/7/comments": json.dumps(comments),
+        "user": json.dumps({"login": "runner"}),
+    }
+
+    def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+    monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+    monkeypatch.setattr(omnigent_agent, "_can_write", lambda login: login == "writer")
+    assert omnigent_agent.codex_pass_on_head(7) is None
+
+    # Removing the new comment restores the refusal
+    answers["repos/{owner}/{repo}/issues/7/comments"] = "[]"
+    why = omnigent_agent.codex_pass_on_head(7)
+    assert why and "codex/terra-6.1/med, pass 1" in why

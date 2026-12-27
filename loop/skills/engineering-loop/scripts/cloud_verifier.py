@@ -939,7 +939,8 @@ def refuse_repeat_codex_pass(pr: int, head: str) -> None:
     if again := earlier_codex_pass(*pass_history(pr), head, pass_logins(pr)):
         raise Refused(
             f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on"
-            " an unchanged head repeats it. Push a fix and verify the new head, or use another route"
+            " an unchanged head repeats it. Push a fix and verify the new head, post new evidence after a SATISFIED: no"
+            " verdict, or use another route"
         )
 
 
