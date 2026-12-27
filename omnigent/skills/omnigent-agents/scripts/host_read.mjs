@@ -13,8 +13,8 @@
  * `fs` global is unavailable, and tools are exposed on `tools` as
  * `tools.mcp__omnigent__sys_host_*`; use `tools.exec_command` or `read_file`):
  *   const res = await tools.exec_command({ cmd: "cat <skill-dir>/scripts/host_read.mjs" });
- *   if (res.exit_code !== 0) throw new Error(res.stderr || `cat failed (${res.exit_code})`);
- *   const src = res.stdout.replace(/^export\s+/gm, "");
+ *   if (res.exit_code !== 0) throw new Error(res.output || `cat failed (${res.exit_code})`);
+ *   const src = res.output.replace(/^export\s+/gm, "");
  *   const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
  *   const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
  */
@@ -78,6 +78,25 @@ function parseMcpTextBlocks(blocks, toolName) {
   return parsed;
 }
 
+function tryParseJsonObject(text) {
+  if (typeof text !== "string") {
+    return null;
+  }
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed != null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Plain-text error, not JSON.
+  }
+  return null;
+}
+
 function decodeMcpResult(raw, toolName) {
   if (raw == null || typeof raw !== "object") {
     throw new Error(`${toolName} returned unrecognized response`);
@@ -92,16 +111,37 @@ function decodeMcpResult(raw, toolName) {
 
   if (raw.isError) {
     const blockText = Array.isArray(raw.content) ? extractTextFromBlocks(raw.content) : null;
-    const message =
-      blockText ||
-      (typeof raw.error === "string" && raw.error) ||
-      (typeof raw.message === "string" && raw.message) ||
-      (typeof raw.content === "string" && raw.content) ||
-      "MCP tool error";
-    const err = new Error(`${toolName} failed: ${message}`);
-    err.remoteError = message;
-    if (typeof raw.code === "string") {
-      err.code = raw.code;
+    const parsed = tryParseJsonObject(blockText);
+    const structuredError =
+      parsed && typeof parsed.error === "string" && parsed.error ? parsed.error : null;
+    const structuredMessage =
+      parsed && typeof parsed.message === "string" && parsed.message ? parsed.message : null;
+    const structuredCode =
+      parsed && typeof parsed.code === "string" && parsed.code ? parsed.code : null;
+
+    const code = structuredCode || (typeof raw.code === "string" && raw.code ? raw.code : null);
+    const remoteError = parsed
+      ? structuredError ||
+        structuredMessage ||
+        (typeof raw.error === "string" && raw.error) ||
+        (typeof raw.message === "string" && raw.message) ||
+        null
+      : blockText ||
+        (typeof raw.error === "string" && raw.error) ||
+        (typeof raw.message === "string" && raw.message) ||
+        (typeof raw.content === "string" && raw.content) ||
+        null;
+    const remoteMessage =
+      structuredMessage || (typeof raw.message === "string" && raw.message ? raw.message : null);
+
+    const displayMessage = remoteError || code || "MCP tool error";
+    const err = new Error(`${toolName} failed: ${displayMessage}`);
+    err.remoteError = remoteError ?? displayMessage;
+    if (code) {
+      err.code = code;
+    }
+    if (remoteMessage) {
+      err.remoteMessage = remoteMessage;
     }
     throw err;
   }
@@ -358,7 +398,11 @@ export function createHostReaders(bindings, options = {}) {
         err &&
         typeof err === "object" &&
         "remoteError" in err &&
-        isMissingErrorDetail({ code: err.code, remoteError: err.remoteError })
+        isMissingErrorDetail({
+          code: err.code,
+          remoteError: err.remoteError,
+          message: err.remoteMessage,
+        })
       ) {
         return false;
       }

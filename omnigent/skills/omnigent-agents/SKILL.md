@@ -102,8 +102,8 @@ text via the REPL's `exec_command` (or `read_file`) tool:
 
 ```js
 const res = await tools.exec_command({ cmd: "cat <skill-dir>/scripts/host_read.mjs" });
-if (res.exit_code !== 0) throw new Error(res.stderr || `cat failed (${res.exit_code})`);
-const src = res.stdout.replace(/^export\s+/gm, "");
+if (res.exit_code !== 0) throw new Error(res.output || `cat failed (${res.exit_code})`);
+const src = res.output.replace(/^export\s+/gm, "");
 const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
 const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
 ```

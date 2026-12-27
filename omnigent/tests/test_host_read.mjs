@@ -14,6 +14,9 @@ import {
 const HELPER_PATH = fileURLToPath(
   new URL("../skills/omnigent-agents/scripts/host_read.mjs", import.meta.url),
 );
+const SKILL_MD_PATH = fileURLToPath(
+  new URL("../skills/omnigent-agents/SKILL.md", import.meta.url),
+);
 
 const SAMPLE_HOSTS = [
   {
@@ -387,9 +390,36 @@ test("hostLoad reads canonical running_sessions_count first (preserving 0) for o
   ]);
 });
 
-test("createHostReaders resolves mcp__omnigent__sys_host_* bindings and works in code-mode REPL without import", async () => {
+test("createHostReaders resolves mcp__omnigent__sys_host_* bindings and documented code-mode REPL snippets run with res.output", async () => {
   const files = new Map([["h-alpha:/workspace/repl.txt", "from-repl"]]);
   const { tools } = makeTools({ files });
+  const rawSrc = fs.readFileSync(HELPER_PATH, "utf8");
+  const skillMd = fs.readFileSync(SKILL_MD_PATH, "utf8");
+
+  const jsBlocks = [...skillMd.matchAll(/```js\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  const skillSnippet = jsBlocks.find((block) => block.includes("tools.exec_command"));
+  assert.ok(skillSnippet, "SKILL.md must contain a documented code-mode REPL js snippet");
+
+  const headerCommentMatch = rawSrc.match(/^\/\*\*([\s\S]*?)\*\//);
+  assert.ok(headerCommentMatch, "host_read.mjs must have a header doc comment");
+  const headerLines = headerCommentMatch[1]
+    .split("\n")
+    .map((line) => line.replace(/^\s*\*\s?/, ""));
+  const startIdx = headerLines.findIndex((line) => line.trim().startsWith("const res = await tools.exec_command"));
+  const endIdx = headerLines.findIndex(
+    (line, idx) => idx >= startIdx && line.includes("createHostReaders(tools);"),
+  );
+  assert.ok(
+    startIdx !== -1 && endIdx >= startIdx,
+    "host_read.mjs header must contain the documented code-mode REPL snippet",
+  );
+  const headerSnippet = headerLines
+    .slice(startIdx, endIdx + 1)
+    .map((line) => line.trim())
+    .join("\n");
+
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
   const prefixedTools = {
     mcp__omnigent__sys_host_list: tools.sys_host_list,
     mcp__omnigent__sys_host_read_file: tools.sys_host_read_file,
@@ -402,14 +432,53 @@ test("createHostReaders resolves mcp__omnigent__sys_host_* bindings and works in
   assert.equal(await api.has("alpha", "/workspace/repl.txt"), true);
   assert.equal((await api.hostLoad())[0].running, 3);
 
-  // Code-mode REPL loading without ES `import`
-  const src = fs.readFileSync(HELPER_PATH, "utf8").replace(/^export\s+/gm, "");
-  const { createHostReaders: replCreate } = new Function(
-    `${src}\nreturn { createHostReaders };`,
-  )();
-  const replApi = replCreate(prefixedTools);
-  assert.equal(await replApi.rd1("alpha", "/workspace/repl.txt"), "from-repl");
-  assert.equal(await replApi.has("alpha", "/workspace/missing.txt"), false);
+  // Execute both documented REPL snippets in an isolated scope with NO `fs` global
+  // and a fake `tools.exec_command` returning `{ exit_code, output }` (no `stdout`/`stderr`)
+  for (const [label, snippet] of [
+    ["SKILL.md", skillSnippet],
+    ["host_read.mjs header", headerSnippet],
+  ]) {
+    assert.doesNotMatch(snippet, /\bfs\b/, `${label} snippet must not rely on fs`);
+    assert.doesNotMatch(snippet, /\bres\.stdout\b/, `${label} snippet must use res.output`);
+    assert.doesNotMatch(snippet, /\bres\.stderr\b/, `${label} snippet must use res.output`);
+
+    const execCalls = [];
+    const replTools = {
+      ...prefixedTools,
+      exec_command: async (args) => {
+        execCalls.push(args);
+        return { exit_code: 0, output: rawSrc };
+      },
+    };
+    const runner = new AsyncFunction(
+      "tools",
+      `"use strict";\n${snippet}\nreturn { rd, rd1, has, hostLoad, hostId };`,
+    );
+    const replApi = await runner(replTools);
+    assert.equal(execCalls.length, 1, `${label}: should invoke tools.exec_command once`);
+    assert.equal(
+      await replApi.rd1("alpha", "/workspace/repl.txt"),
+      "from-repl",
+      `${label}: rd1`,
+    );
+    assert.equal(
+      await replApi.has("alpha", "/workspace/missing.txt"),
+      false,
+      `${label}: has`,
+    );
+    assert.equal((await replApi.hostLoad())[0].running, 3, `${label}: hostLoad`);
+
+    // Non-zero exit_code must surface res.output as the error diagnostic
+    const failingTools = {
+      ...prefixedTools,
+      exec_command: async () => ({ exit_code: 1, output: "cat: permission denied" }),
+    };
+    await assert.rejects(
+      () => runner(failingTools),
+      /cat: permission denied/,
+      `${label}: non-zero exit_code should surface res.output`,
+    );
+  }
 });
 
 test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) across all helpers", async () => {
@@ -470,6 +539,52 @@ test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) ac
       if (path === "/workspace/missing") {
         return { content: [{ type: "text", text: "ENOENT: not found" }], isError: true };
       }
+      if (path === "relative/ENOENT") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: "invalid_arguments", path: "relative/ENOENT" }),
+            },
+          ],
+          isError: true,
+        };
+      }
+      if (path === "ENOENT.log") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: "502 bad gateway", path: "ENOENT.log" }),
+            },
+          ],
+          isError: true,
+        };
+      }
+      if (path === "/workspace/code-only-enoent") {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ code: "ENOENT" }) }],
+          isError: true,
+        };
+      }
+      if (path === "/workspace/code-only-enoent-with-generic-error") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: "stat_failed",
+                message: "request failed",
+                code: "ENOENT",
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
+      if (path === "/workspace/structured-code-only-enoent") {
+        return { error: "stat_failed", message: "request failed", code: "ENOENT" };
+      }
       return { content: [{ type: "text", text: "502 bad gateway" }], isError: true };
     },
   });
@@ -479,6 +594,31 @@ test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) ac
   assert.match(rdOut["/workspace/secret"].error, /permission denied/);
   assert.equal(await isErrApi.has("alpha", "/workspace/missing"), false);
   await assert.rejects(() => isErrApi.has("alpha", "/workspace/err"), /502 bad gateway/);
+
+  // F6: JSON-encoded MCP isError envelopes extract structured error/code/message
+  // without leaking echoed path fields (e.g. containing "ENOENT") into remoteError
+  await assert.rejects(
+    () => isErrApi.has("alpha", "relative/ENOENT"),
+    (err) => {
+      assert.match(err.message, /invalid_arguments/);
+      assert.equal(err.remoteError, "invalid_arguments");
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => isErrApi.has("alpha", "ENOENT.log"),
+    (err) => {
+      assert.match(err.message, /502 bad gateway/);
+      assert.equal(err.remoteError, "502 bad gateway");
+      return true;
+    },
+  );
+  assert.equal(await isErrApi.has("alpha", "/workspace/code-only-enoent"), false);
+  assert.equal(
+    await isErrApi.has("alpha", "/workspace/code-only-enoent-with-generic-error"),
+    false,
+  );
+  assert.equal(await isErrApi.has("alpha", "/workspace/structured-code-only-enoent"), false);
 
   // Unrecognized/non-object/malformed MCP replies must throw rather than returning empty values
   for (const badPayload of [
