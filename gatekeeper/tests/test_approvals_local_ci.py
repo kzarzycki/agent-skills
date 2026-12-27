@@ -1198,3 +1198,48 @@ def test_a_stale_run_on_the_head_is_replaced_by_a_new_one(
     assert (run.returncode, out.replace(UNBASED, "").splitlines()[0]) == (0, "gate done")
     assert (common / f"{head}.exit").read_text() == "0\n"
     assert (tmp_path / "runs").read_text() == "run\n"
+
+
+def test_git_ceiling_directories_suppresses_stale_outer_pack_behind_while_keeping_inner_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4770: a ceiling above the script directory stops `pack_behind` from reading a stale outer checkout's
+    upstream state while leaving an inner repository discoverable."""
+    origin = tmp_path / "origin.git"
+    outer = tmp_path / "outer"
+    upstream = tmp_path / "upstream"
+    git_in(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    committed(outer)
+    git_in(outer, "branch", "-M", "main")
+    script = outer / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# v1\n")
+    git_in(outer, "add", "-A")
+    git_in(outer, "commit", "-qm", "add gatekeeper.py")
+    git_in(outer, "remote", "add", "origin", str(origin))
+    git_in(outer, "push", "-q", "-u", "origin", "main")
+
+    # Advance origin/main on gatekeeper.py from another clone so `outer` is behind @{upstream}.
+    git_in(tmp_path, "clone", "-q", str(origin), str(upstream))
+    git_in(upstream, "config", "user.email", "loop@example.com")
+    git_in(upstream, "config", "user.name", "loop")
+    (upstream / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py").write_text(
+        "# v2\n"
+    )
+    git_in(upstream, "add", "-A")
+    git_in(upstream, "commit", "-qm", "update gatekeeper.py")
+    git_in(upstream, "push", "-q", "origin", "main")
+    git_in(outer, "fetch", "-q", "origin")
+
+    inner = outer / "inner"
+    committed(inner)
+
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+    warning = approvals.pack_behind(script)
+    assert warning is not None and "1 commit(s) changed this script" in warning
+    assert Path(git_in(inner, "rev-parse", "--show-toplevel").strip()).resolve() == inner.resolve()
+
+    # Same ceiling pattern `gate_faked` uses: the parent of the scripts directory.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(script.parents[1]))
+    assert approvals.pack_behind(script) is None
+    assert Path(git_in(inner, "rev-parse", "--show-toplevel").strip()).resolve() == inner.resolve()

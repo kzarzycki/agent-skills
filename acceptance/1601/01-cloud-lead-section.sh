@@ -37,12 +37,29 @@ check() { # <point number> <term>...
 }
 
 check 1 'claude-cloud' '/root/.ccr/README.md'
-check 2 'placement: child' 'permission_mode' 'bypassPermissions' 'auto' 'sys_session_update(archived: true)' '8,000'
+check 2 'placement: child' 'permission_mode' 'sys_session_update(archived: true)' '8,000'
 check 3 'required_capabilities' 'subscribe: true' 'sys_session_message' 'cloud_verifier.py verify' '--harness claude'
 check 4 'sys_session_subscribe' 'sys_pr_watch' 'loop:dequeued' 'wait-for --pr'
 check 5 '## Lead state' 'created_by_session_id' 'Never write a session id' 'git fetch' "turn's start"
 check 6 '#1597' 'USER NEEDED'
 check 7 'sys_session_message' 'sys_session_send' 'parent'
+
+# Point 2 must pair backticked `bypassPermissions` with the parent's `permission_mode` condition and backticked
+# `auto` with the `otherwise` fallback (not a bare substring like 'automatically', and not swapped modes).
+check_permission_mode() {
+  printf '%s\n' "$1" | grep -q -E '`permission_mode`[^;]*`bypassPermissions`[^;]*when your `permission_mode` is[^;]*`auto` otherwise'
+}
+p2=${points[1]:-}
+if check_permission_mode "$p2"; then
+  if check_permission_mode "$(printf '%s\n' "$p2" | sed 's/`bypassPermissions`/__TMP__/g; s/`auto`/`bypassPermissions`/g; s/__TMP__/`auto`/g')"; then
+    miss "point 2 self-check: swapped bypassPermissions/auto modes must fail"
+  fi
+  if check_permission_mode "$(printf '%s\n' "$p2" | sed 's/`auto` otherwise/automatically use default otherwise/')"; then
+    miss "point 2 self-check: 'automatically use default otherwise' must fail"
+  fi
+else
+  miss "point 2: permission_mode must set \`bypassPermissions\` when your \`permission_mode\` is that and \`auto\` otherwise"
+fi
 
 # Point 3 sends the worker the verifier brief with sys_session_message; sys_session_send may appear
 # only after a "reaches only" clause, as the reason it is not used.
