@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.212 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.211 - 2026-12-27
 
 - Add backend-agnostic file-based role routing directory (`scripts/role_directory.py` with `get`, `list`, `set`, `resolve`) and single-step atomic `takeover` command updating `roles.json`, `board.md`, and Omnigent `rebind` with graceful fallback ([#5500](https://github.com/kzarzycki/agent-skills/issues/5500)).
