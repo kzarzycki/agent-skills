@@ -213,6 +213,7 @@ import fcntl
 import hashlib
 import http.client
 import importlib.util
+import inspect
 import io
 import json
 import math
@@ -6225,38 +6226,68 @@ def _can_write(login: str) -> bool:
 
 
 def earlier_codex_pass(
-    reviews: list[Any], comments: list[Any], head: str, logins: Any = ()
+    reviews: list[Any],
+    comments: list[Any],
+    head: str,
+    logins: Any = (),
+    *,
+    allow_evidence_reverify: bool = True,
 ) -> tuple[str, str] | None:
     """The (family, pass) of the newest Codex verifier pass already on `head`, else None, by verifier_pass.py's
     predicate (the heading first, a trusted author), the one cloud_verifier.py's guard uses too."""
     shared = _load_verifier_pass()
-    return (
-        shared.earlier_codex_pass(reviews, comments, head, logins, _can_write) if shared else None
-    )
+    if not shared:
+        return None
+    if not allow_evidence_reverify:
+        try:
+            params = inspect.signature(shared.earlier_codex_pass).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "allow_evidence_reverify" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return shared.earlier_codex_pass(
+                reviews, comments, head, logins, _can_write, allow_evidence_reverify=False
+            )
+    return shared.earlier_codex_pass(reviews, comments, head, logins, _can_write)
 
 
 def codex_pass_on_head(pr: int | None) -> str | None:
     """Why a Codex verifier start on ``pr`` is refused, or None: its head already has a Codex pass. An answer from
-    GitHub that can't be read is no refusal, since the start itself is what the lead asked for."""
+    GitHub that can't be read is no refusal, since the start itself is what the lead asked for; incomplete PR metadata
+    or blank/non-JSON paginated responses disable the evidence-only exception so it fails closed."""
     if not pr:
         return None
+    shared = _load_verifier_pass()
+    parse_arrays = getattr(shared, "parse_json_arrays", _json_arrays)
+    author_of = getattr(shared, "pr_author_login", _pr_author_login)
+    metadata_ok = True
     try:
 
         def get(path: str) -> list[Any]:
+            nonlocal metadata_ok
             out = subprocess.run(
                 ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/{path}"],
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout
-            items, at, decoder = [], 0, json.JSONDecoder()
-            while at < len(out):
-                if out[at].isspace():
-                    at += 1
-                    continue
-                part, at = decoder.raw_decode(out, at)
-                items += part if isinstance(part, list) else []
-            return items
+            try:
+                return parse_arrays(out)
+            except (ValueError, TypeError):
+                metadata_ok = False
+                items: list[Any] = []
+                at, decoder = 0, json.JSONDecoder()
+                while at < len(out):
+                    if out[at].isspace():
+                        at += 1
+                        continue
+                    try:
+                        part, at = decoder.raw_decode(out, at)
+                    except ValueError:
+                        break
+                    items += part if isinstance(part, list) else []
+                return items
 
         pull = json.loads(
             subprocess.run(
@@ -6266,20 +6297,32 @@ def codex_pass_on_head(pr: int | None) -> str | None:
                 check=True,
             ).stdout
         )
+        if not isinstance(pull, dict):
+            return None
         head = pull["head"]["sha"]
-        logins = {pull["user"]["login"]}
+        if not isinstance(head, str) or not head.strip():
+            return None
+        author = author_of(pull)
+        if author:
+            logins = {author}
+        else:
+            logins = set()
+            metadata_ok = False
         try:  # the account running this: no answer only narrows who counts
-            logins.add(
-                json.loads(
-                    subprocess.run(
-                        ["gh", "api", "user"], capture_output=True, text=True, check=True
-                    ).stdout
-                )["login"]
+            me = json.loads(
+                subprocess.run(
+                    ["gh", "api", "user"], capture_output=True, text=True, check=True
+                ).stdout
             )
+            me_login = me.get("login") if isinstance(me, dict) else None
+            if isinstance(me_login, str) and me_login.strip():
+                logins.add(me_login)
         except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError):
             pass
+        reviews = get(f"pulls/{pr}/reviews")
+        comments = get(f"issues/{pr}/comments")
         again = earlier_codex_pass(
-            get(f"pulls/{pr}/reviews"), get(f"issues/{pr}/comments"), head, logins
+            reviews, comments, head, logins, allow_evidence_reverify=metadata_ok
         )
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError):
         return None
@@ -6287,7 +6330,8 @@ def codex_pass_on_head(pr: int | None) -> str | None:
         return None
     return (
         f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on an"
-        " unchanged head repeats it. Push a fix and verify the new head, or start the verifier on another harness (--harness)"
+        " unchanged head repeats it. Push a fix and verify the new head, post new evidence after a SATISFIED: no"
+        " verdict, or start the verifier on another harness (--harness)"
     )
 
 
@@ -10302,7 +10346,8 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str
     return (
         f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first.get('id')}: {again}"
         " on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
-        " head, or start the verifier on another harness (--harness)"
+        " head, post new evidence after a SATISFIED: no verdict, or start the verifier on another"
+        " harness (--harness)"
     )
 
 
@@ -10360,6 +10405,100 @@ def completed_pass(og: Omnigent, sid: str) -> bool:
         return True
 
 
+def _pr_author_login(pull: Any) -> str | None:
+    """The non-empty PR author login from a GitHub pull object, else None."""
+    if not isinstance(pull, dict):
+        return None
+    user = pull.get("user")
+    if not isinstance(user, dict):
+        return None
+    login = user.get("login")
+    return login if isinstance(login, str) and login.strip() else None
+
+
+def _json_arrays(text: str) -> list[Any]:
+    """Decode ``gh api --paginate``'s concatenated JSON arrays; raises ``ValueError`` or ``TypeError`` on blank or
+    malformed JSON."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty JSON array response")
+    items: list[Any] = []
+    at, decoder = 0, json.JSONDecoder()
+    found = False
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        part, at = decoder.raw_decode(text, at)
+        if not isinstance(part, list):
+            raise TypeError("expected JSON array")
+        found = True
+        items.extend(part)
+    if not found:
+        raise ValueError("no JSON array in response")
+    return items
+
+
+def _parse_session_time(value: Any, parse_iso: Callable[[Any], datetime | None]) -> datetime | None:
+    """Parse an Omnigent session's ``created_at`` (ISO-8601 string with timezone or positive epoch seconds) to UTC,
+    else None (out-of-range epochs such as milliseconds or huge integers fail closed without raising)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            num = float(value)
+        except (ValueError, OverflowError, TypeError):
+            return None
+        if not math.isfinite(num) or num <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parse_iso(value)
+
+
+def evidence_reverify_timestamp(label: str, head: str) -> datetime | None:
+    """When PR ``label`` (``owner/name#N``) on ``head`` has a prior Codex verifier verdict ending ``SATISFIED: no``
+    (and no ``SATISFIED: yes`` verdict on ``head``) with a newly created trusted non-verifier PR evidence comment
+    posted strictly after every relevant verdict timestamp, return the newest such comment's UTC timestamp; otherwise
+    return None. Fails closed (returns None) whenever GitHub metadata cannot be read, validated, or parsed (#5470)."""
+    found = pr_label(label)
+    if not found or not head:
+        return None
+    shared = _load_verifier_pass()
+    if shared is None or not hasattr(shared, "evidence_reverify_at"):
+        return None
+    parse_arrays = getattr(shared, "parse_json_arrays", _json_arrays)
+    author_of = getattr(shared, "pr_author_login", _pr_author_login)
+    repo, number = found
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+        if not isinstance(pull, dict):
+            return None
+        pull_head = pull.get("head", {}).get("sha") if isinstance(pull.get("head"), dict) else None
+        author_login = author_of(pull)
+        if not isinstance(pull_head, str) or pull_head != head:
+            return None
+        if not author_login:
+            return None
+        reviews = parse_arrays(gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews"))
+        comments = parse_arrays(gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments"))
+        logins = {author_login}
+    except (Fail, ValueError, KeyError, TypeError):
+        return None
+    try:  # the account running this: no answer only narrows who counts
+        logins.add(json.loads(gh("api", "user"))["login"])
+    except (Fail, ValueError, KeyError, TypeError):
+        pass
+
+    def writer(login: str) -> bool:
+        try:
+            got = gh("api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission")
+        except Fail:
+            return False
+        return bool(shared.can_write(got))
+
+    return shared.evidence_reverify_at(reviews, comments, head, logins, writer)
+
+
 def earlier_verifier_session(
     og: Omnigent, label: str, head: str, own: str = "", harness: str = ""
 ) -> dict:
@@ -10370,8 +10509,12 @@ def earlier_verifier_session(
     read still counts. An archived session whose status is ``awaiting_approval`` or that never produced a completed
     assistant turn (``completed_pass``: ``phase="final_answer"`` or a turn-ending unphased reply, not
     ``phase="commentary"`` or a mid-turn preamble before a tool call) ran no pass (#4778, #5468); a live one still
-    counts, since its start may be briefing it or waiting for approval now. Sessions that can't be listed are none
-    known."""
+    counts, since its start may be briefing it or waiting for approval now. When every earlier pass on ``head`` is
+    archived, every recorded Codex verdict on ``head`` has a valid timestamp, the latest ended ``SATISFIED: no``
+    (never ``SATISFIED: yes``, including ``same-family``), and a newly created trusted non-verifier PR evidence comment
+    was posted strictly after every verdict timestamp and strictly after every earlier completed session's valid
+    ``created_at``, a fresh evidence-only re-verify pass is permitted (#5470); missing/unparseable session timestamps
+    or unreadable/incomplete PR metadata fail closed. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10388,15 +10531,27 @@ def earlier_verifier_session(
         and (not harness or harness_of_session(s) in ("", harness_for(harness)))
     ]
     found.sort(key=lambda s: (str(s.get("created_at") or ""), str(s.get("id"))))
+    completed: list[dict] = []
     for s in found:
         # with ``own`` (a session this start just made, not briefed yet): one named is another only when it came first
         if s.get("id") == own:
-            return {}
+            break
         # ponytail: an unbriefed live session is a start in flight, so creation order arbitrates two starts as before;
         # one whose archive failed blocks the head until reaped. Upgrade: a server-side claim on the head.
         if not s.get("archived"):
             return s
         if str(s.get("status")) != "awaiting_approval" and completed_pass(og, str(s.get("id"))):
+            completed.append(s)
+    if not completed:
+        return {}
+    evidence_at = evidence_reverify_timestamp(label, head)
+    if evidence_at is None:
+        return completed[0]
+    shared = _load_verifier_pass()
+    parse_iso = getattr(shared, "parse_timestamp", lambda _: None)
+    for s in completed:
+        created = _parse_session_time(s.get("created_at"), parse_iso)
+        if created is None or created >= evidence_at:
             return s
     return {}
 
