@@ -1690,3 +1690,26 @@ def test_prune_auto_emits_policy_decisions_only_when_configured_and_not_dry_run(
     assert "expired-temp" in by_scope["global"]["summary"]
     assert "wa-closed" in by_scope["alpha"]["summary"]
     assert "example/alpha#77" in by_scope["alpha"]["refs"]
+
+
+def test_emit_policy_decision_sanitizes_control_chars_and_multiline_fields(tmp_path: Path) -> None:
+    """F2: emit_policy_decision collapses newlines, tabs, and control chars before JSONL append."""
+    dec_path = tmp_path / "decisions.md"
+    rules.emit_policy_decision(
+        dec_path,
+        scope="global",
+        summary="Pruned rule\tr1\n(expired)",
+        why="Line 1\nLine 2\r\nLine 3\x00end",
+        undo="Restore\tr1\nfrom archive",
+        actor="cos",
+        refs=["rules.yml#r1\n", "  archive/rules.yml\t"],
+        now="2026-11-25T12:00:00Z",
+    )
+    jsonl_path = tmp_path / "decisions-2026-11.jsonl"
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["summary"] == "Pruned rule r1 (expired)"
+    assert rec["why"] == "Line 1 Line 2 Line 3 end"
+    assert rec["undo"] == "Restore r1 from archive"
+    assert rec["refs"] == ["rules.yml#r1", "archive/rules.yml"]

@@ -572,6 +572,19 @@ class CosOpsContext:
 
     # ── 5. cos_decision_log ────────────────────────────────────────────────
 
+    def _jail_decision_write_paths(self, log_path: Path, ts: str) -> Path:
+        """Jail *log_path*, its advisory lock path, and its monthly JSONL target for *ts*."""
+        _jail_path(log_path, self.home)
+        lock_path = log_path.parent / f".{_decisions._base_stem(log_path)}.lock"
+        _jail_path(lock_path, self.home)
+        return _jail_path(_decisions.monthly_path(log_path, ts), self.home)
+
+    def _jail_decision_read_paths(self, log_path: Path) -> None:
+        """Jail *log_path* and every discovered monthly JSONL file beside it."""
+        _jail_path(log_path, self.home)
+        for monthly in _decisions.discover_monthly_files(log_path):
+            _jail_path(monthly, self.home)
+
     def cos_decision_log(
         self,
         *,
@@ -589,6 +602,11 @@ class CosOpsContext:
         values = self.load_values()
         log_path = self._decisions_path(values)
         try:
+            ts = _decisions._now(now)
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
+        written = self._jail_decision_write_paths(log_path, ts)
+        try:
             entry = _APPEND_DECISION(
                 log_path,
                 what=what,
@@ -600,11 +618,10 @@ class CosOpsContext:
                 kind=kind,
                 ref=ref,
                 refs=refs,
-                now=now,
+                now=ts,
             )
         except _decisions.LogError as exc:
             raise CosOpsError(str(exc)) from exc
-        written = _jail_path(_decisions.monthly_path(log_path, entry.time), self.home)
         return {
             "logged": True,
             "ts": entry.time,
@@ -637,6 +654,14 @@ class CosOpsContext:
         values = self.load_values()
         log_path = self._decisions_path(values)
         self._board_path(values)
+        self._jail_decision_read_paths(log_path)
+        ts: str | None = None
+        if mark_sent_via:
+            try:
+                ts = _decisions._now(now)
+            except _decisions.LogError as exc:
+                raise CosOpsError(str(exc)) from exc
+            self._jail_decision_write_paths(log_path, ts)
         try:
             if format == "html":
                 draft = _decisions.digest_as_html(values, include_sent=all_entries, forks=[])
@@ -644,7 +669,7 @@ class CosOpsContext:
                 draft = _DIGEST_DECISIONS(values, include_sent=all_entries)
             marked = False
             if mark_sent_via:
-                _MARK_SENT_DECISIONS(log_path, mark_sent_via, now=now)
+                _MARK_SENT_DECISIONS(log_path, mark_sent_via, now=ts)
                 marked = True
         except _decisions.LogError as exc:
             raise CosOpsError(str(exc)) from exc
@@ -834,16 +859,21 @@ class CosOpsContext:
         dec_path = self._configured_decisions_path()
         if dec_path is None:
             return
-        _rules.emit_policy_decision(
-            dec_path,
-            scope=scope,
-            summary=summary,
-            why=why,
-            undo=undo,
-            actor="cos",
-            refs=refs,
-            now=_rules._iso_z(now_dt),
-        )
+        ts_str = _rules._iso_z(now_dt)
+        self._jail_decision_write_paths(dec_path, ts_str)
+        try:
+            _rules.emit_policy_decision(
+                dec_path,
+                scope=scope,
+                summary=summary,
+                why=why,
+                undo=undo,
+                actor="cos",
+                refs=refs,
+                now=ts_str,
+            )
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
 
     def cos_rules_list(
         self,

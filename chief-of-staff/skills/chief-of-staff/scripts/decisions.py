@@ -280,7 +280,12 @@ def _append_jsonl_record(base_path: Path, target: Path, record: dict[str, object
                     prefix = b"\n"
         fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
-            os.write(fd, prefix + payload)
+            view = memoryview(prefix + payload)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short write: os.write returned 0 bytes")
+                view = view[written:]
             os.fsync(fd)
         finally:
             os.close(fd)

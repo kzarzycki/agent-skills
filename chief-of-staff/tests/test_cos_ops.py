@@ -1621,3 +1621,129 @@ def test_cos_rules_update_auto_emits_policy_decisions_when_configured(
         now=now,
     )
     assert not list(bare_home.rglob("decisions-*.jsonl"))
+
+
+def test_cos_decision_symlink_jail_blocks_before_io(cos_home: Path, tmp_path: Path) -> None:
+    """F1: monthly JSONL and lock symlinks escaping cos_home fail with SecurityError before I/O."""
+    from datetime import UTC, datetime
+
+    ctx = CosOpsContext(home=cos_home)
+    monthly = cos_home / "decisions-2026-09.jsonl"
+
+    # 1. cos_decision_log write path
+    outside_log = tmp_path / "outside-log.jsonl"
+    monthly.symlink_to(outside_log)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_log(
+            what="escape",
+            why="w",
+            undo="u",
+            now="2026-09-01T00:00:00Z",
+        )
+    assert not outside_log.exists()
+    monthly.unlink()
+
+    # 2. cos_decision_digest(mark_sent_via=...) write path
+    outside_sent = tmp_path / "outside-sent.jsonl"
+    monthly.symlink_to(outside_sent)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_digest(mark_sent_via="chat", now="2026-09-01T01:00:00Z")
+    assert not outside_sent.exists()
+    monthly.unlink()
+
+    # 3. cos_decision_digest read path (existing monthly symlink outside cos_home)
+    outside_read = tmp_path / "outside-read.jsonl"
+    outside_read.write_text(
+        json.dumps(
+            {
+                "ts": "2026-08-01T00:00:00Z",
+                "actor": "cos",
+                "scope": "global",
+                "kind": "ops",
+                "summary": "secret",
+                "why": "w",
+                "undo": "u",
+                "refs": [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monthly_read = cos_home / "decisions-2026-08.jsonl"
+    monthly_read.symlink_to(outside_read)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_digest()
+    monthly_read.unlink()
+
+    # 4. _emit_rule_policy_decision write path
+    outside_rule = tmp_path / "outside-rule.jsonl"
+    monthly.symlink_to(outside_rule)
+    with pytest.raises(SecurityError):
+        ctx._emit_rule_policy_decision(
+            scope="global",
+            summary="Added rule",
+            why="test",
+            undo="revert",
+            refs=["rules.yml#r1"],
+            now_dt=datetime(2026, 9, 1, 2, 0, tzinfo=UTC),
+        )
+    assert not outside_rule.exists()
+    monthly.unlink()
+
+    # 5. Lock path symlink escape
+    outside_lock = tmp_path / "outside.lock"
+    lock_link = cos_home / ".decisions.lock"
+    lock_link.symlink_to(outside_lock)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_log(
+            what="lock-escape",
+            why="w",
+            undo="u",
+            now="2026-09-01T03:00:00Z",
+        )
+    assert not outside_lock.exists()
+    lock_link.unlink()
+
+
+def test_cos_rules_update_handles_multiline_reason_and_source(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2: multi-line reason/source does not crash after rules.yml write, and LogError becomes CosOpsError."""
+    from datetime import UTC, datetime
+
+    import cos_ops.operations as ops
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    res = ctx.cos_rules_update(
+        action="add",
+        scope="global",
+        id="no-force-push",
+        kind="permanent",
+        rule="Never force push main",
+        source="owner chat\t2026-11-25\napproved",
+        reason="Line 1\nLine 2\r\nLine 3\t!",
+        now=now,
+    )
+    assert res["action"] == "add"
+    assert (cos_home / "rules.yml").is_file()
+    jsonl_path = cos_home / "decisions-2026-11.jsonl"
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    assert records[0]["kind"] == "policy"
+    assert records[0]["why"] == "Line 1 Line 2 Line 3 !"
+
+    # Also verify any LogError from emit_policy_decision is translated to CosOpsError
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise ops._decisions.LogError("simulated log error")
+
+    monkeypatch.setattr(ops._rules, "emit_policy_decision", _boom)
+    with pytest.raises(CosOpsError, match="simulated log error"):
+        ctx._emit_rule_policy_decision(
+            scope="global",
+            summary="Test",
+            why="Test",
+            undo="Undo",
+            refs=[],
+            now_dt=datetime(2026, 11, 25, 12, 5, tzinfo=UTC),
+        )

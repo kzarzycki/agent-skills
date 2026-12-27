@@ -761,6 +761,14 @@ def resolve_decisions_path(
     return None
 
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _sanitize_decision_text(text: str) -> str:
+    """Collapse control characters and whitespace runs into single spaces for JSONL fields."""
+    return " ".join(_CONTROL_CHAR_RE.sub(" ", text).split())
+
+
 def emit_policy_decision(
     decisions_path: Path | None,
     *,
@@ -778,15 +786,16 @@ def emit_policy_decision(
     import decisions as _decisions
 
     ts_str = _iso_z(_utc_now(now)) if now is not None else None
+    clean_refs = [c for r in refs if (c := _sanitize_decision_text(str(r)))]
     return _decisions.append(
         decisions_path,
-        what=summary,
-        why=why,
-        undo=undo,
+        what=_sanitize_decision_text(summary),
+        why=_sanitize_decision_text(why),
+        undo=_sanitize_decision_text(undo),
         actor=actor,
         scope=scope,
         kind="policy",
-        refs=list(refs),
+        refs=clean_refs,
         now=ts_str,
     )
 

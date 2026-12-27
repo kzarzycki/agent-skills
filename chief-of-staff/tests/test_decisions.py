@@ -372,3 +372,33 @@ def test_diff_fence_outgrows_indented_backticks_and_an_empty_diff_is_refused(hom
     rec = json.loads((home / "tmp" / "loop" / "decisions-2026-11.jsonl").read_text().strip())
     assert rec["diff"] == "````diff\n" + md + "````"
     assert run(home, *args, "--diff", "").returncode == 1
+
+
+def test_append_jsonl_record_loops_on_short_os_write(home, monkeypatch):
+    """F3: _append_jsonl_record loops os.write until the full record is written."""
+    import os
+
+    mod = _load_decisions_module()
+    real_write = os.write
+    calls = 0
+
+    def short_write(fd: int, data) -> int:
+        nonlocal calls
+        calls += 1
+        chunk = bytes(data)[:7]
+        return real_write(fd, chunk)
+
+    monkeypatch.setattr(os, "write", short_write)
+    log_file = home / "tmp" / "loop" / "decisions.md"
+    mod.append(
+        log_file,
+        what="short-write test entry",
+        why="verify loop handles partial os.write calls",
+        undo="delete record",
+        now="2026-11-25T10:00:00Z",
+    )
+    assert calls > 1
+    jsonl_file = home / "tmp" / "loop" / "decisions-2026-11.jsonl"
+    rec = json.loads(jsonl_file.read_text(encoding="utf-8").strip())
+    assert rec["summary"] == "short-write test entry"
+    assert rec["why"] == "verify loop handles partial os.write calls"
