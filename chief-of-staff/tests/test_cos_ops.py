@@ -1490,3 +1490,260 @@ def test_cos_rules_update_refuses_archive_symlink_across_symlinked_projects(
     assert not absent_target.exists()
     assert ledger_path.read_text(encoding="utf-8") == before
     assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]
+
+
+def test_cos_decision_log_and_digest_structured_jsonl_parity(cos_home: Path) -> None:
+    """cos_decision_log and cos_decision_digest support structured JSONL fields and HTML/markdown grouping."""
+    ctx = CosOpsContext(home=cos_home)
+    res1 = dispatch_tool(
+        ctx,
+        "cos_decision_log",
+        {
+            "what": "Restarted cache daemon on worker host",
+            "why": "Disk cache reached 95%",
+            "undo": "Re-enable warm cache flag in host config",
+            "actor": "cos",
+            "scope": "global",
+            "kind": "ops",
+            "refs": ["https://example.test/ops/1", "host-a#cache"],
+            "now": "2026-11-30T22:00:00Z",
+        },
+    )
+    assert res1["logged"] is True
+    assert res1["kind"] == "ops"
+    assert res1["actor"] == "cos"
+    assert res1["scope"] == "global"
+    assert res1["refs"] == ["https://example.test/ops/1", "host-a#cache"]
+    assert res1["file"] == "decisions-2026-11.jsonl"
+
+    res2 = dispatch_tool(
+        ctx,
+        "cos_decision_log",
+        {
+            "what": "Delegated go on alpha#99",
+            "why": "Within standing policy",
+            "undo": "Revert commit on main",
+            "actor": "pm",
+            "scope": "alpha",
+            "kind": "delegated_go",
+            "refs": ["https://example.test/pr/99"],
+            "now": "2026-12-01T08:00:00Z",
+        },
+    )
+    assert res2["file"] == "decisions-2026-12.jsonl"
+
+    # Validation rejects invalid actor/kind/control chars
+    with pytest.raises(CosOpsError, match="--actor"):
+        ctx.cos_decision_log(what="w", why="y", undo="u", actor="unknown")
+    with pytest.raises(CosOpsError, match="--kind"):
+        ctx.cos_decision_log(what="w", why="y", undo="u", kind="routine_merge")
+    with pytest.raises(CosOpsError, match="control characters"):
+        ctx.cos_decision_log(what="bad\nline", why="y", undo="u")
+
+    md_dig = dispatch_tool(ctx, "cos_decision_digest", {"format": "markdown"})
+    assert md_dig["format"] == "markdown"
+    assert "### Delegated Go" in md_dig["digest"]
+    assert "### Ops" in md_dig["digest"]
+    assert md_dig["digest"].index("### Delegated Go") < md_dig["digest"].index("### Ops")
+
+    html_dig = dispatch_tool(ctx, "cos_decision_digest", {"format": "html"})
+    assert html_dig["format"] == "html"
+    assert html_dig["digest"].lstrip().startswith("<!doctype html>")
+    assert 'data-kind="delegated_go"' in html_dig["digest"]
+    assert 'data-kind="ops"' in html_dig["digest"]
+
+
+def test_cos_rules_update_auto_emits_policy_decisions_when_configured(
+    cos_home: Path, tmp_path: Path
+) -> None:
+    """cos_rules_update emits kind='policy' JSONL entries when decisions.file is configured and stays standalone otherwise."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    ctx.cos_rules_update(
+        action="add",
+        id="hold-deploys",
+        scope="global",
+        kind="temporary",
+        rule="Hold deploys during migration.",
+        source="owner chat 2026-11-25",
+        expires="2026-12-01T00:00:00Z",
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="update",
+        id="hold-deploys",
+        rule="Hold prod deploys during migration.",
+        reason="Narrowed to prod only",
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="supersede",
+        id="hold-deploys-v2",
+        scope="global",
+        kind="permanent",
+        rule="Require smoke test before prod deploy.",
+        source="owner chat 2026-11-25",
+        supersedes=["hold-deploys"],
+        now=now,
+    )
+    ctx.cos_rules_update(
+        action="retire",
+        id="hold-deploys-v2",
+        reason="Replaced by CI check",
+        now=now,
+    )
+
+    jsonl_path = cos_home / "decisions-2026-11.jsonl"
+    assert jsonl_path.is_file()
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 4
+    assert all(r["kind"] == "policy" and r["actor"] == "cos" for r in records)
+    assert [r["summary"].split()[0] for r in records] == [
+        "Added",
+        "Updated",
+        "Superseded",
+        "Retired",
+    ]
+
+    # Standalone home without decisions.file configured emits nothing
+    bare_home = tmp_path / "bare-rules-home"
+    bare_home.mkdir()
+    (bare_home / "cos.yml").write_text("board: board.md\n", encoding="utf-8")
+    bare_ctx = CosOpsContext(home=bare_home)
+    bare_ctx.cos_rules_update(
+        action="add",
+        id="standalone-rule",
+        scope="global",
+        kind="permanent",
+        rule="Keep standalone.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    assert not list(bare_home.rglob("decisions-*.jsonl"))
+
+
+def test_cos_decision_symlink_jail_blocks_before_io(cos_home: Path, tmp_path: Path) -> None:
+    """F1: monthly JSONL and lock symlinks escaping cos_home fail with SecurityError before I/O."""
+    from datetime import UTC, datetime
+
+    ctx = CosOpsContext(home=cos_home)
+    monthly = cos_home / "decisions-2026-09.jsonl"
+
+    # 1. cos_decision_log write path
+    outside_log = tmp_path / "outside-log.jsonl"
+    monthly.symlink_to(outside_log)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_log(
+            what="escape",
+            why="w",
+            undo="u",
+            now="2026-09-01T00:00:00Z",
+        )
+    assert not outside_log.exists()
+    monthly.unlink()
+
+    # 2. cos_decision_digest(mark_sent_via=...) write path
+    outside_sent = tmp_path / "outside-sent.jsonl"
+    monthly.symlink_to(outside_sent)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_digest(mark_sent_via="chat", now="2026-09-01T01:00:00Z")
+    assert not outside_sent.exists()
+    monthly.unlink()
+
+    # 3. cos_decision_digest read path (existing monthly symlink outside cos_home)
+    outside_read = tmp_path / "outside-read.jsonl"
+    outside_read.write_text(
+        json.dumps(
+            {
+                "ts": "2026-08-01T00:00:00Z",
+                "actor": "cos",
+                "scope": "global",
+                "kind": "ops",
+                "summary": "secret",
+                "why": "w",
+                "undo": "u",
+                "refs": [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monthly_read = cos_home / "decisions-2026-08.jsonl"
+    monthly_read.symlink_to(outside_read)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_digest()
+    monthly_read.unlink()
+
+    # 4. _emit_rule_policy_decision write path
+    outside_rule = tmp_path / "outside-rule.jsonl"
+    monthly.symlink_to(outside_rule)
+    with pytest.raises(SecurityError):
+        ctx._emit_rule_policy_decision(
+            scope="global",
+            summary="Added rule",
+            why="test",
+            undo="revert",
+            refs=["rules.yml#r1"],
+            now_dt=datetime(2026, 9, 1, 2, 0, tzinfo=UTC),
+        )
+    assert not outside_rule.exists()
+    monthly.unlink()
+
+    # 5. Lock path symlink escape
+    outside_lock = tmp_path / "outside.lock"
+    lock_link = cos_home / ".decisions.lock"
+    lock_link.symlink_to(outside_lock)
+    with pytest.raises(SecurityError):
+        ctx.cos_decision_log(
+            what="lock-escape",
+            why="w",
+            undo="u",
+            now="2026-09-01T03:00:00Z",
+        )
+    assert not outside_lock.exists()
+    lock_link.unlink()
+
+
+def test_cos_rules_update_handles_multiline_reason_and_source(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2: multi-line reason/source does not crash after rules.yml write, and LogError becomes CosOpsError."""
+    from datetime import UTC, datetime
+
+    import cos_ops.operations as ops
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    res = ctx.cos_rules_update(
+        action="add",
+        scope="global",
+        id="no-force-push",
+        kind="permanent",
+        rule="Never force push main",
+        source="owner chat\t2026-11-25\napproved",
+        reason="Line 1\nLine 2\r\nLine 3\t!",
+        now=now,
+    )
+    assert res["action"] == "add"
+    assert (cos_home / "rules.yml").is_file()
+    jsonl_path = cos_home / "decisions-2026-11.jsonl"
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    assert records[0]["kind"] == "policy"
+    assert records[0]["why"] == "Line 1 Line 2 Line 3 !"
+
+    # Also verify any LogError from emit_policy_decision is translated to CosOpsError
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise ops._decisions.LogError("simulated log error")
+
+    monkeypatch.setattr(ops._rules, "emit_policy_decision", _boom)
+    with pytest.raises(CosOpsError, match="simulated log error"):
+        ctx._emit_rule_policy_decision(
+            scope="global",
+            summary="Test",
+            why="Test",
+            undo="Undo",
+            refs=[],
+            now_dt=datetime(2026, 11, 25, 12, 5, tzinfo=UTC),
+        )

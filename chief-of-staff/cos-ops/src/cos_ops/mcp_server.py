@@ -67,7 +67,7 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "cos_decision_log",
-        "description": "Append a structured decision entry (what, why, undo) to the path-jailed decisions log.",
+        "description": "Append a structured JSONL decision entry (what, why, undo, actor, scope, kind, refs) to the path-jailed monthly decisions log.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -75,7 +75,15 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "why": {"type": "string"},
                 "undo": {"type": "string"},
                 "by": {"type": "string"},
+                "actor": {"type": "string", "enum": ["cos", "pm", "lead", "owner"]},
+                "scope": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": ["policy", "ops", "delegated_go", "exception"],
+                },
                 "ref": {"type": "string"},
+                "refs": {"type": "array", "items": {"type": "string"}},
+                "now": {"type": "string"},
             },
             "required": ["what", "why", "undo"],
             "additionalProperties": False,
@@ -83,12 +91,14 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "cos_decision_digest",
-        "description": "Draft the owner decision digest from the path-jailed decisions log and board.",
+        "description": "Draft the grouped owner decision digest (markdown or HTML) from the path-jailed monthly JSONL decisions log and board.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "all_entries": {"type": "boolean"},
                 "mark_sent_via": {"type": "string"},
+                "format": {"type": "string", "enum": ["markdown", "html"]},
+                "now": {"type": "string"},
             },
             "additionalProperties": False,
         },

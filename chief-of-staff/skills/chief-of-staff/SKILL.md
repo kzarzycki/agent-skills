@@ -105,6 +105,12 @@ it quoted.
   with `scripts/rules.py check`, read with `scripts/rules.py active --scope <scope>` (or
   `cos_rules_active`), manage via `cos_rules_update`, and prune expired or resolved entries with
   `scripts/rules.py prune` (wired into `scripts/hygiene.py`).
+- **Decision audit log (`decisions-YYYY-MM.jsonl`).** Reserve the monthly-rotated JSONL decision
+  log (`scripts/decisions.py` / `cos_decision_log`, with `kind`: `policy|ops|delegated_go|exception`)
+  for high-signal actions taken for the owner: policy/rule changes (auto-emitted from `rules.py`
+  and `cos_rules_update`), deploys/restarts, host config/cache ops, delegated high-risk/critical
+  approvals, and exceptions. Do not manually double-log routine PR merges or issue closures
+  already tracked on GitHub.
 - **Needing the owner less.** Each time you involve the owner (a question, an approval, an
   action only they can take), note its cause in the handover's Owner asks. When a cause repeats,
   propose what removes it as an issue: a line of project policy, a script, a clearer brief. An

@@ -25,6 +25,19 @@ URL_RE = re.compile(r"https?://[^\s<>\"')]+")
 REPO_REF_RE = re.compile(r"\b([\w.-]+/[\w.-]+)#\d+\b")
 
 DEFAULT_TARGET_LAG_DAYS = 3.0
+KIND_ORDER = ("policy", "delegated_go", "exception", "ops")
+KIND_LABELS = {
+    "policy": "Policy",
+    "delegated_go": "Delegated Go",
+    "exception": "Exceptions",
+    "ops": "Ops",
+}
+KIND_PILL_CLASSES = {
+    "policy": "p-info",
+    "delegated_go": "p-warn",
+    "exception": "p-bad",
+    "ops": "p-good",
+}
 
 
 @dataclass
@@ -409,14 +422,29 @@ def render_html(
     # Prepare Decision cards
     decision_rows: list[dict[str, Any]] = []
     for e in entries:
-        what = scrub(getattr(e, "what", ""))
+        what = scrub(getattr(e, "what", "") or getattr(e, "summary", ""))
         why = scrub(getattr(e, "why", "") or "(none)")
         undo = scrub(getattr(e, "undo", "") or no_undo_text)
-        by = scrub(getattr(e, "by", "") or "")
-        ref = scrub(getattr(e, "ref", "") or "")
+        raw_actor = getattr(e, "actor", "") or getattr(e, "by", "") or ""
+        by = scrub(raw_actor)
+        raw_refs = getattr(e, "refs", None)
+        if isinstance(raw_refs, list) and raw_refs:
+            refs = [scrub(str(r)) for r in raw_refs if str(r).strip()]
+        else:
+            single_ref = scrub(getattr(e, "ref", "") or "")
+            refs = [single_ref] if single_ref else []
+        ref = refs[0] if refs else ""
         diff = scrub(getattr(e, "diff", "") or "")
-        time_str = scrub(getattr(e, "time", "") or "")
-        proj = _infer_project(what, ref, repos_map)
+        time_str = scrub(getattr(e, "time", "") or getattr(e, "ts", "") or "")
+        raw_kind = (getattr(e, "kind", "") or "ops").strip().lower()
+        kind = scrub(raw_kind)
+        raw_scope = (getattr(e, "scope", "") or "").strip()
+        scope = scrub(raw_scope) if raw_scope else "global"
+        if scope and scope != "global":
+            proj = scope
+        else:
+            inferred = _infer_project(what, " ".join(refs), repos_map)
+            proj = inferred if inferred != "General" else "global"
         decision_rows.append(
             {
                 "time": time_str,
@@ -426,7 +454,10 @@ def render_html(
                 "missing_undo": not bool(getattr(e, "undo", "")),
                 "by": by,
                 "ref": ref,
+                "refs": refs,
                 "diff": diff,
+                "kind": kind,
+                "scope": scope,
                 "project": proj,
             }
         )
@@ -611,47 +642,93 @@ def render_html(
         + "</div>"
     )
 
-    # Collapsible Decision cards
+    # Collapsible Decision cards grouped by kind -> scope
     if decision_rows:
-        cards_html: list[str] = []
-        for idx, d in enumerate(decision_rows):
-            ref_html = ""
-            if d["ref"]:
-                if safe_ref := _safe_href(d["ref"]):
-                    ref_html = (
-                        f'<div><span class="k">Ref:</span> '
-                        f'<a href="{_esc(safe_ref)}" target="_blank" rel="noopener noreferrer">'
-                        f"{_esc(d['ref'])}</a></div>"
+        by_kind: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for row in decision_rows:
+            by_kind.setdefault(row["kind"], {}).setdefault(row["scope"], []).append(row)
+        ordered_kinds = [k for k in KIND_ORDER if k in by_kind] + sorted(
+            k for k in by_kind if k not in KIND_ORDER
+        )
+
+        groups_html: list[str] = []
+        card_idx = 0
+        for kind in ordered_kinds:
+            kind_label = KIND_LABELS.get(kind, kind.replace("_", " ").title())
+            kind_pill_cls = KIND_PILL_CLASSES.get(kind, "p-info")
+            scopes_map = by_kind[kind]
+            ordered_scopes = (["global"] if "global" in scopes_map else []) + sorted(
+                (s for s in scopes_map if s != "global"), key=str.lower
+            )
+            kind_total = sum(len(scopes_map[s]) for s in ordered_scopes)
+            scope_blocks: list[str] = []
+            for scope in ordered_scopes:
+                cards_html: list[str] = []
+                for d in scopes_map[scope]:
+                    ref_html = ""
+                    if d["refs"]:
+                        rendered_refs: list[str] = []
+                        for r_item in d["refs"]:
+                            if safe_ref := _safe_href(r_item):
+                                rendered_refs.append(
+                                    f'<a href="{_esc(safe_ref)}" target="_blank" rel="noopener noreferrer">'
+                                    f"{_esc(r_item)}</a>"
+                                )
+                            else:
+                                rendered_refs.append(_linkify(r_item))
+                        ref_lbl = "Ref:" if len(rendered_refs) == 1 else "Refs:"
+                        ref_html = (
+                            f'<div><span class="k">{ref_lbl}</span> '
+                            f"{', '.join(rendered_refs)}</div>"
+                        )
+                    diff_html = (
+                        f'<details class="diff-fold"><summary>Unified diff</summary>{_render_diff_html(d["diff"])}</details>'
+                        if d["diff"]
+                        else ""
                     )
-                else:
-                    ref_html = f'<div><span class="k">Ref:</span> {_linkify(d["ref"])}</div>'
-            diff_html = (
-                f'<details class="diff-fold"><summary>Unified diff</summary>{_render_diff_html(d["diff"])}</details>'
-                if d["diff"]
-                else ""
+                    undo_cls = "st-bad" if d["missing_undo"] else ""
+                    warn_badge = (
+                        ' <span class="pill p-bad">NO UNDO</span>' if d["missing_undo"] else ""
+                    )
+                    by_chip = f'<span class="chip">by {_esc(d["by"])}</span>' if d["by"] else ""
+                    refs_blob = " ".join(d["refs"])
+                    search_blob = (
+                        f"{d['kind']} {d['scope']} {d['project']} {d['what']} {d['why']} "
+                        f"{d['undo']} {d['by']} {refs_blob}"
+                    ).lower()
+                    open_attr = " open" if card_idx < 3 else ""
+                    card_idx += 1
+                    cards_html.append(
+                        f'<details class="decision-card filterable"{open_attr} '
+                        f'data-project="{_esc(d["project"])}" data-kind="{_esc(d["kind"])}" '
+                        f'data-scope="{_esc(d["scope"])}" data-search="{_esc(search_blob)}">'
+                        f"<summary>"
+                        f'<span class="dc-title">{_esc(d["what"])}{warn_badge}</span>'
+                        f'<span class="dc-meta">'
+                        f'<span class="pill {kind_pill_cls}">{_esc(kind_label)}</span>'
+                        f'<span class="chip">{_esc(d["scope"])}</span>'
+                        f'{by_chip}<span class="muted small">{_esc(d["time"])}</span></span>'
+                        f"</summary>"
+                        f'<div class="dc-body">'
+                        f'<div><span class="k">Why:</span> {_linkify(d["why"])}</div>'
+                        f'<div class="{undo_cls}"><span class="k">Undo:</span> {_linkify(d["undo"])}</div>'
+                        f"{ref_html}{diff_html}"
+                        f"</div></details>"
+                    )
+                scope_blocks.append(
+                    f'<div class="scope-group" data-scope="{_esc(scope)}">'
+                    f'<h4 class="group-scope">{_esc(scope)} '
+                    f'<span class="muted small">({len(scopes_map[scope])})</span></h4>'
+                    f"{''.join(cards_html)}</div>"
+                )
+            groups_html.append(
+                f'<div class="kind-group" data-kind="{_esc(kind)}">'
+                f'<h3 class="group-kind">'
+                f'<span class="pill {kind_pill_cls}">{_esc(kind_label)}</span> '
+                f'<span class="muted small">({kind_total})</span></h3>'
+                f"{''.join(scope_blocks)}</div>"
             )
-            undo_cls = "st-bad" if d["missing_undo"] else ""
-            warn_badge = ' <span class="pill p-bad">NO UNDO</span>' if d["missing_undo"] else ""
-            by_chip = f'<span class="chip">by {_esc(d["by"])}</span>' if d["by"] else ""
-            search_blob = (
-                f"{d['project']} {d['what']} {d['why']} {d['undo']} {d['by']} {d['ref']}".lower()
-            )
-            open_attr = " open" if idx < 3 else ""
-            cards_html.append(
-                f'<details class="decision-card filterable"{open_attr} '
-                f'data-project="{_esc(d["project"])}" data-search="{_esc(search_blob)}">'
-                f"<summary>"
-                f'<span class="dc-title">{_esc(d["what"])}{warn_badge}</span>'
-                f'<span class="dc-meta"><span class="chip">{_esc(d["project"])}</span>'
-                f'{by_chip}<span class="muted small">{_esc(d["time"])}</span></span>'
-                f"</summary>"
-                f'<div class="dc-body">'
-                f'<div><span class="k">Why:</span> {_linkify(d["why"])}</div>'
-                f'<div class="{undo_cls}"><span class="k">Undo:</span> {_linkify(d["undo"])}</div>'
-                f"{ref_html}{diff_html}"
-                f"</div></details>"
-            )
-        decisions_body = "".join(cards_html)
+        decisions_body = "".join(groups_html)
     else:
         decisions_body = '<div class="muted small">No decision was taken for you.</div>'
 
@@ -716,7 +793,11 @@ h1{{font-size:22px;font-weight:700;margin:0;letter-spacing:-.01em}}
 .data-tbl td.wrap{{overflow-wrap:anywhere}}
 .data-tbl td.actions{{white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap}}
 .pill{{display:inline-block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;padding:2px 8px;border-radius:999px;white-space:nowrap}}
-.p-good{{background:var(--good-bg);color:var(--good)}}.p-warn{{background:var(--warn-bg);color:var(--warn)}}.p-bad{{background:var(--bad-bg);color:var(--bad)}}
+.p-good{{background:var(--good-bg);color:var(--good)}}.p-warn{{background:var(--warn-bg);color:var(--warn)}}.p-bad{{background:var(--bad-bg);color:var(--bad)}}.p-info{{background:var(--code-bg);color:var(--accent)}}
+.kind-group{{margin-bottom:16px}}.kind-group:last-child{{margin-bottom:0}}
+.group-kind{{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13.5px;font-weight:700}}
+.scope-group{{margin:0 0 10px 4px;padding-left:10px;border-left:2px solid var(--line)}}
+.group-scope{{margin:0 0 6px;font-size:12.5px;font-weight:650;color:var(--t2)}}
 .chip{{display:inline-flex;align-items:center;font-size:11.5px;padding:1px 7px;border-radius:6px;background:var(--code-bg);color:var(--t2);white-space:nowrap}}
 .btn{{display:inline-flex;align-items:center;font-size:12px;font-weight:600;padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:var(--card2);color:var(--accent);white-space:nowrap}}
 .btn:hover{{border-color:var(--accent);text-decoration:none}}
@@ -826,6 +907,14 @@ footer{{margin-top:18px;font-size:12.5px;color:var(--t2);text-align:center}}
       const txt = el.getAttribute("data-search") || "";
       const show = (activeProj === "all" || p === activeProj) && (!q || txt.includes(q));
       el.classList.toggle("hidden", !show);
+    }});
+    document.querySelectorAll(".scope-group").forEach(function(sg){{
+      const anyVisible = sg.querySelector(".decision-card:not(.hidden)") !== null;
+      sg.classList.toggle("hidden", !anyVisible);
+    }});
+    document.querySelectorAll(".kind-group").forEach(function(kg){{
+      const anyVisible = kg.querySelector(".scope-group:not(.hidden)") !== null;
+      kg.classList.toggle("hidden", !anyVisible);
     }});
   }}
   document.getElementById("project-tabs").addEventListener("click", function(ev){{

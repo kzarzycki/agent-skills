@@ -1613,3 +1613,103 @@ def test_prune_refuses_archive_targeting_symlinked_live_ledger_alias(tmp_path: P
             tmp_path,
             [(other_alias, "bravo")],
         )
+
+
+def test_prune_auto_emits_policy_decisions_only_when_configured_and_not_dry_run(
+    tmp_path: Path,
+) -> None:
+    """rules.py prune emits kind='policy' JSONL entries when decisions.file is configured (#5495)."""
+    # 1. Standalone home (no cos.yml / decisions.file) emits nothing
+    standalone = tmp_path / "standalone"
+    _write_yaml(
+        standalone / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-standalone",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Temp pause.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    res_standalone = rules.prune_home(standalone, now=NOW, no_forge=True)
+    assert [r["id"] for r in res_standalone["archived"]] == ["expired-standalone"]
+    assert not list(standalone.rglob("decisions-*.jsonl"))
+
+    # 2. Configured home: dry-run emits nothing; real prune emits kind='policy'
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    (configured / "cos.yml").write_text("decisions:\n  file: log/decisions.md\n", encoding="utf-8")
+    _write_yaml(
+        configured / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-temp",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Temp freeze.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-20T00:00:00Z",
+                }
+            ]
+        },
+    )
+    _write_yaml(
+        configured / "projects" / "alpha" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "wa-closed",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Workaround for closed bug.",
+                    "source": "example/alpha#77",
+                    "until_closed": "example/alpha#77",
+                }
+            ]
+        },
+    )
+
+    dry = rules.prune_home(configured, now=NOW, dry_run=True, forge_checker=lambda ref: "closed")
+    assert len(dry["archived"]) == 2
+    jsonl_path = configured / "tmp" / "loop" / "log" / "decisions-2026-11.jsonl"
+    assert not jsonl_path.exists()
+
+    real = rules.prune_home(configured, now=NOW, forge_checker=lambda ref: "closed")
+    assert len(real["archived"]) == 2
+    assert jsonl_path.is_file()
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 2
+    assert all(r["kind"] == "policy" and r["actor"] == "cos" for r in records)
+    by_scope = {r["scope"]: r for r in records}
+    assert "expired-temp" in by_scope["global"]["summary"]
+    assert "wa-closed" in by_scope["alpha"]["summary"]
+    assert "example/alpha#77" in by_scope["alpha"]["refs"]
+
+
+def test_emit_policy_decision_sanitizes_control_chars_and_multiline_fields(tmp_path: Path) -> None:
+    """F2: emit_policy_decision collapses newlines, tabs, and control chars before JSONL append."""
+    dec_path = tmp_path / "decisions.md"
+    rules.emit_policy_decision(
+        dec_path,
+        scope="global",
+        summary="Pruned rule\tr1\n(expired)",
+        why="Line 1\nLine 2\r\nLine 3\x00end",
+        undo="Restore\tr1\nfrom archive",
+        actor="cos",
+        refs=["rules.yml#r1\n", "  archive/rules.yml\t"],
+        now="2026-11-25T12:00:00Z",
+    )
+    jsonl_path = tmp_path / "decisions-2026-11.jsonl"
+    records = [json.loads(ln) for ln in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["summary"] == "Pruned rule r1 (expired)"
+    assert rec["why"] == "Line 1 Line 2 Line 3 end"
+    assert rec["undo"] == "Restore r1 from archive"
+    assert rec["refs"] == ["rules.yml#r1", "archive/rules.yml"]

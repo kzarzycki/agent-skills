@@ -39,8 +39,7 @@ project's own limits and merge rules sit in the node folder's instructions, wher
   re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
   duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an
   owner card only when you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
-- **Decision log**: a decision you take for the owner while they are away goes in your node's log with how to undo it
-  (`scripts/decisions.py`).
+- **Decision log**: reserve your node's monthly-rotated JSONL decision log (`scripts/decisions.py` / `cos_decision_log`) for high-signal actions taken for the owner — policy/rule changes, deploys/restarts, host config/cache ops, delegated high-risk/critical approvals, and exceptions — each with how to undo it. Do not manually double-log routine PR merges or issue closures already tracked on GitHub.
 - **Rule ledger**: keep standing rules, temporary pauses and workarounds in typed `rules.yml` (never board prose) and read inherited active rules via `scripts/rules.py active --home ../.. --scope <scope>` (from `projects/<scope>`, omitting `--home` also auto-detects the coordinator root).
 - **Compaction hygiene**: keep durable state in `board.md`/repo files and `/compact` focus to a ~5–10 line pointer (SKILL.md, Compaction hygiene).
 

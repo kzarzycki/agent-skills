@@ -572,6 +572,19 @@ class CosOpsContext:
 
     # ── 5. cos_decision_log ────────────────────────────────────────────────
 
+    def _jail_decision_write_paths(self, log_path: Path, ts: str) -> Path:
+        """Jail *log_path*, its advisory lock path, and its monthly JSONL target for *ts*."""
+        _jail_path(log_path, self.home)
+        lock_path = log_path.parent / f".{_decisions._base_stem(log_path)}.lock"
+        _jail_path(lock_path, self.home)
+        return _jail_path(_decisions.monthly_path(log_path, ts), self.home)
+
+    def _jail_decision_read_paths(self, log_path: Path) -> None:
+        """Jail *log_path* and every discovered monthly JSONL file beside it."""
+        _jail_path(log_path, self.home)
+        for monthly in _decisions.discover_monthly_files(log_path):
+            _jail_path(monthly, self.home)
+
     def cos_decision_log(
         self,
         *,
@@ -579,17 +592,49 @@ class CosOpsContext:
         why: str,
         undo: str,
         by: str = "",
+        actor: str | None = None,
+        scope: str | None = None,
+        kind: str | None = None,
         ref: str = "",
+        refs: list[str] | None = None,
+        now: str | None = None,
     ) -> dict[str, Any]:
         values = self.load_values()
         log_path = self._decisions_path(values)
-        entry = _APPEND_DECISION(log_path, what=what, why=why, undo=undo, by=by, ref=ref)
+        try:
+            ts = _decisions._now(now)
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
+        written = self._jail_decision_write_paths(log_path, ts)
+        try:
+            entry = _APPEND_DECISION(
+                log_path,
+                what=what,
+                why=why,
+                undo=undo,
+                by=by,
+                actor=actor,
+                scope=scope,
+                kind=kind,
+                ref=ref,
+                refs=refs,
+                now=ts,
+            )
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
         return {
             "logged": True,
+            "ts": entry.time,
             "time": entry.time,
+            "actor": entry.actor,
+            "scope": entry.scope,
+            "kind": entry.kind,
+            "summary": entry.what,
             "what": entry.what,
             "why": entry.why,
             "undo": entry.undo,
+            "refs": entry.refs,
+            "file": str(written.relative_to(self.home.resolve())),
         }
 
     # ── 6. cos_decision_digest ─────────────────────────────────────────────
@@ -599,16 +644,36 @@ class CosOpsContext:
         *,
         all_entries: bool = False,
         mark_sent_via: str | None = None,
+        format: str = "markdown",
+        now: str | None = None,
     ) -> dict[str, Any]:
+        if format not in ("markdown", "html"):
+            raise CosOpsError(
+                f"Unsupported digest format {format!r} (expected 'markdown' or 'html')."
+            )
         values = self.load_values()
         log_path = self._decisions_path(values)
         self._board_path(values)
-        draft = _DIGEST_DECISIONS(values, include_sent=all_entries)
-        marked = False
+        self._jail_decision_read_paths(log_path)
+        ts: str | None = None
         if mark_sent_via:
-            _MARK_SENT_DECISIONS(log_path, mark_sent_via)
-            marked = True
-        return {"digest": draft, "marked_sent": marked}
+            try:
+                ts = _decisions._now(now)
+            except _decisions.LogError as exc:
+                raise CosOpsError(str(exc)) from exc
+            self._jail_decision_write_paths(log_path, ts)
+        try:
+            if format == "html":
+                draft = _decisions.digest_as_html(values, include_sent=all_entries, forks=[])
+            else:
+                draft = _DIGEST_DECISIONS(values, include_sent=all_entries)
+            marked = False
+            if mark_sent_via:
+                _MARK_SENT_DECISIONS(log_path, mark_sent_via, now=ts)
+                marked = True
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
+        return {"digest": draft, "format": format, "marked_sent": marked}
 
     # ── 7. cos_registry_list ───────────────────────────────────────────────
 
@@ -771,6 +836,45 @@ class CosOpsContext:
             payload["rules"] = entries
             _rules._atomic_write_yaml(jailed, payload)
 
+    def _configured_decisions_path(self) -> Path | None:
+        """Return jailed ``decisions.file`` if explicitly configured in values, else None."""
+        try:
+            values = self.load_values()
+            if values.is_set("decisions.file"):
+                return self._decisions_path(values)
+        except Exception:  # noqa: BLE001 — keep rules mutations standalone when values lack decisions
+            return None
+        return None
+
+    def _emit_rule_policy_decision(
+        self,
+        *,
+        scope: str,
+        summary: str,
+        why: str,
+        undo: str,
+        refs: list[str],
+        now_dt: datetime,
+    ) -> None:
+        dec_path = self._configured_decisions_path()
+        if dec_path is None:
+            return
+        ts_str = _rules._iso_z(now_dt)
+        self._jail_decision_write_paths(dec_path, ts_str)
+        try:
+            _rules.emit_policy_decision(
+                dec_path,
+                scope=scope,
+                summary=summary,
+                why=why,
+                undo=undo,
+                actor="cos",
+                refs=refs,
+                now=ts_str,
+            )
+        except _decisions.LogError as exc:
+            raise CosOpsError(str(exc)) from exc
+
     def cos_rules_list(
         self,
         *,
@@ -929,6 +1033,14 @@ class CosOpsContext:
                     entries, container_kind, wrapper = [], "dict", {"rules": []}
                 entries.append(norm)
                 self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                self._emit_rule_policy_decision(
+                    scope=norm["scope"],
+                    summary=f"Added rule {norm['id']} ({norm['kind']})",
+                    why=(reason or "").strip() or f"Source: {norm['source']}",
+                    undo=f"Retire rule {norm['id']} from {rel}",
+                    refs=[f"{rel}#{norm['id']}"],
+                    now_dt=now_dt,
+                )
                 return {"action": "add", "file": rel, "rule": norm}
 
             if action == "update":
@@ -972,6 +1084,14 @@ class CosOpsContext:
                 _check_proposed_conflicts(replaced=(target_path, idx, rel, norm))
                 entries[idx] = norm
                 self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                self._emit_rule_policy_decision(
+                    scope=norm["scope"],
+                    summary=f"Updated rule {norm['id']} ({norm['kind']})",
+                    why=(reason or "").strip() or f"Source: {norm['source']}",
+                    undo=f"Revert rule {norm['id']} in {rel}",
+                    refs=[f"{rel}#{norm['id']}"],
+                    now_dt=now_dt,
+                )
                 return {"action": "update", "file": rel, "rule": norm}
 
             if action == "retire":
@@ -1008,11 +1128,20 @@ class CosOpsContext:
                     raise CosOpsError(f"Failed to archive rule {cleaned_id!r}: {exc}") from exc
                 del entries[idx]
                 self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                archive_rel = str(archive_path.relative_to(root))
+                self._emit_rule_policy_decision(
+                    scope=old_norm["scope"],
+                    summary=f"Retired rule {cleaned_id} ({old_norm['kind']})",
+                    why=archive_reason,
+                    undo=f"Restore rule {cleaned_id} from {archive_rel} to {rel}",
+                    refs=[f"{rel}#{cleaned_id}", archive_rel],
+                    now_dt=now_dt,
+                )
                 return {
                     "action": "retire",
                     "id": cleaned_id,
                     "file": rel,
-                    "archive_file": str(archive_path.relative_to(root)),
+                    "archive_file": archive_rel,
                 }
 
             # action == "supersede"
@@ -1083,6 +1212,20 @@ class CosOpsContext:
                 entries, container_kind, wrapper = [], "dict", {"rules": []}
             entries.append(norm)
             self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+            sup_refs = [f"{rel}#{norm['id']}"]
+            if archive_rel:
+                sup_refs.append(archive_rel)
+            undo_sup = f"Retire {norm['id']} from {rel}"
+            if archive_rel and retired_ids:
+                undo_sup += f" and restore {', '.join(retired_ids)} from {archive_rel}"
+            self._emit_rule_policy_decision(
+                scope=norm["scope"],
+                summary=f"Superseded {', '.join(retired_ids) or 'rules'} with {norm['id']}",
+                why=(reason or "").strip() or f"Source: {norm['source']}",
+                undo=undo_sup,
+                refs=sup_refs,
+                now_dt=now_dt,
+            )
             return {
                 "action": "supersede",
                 "file": rel,
