@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.218 - 2026-12-27
+
+- perf(gatekeeper): disable hooks (-c core.hooksPath=/dev/null) and reuse one detached worktree per base commit in select_picks() (#5600).
+
 ## 0.37.217 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
