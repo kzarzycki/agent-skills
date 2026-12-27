@@ -1966,7 +1966,7 @@ def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
                 released.append(pin_target(pull) is not None)
             return released[0]
         if not released_full:
-            released_full.append(_full_pin_target(pull) is not None)
+            released_full.append(full_pin_target(pull) is not None)
         return released_full[0]
 
     # each commit's author and committer login; None for no GitHub account
@@ -5041,11 +5041,12 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
             selected = None
         if not set(head_selected).issubset(packages):
             return None  # a selected package in apm.yml is missing from head lock or at a different commit
-        if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
-            return None
         base_lock = file_at(pull["baseRefOid"], "apm.lock.yaml")
         base = pinned_pack(base_lock)
-        if not _lock_only_bumps_pack(base_lock, head_lock or "", commit):
+        base_pack_packages = set(base[2]) if base else set()
+        if not set(packages).issubset(set(head_selected) | base_pack_packages):
+            return None  # newly introduced lock-only PACK_REPO package not selected in apm.yml
+        if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
             return None
         released = tag_tree(PACK_REPO, tag)
         placed = tree(
@@ -5071,7 +5072,22 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
     ):
         return None
     files = released[1]
-    if not deployed_is_tag(deployed, packages, files, placed, base_placed, selected=selected):
+    if not deployed_is_tag(
+        deployed,
+        packages,
+        files,
+        placed,
+        base_placed,
+        selected=selected,
+        base_deployed=base[3] if base else None,
+    ):
+        return None
+    try:
+        if not _lock_only_bumps_pack(
+            base_lock, head_lock or "", commit, ref, tag, files, set(head_selected)
+        ):
+            return None
+    except (ValueError, KeyError, TypeError, yaml.YAMLError):
         return None
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
@@ -5146,14 +5162,8 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     return _pin_target(pull, allow_subset=True)
 
 
-_DEFAULT_PIN_TARGET = pin_target
-
-
-def _full_pin_target(pull: dict[str, Any]) -> str | None:
-    """Full-package pin_target proof (disallowing subset selection outside `verifier: tag-pin` lanes), while still
-    honoring test monkeypatches of `pin_target`."""
-    if pin_target is not _DEFAULT_PIN_TARGET:
-        return pin_target(pull)
+def full_pin_target(pull: dict[str, Any]) -> str | None:
+    """Full-package pin_target proof (disallowing subset selection outside `verifier: tag-pin` lanes)."""
     return _pin_target(pull, allow_subset=False)
 
 
@@ -5165,12 +5175,14 @@ def deployed_is_tag(
     base_placed: dict[str, tuple[str, str]] | None = None,
     *,
     selected: dict[str, set[str] | None] | None = None,
+    base_deployed: list[tuple[str, str]] | None = None,
 ) -> bool:
-    """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
-    entry that maps to the pack (VENDORED) is in the tag with the same blob SHA and regular git file mode (`100644` or
-    `100755`; or equals the tag's root LICENSE when it is a LICENSE apm copies directly into a skill folder: #5023),
-    each such entry names a file in the head's tree (or is skipped when `base_placed` is given and the path is absent
-    from both trees: #5024), and completeness holds for every package in `packages`:
+    """Whether the head's deployed pack files, in the diff or not, are the tag's: every entry in `deployed` must map
+    to a pack path (VENDORED or PACKAGED via `tag_source`; unmapped paths are refused), every file under it must be in
+    the tag with the same blob SHA and regular git file mode (`100644` or `100755`; or equal the tag's root LICENSE
+    when it is a LICENSE apm copies directly into a skill folder: #5023), each such entry names a file in the head's
+    tree (or is skipped when `base_placed` is given and neither the head lock roots nor `base_deployed` roots have
+    tracked files in either tree: #5024), and completeness holds for every package in `packages`:
     - For a full package (`selected` is None or `selected.get(virtual)` is None), every skill with a `SKILL.md` that
       the tag ships under `<virtual>/skills/` must be deployed with all its files present (a `skills/<name>/` folder
       with no `SKILL.md`, such as script-only forwarders, is no skill and need not be deployed: #4445).
@@ -5182,8 +5194,7 @@ def deployed_is_tag(
     checked for completeness even when it has no entries (a lock that empties a package's `deployed_files` fails).
     `tagged` is tag_tree()'s files, `placed` tree()'s. A package-namespaced entry (PACKAGED: a hooks-only package's
     `.claude/hooks/<package>/...`, which has no SKILL.md) is read the same way against `<package>/` in the tag
-    (tag_source), verifying both regular file mode and blob SHA, with no completeness check (#4419). Any other entry
-    is none of the pack's files and is skipped."""
+    (tag_source), verifying both regular file mode and blob SHA, with no completeness check (#4419)."""
 
     def in_tree(tree_files: dict[str, tuple[str, str]], entry: str) -> bool:
         return any(p == entry or p.startswith(f"{entry}/") for p in tree_files)
@@ -5195,18 +5206,23 @@ def deployed_is_tag(
             return True
         return is_skill_license(entry) and "LICENSE" in tagged
 
-    mapped = [
+    if any(tag_source(virtual, entry) is None for virtual, entry in deployed):
+        return False
+    base_mapped = [
         (virtual, entry)
-        for virtual, entry in deployed
-        if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is not None
+        for virtual, entry in (base_deployed or ())
+        if tag_source(virtual, entry) is not None
     ]
     uncommitted = (
         base_placed is not None
-        and bool(mapped)
-        and not any(in_tree(placed, entry) or in_tree(base_placed, entry) for _, entry in mapped)
+        and bool(deployed)
+        and not any(
+            in_tree(placed, entry) or in_tree(base_placed, entry)
+            for _, entry in [*deployed, *base_mapped]
+        )
     )
     for virtual, entry in deployed:
-        if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is None:
+        if VENDORED.fullmatch(entry):
             continue
         here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
         if not here:
@@ -5600,6 +5616,8 @@ def _manifest_only_bumps_pack(
         if set(head_data) != {"dependencies"} or set(head_deps) != {"apm"}:
             return False
         for entry in head_apm:
+            if isinstance(entry, dict) and not set(entry).issubset({"git", "ref", "skills"}):
+                return False
             parsed = _parse_pack_entry(entry)
             if parsed is None:
                 return False
@@ -5642,16 +5660,14 @@ def _manifest_only_bumps_pack(
             head_target, head_sep, _ = head_entry.partition("#")
             if base_target != head_target:
                 return False
-            if head_entry != base_entry and (not head_sep or head_ref not in allowed):
+            if not head_sep or head_ref not in allowed:
                 return False
         elif isinstance(base_entry, dict) and isinstance(head_entry, dict):
             base_rest = {k: v for k, v in base_entry.items() if k != "ref"}
             head_rest = {k: v for k, v in head_entry.items() if k != "ref"}
             if not _strict_equal(base_rest, head_rest):
                 return False
-            if not _strict_equal(base_entry.get("ref"), head_entry.get("ref")) and (
-                not isinstance(head_entry.get("ref"), str) or head_ref not in allowed
-            ):
+            if not isinstance(head_entry.get("ref"), str) or head_ref not in allowed:
                 return False
         else:
             return False
@@ -5659,12 +5675,111 @@ def _manifest_only_bumps_pack(
 
 
 LOCK_GENERATED_KEYS = frozenset({"apm_version", "generated_at"})
+LOCK_DEP_IDENTITY_KEYS = frozenset(
+    {
+        "repo_url",
+        "name",
+        "host",
+        "virtual_path",
+        "is_virtual",
+        "package_type",
+        "package_targets",
+        "skill_subset",
+    }
+)
+LOCK_DEP_GENERATED_KEYS = frozenset(
+    {
+        "resolved_commit",
+        "resolved_ref",
+        "resolved_at",
+        "version",
+        "content_hash",
+        "carried_licenses",
+        "deployed_files",
+        "deployed_file_hashes",
+    }
+)
+LOCK_DEP_ALLOWED_KEYS = LOCK_DEP_IDENTITY_KEYS | LOCK_DEP_GENERATED_KEYS
+DEPLOYMENT_RECORD_KEYS = frozenset(
+    {"kind", "target", "value", "runtime", "scope", "owners", "active_owner", "content_hash"}
+)
 
 
-def _lock_only_bumps_pack(base_lock: str | None, head_lock: str, commit: str) -> bool:
-    """Whether `head_lock` differs from `base_lock` ONLY in generated metadata (`apm_version`, `generated_at`) and
-    bumped `PACK_REPO` entries resolved at `commit`. Every non-`PACK_REPO` dependency and top-level non-generated field
-    must be strictly unchanged, and no unrelated or stale-commit lock dependency may be added or modified."""
+def _is_pack_deployment(rec: dict[str, Any]) -> bool:
+    prefix = f"{PACK_REPO}/"
+    owners = rec.get("owners")
+    active_owner = rec.get("active_owner")
+    return (
+        isinstance(owners, list)
+        and bool(owners)
+        and all(isinstance(o, str) and o.startswith(prefix) for o in owners)
+        and isinstance(active_owner, str)
+        and active_owner.startswith(prefix)
+    )
+
+
+def _deployments_only_bump_pack(
+    base_deploys: list[dict[str, Any]],
+    head_deploys: list[dict[str, Any]],
+    verified_pkg_files: dict[str, set[str]],
+    verified_pkg_hashes: dict[str, dict[str, str] | None],
+    stale_pack_vps: set[str],
+) -> bool:
+    """Validate APM v4 top-level `deployments` records: non-`PACK_REPO` records stay strictly identical between base
+    and head, stale `PACK_REPO` records stay verbatim from base, and bumped `PACK_REPO` records must match the
+    verified head lock's `deployed_files` and `deployed_file_hashes` with no extra keys."""
+    prefix = f"{PACK_REPO}/"
+    base_pack = [r for r in base_deploys if _is_pack_deployment(r)]
+    base_other = [r for r in base_deploys if not _is_pack_deployment(r)]
+    head_pack = [r for r in head_deploys if _is_pack_deployment(r)]
+    head_other = [r for r in head_deploys if not _is_pack_deployment(r)]
+    if not _strict_equal(base_other, head_other):
+        return False
+    for rec in head_pack:
+        rec_pkgs = [o.removeprefix(prefix) for o in rec["owners"]]
+        if all(pkg in stale_pack_vps for pkg in rec_pkgs):
+            if not any(_strict_equal(rec, b) for b in base_pack):
+                return False
+            continue
+        if not set(rec).issubset(DEPLOYMENT_RECORD_KEYS):
+            return False
+        if rec.get("kind") != "project-relative":
+            return False
+        if rec["active_owner"] not in rec["owners"]:
+            return False
+        value = rec.get("value")
+        if not isinstance(value, str):
+            return False
+        content_hash = rec.get("content_hash")
+        if content_hash is not None and not isinstance(content_hash, str):
+            return False
+        for pkg in rec_pkgs:
+            if pkg not in verified_pkg_files or value not in verified_pkg_files[pkg]:
+                return False
+            pkg_hashes = verified_pkg_hashes.get(pkg)
+            if pkg_hashes is not None:
+                if content_hash is None:
+                    if value in pkg_hashes:
+                        return False
+                elif pkg_hashes.get(value) != content_hash:
+                    return False
+    return True
+
+
+def _lock_only_bumps_pack(
+    base_lock: str | None,
+    head_lock: str,
+    commit: str,
+    ref: str,
+    tag: str,
+    tagged: dict[str, tuple[str, str]],
+    selected_pkgs: set[str] | None = None,
+) -> bool:
+    """Whether `head_lock` differs from `base_lock` ONLY in generated metadata (`apm_version`, `generated_at`),
+    bumped `PACK_REPO` entries resolved at `commit` (with verified `resolved_ref`, allowed keys, unchanged non-generated
+    fields, and verified `deployed_files`/`deployed_file_hashes`), and verified `PACK_REPO` entries in APM v4's
+    top-level `deployments` list. Every non-`PACK_REPO` dependency, deployment record, and top-level non-generated
+    field must be strictly unchanged, and no unrelated or stale-commit lock dependency may be added or modified."""
     head_data = _load_yaml_strict(head_lock)
     if not isinstance(head_data, dict):
         return False
@@ -5672,15 +5787,77 @@ def _lock_only_bumps_pack(base_lock: str | None, head_lock: str, commit: str) ->
     head_deps = [] if raw_head_deps is None else raw_head_deps
     if not isinstance(head_deps, list) or not all(isinstance(d, dict) for d in head_deps):
         return False
-    if base_lock is None:
-        if not set(head_data).issubset(
-            {"lockfile_version", "manifest_targets", "dependencies", *LOCK_GENERATED_KEYS}
+
+    def hash_path_in_tag(virtual: str, path: str) -> bool:
+        if (want := tag_source(virtual, path)) is None:
+            return False
+        return want in tagged or (is_skill_license(path) and "LICENSE" in tagged)
+
+    verified_pkg_files: dict[str, set[str]] = {}
+    verified_pkg_hashes: dict[str, dict[str, str] | None] = {}
+    head_matched = [
+        d
+        for d in head_deps
+        if _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() == commit.lower()
+    ]
+    for dep in head_matched:
+        vp = dep["virtual_path"]
+        if not set(dep).issubset(LOCK_DEP_ALLOWED_KEYS):
+            return False
+        dep_ref = dep.get("resolved_ref")
+        if (
+            (selected_pkgs is None or vp in selected_pkgs)
+            and dep_ref is not None
+            and (not isinstance(dep_ref, str) or dep_ref not in _allowed_pack_refs(vp, ref, tag))
         ):
             return False
-        return all(
-            _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() == commit.lower()
-            for d in head_deps
-        )
+        raw_files = dep.get("deployed_files")
+        if raw_files is not None and (
+            not isinstance(raw_files, list) or not all(isinstance(p, str) for p in raw_files)
+        ):
+            return False
+        dep_files = list(raw_files or [])
+        if any(tag_source(vp, p) is None for p in dep_files):
+            return False
+        raw_hashes = dep.get("deployed_file_hashes")
+        if raw_hashes is not None:
+            if not isinstance(raw_hashes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in raw_hashes.items()
+            ):
+                return False
+            for path in raw_hashes:
+                if not hash_path_in_tag(vp, path):
+                    return False
+                if not any(path == entry or path.startswith(f"{entry}/") for entry in dep_files):
+                    return False
+        verified_pkg_files[vp] = set(dep_files)
+        verified_pkg_hashes[vp] = dict(raw_hashes) if raw_hashes is not None else None
+
+    if base_lock is None:
+        if not set(head_data).issubset(
+            {
+                "lockfile_version",
+                "manifest_targets",
+                "dependencies",
+                "deployments",
+                *LOCK_GENERATED_KEYS,
+            }
+        ):
+            return False
+        if len(head_matched) != len(head_deps):
+            return False
+        if "deployments" in head_data:
+            raw_head_deploys = head_data.get("deployments")
+            if raw_head_deploys is not None and not (
+                isinstance(raw_head_deploys, list)
+                and all(isinstance(r, dict) for r in raw_head_deploys)
+            ):
+                return False
+            if not _deployments_only_bump_pack(
+                [], raw_head_deploys or [], verified_pkg_files, verified_pkg_hashes, set()
+            ):
+                return False
+        return True
     base_data = _load_yaml_strict(base_lock)
     if not isinstance(base_data, dict):
         return False
@@ -5688,12 +5865,9 @@ def _lock_only_bumps_pack(base_lock: str | None, head_lock: str, commit: str) ->
     base_deps = [] if raw_base_deps is None else raw_base_deps
     if not isinstance(base_deps, list) or not all(isinstance(d, dict) for d in base_deps):
         return False
-    base_top = {
-        k: v for k, v in base_data.items() if k != "dependencies" and k not in LOCK_GENERATED_KEYS
-    }
-    head_top = {
-        k: v for k, v in head_data.items() if k != "dependencies" and k not in LOCK_GENERATED_KEYS
-    }
+    ignored_top = {"dependencies", "deployments", *LOCK_GENERATED_KEYS}
+    base_top = {k: v for k, v in base_data.items() if k not in ignored_top}
+    head_top = {k: v for k, v in head_data.items() if k not in ignored_top}
     if not _strict_equal(base_top, head_top):
         return False
     base_other = [d for d in base_deps if not _is_pack_lock_dep(d)]
@@ -5701,12 +5875,44 @@ def _lock_only_bumps_pack(base_lock: str | None, head_lock: str, commit: str) ->
     if not _strict_equal(base_other, head_other):
         return False
     base_pack = [d for d in base_deps if _is_pack_lock_dep(d)]
+    base_pack_by_vp = {d["virtual_path"]: d for d in base_pack}
+    for dep in head_matched:
+        if dep["virtual_path"] in base_pack_by_vp:
+            bd = base_pack_by_vp[dep["virtual_path"]]
+            base_rest = {k: v for k, v in bd.items() if k not in LOCK_DEP_GENERATED_KEYS}
+            head_rest = {k: v for k, v in dep.items() if k not in LOCK_DEP_GENERATED_KEYS}
+            if not _strict_equal(base_rest, head_rest):
+                return False
     head_stale = [
         d
         for d in head_deps
         if _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() != commit.lower()
     ]
-    return all(any(_strict_equal(d, bd) for bd in base_pack) for d in head_stale)
+    if not all(any(_strict_equal(d, bd) for bd in base_pack) for d in head_stale):
+        return False
+    if "deployments" in base_data or "deployments" in head_data:
+        raw_base_deploys = base_data.get("deployments")
+        raw_head_deploys = head_data.get("deployments")
+        if raw_base_deploys is not None and not (
+            isinstance(raw_base_deploys, list)
+            and all(isinstance(r, dict) for r in raw_base_deploys)
+        ):
+            return False
+        if raw_head_deploys is not None and not (
+            isinstance(raw_head_deploys, list)
+            and all(isinstance(r, dict) for r in raw_head_deploys)
+        ):
+            return False
+        stale_pack_vps = {d["virtual_path"] for d in head_stale}
+        if not _deployments_only_bump_pack(
+            raw_base_deploys or [],
+            raw_head_deploys or [],
+            verified_pkg_files,
+            verified_pkg_hashes,
+            stale_pack_vps,
+        ):
+            return False
+    return True
 
 
 def counts(lines: dict[str, str]) -> tuple[int, int] | None:
@@ -8552,7 +8758,7 @@ def machine_made(pull: dict[str, Any], loop: str | None) -> bool:
     lanes via `bot_waives`). Such a PR names no issue and needs none. A `branch` section alone is not enough, since it
     vouches only for the paths, not the change; and the release fold, which only CI's `release-verify` checks, still
     names its issue. Read only when the PR names no issue, since both read the forge."""
-    return mechanical(pull, loop) is None or _full_pin_target(pull) is not None
+    return mechanical(pull, loop) is None or full_pin_target(pull) is not None
 
 
 def closes_nothing(
@@ -8571,7 +8777,7 @@ def closes_nothing(
     if any(i["number"] in mine and str(i.get("state", "OPEN")).upper() in live for i in issues):
         return []
     if (
-        _full_pin_target(pull) is not None
+        full_pin_target(pull) is not None
     ):  # a verified full-package release pin bump has no issue to close
         return []
     # a bot's PR, the release fold among them, finishes no issue of its own

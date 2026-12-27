@@ -206,10 +206,11 @@ To auto-land Renovate pack-bump PRs without an issue, `## Evidence`, or verifier
 updates manual, pair the `renovate/dev.json` (or `stable.json` / `next.json`) preset with a `verifier: tag-pin` lane
 and a compatible landing route:
 
-1. **`renovate.json`** — extend the pack preset, group `apm.yml` pack bumps onto `renovate/agent-packages`, sync the
-   lockfile and vendored files (via `postUpgradeTasks` running `apm install`, or a repo sync workflow), and keep
-   pack-only overrides (`"draftPR": false`, `"automerge": true`, and NO `"verify"` label) separate from Copier template
-   PRs (which stay draft, labeled `"verify"`, and manual):
+1. **`renovate.json`** — extend the pack preset, group `apm.yml` pack bumps onto `renovate/agent-packages` (with
+   `"separateMajorMinor": false` so major pack bumps also land on `renovate/agent-packages` instead of
+   `renovate/major-agent-packages`), sync the lockfile and vendored files (via `postUpgradeTasks` running
+   `apm install`, or a repo sync workflow), and keep pack-only overrides (`"draftPR": false`, `"automerge": true`, and
+   NO `"verify"` label) separate from Copier template PRs (which stay draft, labeled `"verify"`, and manual):
 
 ```json
 {
@@ -225,6 +226,7 @@ and a compatible landing route:
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["apm.yml", "**/apm.yml"],
       "groupName": "agent-packages",
+      "separateMajorMinor": false,
       "labels": [],
       "draftPR": false,
       "automerge": true,
@@ -266,3 +268,9 @@ bot_lanes:
 land:
   auto_land: true
 ```
+
+3. **CI gate-record prerequisite & branch protection** — `auto-land` requires a recorded gate pass on the PR head, so
+   the repo's CI workflow must record it (for example `gatekeeper.py local-ci --record` for the unnarrowed gate);
+   without that step, `auto-land` skips the PR with `head has no recorded gate pass`. If Renovate can also merge
+   independently (`"automerge": true`), require the gate check as a required status check on the base branch so
+   Renovate cannot merge before the `tag-pin` gate passes.

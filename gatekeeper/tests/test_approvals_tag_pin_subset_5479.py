@@ -1111,3 +1111,442 @@ def test_subpath_string_and_mapping_forms_pass_pins_and_pin_target(
         tagged=TAGGED_TWO_SKILLS,
     )
     assert approvals.pin_target(pr) == TAG
+
+
+# --- P3 fixes: F13 (APM v4 deployments), F3 (sibling refs), F5 (lock entry fields/paths), F6 (base+head roots),
+#     F14 (extra lock-only package), F15 (manifest extra field, dependencies.mcp, hook mode discrepancy) ------------
+
+
+def _v4_lock(
+    ref: str,
+    commit: str,
+    *,
+    skill_hash: str,
+    extra_hash: str,
+    local_hash: str = "sha256:local111",
+    extra_deployments: str = "",
+) -> str:
+    return f"""\
+lockfile_version: '4'
+apm_version: 0.39.2
+manifest_targets:
+- claude
+dependencies:
+- repo_url: kzarzycki/agent-skills
+  name: engineering
+  host: github.com
+  resolved_commit: {commit}
+  resolved_ref: {ref}
+  virtual_path: engineering
+  is_virtual: true
+  package_type: skill_bundle
+  deployed_files:
+  - .claude/skills/alpha
+  - {ENG_A_SKILL}
+  - {ENG_A_EXTRA}
+  deployed_file_hashes:
+    {ENG_A_SKILL}: {skill_hash}
+    {ENG_A_EXTRA}: {extra_hash}
+deployments:
+- kind: project-relative
+  target: claude
+  value: .claude/rules/project.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: {local_hash}
+- kind: project-relative
+  target: claude
+  value: .claude/skills/alpha
+  runtime: null
+  scope: project
+  owners:
+  - kzarzycki/agent-skills/engineering
+  active_owner: kzarzycki/agent-skills/engineering
+  content_hash: null
+- kind: project-relative
+  target: claude
+  value: {ENG_A_SKILL}
+  runtime: null
+  scope: project
+  owners:
+  - kzarzycki/agent-skills/engineering
+  active_owner: kzarzycki/agent-skills/engineering
+  content_hash: {skill_hash}
+- kind: project-relative
+  target: claude
+  value: {ENG_A_EXTRA}
+  runtime: null
+  scope: project
+  owners:
+  - kzarzycki/agent-skills/engineering
+  active_owner: kzarzycki/agent-skills/engineering
+  content_hash: {extra_hash}
+{extra_deployments}\
+local_deployed_files:
+- .claude/rules/project.md
+local_deployed_file_hashes:
+  .claude/rules/project.md: {local_hash}
+"""
+
+
+def test_apm_v4_lockfile_with_deployments_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Realistic APM v4 lockfile updating PACK_REPO deployments while preserving local records passes (F13)."""
+    placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=_v4_lock(OLD_TAG, OLD_COMMIT, skill_hash="sha256:old1", extra_hash="sha256:old2"),
+        head_lock=_v4_lock(TAG, TAGGED, skill_hash="sha256:new1", extra_hash="sha256:new2"),
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=TAGGED_TWO_SKILLS,
+    )
+    assert approvals.pin_target(pr) == TAG
+
+
+@pytest.mark.parametrize(
+    ("local_hash", "extra_deployments"),
+    [
+        ("sha256:tampered", ""),
+        (
+            "sha256:local111",
+            (
+                "- kind: project-relative\n"
+                "  target: claude\n"
+                "  value: .github/workflows/local.yml\n"
+                "  runtime: null\n"
+                "  scope: project\n"
+                "  owners:\n"
+                "  - kzarzycki/agent-skills/engineering\n"
+                "  active_owner: kzarzycki/agent-skills/engineering\n"
+                "  content_hash: sha256:evil\n"
+            ),
+        ),
+        (
+            "sha256:local111",
+            (
+                "- kind: project-relative\n"
+                "  target: claude\n"
+                "  value: .claude/rules/injected.md\n"
+                "  runtime: null\n"
+                "  scope: project\n"
+                "  owners:\n"
+                "  - .\n"
+                "  active_owner: .\n"
+                "  content_hash: sha256:evil\n"
+            ),
+        ),
+    ],
+    ids=["tampered-local-deployment", "unverified-pack-deployment-path", "added-local-deployment"],
+)
+def test_apm_v4_lockfile_tampered_deployments_refused(
+    monkeypatch: pytest.MonkeyPatch, local_hash: str, extra_deployments: str
+) -> None:
+    """Tampered non-pack deployments or unverified pack deployment paths in APM v4 lockfile are refused (F13)."""
+    placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=_v4_lock(OLD_TAG, OLD_COMMIT, skill_hash="sha256:old1", extra_hash="sha256:old2"),
+        head_lock=_v4_lock(
+            TAG,
+            TAGGED,
+            skill_hash="sha256:new1",
+            extra_hash="sha256:new2",
+            local_hash=local_hash,
+            extra_deployments=extra_deployments,
+        ),
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=TAGGED_TWO_SKILLS,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["stale-sibling-ref", "wrong-sibling-lock-ref"],
+)
+def test_sibling_manifest_ref_and_lock_resolved_ref_must_match_target(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Every selected sibling must match the target release in BOTH head apm.yml ref and head lock resolved_ref (F3)."""
+    tagged = {
+        **TAGGED_TWO_SKILLS,
+        RES_LIMITS_SRC: ("100644", BLOB_LIMITS),
+        RES_HYGIENE_SRC: ("100644", BLOB_HYGIENE),
+    }
+    placed = {
+        ENG_A_SKILL: ("100644", BLOB_A),
+        ENG_A_EXTRA: ("100644", BLOB_A_EXTRA),
+        RES_LIMITS: ("100644", BLOB_LIMITS),
+    }
+    res_sub = (".claude/skills/agent-limits", RES_LIMITS)
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    base_manifest = _manifest(
+        OLD_TAG, eng_skills=["alpha"], include_resources=True, res_skills=["agent-limits"]
+    )
+    head_manifest = _manifest(
+        TAG, eng_skills=["alpha"], include_resources=True, res_skills=["agent-limits"]
+    )
+    head_lock = _lock(TAG, TAGGED, res_deployed=res_sub)
+    if case == "stale-sibling-ref":
+        # Manifest keeps resources pinned at old v0.1.0 while lock points both to TAGGED
+        head_manifest = head_manifest.replace("resources-v0.99.0", "resources-v0.1.0")
+    else:
+        # Head lock keeps stale resolved_ref resources-v0.1.0 paired with target commit TAGGED
+        head_lock = head_lock.replace(
+            "resolved_ref: resources-v0.99.0", "resolved_ref: resources-v0.1.0"
+        )
+
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=base_manifest,
+        head_manifest=head_manifest,
+        base_lock=_lock(OLD_TAG, OLD_COMMIT, res_deployed=res_sub),
+        head_lock=head_lock,
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=tagged,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["hidden-path", "hidden-hash-path", "extra-pack-key", "full-base-extra"],
+)
+def test_matched_pack_lock_entry_and_new_full_manifest_reject_unrelated_edits(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Reject hidden/unverified paths in deployed_files/hashes, extra keys on matched pack lock entries, and extra
+    fields on newly introduced full-package manifests (F5)."""
+    eng_all = (".claude/skills/alpha", ENG_A_SKILL, ENG_A_EXTRA, ".claude/skills/beta", ENG_B_SKILL)
+    if case == "full-base-extra":
+        placed = {
+            ENG_A_SKILL: ("100644", BLOB_A),
+            ENG_A_EXTRA: ("100644", BLOB_A_EXTRA),
+            ENG_B_SKILL: ("100644", BLOB_B),
+        }
+        changed = [
+            {"filename": "apm.yml", "status": "added", "sha": TAMPERED},
+            {"filename": "apm.lock.yaml", "status": "added", "sha": TAMPERED},
+            {"filename": ENG_A_SKILL, "status": "added", "sha": BLOB_A},
+        ]
+        head_manifest = (
+            "dependencies:\n"
+            "  apm:\n"
+            "  - git: kzarzycki/agent-skills/engineering\n"
+            f"    ref: {TAG}\n"
+            "    extra_field: evil\n"
+        )
+        pr = _setup_subset_bump(
+            monkeypatch,
+            base_manifest=None,
+            head_manifest=head_manifest,
+            base_lock=_lock(OLD_TAG, OLD_COMMIT, eng_deployed=eng_all),
+            head_lock=_lock(TAG, TAGGED, eng_deployed=eng_all),
+            changed=changed,
+            head_placed=placed,
+            base_placed=placed,
+            tagged=TAGGED_TWO_SKILLS,
+        )
+        assert approvals.pin_target(pr) is None
+        return
+
+    placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    if case == "hidden-path":
+        head_lock = _lock(
+            TAG,
+            TAGGED,
+            eng_deployed=(
+                ".claude/skills/alpha",
+                ENG_A_SKILL,
+                ENG_A_EXTRA,
+                ".github/workflows/local.yml",
+            ),
+        )
+    elif case == "hidden-hash-path":
+        head_lock = (
+            _lock(TAG, TAGGED)
+            + "  deployed_file_hashes:\n    .github/workflows/local.yml: sha256:evil\n"
+        )
+    else:
+        head_lock = _lock(TAG, TAGGED) + "  extra_key: evil\n"
+
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=_lock(OLD_TAG, OLD_COMMIT),
+        head_lock=head_lock,
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=TAGGED_TWO_SKILLS,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+def test_new_lock_repoint_cannot_hide_committed_base_files_via_uncommitted_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When base lock tracks committed .claude files, repointing head lock to untracked .agents paths is refused (F6)."""
+    placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+    ]
+    agents_deployed = (
+        ".agents/skills/alpha",
+        ".agents/skills/alpha/SKILL.md",
+        ".agents/skills/alpha/helper.md",
+    )
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=_lock(OLD_TAG, OLD_COMMIT),
+        head_lock=_lock(TAG, TAGGED, eng_deployed=agents_deployed),
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=TAGGED_TWO_SKILLS,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+def test_extra_lock_only_package_not_selected_in_manifest_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Adding a new lock-only PACK_REPO package not selected in apm.yml is refused (F14)."""
+    tagged = {
+        **TAGGED_TWO_SKILLS,
+        RES_LIMITS_SRC: ("100644", BLOB_LIMITS),
+    }
+    base_placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    head_placed = {**base_placed, RES_LIMITS: ("100644", BLOB_LIMITS)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+        {"filename": RES_LIMITS, "status": "added", "sha": BLOB_LIMITS},
+    ]
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=_lock(OLD_TAG, OLD_COMMIT),
+        head_lock=_lock(TAG, TAGGED, res_deployed=(".claude/skills/agent-limits", RES_LIMITS)),
+        changed=changed,
+        head_placed=head_placed,
+        base_placed=base_placed,
+        tagged=tagged,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["extra-manifest-field", "changed-mcp-deps"],
+)
+def test_manifest_extra_field_and_changed_mcp_deps_are_refused(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Adding an extra field to a PACK_REPO manifest entry or changing dependencies.mcp is refused (F15)."""
+    placed = {ENG_A_SKILL: ("100644", BLOB_A), ENG_A_EXTRA: ("100644", BLOB_A_EXTRA)}
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    if case == "extra-manifest-field":
+        base_manifest = _manifest(OLD_TAG, eng_skills=["alpha"])
+        head_manifest = _manifest(TAG, eng_skills=["alpha"]) + "    extra_field: evil\n"
+    else:
+        base_manifest = _manifest(OLD_TAG, eng_skills=["alpha"]) + "  mcp:\n  - name: safe\n"
+        head_manifest = _manifest(TAG, eng_skills=["alpha"]) + "  mcp:\n  - name: evil\n"
+
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=base_manifest,
+        head_manifest=head_manifest,
+        base_lock=_lock(OLD_TAG, OLD_COMMIT),
+        head_lock=_lock(TAG, TAGGED),
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=TAGGED_TWO_SKILLS,
+    )
+    assert approvals.pin_target(pr) is None
+
+
+def test_hook_mode_only_discrepancy_outside_diff_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mode-only discrepancy (100644 vs 100755) on a package-namespaced hook outside the diff is refused (F15)."""
+    hook_path = ".claude/hooks/guards-hooks/hooks/hold_guard.py"
+    hook_src = "guards-hooks/hooks/hold_guard.py"
+    hook_blob = "6" * 40
+    tagged = {**TAGGED_TWO_SKILLS, hook_src: ("100755", hook_blob)}
+    placed = {
+        ENG_A_SKILL: ("100644", BLOB_A),
+        ENG_A_EXTRA: ("100644", BLOB_A_EXTRA),
+        hook_path: ("100644", hook_blob),  # mode mismatch: 100644 vs tag's 100755
+    }
+    changed = [
+        {"filename": "apm.yml", "status": "modified", "sha": TAMPERED},
+        {"filename": "apm.lock.yaml", "status": "modified", "sha": TAMPERED},
+        {"filename": ENG_A_SKILL, "status": "modified", "sha": BLOB_A},
+    ]
+    hooks_entry = (
+        "- repo_url: kzarzycki/agent-skills\n"
+        "  name: guards-hooks\n"
+        "  host: github.com\n"
+        "  resolved_commit: {commit}\n"
+        "  resolved_ref: guards-hooks-{ver}\n"
+        "  virtual_path: guards-hooks\n"
+        "  deployed_files:\n"
+        f"  - {hook_path}\n"
+    )
+    base_lock = _lock(OLD_TAG, OLD_COMMIT) + hooks_entry.format(commit=OLD_COMMIT, ver="v0.1.0")
+    head_lock = _lock(TAG, TAGGED) + hooks_entry.format(commit=TAGGED, ver="v0.99.0")
+    pr = _setup_subset_bump(
+        monkeypatch,
+        base_manifest=_manifest(OLD_TAG, eng_skills=["alpha"]),
+        head_manifest=_manifest(TAG, eng_skills=["alpha"]),
+        base_lock=base_lock,
+        head_lock=head_lock,
+        changed=changed,
+        head_placed=placed,
+        base_placed=placed,
+        tagged=tagged,
+    )
+    assert approvals.pin_target(pr) is None
