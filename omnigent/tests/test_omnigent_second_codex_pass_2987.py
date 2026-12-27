@@ -611,8 +611,13 @@ def test_cli_start_exercises_both_guards_together_5470(
 def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_unknown_verdict_5470(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    og = base.Posting()
-    listing(og, earlier(archived=True, created_at="2026-12-27T00:55:00Z"))
+    def fresh(name: str) -> tuple[base.Posting, Path]:
+        og = base.Posting()
+        listing(og, earlier(archived=True, created_at="2026-12-27T00:55:00Z"))
+        ws = tmp_path / name
+        ws.mkdir(parents=True, exist_ok=True)
+        return og, ws
+
     folded_no = {
         "user": {"login": "writer"},
         "created_at": "2026-12-27T01:00:00Z",
@@ -625,15 +630,18 @@ def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_
     writer_proof = _comment("2026-12-27T01:05:00Z", login="writer")
 
     # Blank reviews response with folded negative verdict in comments -> REFUSED
+    og, ws = fresh("blank-reviews")
     _mock_pr_api(monkeypatch, "", [folded_no, writer_proof])
     with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
-        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+        begin(og, ws, HEAD, monkeypatch=monkeypatch)
 
     # Literal [] reviews response with folded negative verdict in comments -> ALLOWED
+    og, ws = fresh("empty-reviews-allowed")
     _mock_pr_api(monkeypatch, "[]", [folded_no, writer_proof])
-    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0]
+    assert begin(og, ws, HEAD, monkeypatch=monkeypatch)[0]
 
     # Empty pull.user.login with proof author having independent write permission -> REFUSED
+    og, ws = fresh("empty-author-login")
     _mock_pr_api(
         monkeypatch,
         "[]",
@@ -641,7 +649,7 @@ def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_
         pull_obj={"head": {"sha": HEAD}, "user": {"login": ""}},
     )
     with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
-        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+        begin(og, ws, HEAD, monkeypatch=monkeypatch)
 
     # Dated review with absent or unknown SATISFIED: value + newer proof -> REFUSED
     absent = {
@@ -651,20 +659,24 @@ def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_
         "body": "Verifier (codex/terra-6.1/med), pass 1 on abc\nVERDICT: 0 blocker\n",
     }
     unknown = _codex_review("maybe", "2026-12-27T01:00:00Z", pass_num=1)
-    for bad_review in (absent, unknown):
+    for idx, bad_review in enumerate((absent, unknown)):
+        og, ws = fresh(f"bad-satisfied-{idx}")
         _mock_pr_api(monkeypatch, [bad_review], [writer_proof])
         with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
-            begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+            begin(og, ws, HEAD, monkeypatch=monkeypatch)
 
     # Partial/malformed pagination after a usable first page or non-JSON reviews -> REFUSED
     import json
 
-    for bad_reviews, bad_comments in (
-        ("not-json", [folded_no, writer_proof]),
-        ("{}", [folded_no, writer_proof]),
-        ("[]", json.dumps([folded_no, writer_proof]) + " not-json"),
-        ("[]", json.dumps([folded_no, writer_proof]) + "{}"),
+    for idx, (bad_reviews, bad_comments) in enumerate(
+        (
+            ("not-json", [folded_no, writer_proof]),
+            ("{}", [folded_no, writer_proof]),
+            ("[]", json.dumps([folded_no, writer_proof]) + " not-json"),
+            ("[]", json.dumps([folded_no, writer_proof]) + "{}"),
+        )
     ):
+        og, ws = fresh(f"bad-pagination-{idx}")
         _mock_pr_api(monkeypatch, bad_reviews, bad_comments)
         with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
-            begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+            begin(og, ws, HEAD, monkeypatch=monkeypatch)
