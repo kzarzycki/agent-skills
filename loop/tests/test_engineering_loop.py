@@ -223,3 +223,20 @@ def test_practice_test_and_pbt_role_hooks() -> None:
         body = (LOOP / name).read_text().lower()
         for tool in ("hypothesis", "fast-check", "swiftcheck"):
             assert tool not in body, f"{name} must stay skill-agnostic (found {tool})"
+
+
+def test_coding_standards_requires_offline_test_fixture_isolation() -> None:
+    """#5507: coding-standards.md (read by both worker and verifier) requires isolating offline test fixtures from host state."""
+    standards = " ".join((LOOP / "coding-standards.md").read_text().split())
+    for required in (
+        "HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_TEMPLATE_DIR",
+        "PATH",
+        "~/.agents/loop.yml",
+        "isolated_env",
+    ):
+        assert required in standards, f"coding-standards.md missing {required!r}"
