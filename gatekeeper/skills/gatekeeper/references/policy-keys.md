@@ -199,3 +199,70 @@ tracker:
 | `tracker.labels` | any other label, in full: its description | none |
 | `tracker.renames` | an old label name: its new one (issues.md, Labels) | the loop's own renames only |
 | `tracker.board` | a loop column: the board's column (github.md, Board) | each column keeps its own name |
+
+## Minimal Renovate + `tag-pin` pack-bump consumer setup
+
+To auto-land Renovate pack-bump PRs without an issue, `## Evidence`, or verifier review while keeping Copier template
+updates manual, pair the `renovate/dev.json` (or `stable.json` / `next.json`) preset with a `verifier: tag-pin` lane
+and a compatible landing route:
+
+1. **`renovate.json`** — extend the pack preset, group `apm.yml` pack bumps onto `renovate/agent-packages`, sync the
+   lockfile and vendored files (via `postUpgradeTasks` running `apm install`, or a repo sync workflow), and keep
+   pack-only overrides (`"draftPR": false`, `"automerge": true`, and NO `"verify"` label) separate from Copier template
+   PRs (which stay draft, labeled `"verify"`, and manual):
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "github>kzarzycki/agent-skills//renovate/dev.json"
+  ],
+  "branchPrefix": "renovate/",
+  "packageRules": [
+    {
+      "description": "Group pack bumps onto renovate/agent-packages and auto-merge when tag-pin passes",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["apm.yml", "**/apm.yml"],
+      "groupName": "agent-packages",
+      "labels": [],
+      "draftPR": false,
+      "automerge": true,
+      "postUpgradeTasks": {
+        "commands": ["apm install"],
+        "fileFilters": ["apm.lock.yaml", ".agents/**", ".claude/**"],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "description": "Keep Copier template PRs as drafts requiring manual/agent verification",
+      "matchManagers": ["copier"],
+      "addLabels": ["verify"],
+      "draftPR": true,
+      "automerge": false
+    }
+  ]
+}
+```
+
+   If your Renovate runner does not permit `postUpgradeTasks`, run `apm install` from a GitHub Actions workflow on
+   `renovate/agent-packages` pushes instead so `apm.lock.yaml`, `.agents/**`, and `.claude/**` match the bumped tag.
+
+2. **`.gatekeeper.yml`** — configure the matching `renovate/agent-packages` `tag-pin` lane and a landing route that
+   allows unsigned bot merges (`land.auto_land: true` with `auto-land.yml`, or `land.queue: mergify` / `github`),
+   **without** `land.signed_squash_to` (which blocks unsigned bot merges):
+
+```yaml
+bot_lanes:
+  renovate-pack-bump:
+    branch: renovate/agent-packages
+    verifier: tag-pin
+    paths:
+      - apm.yml
+      - apm.lock.yaml
+      - ".agents/**"
+      - ".claude/**"
+
+land:
+  auto_land: true
+```

@@ -1954,14 +1954,20 @@ def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     nodes = commits.get("nodes") or []
     complete = bool(nodes) and (commits.get("totalCount") or 0) <= len(nodes)
     released: list[bool] = []
+    released_full: list[bool] = []
 
     def proven(bot: dict[str, Any]) -> bool:
-        """Whether a `branch` section's PR is a pin to a released tag byte for byte (pin_target), read once."""
+        """Whether a `branch` section's PR is a pin to a released tag byte for byte (pin_target), read once.
+        Subset skill selection is accepted only on `verifier: tag-pin` lanes; other lanes require a full-package pin."""
         if "branch" not in bot:
             return False
-        if not released:
-            released.append(pin_target(pull) is not None)
-        return released[0]
+        if bot.get("verifier") == "tag-pin":
+            if not released:
+                released.append(pin_target(pull) is not None)
+            return released[0]
+        if not released_full:
+            released_full.append(_full_pin_target(pull) is not None)
+        return released_full[0]
 
     # each commit's author and committer login; None for no GitHub account
     accounts = [
@@ -4762,19 +4768,32 @@ def is_skill_license(path: str) -> bool:
     return bool(found and found[1].count("/") == 1 and found[1].endswith("/LICENSE"))
 
 
+REGULAR_MODES = frozenset({"100644", "100755"})
+
+
 def tag_matches(
     want: str,
     path: str,
     blob: str | None,
     tagged: dict[str, tuple[str, str]],
+    mode: str | None = None,
 ) -> bool:
-    """Whether `path` (with blob SHA `blob`) equals its source `want` in `tagged`, or the tag's root LICENSE when
-    `path` is a LICENSE apm copied directly into a skill folder and `want` is absent from the tag (#5023)."""
-    if want in tagged:
-        return tagged[want][1] == blob
-    if is_skill_license(path) and "LICENSE" in tagged:
-        return tagged["LICENSE"][1] == blob
-    return False
+    """Whether `path` (with blob SHA `blob` and optional git tree `mode`) equals its source `want` in `tagged`
+    (both blob SHA and regular file mode `100644`/`100755`), or the tag's root LICENSE when `path` is a LICENSE apm
+    copied directly into a skill folder and `want` is absent from the tag (#5023)."""
+    if mode is not None and mode not in REGULAR_MODES:
+        return False
+    source = (
+        want
+        if want in tagged
+        else ("LICENSE" if is_skill_license(path) and "LICENSE" in tagged else None)
+    )
+    if source is None:
+        return False
+    want_mode, want_blob = tagged[source]
+    if want_mode not in REGULAR_MODES or want_blob != blob:
+        return False
+    return mode is None or mode == want_mode
 
 
 def harness_word(name: str | None) -> str:
@@ -4978,17 +4997,10 @@ def same_family(
     )
 
 
-def pin_target(pull: dict[str, Any]) -> str | None:
-    """The released pack tag (PACK_TAG of PACK_REPO) the PR pins, when its diff touches only the pin (PIN_FILES) and
-    the pack's vendored skill files, and every vendored file in it equals the tag's byte for byte (by blob SHA, a hash
-    of the bytes; a removed one is one the tag lacks, and one main's own lock lists), and so does every file the head's
-    lock deploys, in the diff or not, with every skill the tag ships deployed and all its files present (deployed_is_tag); else None. The lock at the head names the target: its pack
-    dependency's `resolved_ref`, whose `resolved_commit` must be the tag's commit, with apm.yml pinning that ref; a
-    `resolved_ref` that is a full commit SHA names the release tag at that commit (sha_tag); a
-    vendored file is one either side's lock lists among the pack's `deployed_files`. The tag is read from the pack's
-    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
-    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
-    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
+def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | None:
+    """Core tag-pin proof for `pin_target()`. When `allow_subset` is False, any package restricting its skill set via
+    `skills:` or a `<pkg>/skills/<name>` subpath is refused (preserving pre-#5479 full-package semantics outside
+    `verifier: tag-pin` lanes)."""
     shaped = touched(pull)
     if shaped is not None and (
         not shaped
@@ -5002,7 +5014,8 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     try:
         changes = pr_changes(pull["number"])
         total = pull["files"].get("totalCount") or 0
-        head = pinned_pack(file_at(pull["headRefOid"], "apm.lock.yaml"))
+        head_lock = file_at(pull["headRefOid"], "apm.lock.yaml")
+        head = pinned_pack(head_lock)
         if head is None or total > len(changes):
             return None
         ref, commit, packages, deployed = head
@@ -5010,20 +5023,30 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         if tag is None or not PACK_TAG.fullmatch(tag):
             return None
         head_manifest = file_at(pull["headRefOid"], "apm.yml")
-        if not pins(head_manifest, ref):
+        if head_manifest is None or not pins(head_manifest, ref):
             return None
         base_manifest = file_at(pull["baseRefOid"], "apm.yml")
         head_selected = selected_skills(head_manifest)
+        has_subset = any(wanted is not None for wanted in head_selected.values())
+        if has_subset and not allow_subset:
+            return None
         if base_manifest is not None:
             base_selected = selected_skills(base_manifest)
             if base_selected != head_selected:
                 return None  # skill or package selection changed; not a pure pin bump (#5479)
             selected: dict[str, set[str] | None] | None = base_selected
-        elif any(wanted is not None for wanted in head_selected.values()):
+        elif has_subset:
             return None  # subset selection requires a base apm.yml proving it was already selected (#5479)
         else:
             selected = None
-        base = pinned_pack(file_at(pull["baseRefOid"], "apm.lock.yaml"))
+        if not set(head_selected).issubset(packages):
+            return None  # a selected package in apm.yml is missing from head lock or at a different commit
+        if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
+            return None
+        base_lock = file_at(pull["baseRefOid"], "apm.lock.yaml")
+        base = pinned_pack(base_lock)
+        if not _lock_only_bumps_pack(base_lock, head_lock or "", commit):
+            return None
         released = tag_tree(PACK_REPO, tag)
         placed = tree(
             pull["headRefOid"]
@@ -5064,14 +5087,15 @@ def pin_target(pull: dict[str, Any]) -> str | None:
             pull["baseRefOid"], pull["headRefOid"], list(shipping), released[0], files
         ):
             return None
-    owned = {
+    base_owned = {
         path: v for v, path in (base[3] if base else ())
     }  # main's lock alone controls what a PR may remove
-    # deployed path -> the package folder (virtual_path) that ships it; the head's package wins a skill that moved
-    vendored = owned | {path: v for v, path in deployed}
+    head_owned = {
+        path: v for v, path in deployed
+    }  # head's verified selected deployment alone controls what a PR may add, modify, or rename onto
 
     def source(path: str, removed: bool = False) -> str | None:
-        virtual = (owned if removed else vendored).get(path)
+        virtual = (base_owned if removed else head_owned).get(path)
         return tag_source(virtual, path) if virtual else None
 
     for change in changes:
@@ -5080,16 +5104,57 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         old = change.get("previous_filename")
         if old and status == "renamed" and ((was := source(old, True)) is None or was in files):
             return None
-        if path in PIN_FILES + MERGED_HOOKS:
+        if path in PIN_FILES:
+            if status not in ("added", "modified"):
+                return None
+            if path in placed and placed[path][0] not in REGULAR_MODES:
+                return None
+            continue
+        if path in MERGED_HOOKS:
             continue
         if (want := source(path, status == "removed")) is None:
             return None
         if status == "removed":
             if want in files:
                 return None
-        elif not tag_matches(want, path, change.get("sha"), files):
+        elif status in ("added", "modified", "renamed"):
+            entry = placed.get(path)
+            if (
+                entry is None
+                or entry[1] != change.get("sha")
+                or not tag_matches(want, path, change.get("sha"), files, mode=entry[0])
+            ):
+                return None
+        else:
             return None
     return tag
+
+
+def pin_target(pull: dict[str, Any]) -> str | None:
+    """The released pack tag (PACK_TAG of PACK_REPO) the PR pins, when its diff touches only the pin (PIN_FILES) and
+    the pack's vendored skill/hook files, `apm.yml` and `apm.lock.yaml` contain no duplicate YAML keys and change only
+    the bumped `PACK_REPO` pin entries, every package selected in `apm.yml` is resolved at the tag's commit in the head
+    lock, every vendored file in the diff matches the tag's blob SHA and regular git mode (removals allowed only for
+    base-lock-owned paths absent from the tag; additions/modifications/renames allowed only for verified selected head
+    deployments), and every file the head lock deploys matches the tag with full-package or unchanged base-selected
+    subset completeness (deployed_is_tag); else None. The lock at the head names the target: its pack dependency's
+    `resolved_ref`, whose `resolved_commit` must be the tag's commit, with `apm.yml` pinning that ref; a `resolved_ref`
+    that is a full commit SHA names the release tag at that commit (sha_tag). The tag is read from the pack's
+    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
+    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
+    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
+    return _pin_target(pull, allow_subset=True)
+
+
+_DEFAULT_PIN_TARGET = pin_target
+
+
+def _full_pin_target(pull: dict[str, Any]) -> str | None:
+    """Full-package pin_target proof (disallowing subset selection outside `verifier: tag-pin` lanes), while still
+    honoring test monkeypatches of `pin_target`."""
+    if pin_target is not _DEFAULT_PIN_TARGET:
+        return pin_target(pull)
+    return _pin_target(pull, allow_subset=False)
 
 
 def deployed_is_tag(
@@ -5102,21 +5167,23 @@ def deployed_is_tag(
     selected: dict[str, set[str] | None] | None = None,
 ) -> bool:
     """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
-    entry that maps to the pack (VENDORED) is in the tag at the same blob SHA (or equals the tag's root LICENSE when
-    it is a LICENSE apm copies directly into a skill folder: #5023), each such entry names a file in the
-    head's tree (or is skipped when `base_placed` is given and the path is absent from both trees: #5024), and every
-    file the tag ships for those skills is in the head's tree under the entry's root and
-    covered by an entry (a skill the tag ships that no entry deploys fails; a `skills/<name>/` folder with no SKILL.md,
-    such as a package's script-only forwarders, is no skill, so apm deploys none of it and the lock need not:
-    #4445). `deployed` is pinned_pack()'s
-    (package folder, entry) pairs and `packages` its resolved package folders, each checked for completeness even
-    when it has no entries (a lock that empties a package's `deployed_files` fails): the pack's skills live in the tag under the folder of the package that deploys
-    them (`engineering/`, `loop/`, `gatekeeper/`...), so each entry is read against its own package's folder, and a
-    package the lock does not list is none of the check's concern. `tagged` is tag_tree()'s files, `placed` tree()'s.
-    A package-namespaced entry (PACKAGED: a hooks-only package's `.claude/hooks/<package>/...`, which has no SKILL.md)
-    is read the same way against `<package>/` in the tag (tag_source), with no completeness check, since apm
-    deploys only the files its manifests name there (#4419). Any other entry is none of the pack's files and is
-    skipped."""
+    entry that maps to the pack (VENDORED) is in the tag with the same blob SHA and regular git file mode (`100644` or
+    `100755`; or equals the tag's root LICENSE when it is a LICENSE apm copies directly into a skill folder: #5023),
+    each such entry names a file in the head's tree (or is skipped when `base_placed` is given and the path is absent
+    from both trees: #5024), and completeness holds for every package in `packages`:
+    - For a full package (`selected` is None or `selected.get(virtual)` is None), every skill with a `SKILL.md` that
+      the tag ships under `<virtual>/skills/` must be deployed with all its files present (a `skills/<name>/` folder
+      with no `SKILL.md`, such as script-only forwarders, is no skill and need not be deployed: #4445).
+    - For a base-selected subset (`selected.get(virtual)` is a `set[str]`), every package in `selected` must appear in
+      `packages`, no unselected skill may be deployed, every selected skill must have `<virtual>/skills/<skill>/SKILL.md`
+      in the target release and deployed in the head tree, and every file the tag ships for those selected skills must
+      be deployed and present (#5479).
+    `deployed` is pinned_pack()'s (package folder, entry) pairs and `packages` its resolved package folders, each
+    checked for completeness even when it has no entries (a lock that empties a package's `deployed_files` fails).
+    `tagged` is tag_tree()'s files, `placed` tree()'s. A package-namespaced entry (PACKAGED: a hooks-only package's
+    `.claude/hooks/<package>/...`, which has no SKILL.md) is read the same way against `<package>/` in the tag
+    (tag_source), verifying both regular file mode and blob SHA, with no completeness check (#4419). Any other entry
+    is none of the pack's files and is skipped."""
 
     def in_tree(tree_files: dict[str, tuple[str, str]], entry: str) -> bool:
         return any(p == entry or p.startswith(f"{entry}/") for p in tree_files)
@@ -5147,7 +5214,9 @@ def deployed_is_tag(
                 continue  # uncommitted in both base and head (#5024)
             return False
         if any(
-            (want := tag_source(virtual, path)) not in tagged or tagged[want][1] != placed[path][1]
+            (want := tag_source(virtual, path)) not in tagged
+            or placed[path][0] not in REGULAR_MODES
+            or tagged[want] != placed[path]
             for path in here
         ):
             return False
@@ -5165,17 +5234,32 @@ def deployed_is_tag(
             return False
         for path in here:
             want = f"{virtual}/skills/{path[len(root) + len('/skills/') :]}"
-            if not tag_matches(want, path, placed[path][1], tagged):
+            if not tag_matches(want, path, placed[path][1], tagged, mode=placed[path][0]):
                 return False
     if selected is not None:
+        if not set(selected).issubset(packages):
+            return False  # a package selected in apm.yml is missing from head lock or at another commit
         for virtual, skill in roots:
             wanted = selected.get(virtual)
             if wanted is not None and skill not in wanted:
                 return False  # extra skill deployed outside the base's selected subset (#5479)
-        for virtual in dict.fromkeys(packages):
-            wanted = selected.get(virtual)
-            if wanted is not None and any((virtual, skill) not in roots for skill in wanted):
-                return False  # a selected skill is missing from deployed files (#5479)
+        for virtual, wanted in selected.items():
+            if wanted is None:
+                continue
+            for skill in wanted:
+                if (virtual, skill) not in roots:
+                    return False  # a selected skill is missing from deployed files (#5479)
+                if f"{virtual}/skills/{skill}/SKILL.md" not in tagged:
+                    return (
+                        False  # a selected skill lacks a SKILL.md entry point in the target release
+                    )
+                for root in roots[virtual, skill]:
+                    skill_md = f"{root}/skills/{skill}/SKILL.md"
+                    covered = any(
+                        skill_md == d or skill_md.startswith(f"{d}/") for _, d, _ in entries
+                    )
+                    if not covered or (skill_md not in placed and not uncommitted):
+                        return False
     for virtual in dict.fromkeys(packages):
         wanted = selected.get(virtual) if selected is not None else None
         prefix = f"{virtual}/skills/"
@@ -5294,6 +5378,72 @@ def sha_tag(sha: str) -> str | None:
     return max(found)[2] if found else None
 
 
+class _StrictSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects duplicate mapping keys."""
+
+
+def _construct_strict_mapping(
+    loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            seen = key in mapping
+        except TypeError as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found unhashable key",
+                key_node.start_mark,
+            ) from exc
+        if seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_StrictSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_strict_mapping,
+)
+
+
+def _load_yaml_strict(text: str | None) -> Any:
+    return yaml.load(text, Loader=_StrictSafeLoader) if text else None
+
+
+def _strict_equal(left: Any, right: Any) -> bool:
+    """Type-strict recursive equality (`True` != `1`, `0` != `False`)."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return (
+            len(left) == len(right)
+            and left.keys() == right.keys()
+            and all(_strict_equal(left[k], right[k]) for k in left)
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _strict_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
+def _is_pack_lock_dep(dep: Any) -> bool:
+    return (
+        isinstance(dep, dict)
+        and dep.get("repo_url") == PACK_REPO
+        and dep.get("host", "github.com") == "github.com"
+        and isinstance(dep.get("virtual_path"), str)
+    )
+
+
 def pinned_pack(
     lock: str | None,
 ) -> tuple[str, str, list[str], list[tuple[str, str]]] | None:
@@ -5303,17 +5453,10 @@ def pinned_pack(
     resolves at that same commit (`loop`, `gatekeeper`, `github`... deploy their skills through their own
     entries, never `engineering`'s), since the tag's tree holds each under its own folder. A package at another
     commit is another pin's, and is left out."""
-    data = yaml.safe_load(lock) if lock else None
+    data = _load_yaml_strict(lock)
     if data is not None and not isinstance(data, dict):
         raise ValueError("apm.lock.yaml is not a mapping")
-    deps = [
-        dep
-        for dep in (data or {}).get("dependencies") or []
-        if isinstance(dep, dict)
-        and dep.get("repo_url") == PACK_REPO
-        and dep.get("host", "github.com") == "github.com"
-        and isinstance(dep.get("virtual_path"), str)
-    ]
+    deps = [dep for dep in (data or {}).get("dependencies") or [] if _is_pack_lock_dep(dep)]
     for dep in deps:
         if dep["virtual_path"] != "engineering":
             continue
@@ -5333,12 +5476,54 @@ def pinned_pack(
     return None
 
 
+def _parse_pack_entry(entry: Any) -> tuple[str, set[str] | None, str | None] | None:
+    """Normalize a string or mapping `dependencies.apm` entry for `PACK_REPO` into `(package, skills, ref)`, or None
+    if the entry is not for `PACK_REPO`. Validates the one- (`<pkg>`) or three-component (`<pkg>/skills/<name>`) path
+    shape once for both forms, and raises `ValueError` on malformed entries."""
+    prefix = f"{PACK_REPO}/"
+    if isinstance(entry, str):
+        raw_target, sep, raw_ref = entry.partition("#")
+        target = raw_target.removesuffix(".git")
+        if not target.startswith(prefix):
+            return None
+        ref: str | None = raw_ref if sep else None
+        chosen: set[str] | None = None
+    elif isinstance(entry, dict):
+        raw_git = entry.get("git")
+        if not isinstance(raw_git, str):
+            return None
+        target = raw_git.removesuffix(".git")
+        if not target.startswith(prefix):
+            return None
+        raw_ref = entry.get("ref")
+        ref = raw_ref if isinstance(raw_ref, str) else None
+        raw_skills = entry.get("skills")
+        if raw_skills is not None:
+            if not isinstance(raw_skills, list) or not all(
+                isinstance(s, str) and s and "/" not in s for s in raw_skills
+            ):
+                raise ValueError(f"malformed skills list for {target}")
+            chosen = set(raw_skills)
+        else:
+            chosen = None
+    else:
+        return None
+    parts = target.removeprefix(prefix).split("/")
+    if len(parts) == 1 and parts[0]:
+        return parts[0], chosen, ref
+    if len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
+        if chosen is not None:
+            raise ValueError(f"subpath entry {target} cannot also set skills:")
+        return parts[0], {parts[2]}, ref
+    raise ValueError(f"unsupported apm.yml pack path: {target}")
+
+
 def selected_skills(manifest: str | None) -> dict[str, set[str] | None]:
     """Per-package skill selection declared in `apm.yml` for `PACK_REPO` dependencies (#5479): maps `virtual_path`
     (`engineering`, `resources`, ...) to `None` when the full package is selected (no `skills:` filter) or a `set[str]`
     of selected skill names when restricted by `skills: [...]` or a `<pkg>/skills/<name>` subpath. Raises `ValueError`
-    on malformed entries."""
-    data = yaml.safe_load(manifest) if manifest else None
+    or `TypeError` on malformed entries or duplicate YAML keys."""
+    data = _load_yaml_strict(manifest)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -5348,10 +5533,10 @@ def selected_skills(manifest: str | None) -> dict[str, set[str] | None]:
         return {}
     if not isinstance(deps, dict):
         raise TypeError("apm.yml dependencies is not a mapping")
-    entries = deps.get("apm") or []
+    raw_entries = deps.get("apm")
+    entries = [] if raw_entries is None else raw_entries
     if not isinstance(entries, list):
         raise TypeError("apm.yml dependencies.apm is not a list")
-    prefix = f"{PACK_REPO}/"
     selected: dict[str, set[str] | None] = {}
 
     def record(pkg: str, skills: set[str] | None) -> None:
@@ -5363,59 +5548,165 @@ def selected_skills(manifest: str | None) -> dict[str, set[str] | None]:
             selected[pkg] = set(skills)
 
     for entry in entries:
-        if isinstance(entry, str):
-            target = entry.split("#", 1)[0].removesuffix(".git")
-            if not target.startswith(prefix):
-                continue
-            parts = target.removeprefix(prefix).split("/")
-            if len(parts) == 1 and parts[0]:
-                record(parts[0], None)
-            elif len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
-                record(parts[0], {parts[2]})
-            else:
-                raise ValueError(f"unsupported apm.yml pack path: {target}")
-        elif isinstance(entry, dict):
-            raw_git = entry.get("git")
-            if not isinstance(raw_git, str):
-                continue
-            target = raw_git.removesuffix(".git")
-            if not target.startswith(prefix):
-                continue
-            parts = target.removeprefix(prefix).split("/")
-            raw_skills = entry.get("skills")
-            if raw_skills is not None:
-                if not isinstance(raw_skills, list) or not all(
-                    isinstance(s, str) and s and "/" not in s for s in raw_skills
-                ):
-                    raise ValueError(f"malformed skills list for {target}")
-                chosen: set[str] | None = set(raw_skills)
-            else:
-                chosen = None
-            if len(parts) == 1 and parts[0]:
-                record(parts[0], chosen)
-            elif len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
-                if chosen is not None:
-                    raise ValueError(f"subpath entry {target} cannot also set skills:")
-                record(parts[0], {parts[2]})
-            else:
-                raise ValueError(f"unsupported apm.yml pack path: {target}")
+        parsed = _parse_pack_entry(entry)
+        if parsed is not None:
+            pkg, skills, _ = parsed
+            record(pkg, skills)
     return selected
 
 
 def pins(manifest: str | None, tag: str) -> bool:
-    """Whether an apm.yml's text pins the pack at `tag`: `{git: <repo>/engineering, ref: <tag>}` or
-    `<repo>/engineering#<tag>` among its apm dependencies."""
-    data = yaml.safe_load(manifest) if manifest else None
+    """Whether an `apm.yml`'s text pins the pack's `engineering` dependency (full package or `engineering/skills/<name>`
+    subpath, string `#<tag>` or `{git: ..., ref: <tag>}`) at `tag`, with every `engineering` entry matching `tag`."""
+    data = _load_yaml_strict(manifest)
     deps = data.get("dependencies") if isinstance(data, dict) else data
     if deps is not None and not isinstance(deps, dict):
         raise ValueError("apm.yml is not a mapping")
-    entries = (deps or {}).get("apm") or []
-    want = f"{PACK_REPO}/engineering"
-    return any(
-        entry == f"{want}#{tag}"
-        or (isinstance(entry, dict) and entry.get("git") == want and entry.get("ref") == tag)
-        for entry in entries
-    )
+    raw_entries = (deps or {}).get("apm")
+    entries = [] if raw_entries is None else raw_entries
+    if not isinstance(entries, list):
+        raise TypeError("apm.yml dependencies.apm is not a list")
+    eng_refs: list[str | None] = []
+    for entry in entries:
+        parsed = _parse_pack_entry(entry)
+        if parsed is not None and parsed[0] == "engineering":
+            eng_refs.append(parsed[2])
+    return bool(eng_refs) and all(entry_ref == tag for entry_ref in eng_refs)
+
+
+def _allowed_pack_refs(pkg: str, ref: str, tag: str) -> set[str]:
+    allowed = {f"{pkg}-{tag.removeprefix('engineering-')}"}
+    if COMMIT_SHA.fullmatch(ref):
+        allowed.add(ref)
+    return allowed
+
+
+def _manifest_only_bumps_pack(
+    base_manifest: str | None, head_manifest: str, ref: str, tag: str
+) -> bool:
+    """Whether `head_manifest` differs from `base_manifest` ONLY in the version/tag pin (`#<ref>` or `ref:`) of
+    `PACK_REPO` dependencies (each changed pin moving to the target release's tag or commit). Rejects any edit to
+    `scripts:`, unrelated dependencies, top-level keys, or non-pin fields."""
+    head_data = _load_yaml_strict(head_manifest)
+    if not isinstance(head_data, dict):
+        return False
+    head_deps = head_data.get("dependencies")
+    if not isinstance(head_deps, dict):
+        return False
+    head_apm = head_deps.get("apm")
+    if not isinstance(head_apm, list):
+        return False
+    if base_manifest is None:
+        if set(head_data) != {"dependencies"} or set(head_deps) != {"apm"}:
+            return False
+        for entry in head_apm:
+            parsed = _parse_pack_entry(entry)
+            if parsed is None:
+                return False
+            pkg, _, head_ref = parsed
+            if head_ref not in _allowed_pack_refs(pkg, ref, tag):
+                return False
+        return True
+    base_data = _load_yaml_strict(base_manifest)
+    if not isinstance(base_data, dict):
+        return False
+    if not _strict_equal(
+        {k: v for k, v in base_data.items() if k != "dependencies"},
+        {k: v for k, v in head_data.items() if k != "dependencies"},
+    ):
+        return False
+    base_deps = base_data.get("dependencies")
+    if not isinstance(base_deps, dict):
+        return False
+    if not _strict_equal(
+        {k: v for k, v in base_deps.items() if k != "apm"},
+        {k: v for k, v in head_deps.items() if k != "apm"},
+    ):
+        return False
+    base_apm = base_deps.get("apm")
+    if not isinstance(base_apm, list) or len(base_apm) != len(head_apm):
+        return False
+    for base_entry, head_entry in zip(base_apm, head_apm, strict=True):
+        base_parsed = _parse_pack_entry(base_entry)
+        head_parsed = _parse_pack_entry(head_entry)
+        if base_parsed is None:
+            if head_parsed is not None or not _strict_equal(base_entry, head_entry):
+                return False
+            continue
+        if head_parsed is None:
+            return False
+        pkg, _, head_ref = head_parsed
+        allowed = _allowed_pack_refs(pkg, ref, tag)
+        if isinstance(base_entry, str) and isinstance(head_entry, str):
+            base_target, _, _ = base_entry.partition("#")
+            head_target, head_sep, _ = head_entry.partition("#")
+            if base_target != head_target:
+                return False
+            if head_entry != base_entry and (not head_sep or head_ref not in allowed):
+                return False
+        elif isinstance(base_entry, dict) and isinstance(head_entry, dict):
+            base_rest = {k: v for k, v in base_entry.items() if k != "ref"}
+            head_rest = {k: v for k, v in head_entry.items() if k != "ref"}
+            if not _strict_equal(base_rest, head_rest):
+                return False
+            if not _strict_equal(base_entry.get("ref"), head_entry.get("ref")) and (
+                not isinstance(head_entry.get("ref"), str) or head_ref not in allowed
+            ):
+                return False
+        else:
+            return False
+    return True
+
+
+LOCK_GENERATED_KEYS = frozenset({"apm_version", "generated_at"})
+
+
+def _lock_only_bumps_pack(base_lock: str | None, head_lock: str, commit: str) -> bool:
+    """Whether `head_lock` differs from `base_lock` ONLY in generated metadata (`apm_version`, `generated_at`) and
+    bumped `PACK_REPO` entries resolved at `commit`. Every non-`PACK_REPO` dependency and top-level non-generated field
+    must be strictly unchanged, and no unrelated or stale-commit lock dependency may be added or modified."""
+    head_data = _load_yaml_strict(head_lock)
+    if not isinstance(head_data, dict):
+        return False
+    raw_head_deps = head_data.get("dependencies")
+    head_deps = [] if raw_head_deps is None else raw_head_deps
+    if not isinstance(head_deps, list) or not all(isinstance(d, dict) for d in head_deps):
+        return False
+    if base_lock is None:
+        if not set(head_data).issubset(
+            {"lockfile_version", "manifest_targets", "dependencies", *LOCK_GENERATED_KEYS}
+        ):
+            return False
+        return all(
+            _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() == commit.lower()
+            for d in head_deps
+        )
+    base_data = _load_yaml_strict(base_lock)
+    if not isinstance(base_data, dict):
+        return False
+    raw_base_deps = base_data.get("dependencies")
+    base_deps = [] if raw_base_deps is None else raw_base_deps
+    if not isinstance(base_deps, list) or not all(isinstance(d, dict) for d in base_deps):
+        return False
+    base_top = {
+        k: v for k, v in base_data.items() if k != "dependencies" and k not in LOCK_GENERATED_KEYS
+    }
+    head_top = {
+        k: v for k, v in head_data.items() if k != "dependencies" and k not in LOCK_GENERATED_KEYS
+    }
+    if not _strict_equal(base_top, head_top):
+        return False
+    base_other = [d for d in base_deps if not _is_pack_lock_dep(d)]
+    head_other = [d for d in head_deps if not _is_pack_lock_dep(d)]
+    if not _strict_equal(base_other, head_other):
+        return False
+    base_pack = [d for d in base_deps if _is_pack_lock_dep(d)]
+    head_stale = [
+        d
+        for d in head_deps
+        if _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() != commit.lower()
+    ]
+    return all(any(_strict_equal(d, bd) for bd in base_pack) for d in head_stale)
 
 
 def counts(lines: dict[str, str]) -> tuple[int, int] | None:
@@ -8257,10 +8548,11 @@ def gated(
 def machine_made(pull: dict[str, Any], loop: str | None) -> bool:
     """Whether the PR is a mechanical bump the gate itself proves (#2040): a pack bump (mechanical: a `bot` section's
     `branch` PR whose `apm.yml` moves only the pack's `ref:` line, the rest its lock and generated files) or a pin to a
-    released pack tag byte for byte (pin_target). Such a PR names no issue and needs none. A `branch` section alone
-    is not enough, since it vouches only for the paths, not the change; and the release fold, which only CI's
-    `release-verify` checks, still names its issue. Read only when the PR names no issue, since both read the forge."""
-    return mechanical(pull, loop) is None or pin_target(pull) is not None
+    released pack tag byte for byte (full-package pin_target; subset tag-pin waivers apply only on `verifier: tag-pin`
+    lanes via `bot_waives`). Such a PR names no issue and needs none. A `branch` section alone is not enough, since it
+    vouches only for the paths, not the change; and the release fold, which only CI's `release-verify` checks, still
+    names its issue. Read only when the PR names no issue, since both read the forge."""
+    return mechanical(pull, loop) is None or _full_pin_target(pull) is not None
 
 
 def closes_nothing(
@@ -8278,7 +8570,9 @@ def closes_nothing(
     live = {"OPEN", "CLOSED"} if pull.get("state") == "MERGED" else {"OPEN"}
     if any(i["number"] in mine and str(i.get("state", "OPEN")).upper() in live for i in issues):
         return []
-    if pin_target(pull) is not None:  # a verified release pin bump has no issue to close
+    if (
+        _full_pin_target(pull) is not None
+    ):  # a verified full-package release pin bump has no issue to close
         return []
     # a bot's PR, the release fold among them, finishes no issue of its own
     if laning(pull, loop) is not None:
