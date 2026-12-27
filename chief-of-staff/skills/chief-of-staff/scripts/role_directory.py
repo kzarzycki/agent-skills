@@ -267,19 +267,33 @@ def _normalize_entry(role_name: str, entry: Any, path: Path) -> dict[str, Any]:
     return out
 
 
+def _validate_roles_mapping(raw_roles: dict[Any, Any], path: Path) -> dict[str, dict[str, Any]]:
+    roles: dict[str, dict[str, Any]] = {}
+    for raw_k, v in raw_roles.items():
+        k = str(raw_k)
+        if not isinstance(raw_k, str) or not _ROLE_NAME_RE.match(k) or ".." in k:
+            raise RoleDirectoryError(
+                f"Invalid role name {raw_k!r} in {path} (expected alphanumeric/._-, 1-64 chars)."
+            )
+        roles[k] = _normalize_entry(k, v, path)
+    return roles
+
+
+def _safe_optional_single_line(value: Any, field: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return _validate_single_line(value, field)
+    except RoleDirectoryError:
+        return None
+
+
 def load_directory(path: Path | None = None) -> dict[str, Any]:
     """Read the role directory file, returning ``{exists, path, etag, roles}``."""
     target = (path or default_roles_path()).expanduser().resolve()
     raw = target.read_text(encoding="utf-8") if target.exists() else ""
     parsed = _parse_directory_text(raw, target)
-    roles: dict[str, dict[str, Any]] = {}
-    for raw_k, v in parsed["roles"].items():
-        k = str(raw_k)
-        if not isinstance(raw_k, str) or not _ROLE_NAME_RE.match(k) or ".." in k:
-            raise RoleDirectoryError(
-                f"Invalid role name {raw_k!r} in {target} (expected alphanumeric/._-, 1-64 chars)."
-            )
-        roles[k] = _normalize_entry(k, v, target)
+    roles = _validate_roles_mapping(parsed["roles"], target)
     return {
         "exists": target.exists(),
         "path": str(target),
@@ -320,7 +334,7 @@ def _prepare_role_update(
     cleaned_reason: str,
     expected_etag: str | None,
 ) -> tuple[dict[str, Any], str, str]:
-    """Validate etag, compute the updated role entry, and serialize without writing."""
+    """Validate etag, compute the updated role entry, validate the full mapping, and serialize."""
     current_etag = _sha256_text(current_raw)
     if expected_etag is not None and expected_etag != current_etag:
         raise RoleConflictError(
@@ -331,12 +345,11 @@ def _prepare_role_update(
     existing = parsed["roles"].get(name)
     resolved_prev = cleaned_prev
     if resolved_prev is None and isinstance(existing, dict):
-        old_target = existing.get("target_id")
-        if isinstance(old_target, str) and old_target.strip() and old_target != cleaned_target:
-            resolved_prev = old_target.strip()
+        old_target = _safe_optional_single_line(existing.get("target_id"), "target_id")
+        if old_target is not None and old_target != cleaned_target:
+            resolved_prev = old_target
         else:
-            prev = existing.get("previous_id")
-            resolved_prev = prev if isinstance(prev, str) and prev.strip() else None
+            resolved_prev = _safe_optional_single_line(existing.get("previous_id"), "previous_id")
 
     entry: dict[str, Any] = {
         "backend": cleaned_backend,
@@ -347,6 +360,7 @@ def _prepare_role_update(
     if cleaned_reason:
         entry["reason"] = cleaned_reason
     parsed["roles"][name] = entry
+    _validate_roles_mapping(parsed["roles"], target_path)
     serialized = _serialize_directory(parsed, target_path)
     new_etag = _sha256_text(serialized)
     return entry, serialized, new_etag
@@ -509,7 +523,7 @@ def _validate_server_url(server: str) -> str:
         raise RoleDirectoryError(
             f"Invalid Omnigent server URL {server!r}: expected an http:// or https:// URL with a host."
         )
-    if parsed.query or parsed.fragment:
+    if "?" in cleaned or "#" in cleaned or parsed.query or parsed.fragment:
         raise RoleDirectoryError(
             f"Invalid Omnigent server URL {server!r}: query strings and fragments are not allowed."
         )
@@ -612,10 +626,12 @@ def takeover(
     """Single-step atomic takeover: update role directory, ``board.md``, and Omnigent ``rebind``.
 
     Acquires locks in a consistent order (directory lock then board lock), validates
-    ``expected_etag`` and the Omnigent server URL, prepares both outputs in memory,
-    and performs Omnigent's ``rebind`` BEFORE publishing ``roles.json`` and ``board.md``
-    to disk so concurrent readers never observe tentative or rejected targets. Rolls
-    back ``roles.json`` if the board replacement fails.
+    ``expected_etag`` and the Omnigent server URL, prepares and stages both outputs in
+    temp files, and performs Omnigent's ``rebind`` BEFORE publishing ``roles.json`` and
+    ``board.md`` to disk so concurrent readers never observe tentative or rejected
+    targets. If board replacement fails after a local/fallback takeover, rolls back
+    ``roles.json``; if it fails after an HTTP 2xx Omnigent ``rebind``, ``roles.json``
+    stays on the new target and recovery uses ``--skip-rebind`` to reconcile.
 
     When ``board_path`` is omitted and no existing ``board.md``/``chief-of-staff.md``
     is found beside the role directory, defaults to creating ``<roles_dir>/board.md``

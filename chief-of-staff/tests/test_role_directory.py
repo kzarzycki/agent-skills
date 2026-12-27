@@ -856,9 +856,14 @@ def test_takeover_defaults_to_creating_board_and_supports_no_board(
     "bad_server",
     [
         "missing-scheme.invalid",
+        "ftp://127.0.0.1:8080",
         "http://:8080",
         "http://127.0.0.1:8080#dashboard",
         "http://127.0.0.1:8080?x=1",
+        "http://127.0.0.1:8080?",
+        "http://127.0.0.1:8080#",
+        "http://127.0.0.1:8080/?",
+        "http://127.0.0.1:8080/#",
         "http://127.0.0.1:abc",
         "http://[::1",
     ],
@@ -1100,6 +1105,170 @@ def test_takeover_stages_before_rebind_and_reports_server_split_on_replace_failu
     assert [
         p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
     ] == []
+
+
+@pytest.mark.parametrize("fail_stage", ["roles", "board"])
+def test_takeover_fsync_failure_skips_rebind_and_cleans_up_temp_files(
+    tmp_path: Path,
+    fail_stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
+    board_file.write_text(board_before, encoding="utf-8")
+    role_directory.set_role("cos", target_id="sess-1", backend="omnigent", path=roles_file)
+    roles_before = roles_file.read_text(encoding="utf-8")
+
+    real_fsync = role_directory.os.fsync
+    fsync_calls = 0
+    fail_on_call = 1 if fail_stage == "roles" else 2
+
+    def failing_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        if fsync_calls == fail_on_call:
+            raise OSError(f"simulated {fail_stage} fsync failure")
+        real_fsync(fd)
+
+    rebind_called = False
+
+    def should_not_rebind(*_args: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal rebind_called
+        rebind_called = True
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(role_directory.os, "fsync", failing_fsync)
+
+    with pytest.raises(OSError, match=f"simulated {fail_stage} fsync failure"):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-2",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            server="https://omnigent.example",
+            rebind_fn=should_not_rebind,
+        )
+
+    assert fsync_calls == fail_on_call
+    assert rebind_called is False
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+    assert [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("label", "corrupt_roles"),
+    [
+        (
+            "corrupt_sibling_entry",
+            {
+                "cos": {"backend": "omnigent", "target_id": "sess-1", "previous_id": None},
+                "pm": {"backend": "omnigent", "target_id": 42, "previous_id": None},
+            },
+        ),
+        (
+            "corrupt_sibling_key",
+            {
+                "cos": {"backend": "omnigent", "target_id": "sess-1", "previous_id": None},
+                "a..b": {"backend": "omnigent", "target_id": "sess-bad", "previous_id": None},
+            },
+        ),
+    ],
+)
+def test_prepare_role_update_rejects_corrupt_sibling_before_staging_or_rebind(
+    tmp_path: Path,
+    label: str,
+    corrupt_roles: dict[str, Any],
+) -> None:
+    roles_file = tmp_path / f"{label}.json"
+    board_file = tmp_path / f"{label}-board.md"
+    roles_before = json.dumps({"schema_version": 1, "roles": corrupt_roles}, indent=2) + "\n"
+    board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-1`\n"
+    roles_file.write_text(roles_before, encoding="utf-8")
+    board_file.write_text(board_before, encoding="utf-8")
+
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.set_role("cos", target_id="sess-2", backend="omnigent", path=roles_file)
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+
+    rebind_called = False
+
+    def should_not_rebind(*_args: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal rebind_called
+        rebind_called = True
+        return 200, {"ok": True}
+
+    with pytest.raises(role_directory.RoleDirectoryError):
+        role_directory.takeover(
+            "cos",
+            target_id="sess-2",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            server="https://omnigent.example",
+            rebind_fn=should_not_rebind,
+        )
+
+    assert rebind_called is False
+    assert roles_file.read_text(encoding="utf-8") == roles_before
+    assert board_file.read_text(encoding="utf-8") == board_before
+    assert [
+        p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+    ] == []
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        {"backend": "omnigent", "target_id": 42, "previous_id": None},
+        {"backend": "omnigent", "target_id": "bad\nline", "previous_id": "bad\rprev"},
+    ],
+)
+def test_prepare_role_update_allows_repairing_selected_entry_when_sole_corrupt(
+    tmp_path: Path,
+    bad_entry: dict[str, Any],
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    payload = {
+        "schema_version": 1,
+        "roles": {
+            "cos": bad_entry,
+            "pm": {"backend": "omnigent", "target_id": "pm-1", "previous_id": None},
+        },
+    }
+    roles_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    board_file.write_text("# Board\n", encoding="utf-8")
+
+    # Repair via set_role succeeds and leaves a valid directory for readers.
+    updated = role_directory.set_role(
+        "cos", target_id="sess-fixed", backend="omnigent", path=roles_file
+    )
+    assert updated["target_id"] == "sess-fixed"
+    assert updated["previous_id"] is None
+    assert role_directory.resolve_role("role:cos", path=roles_file)["target_id"] == "sess-fixed"
+
+    # Re-corrupt only cos and verify takeover can also repair it cleanly.
+    roles_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    res = role_directory.takeover(
+        "cos",
+        target_id="sess-takeover-fixed",
+        backend="omnigent",
+        path=roles_file,
+        board_path=board_file,
+        skip_rebind=True,
+    )
+    assert res["target_id"] == "sess-takeover-fixed"
+    assert res["previous_id"] is None
+    assert (
+        role_directory.resolve_role("role:cos", path=roles_file)["target_id"]
+        == "sess-takeover-fixed"
+    )
+    assert "`sess-takeover-fixed`" in board_file.read_text(encoding="utf-8")
 
 
 def test_cli_yaml_only_input_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

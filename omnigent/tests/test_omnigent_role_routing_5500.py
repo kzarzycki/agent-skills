@@ -551,9 +551,28 @@ def test_both_readers_reject_invalid_role_name_targets(
     assert role_directory.main(["resolve", bad_target, "--file", str(roles_file)]) == 1
     assert "error:" in capsys.readouterr().err
 
-    # 2) omnigent_agent.py rejects invalid role target via API and standalone CLI
+    # 2) omnigent_agent.py rejects invalid role target via API (with and without native resolver)
+    #    and standalone CLI, and never invokes the native alias resolver.
+    og = _StubOmnigent({})
+    og.roles_file = roles_file
+    alias_calls: list[str] = []
+    real_resolve_alias = og.resolve_role_alias
+
+    def spy_resolve_alias(role_name: str) -> str | None:
+        alias_calls.append(role_name)
+        return real_resolve_alias(role_name)
+
+    og.resolve_role_alias = spy_resolve_alias  # type: ignore[method-assign]
+
     with pytest.raises(omnigent_agent.Fail):
         omnigent_agent.resolve_role_target(bad_target, None, roles_file=roles_file)
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.resolve_role_target(bad_target, og, roles_file=roles_file)
+    with pytest.raises(omnigent_agent.Fail):
+        og.session_id(bad_target)
+    assert alias_calls == []
+    assert og.calls == []
+
     rc = omnigent_agent.main(
         ["resolve-role", bad_target, "--standalone", "--roles-file", str(roles_file)]
     )
