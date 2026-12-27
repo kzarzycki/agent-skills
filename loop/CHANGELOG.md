@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.206 - 2026-12-27
+
+- engineering-loop: instruct triage and worker rework to stop stacking point guards and rethink the underlying design when the same class of finding returns in a second review pass (#5508).
+
 ## 0.37.205 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
