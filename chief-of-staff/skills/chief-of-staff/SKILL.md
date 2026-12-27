@@ -96,6 +96,15 @@ it quoted.
 - **Rules are merged, not appended.** Write a new rule into the rule it touches, so a changed
   instruction file stays flat or shorter in net lines, and delete a rule to lift it, since every
   session that loads the file pays for each line.
+- **Typed rule ledger (`rules.yml`).** Store standing rules, temporary pauses, and bug workarounds as
+  typed entries in `rules.yml` (root for `global`, plus optional `projects/<scope>/rules.yml` inherited
+  at read time) rather than free-form board prose; keep `board.md` focused on live operational state
+  and concise pointers to `rules.yml` (e.g. `rules.yml#<id>`, never duplicate rule text on the board). Every entry
+  carries `source` provenance, `temporary` rules carry full UTC ISO-8601 `expires`, and `workaround`
+  rules carry `until_closed` (`owner/repo#N`, `check: <cmd>`, or `condition: <description>`); validate
+  with `scripts/rules.py check`, read with `scripts/rules.py active --scope <scope>` (or
+  `cos_rules_active`), manage via `cos_rules_update`, and prune expired or resolved entries with
+  `scripts/rules.py prune` (wired into `scripts/hygiene.py`).
 - **Needing the owner less.** Each time you involve the owner (a question, an approval, an
   action only they can take), note its cause in the handover's Owner asks. When a cause repeats,
   propose what removes it as an issue: a line of project policy, a script, a clearer brief. An
@@ -129,7 +138,7 @@ go where the project's instructions keep them.
 
 ## Compaction hygiene
 
-- **Durable state stays in files.** Keep standing directives, helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
+- **Durable state stays in files.** Keep standing directives in `rules.yml` and helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
 - **Short pointer focus only.** Keep `/compact` focus to ~5–10 lines naming active items and which files to re-read; never tell `/compact` to keep the previous summary verbatim (it snowballs summaries to 40k–60k tokens and 5–8+ minute compactions).
 - **3-way compaction choice by role** (references/handover.md, Context rotation):
   - **Long-lived coordinators** (PMs, top-level coordinators, multi-PR lane leads) default to deterministic `shake` -> capped `handoff` — never additive verbatim summaries, since durable truth lives in `board.md`, the tracker, and report files.
@@ -145,7 +154,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | [references/lead-turns.md](references/lead-turns.md) | What a lead's turn ending means, Relaying, Speaking to the owner | a lead's turn ends or a notice arrives, before a relay |
 | [references/coordinators.md](references/coordinators.md) | Answering the owner's cards, A tree of coordinators | delegated answering, steward mode, or a tree of coordinators |
 | [references/handover.md](references/handover.md) | Handover, Context rotation, Weekly audit and planning | at start, takeover, each handover change, before a compaction or rotation, weekly planning |
-| [references/setup-tools.md](references/setup-tools.md) | Hygiene scan, Notify the owner, Values file, Pin updater, Start gate (run it before starting a lead), Memory (recall on each new ask) | a script, a setting, before a start, at recall or retain |
+| [references/setup-tools.md](references/setup-tools.md) | Hygiene scan, Rule ledger, Notify the owner, Values file, Pin updater, Start gate (run it before starting a lead), Memory (recall on each new ask) | a script, a setting, before a start, at recall or retain |
 | `roles/pm.md` | the project manager's role | read `roles/pm.md` when you start a project manager or run as one |
 | `roles/cos.md` | the chief of staff's role metadata | read by session tools for `--role cos` and label checks |
 
