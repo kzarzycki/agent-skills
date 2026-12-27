@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.209 - 2026-12-27
+
+- engineering-loop: reword `Multi-PR merge-check queue` to `Multi-PR merge-gate queue` in `references/cloud-worker.md` so it no longer contains the retired `check queue` landing-path substring (#5539).
+
 ## 0.37.208 - 2026-12-27
 
 - engineering-loop: cross-link `cloud-run`'s reusable `agy-cloud` multi-PR merge-check queue brief template and generator helper from `references/cloud-worker.md` (#5506).
