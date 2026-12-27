@@ -5834,9 +5834,20 @@ def _deployments_only_bump_pack(
                     return False
     if not _strict_equal(base_stale_pack, head_stale_pack):
         return False
-    expected_bumped = {
-        (vp, entry) for vp, entries in verified_pkg_files.items() for entry in entries
-    }
+    expected_bumped: set[tuple[str, str]] = set()
+    for vp, entries in verified_pkg_files.items():
+        for entry in entries:
+            expected_bumped.add((vp, entry))
+            src = tag_source(vp, entry)
+            if src is not None:
+                prefix_src = f"{src}/"
+                for tag_path in tagged:
+                    if tag_path.startswith(prefix_src):
+                        expected_bumped.add((vp, f"{entry}/{tag_path.removeprefix(prefix_src)}"))
+        pkg_hashes = verified_pkg_hashes.get(vp)
+        if pkg_hashes is not None:
+            for path in pkg_hashes:
+                expected_bumped.add((vp, path))
     return seen_bumped == expected_bumped
 
 
@@ -5900,6 +5911,8 @@ def _lock_only_bumps_pack(
         ):
             return False
         dep_files = list(raw_files or [])
+        if len(set(dep_files)) != len(dep_files):
+            return False
         if any(tag_source(vp, p) is None for p in dep_files):
             return False
         raw_hashes = dep.get("deployed_file_hashes")
