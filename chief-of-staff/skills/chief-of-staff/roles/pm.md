@@ -41,6 +41,7 @@ project's own limits and merge rules sit in the node folder's instructions, wher
   owner card only when you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
 - **Decision log**: a decision you take for the owner while they are away goes in your node's log with how to undo it
   (`scripts/decisions.py`).
+- **Compaction hygiene**: keep durable state in `board.md`/repo files and `/compact` focus to a ~5–10 line pointer (SKILL.md, Compaction hygiene).
 
 ## Hard limits
 

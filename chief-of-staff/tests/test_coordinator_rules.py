@@ -37,6 +37,22 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff"
             ("bug, drop or inefficiency", "cannot recur", "detected"),
         ),
         ("roles/pm.md", "What you do", ("bug, drop or inefficiency", "can't recur", "detected")),
+        (
+            "SKILL.md",
+            "Compaction hygiene",
+            (
+                "board.md",
+                "5–10",
+                "never tell `/compact` to keep the previous summary verbatim",
+                "capped `handoff`",
+                "Long-lived coordinators",
+                "`shake` -> capped `handoff`",
+                "Single-task deep-debugging / design leads",
+                "`shake` -> native `summarize`",
+                "phase/task boundaries",
+            ),
+        ),
+        ("roles/pm.md", "What you do", ("Compaction hygiene", "SKILL.md, Compaction hygiene")),
     ],
 )
 def test_rule_is_in_its_section(file: str, section: str, phrases: tuple[str, ...]) -> None:
