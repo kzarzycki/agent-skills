@@ -231,3 +231,67 @@ def test_codex_pass_on_head_allows_evidence_reverify_after_satisfied_no_5470(
     answers["repos/{owner}/{repo}/issues/7/comments"] = "[]"
     why = omnigent_agent.codex_pass_on_head(7)
     assert why and "codex/terra-6.1/med, pass 1" in why
+
+
+def test_codex_pass_on_head_validates_pr_metadata_and_verdict_value_5470(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-only `codex_pass_on_head` refuses blank reviews (vs literal []), empty `pull.user.login` even
+    when the proof author has write permission, and absent/unknown `SATISFIED:` values (#5470)."""
+    head = "f" * 40
+    folded_no = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "body": (
+            f"## Verifier report\nHead: {head}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {head}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    proof = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:05:00Z",
+        "body": "Manual: simulator pass log.",
+    }
+
+    def run_with(reviews_out: str, comments_out: str, author_login: str = "author") -> str | None:
+        answers = {
+            "repos/{owner}/{repo}/pulls/7": json.dumps(
+                {"head": {"sha": head}, "user": {"login": author_login}}
+            ),
+            "repos/{owner}/{repo}/pulls/7/reviews": reviews_out,
+            "repos/{owner}/{repo}/issues/7/comments": comments_out,
+            "user": json.dumps({"login": "runner"}),
+        }
+
+        def gh(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+        monkeypatch.setattr(omnigent_agent.subprocess, "run", gh)
+        monkeypatch.setattr(omnigent_agent, "_can_write", lambda login: login == "writer")
+        return omnigent_agent.codex_pass_on_head(7)
+
+    # Blank reviews response with folded negative verdict in comments -> REFUSED
+    why_blank = run_with("", json.dumps([folded_no, proof]))
+    assert why_blank and "codex/sol-6.1/high, pass 1" in why_blank
+
+    # Literal [] reviews response with folded negative verdict in comments -> ALLOWED
+    assert run_with("[]", json.dumps([folded_no, proof])) is None
+
+    # Empty pull.user.login with proof author having independent write permission -> REFUSED
+    why_empty_author = run_with("[]", json.dumps([folded_no, proof]), author_login="")
+    assert why_empty_author and "codex/sol-6.1/high, pass 1" in why_empty_author
+
+    # Dated review with absent or unknown SATISFIED: value + newer proof -> REFUSED
+    for body in (
+        "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\n",
+        "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: maybe\n",
+    ):
+        rev = {
+            "user": {"login": "writer"},
+            "commit_id": head,
+            "submitted_at": "2026-12-27T01:00:00Z",
+            "body": body,
+        }
+        why_bad = run_with(json.dumps([rev]), json.dumps([proof]))
+        assert why_bad and "codex/terra-6.1/med, pass 1" in why_bad

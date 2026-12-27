@@ -352,6 +352,9 @@ def test_evidence_reverify_refuses_second_reverify_without_further_comment_after
         "not-a-timestamp",
         "2026-12-27T00:55:00",  # naive ISO timestamp
         1798333560000,  # millisecond epoch (must not raise ValueError)
+        10**400,  # 401-digit integer (must not raise OverflowError)
+        "0001-01-01T00:00:00+01:00",  # UTC underflow (must not raise OverflowError)
+        "9999-12-31T23:59:59-01:00",  # UTC overflow (must not raise OverflowError)
         "2026-12-27T01:05:00Z",  # equal to evidence timestamp
     ],
 )
@@ -602,3 +605,52 @@ def test_cli_start_exercises_both_guards_together_5470(
         proof,
     )
     assert rc == 1 and not og.bodies
+
+
+def test_evidence_reverify_local_session_refuses_blank_reviews_empty_author_and_unknown_verdict_5470(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.Posting()
+    listing(og, earlier(archived=True, created_at="2026-12-27T00:55:00Z"))
+    folded_no = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "body": (
+            f"## Verifier report\nHead: {HEAD}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {HEAD}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    writer_proof = _comment("2026-12-27T01:05:00Z", login="writer")
+
+    # Blank reviews response with folded negative verdict in comments -> REFUSED
+    _mock_pr_api(monkeypatch, "", [folded_no, writer_proof])
+    with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+
+    # Literal [] reviews response with folded negative verdict in comments -> ALLOWED
+    _mock_pr_api(monkeypatch, "[]", [folded_no, writer_proof])
+    assert begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)[0]
+
+    # Empty pull.user.login with proof author having independent write permission -> REFUSED
+    _mock_pr_api(
+        monkeypatch,
+        "[]",
+        [folded_no, writer_proof],
+        pull_obj={"head": {"sha": HEAD}, "user": {"login": ""}},
+    )
+    with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+
+    # Dated review with absent or unknown SATISFIED: value + newer proof -> REFUSED
+    absent = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": "Verifier (codex/terra-6.1/med), pass 1 on abc\nVERDICT: 0 blocker\n",
+    }
+    unknown = _codex_review("maybe", "2026-12-27T01:00:00Z", pass_num=1)
+    for bad_review in (absent, unknown):
+        _mock_pr_api(monkeypatch, [bad_review], [writer_proof])
+        with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
+            begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)

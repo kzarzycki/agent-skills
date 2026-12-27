@@ -301,3 +301,90 @@ def test_evidence_reverify_refuses_ambiguous_ordering_or_undated_sibling_verdict
     v1_undated = _verdict_review("no", None, pass_num=1)
     assert found([v1_dated, v1_undated], [proof_late]) == ("codex/terra-6.1/med", "1")
     assert vp.evidence_reverify_at([v1_dated, v1_undated], [proof_late], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline_labels_5470() -> (
+    None
+):
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    for bad_body in (
+        "## Evidence pending\nStill running tests.",
+        "## Evidence\n## Status\ntext",
+        "## Evidence\n   \n## Status\ntext",
+        "Manual:\n## Status\ntext",
+        "Evidence:   \n## Status\ntext",
+        "Proof:\n## Status\ntext",
+        "- Manual:\n  next line only",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
+        assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
+
+    # Complete ## Evidence heading with non-blank body before the next heading IS accepted
+    good = _evidence_comment(
+        "2026-12-27T01:05:00Z",
+        body="## Evidence\nLog attached.\n## Status\nready for re-verify",
+        login="author",
+    )
+    assert found([v1], [good], logins={"author"}) is None
+    assert vp.evidence_reverify_at([v1], [good], HEAD, {"author"}, writes) is not None
+
+
+def test_evidence_reverify_nested_and_unclosed_details_cannot_override_satisfied_yes_5470() -> None:
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    nested_review = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": (
+            "Verifier (codex/terra-6.1/med), pass 1 on abc\n"
+            "VERDICT: 0 blocker\nSATISFIED: yes\n\n"
+            "<details><summary>Outer</summary>\n"
+            "<details><summary>Inner</summary>\ninner text\n</details>\n"
+            "SATISFIED: no\n"
+            "</details>\n"
+        ),
+    }
+    assert found([nested_review], [proof]) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([nested_review], [proof], HEAD, (), writes) is None
+
+    unclosed_review = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": (
+            "Verifier (codex/terra-6.1/med), pass 1 on abc\n"
+            "VERDICT: 0 blocker\nSATISFIED: yes\n\n"
+            "<details><summary>Unclosed</summary>\nSATISFIED: no\n"
+        ),
+    }
+    assert found([unclosed_review], [proof]) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([unclosed_review], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_extreme_iso_timestamps_fail_closed_without_overflow_5470() -> None:
+    for extreme in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+        assert vp.parse_timestamp(extreme) is None
+        bad_verdict = _verdict_review("no", extreme, pass_num=1)
+        proof = _evidence_comment("2026-12-27T01:05:00Z")
+        assert found([bad_verdict], [proof]) == ("codex/terra-6.1/med", "1")
+        assert vp.evidence_reverify_at([bad_verdict], [proof], HEAD, (), writes) is None
+
+        v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+        bad_proof = _evidence_comment(extreme)
+        assert found([v1], [bad_proof]) == ("codex/terra-6.1/med", "1")
+        assert vp.evidence_reverify_at([v1], [bad_proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_refuses_absent_or_unknown_satisfied_verdict_5470() -> None:
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    absent = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": "Verifier (codex/terra-6.1/med), pass 1 on abc\nVERDICT: 0 blocker\n",
+    }
+    unknown = _verdict_review("maybe", "2026-12-27T01:00:00Z", pass_num=1)
+    for review_item in (absent, unknown):
+        assert found([review_item], [proof]) == ("codex/terra-6.1/med", "1")
+        assert vp.evidence_reverify_at([review_item], [proof], HEAD, (), writes) is None

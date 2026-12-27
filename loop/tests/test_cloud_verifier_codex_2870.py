@@ -8,6 +8,8 @@ import json
 import pytest
 from test_cloud_verifier import checkout, cv  # noqa: F401 - `checkout` is a fixture
 
+_REAL_PASS_LOGINS = cv.pass_logins
+
 
 @pytest.fixture(autouse=True)
 def who_can_write(monkeypatch):
@@ -182,3 +184,55 @@ def test_a_start_with_a_brief_that_has_no_budget_line_is_refused(checkout) -> No
     assert "cmd" not in seen
     with pytest.raises(cv.Refused, match="Budget: N tool calls"):
         cv.thread_verify(7, brief, None, None, None, "env")
+
+
+def test_pr_only_metadata_validation_blocks_blank_reviews_and_empty_author_5470(
+    monkeypatch,
+) -> None:
+    """PR-only cloud_verifier guard refuses evidence-only re-verify when reviews is blank (vs literal [])
+    or pull.user.login is empty even when the proof author has independent write permission (#5470)."""
+    head = "a" * 40
+    folded_no = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "body": (
+            f"## Verifier report\nHead: {head}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {head}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    proof = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:05:00Z",
+        "body": "Manual: verified on device.",
+    }
+    monkeypatch.setattr(cv, "pass_logins", _REAL_PASS_LOGINS)
+
+    def mock_gh(reviews_out: str, comments_out: str, author_login: str) -> None:
+        answers = {
+            "repos/{owner}/{repo}/pulls/7": json.dumps(
+                {"head": {"sha": head}, "user": {"login": author_login}}
+            ),
+            "repos/{owner}/{repo}/pulls/7/reviews": reviews_out,
+            "repos/{owner}/{repo}/issues/7/comments": comments_out,
+            "user": json.dumps({"login": "runner"}),
+        }
+
+        def fake_run(*cmd, **kw):
+            return cv.subprocess.CompletedProcess(cmd, 0, answers[cmd[-1]], "")
+
+        monkeypatch.setattr(cv, "run", fake_run)
+
+    # Blank reviews response with folded negative verdict in comments -> REFUSED
+    mock_gh("", json.dumps([folded_no, proof]), "author")
+    with pytest.raises(cv.Refused, match=r"codex/sol-6.1/high, pass 1"):
+        cv.refuse_repeat_codex_pass(7, head)
+
+    # Literal [] reviews response with folded negative verdict in comments -> ALLOWED
+    mock_gh("[]", json.dumps([folded_no, proof]), "author")
+    cv.refuse_repeat_codex_pass(7, head)
+
+    # Empty pull.user.login with proof author having independent write permission -> REFUSED
+    mock_gh("[]", json.dumps([folded_no, proof]), "")
+    with pytest.raises(cv.Refused, match=r"codex/sol-6.1/high, pass 1"):
+        cv.refuse_repeat_codex_pass(7, head)

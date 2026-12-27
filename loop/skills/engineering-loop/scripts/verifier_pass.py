@@ -13,6 +13,7 @@ skill when the caller has not put it on the path, so a VM that has the pack's sc
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -46,12 +47,14 @@ SIGNATURE = re.compile(r"^Verifier: (codex[^\n]*?), pass (\d+)\s*$", re.MULTILIN
 ANY_SIGNATURE = re.compile(r"^Verifier: [^\n]+, pass \d+\s*$", re.MULTILINE)
 VERDICT_LINE = re.compile(r"^VERDICT:\s*\S", re.MULTILINE)
 SATISFIED_LINE = re.compile(r"^SATISFIED:\s*(\S+)", re.MULTILINE)
-# strip any <details>...</details> block so folded examples never override a visible review verdict
-_ANY_DETAILS = re.compile(r"<details\b[^>]*>.*?</details>", re.IGNORECASE | re.DOTALL)
+# strip balanced or unclosed <details>...</details> blocks (including nested ones) so folded examples never
+# override a visible review verdict
+_DETAILS_TAG = re.compile(r"<(/?)details(?=[\s/>])[^>]*>", re.IGNORECASE)
 # explicit proof/evidence markers required for a newly created PR comment to authorize evidence-only re-verify (#5470)
-EVIDENCE_HEADING = re.compile(r"^#{1,3}\s+Evidence\b", re.IGNORECASE | re.MULTILINE)
+EVIDENCE_HEADING = re.compile(r"^#{1,6}[ \t]+Evidence[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
+NEXT_HEADING = re.compile(r"^#{1,6}[ \t]+", re.MULTILINE)
 EVIDENCE_LABEL = re.compile(
-    r"^(?:[-*]\s+)?(?:Manual|Evidence|Proof):\s*\S", re.IGNORECASE | re.MULTILINE
+    r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE | re.MULTILINE
 )
 # GitHub's collaborator permissions that write
 WRITE = ("admin", "maintain", "write")
@@ -81,12 +84,67 @@ def parse_timestamp(value: Any) -> datetime | None:
         return None
     if dt.tzinfo is None:
         return None
-    return dt.astimezone(timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def parse_json_arrays(text: str) -> list[Any]:
+    """Decode `gh api --paginate`'s concatenated JSON arrays; raises `ValueError` or `TypeError` on blank or
+    malformed JSON (distinguishing blank output from a literal `[]`)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty JSON array response")
+    items: list[Any] = []
+    at, decoder = 0, json.JSONDecoder()
+    found = False
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        part, at = decoder.raw_decode(text, at)
+        if not isinstance(part, list):
+            raise TypeError("expected JSON array")
+        found = True
+        items.extend(part)
+    if not found:
+        raise ValueError("no JSON array in response")
+    return items
+
+
+def pr_author_login(pull: Any) -> str | None:
+    """The non-empty PR author login from a GitHub pull object, else None."""
+    if not isinstance(pull, dict):
+        return None
+    user = pull.get("user")
+    if not isinstance(user, dict):
+        return None
+    login = user.get("login")
+    return login if isinstance(login, str) and login.strip() else None
+
+
+def _strip_details(text: str) -> str:
+    """Remove all `<details>...</details>` blocks (including nested or unclosed ones) from `text`."""
+    out: list[str] = []
+    depth = 0
+    pos = 0
+    for m in _DETAILS_TAG.finditer(text):
+        if not m.group(1):
+            if depth == 0:
+                out.append(text[pos : m.start()])
+            depth += 1
+        elif depth > 0:
+            depth -= 1
+            if depth == 0:
+                pos = m.end()
+    if depth == 0:
+        out.append(text[pos:])
+    return "".join(out)
 
 
 def _visible_body(body: str) -> str:
     """The visible part of `body` with folded `<details>...</details>` blocks removed."""
-    return _ANY_DETAILS.sub("", visible(body))
+    return _strip_details(visible(body))
 
 
 def _satisfied_value(body: str) -> str:
@@ -123,12 +181,18 @@ def _is_verifier_comment(body: str) -> bool:
 
 
 def _has_evidence_marker(body: str) -> bool:
-    """Whether `body` explicitly carries proof/evidence via a documented marker (`## Evidence` with content, or a
-    `Manual:`, `Evidence:`, or `Proof:` line with non-empty content)."""
+    """Whether `body` explicitly carries proof/evidence via a documented marker (a complete `## Evidence` heading
+    with non-blank content before the next markdown heading, or a `Manual:`, `Evidence:`, or `Proof:` line with
+    non-whitespace content on the same line)."""
     if EVIDENCE_LABEL.search(body):
         return True
-    m = EVIDENCE_HEADING.search(body)
-    return bool(m and body[m.end() :].strip())
+    for m in EVIDENCE_HEADING.finditer(body):
+        rest = body[m.end() :]
+        nxt = NEXT_HEADING.search(rest)
+        section = rest[: nxt.start()] if nxt else rest
+        if section.strip():
+            return True
+    return False
 
 
 def _is_bot(user: Any) -> bool:
@@ -300,17 +364,23 @@ def earlier_codex_pass(
     head: str,
     logins: Iterable[str] = (),
     writer: Callable[[str], bool] = lambda login: False,
+    *,
+    allow_evidence_reverify: bool = True,
 ) -> tuple[str, str] | None:
     """The (family, pass) of the newest Codex verifier pass already on `head`, else None. A second pass on an
     unchanged head repeats the first one's reading at the same cost, so the lead pushes a fix, or starts another
-    route, instead (#2870), unless every Codex verdict on `head` has a valid timestamp, the latest ended
-    `SATISFIED: no` (with no `SATISFIED: yes` pass on `head`), and newly created trusted PR evidence was posted
-    strictly after every verdict timestamp (#5470). `logins` are the PR's author and the account running the guard."""
+    route, instead (#2870), unless `allow_evidence_reverify` is true, every Codex verdict on `head` has a valid
+    timestamp, the latest ended `SATISFIED: no` (with no `SATISFIED: yes` pass on `head`), and newly created trusted
+    PR evidence was posted strictly after every verdict timestamp (#5470). `logins` are the PR's author and the
+    account running the guard."""
     logins_set = set(logins)
     passes = _codex_passes(reviews, comments, head, logins_set, writer)
     if not passes:
         return None
-    if _evidence_reverify_from_passes(passes, comments, logins_set, writer) is not None:
+    if (
+        allow_evidence_reverify
+        and _evidence_reverify_from_passes(passes, comments, logins_set, writer) is not None
+    ):
         return None
     best = max(passes, key=lambda p: (p.pass_num, p.timestamp or _MIN_UTC))
     return best.family, str(best.pass_num)
