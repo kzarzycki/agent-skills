@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.216 - 2026-12-27
+
+- Perf: skip redundant `git fetch` in `read_record()`, `reruns()`, `input_candidates()`, and `record_held()` when the record commit is already local (`git cat-file -e`), batch-fetch missing commits in `reruns()`, and reuse `record_listing()` within a single `check` or `land` round while invalidating on writes/deletes and refreshing across `land --wait` poll rounds (#5583).
+
 ## 0.37.215 - 2026-12-27
 
 - Fix `gate_plan()` so a non-stepped policy's narrowed `checks.changed` run only matches `select.unkeyed` against the narrowed command (not `checks.full`), and update `test_run_prefix_unset_local_ci_records_with_no_wait` for the recorded `runner` field (#5579).
