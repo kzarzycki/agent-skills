@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.219 - 2026-12-27
+
+- docs(cloud-run,engineering-loop): require cloud sessions working a multi-item queue over an ACP bridge to end turns cleanly between items (#5607).
+
 ## 0.37.218 - 2026-12-27
 
 - Fixed `agent-hygiene` `/tmp` cleanup to restore owner `rwx` permissions on owned read-only fixture directories before retrying removal, instead of failing with `PermissionError`. (#5605)
