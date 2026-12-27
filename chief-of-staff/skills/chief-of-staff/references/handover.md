@@ -77,7 +77,7 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   `python3 scripts/role_directory.py takeover <role> --target <new-id> [--backend <name>] [--board <board.md> | --no-board]`
   to atomically update `roles.json` and `board.md` in one step (creating `<roles-dir>/board.md`
   when no existing board is found, unless `--no-board` is passed) and invoke Omnigent's
-  `POST /v1/roles/<role>/rebind` when on the Omnigent backend (falling back cleanly to
+  `POST /v1/session-aliases/role:<role>/rebind` when on the Omnigent backend (falling back cleanly to
   the file-only update if the server does not yet expose `rebind`).
 
 ## Context rotation

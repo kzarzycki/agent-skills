@@ -7,7 +7,7 @@ index, [SKILL.md](../SKILL.md). A `scripts/` path is relative to this skill's fo
 posts a message that owes no report, such as the owner's words for a top-level lead, and
 returns at once. It reads no file but the message, so the lead may run on another host.
 A `role:<name>` target (also accepted by `send`, `status`, `report`, `broadcast --include/--exclude`,
-and `resolve-role [--standalone]`) resolves through Omnigent's native role alias (`GET /v1/roles/<name>`)
+and `resolve-role [--standalone]`) resolves through Omnigent's native role alias (`GET /v1/session-aliases/role:<name>`)
 first and falls back to the file-based role directory (`--roles-file`, `$ROLE_DIRECTORY_FILE`, or
 `roles.json`/`roles.yml` in the working directory).
 Exit 0: the message is in the lead's history, or a copy it has not replied to already is, so a

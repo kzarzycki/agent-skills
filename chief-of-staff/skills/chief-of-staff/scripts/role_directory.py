@@ -579,9 +579,12 @@ def _default_rebind_request(
     payload: dict[str, Any],
     timeout: float = 15.0,
 ) -> tuple[int, dict[str, Any] | str]:
-    """POST ``/v1/roles/{role}/rebind`` on the Omnigent server."""
+    """POST ``/v1/session-aliases/role:{role}/rebind`` on the Omnigent server."""
     validated_server = _validate_server_url(server)
-    url = f"{validated_server.rstrip('/')}/v1/roles/{urllib.parse.quote(role, safe='')}/rebind"
+    url = (
+        f"{validated_server.rstrip('/')}/v1/session-aliases/"
+        f"role:{urllib.parse.quote(role, safe='')}/rebind"
+    )
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     token = _load_omnigent_token(validated_server)
     if token:
@@ -638,10 +641,10 @@ def takeover(
     unless ``no_board=True`` is explicitly passed.
 
     When ``backend == "omnigent"`` and *skip_rebind* is false, calls Omnigent's
-    atomic ``POST /v1/roles/<role>/rebind`` endpoint (transferring subscriptions
-    and marking ``superseded_by``). If the server does not yet expose ``rebind``
-    (HTTP 404/405/501) or no server URL is configured, falls back gracefully to
-    the file-only update without failing the takeover.
+    atomic ``POST /v1/session-aliases/role:<role>/rebind`` endpoint (transferring
+    subscriptions and replaying pending prompts). If the server does not yet expose
+    ``rebind`` (HTTP 404/405/501) or no server URL is configured, falls back gracefully
+    to the file-only update without failing the takeover.
     """
     name = normalize_role_name(role)
     cleaned_target = _validate_single_line(target_id, "target_id")
@@ -722,12 +725,12 @@ def takeover(
                     )
                 else:
                     payload: dict[str, Any] = {
-                        "target_id": entry["target_id"],
+                        "new_session_id": entry["target_id"],
                         "transfer_subscriptions": True,
-                        "set_superseded_by": True,
+                        "replay_pending_prompts": True,
                     }
                     if entry["previous_id"]:
-                        payload["previous_id"] = entry["previous_id"]
+                        payload["previous_session_id"] = entry["previous_id"]
                     if cleaned_reason:
                         payload["reason"] = cleaned_reason
                     caller = rebind_fn or _default_rebind_request

@@ -58,11 +58,18 @@ def test_resolve_role_prefers_omnigent_native_alias(tmp_path: Path) -> None:
         tmp_path / "roles.json",
         {"cos": {"backend": "omnigent", "target_id": "file-cos-id", "previous_id": None}},
     )
-    og = _StubOmnigent({("GET", "/v1/roles/cos"): {"role": "cos", "target_id": "native-cos-id"}})
+    og = _StubOmnigent(
+        {
+            ("GET", "/v1/session-aliases/role:cos"): {
+                "alias": "role:cos",
+                "session_id": "native-cos-id",
+            }
+        }
+    )
     og.roles_file = roles_file
 
     assert og.session_id("role:cos") == "native-cos-id"
-    assert ("GET", "/v1/roles/cos", None) in og.calls
+    assert ("GET", "/v1/session-aliases/role:cos", None) in og.calls
 
 
 @pytest.mark.parametrize("status_code", [404, 405, 501])
@@ -73,9 +80,9 @@ def test_resolve_role_falls_back_to_file_directory_when_alias_unsupported(
         tmp_path / "roles.json",
         {"project-a-pm": {"backend": "omnigent", "target_id": "pm-sess-42", "previous_id": None}},
     )
-    err = omnigent_agent.Fail(f"GET /v1/roles/project-a-pm: HTTP {status_code}")
+    err = omnigent_agent.Fail(f"GET /v1/session-aliases/role:project-a-pm: HTTP {status_code}")
     err.status = status_code
-    og = _StubOmnigent({("GET", "/v1/roles/project-a-pm"): err})
+    og = _StubOmnigent({("GET", "/v1/session-aliases/role:project-a-pm"): err})
     og.roles_file = roles_file
 
     assert og.session_id("role:project-a-pm") == "pm-sess-42"
@@ -144,7 +151,7 @@ def test_relay_resolves_role_target_programmatically(
 def test_rebind_role_success_and_graceful_fallback() -> None:
     og_ok = _StubOmnigent(
         {
-            ("POST", "/v1/roles/cos/rebind"): {
+            ("POST", "/v1/session-aliases/role:cos/rebind"): {
                 "ok": True,
                 "transferred_subscriptions": 2,
                 "superseded_by": "sess-2",
@@ -156,12 +163,12 @@ def test_rebind_role_success_and_graceful_fallback() -> None:
     assert res["transferred_subscriptions"] == 2
     assert og_ok.calls[0] == (
         "POST",
-        "/v1/roles/cos/rebind",
+        "/v1/session-aliases/role:cos/rebind",
         {
-            "target_id": "sess-2",
-            "previous_id": "sess-1",
+            "new_session_id": "sess-2",
+            "previous_session_id": "sess-1",
             "transfer_subscriptions": True,
-            "set_superseded_by": True,
+            "replay_pending_prompts": True,
         },
     )
 
@@ -283,8 +290,10 @@ def test_resolve_role_falls_back_when_native_alias_is_unbound(tmp_path: Path) ->
         tmp_path / "roles.json",
         {"cos": {"backend": "omnigent", "target_id": "file-fallback-cos", "previous_id": None}},
     )
-    # Server supports GET /v1/roles/<role> (HTTP 200) but role is unbound (target_id: None)
-    og = _StubOmnigent({("GET", "/v1/roles/cos"): {"role": "cos", "target_id": None}})
+    # Server supports GET /v1/session-aliases/role:<role> (HTTP 200) but role is unbound (session_id: None)
+    og = _StubOmnigent(
+        {("GET", "/v1/session-aliases/role:cos"): {"alias": "role:cos", "session_id": None}}
+    )
     og.roles_file = roles_file
     assert og.session_id("role:cos") == "file-fallback-cos"
 

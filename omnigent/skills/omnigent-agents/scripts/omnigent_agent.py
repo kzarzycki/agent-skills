@@ -3413,13 +3413,13 @@ class Omnigent:
         Returns the bound session/target ID, or None if the server does not support
         role aliases (HTTP 404/405/501) or the role is unbound."""
         try:
-            data = self.call("GET", f"/v1/roles/{quote(role, safe='')}")
+            data = self.call("GET", f"/v1/session-aliases/role:{quote(role, safe='')}")
         except Fail as e:
             if e.status in (*NO_ROUTE, 501):
                 return None
             raise
         if isinstance(data, dict):
-            resolved = data.get("target_id") or data.get("session_id")
+            resolved = data.get("session_id") or data.get("target_id")
             if isinstance(resolved, str) and resolved.strip():
                 return resolved.strip()
         return None
@@ -3431,20 +3431,22 @@ class Omnigent:
         previous_id: str | None = None,
         *,
         transfer_subscriptions: bool = True,
-        set_superseded_by: bool = True,
+        replay_pending_prompts: bool = True,
     ) -> dict | None:
         """Atomically rebind a role alias on Omnigent (transferring subscriptions and
-        marking ``superseded_by`` on the previous session). Returns the response dict,
-        or None if the server does not yet expose the rebind route (HTTP 404/405/501)."""
+        replaying pending prompts). Returns the response dict, or None if the server
+        does not yet expose the rebind route (HTTP 404/405/501)."""
         body: dict[str, Any] = {
-            "target_id": target_id,
+            "new_session_id": target_id,
             "transfer_subscriptions": transfer_subscriptions,
-            "set_superseded_by": set_superseded_by,
+            "replay_pending_prompts": replay_pending_prompts,
         }
         if previous_id:
-            body["previous_id"] = previous_id
+            body["previous_session_id"] = previous_id
         try:
-            return self.call("POST", f"/v1/roles/{quote(role, safe='')}/rebind", body)
+            return self.call(
+                "POST", f"/v1/session-aliases/role:{quote(role, safe='')}/rebind", body
+            )
         except Fail as e:
             if e.status in (*NO_ROUTE, 501):
                 return None

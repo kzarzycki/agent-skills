@@ -137,10 +137,10 @@ def test_takeover_updates_roles_board_and_calls_omnigent_rebind(tmp_path: Path) 
     assert len(captured) == 1
     assert captured[0][0] == "https://omnigent.example"
     assert captured[0][1] == "cos"
-    assert captured[0][2]["target_id"] == "sess-new"
-    assert captured[0][2]["previous_id"] == "sess-old"
+    assert captured[0][2]["new_session_id"] == "sess-new"
+    assert captured[0][2]["previous_session_id"] == "sess-old"
     assert captured[0][2]["transfer_subscriptions"] is True
-    assert captured[0][2]["set_superseded_by"] is True
+    assert captured[0][2]["replay_pending_prompts"] is True
 
     # Verify board.md updated in place under ## Owner contact
     board_text = board_file.read_text(encoding="utf-8")
@@ -558,13 +558,13 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
         assert len(requests_seen) == 1
         req = requests_seen[0]
         assert req["method"] == "POST"
-        assert req["path"] == "/v1/roles/cos/rebind"
+        assert req["path"] == "/v1/session-aliases/role:cos/rebind"
         assert req["auth"] == "Bearer tok-real-http"
         assert req["payload"] == {
-            "target_id": "sess-2",
-            "previous_id": "sess-1",
+            "new_session_id": "sess-2",
+            "previous_session_id": "sess-1",
             "transfer_subscriptions": True,
-            "set_superseded_by": True,
+            "replay_pending_prompts": True,
             "reason": "live rotation",
         }
         assert role_directory.get_role("cos", path=roles_file)["target_id"] == "sess-2"
@@ -593,7 +593,7 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
         assert roles_file.read_text(encoding="utf-8") == roles_snapshot
         assert board_file.read_text(encoding="utf-8") == board_snapshot
         assert len(requests_seen) == 2
-        assert requests_seen[1]["payload"]["target_id"] == "sess-3"
+        assert requests_seen[1]["payload"]["new_session_id"] == "sess-3"
 
         # 3) 404 fallback notes native GET alias precedence in output
         next_response["status"] = 404
