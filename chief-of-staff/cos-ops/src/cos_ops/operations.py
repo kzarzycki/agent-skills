@@ -990,7 +990,6 @@ class CosOpsContext:
                 )
                 archive_reason = (reason or "").strip() or "retired via cos_rules_update"
                 try:
-                    _rules._assert_archive_not_live_ledger(archive_path, root, jailed_files)
                     _rules._append_archive(
                         archive_path,
                         [
@@ -1001,7 +1000,7 @@ class CosOpsContext:
                                 "archived_from": rel,
                             }
                         ],
-                        root=root,
+                        home=root,
                         files=jailed_files,
                     )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
@@ -1059,9 +1058,8 @@ class CosOpsContext:
                     self.home,
                 )
                 try:
-                    _rules._assert_archive_not_live_ledger(archive_path, root, jailed_files)
                     _rules._append_archive(
-                        archive_path, archive_records, root=root, files=jailed_files
+                        archive_path, archive_records, home=root, files=jailed_files
                     )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     raise CosOpsError(f"Failed to archive superseded rules: {exc}") from exc

@@ -1350,6 +1350,52 @@ def test_prune_refuses_archive_creating_absent_project_ledger(tmp_path: Path) ->
     assert root_ledger.read_text(encoding="utf-8") == root_before
 
 
+def test_prune_refuses_archive_under_nonexistent_project_dir(tmp_path: Path) -> None:
+    """F13/F18: prune --no-forge --archive projects/alpha/rules.yml refuses even when projects/alpha does not exist."""
+    root_ledger = tmp_path / "rules.yml"
+    _write_yaml(
+        root_ledger,
+        {
+            "rules": [
+                {
+                    "id": "expired-root",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not create projects/alpha/rules.yml as an archive.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    assert not (tmp_path / "projects" / "alpha").exists()
+    root_before = root_ledger.read_text(encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            "projects/alpha/rules.yml",
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "live rules ledger" in proc.stderr
+    assert not (tmp_path / "projects" / "alpha").exists()
+    assert root_ledger.read_text(encoding="utf-8") == root_before
+
+
 def test_prune_holds_flock_during_writes_and_discovers_mid_forge_project_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -808,12 +808,12 @@ def _append_archive(
     archive_path: Path,
     archived_entries: list[dict[str, Any]],
     *,
-    root: Path | None = None,
+    home: Path,
     files: list[tuple[Path, str | None]] | None = None,
 ) -> None:
-    if root is not None:
-        live_files = files if files is not None else discover_rule_files(root)
-        _assert_archive_not_live_ledger(archive_path, root, live_files)
+    resolved_home = home.resolve(strict=False)
+    live_files = files if files is not None else discover_rule_files(resolved_home)
+    _assert_archive_not_live_ledger(archive_path, resolved_home, live_files)
     existing_rules = _load_archive_rules(archive_path)
     seen_fingerprints = {fp for r in existing_rules if (fp := _archive_fingerprint(r)) is not None}
     for entry in archived_entries:
@@ -828,18 +828,29 @@ def _append_archive(
 
 def _assert_archive_not_live_ledger(
     archive_path: Path,
-    root: Path,
+    home: Path,
     files: list[tuple[Path, str | None]],
 ) -> None:
-    """Refuse to write an archive over any live ``rules.yml`` ledger."""
-    resolved_archive = archive_path.resolve()
-    live_paths = {(root / FILE_NAME).resolve()} | {path.resolve() for path, _ in files}
-    projects_dir = root / "projects"
+    """Refuse to write an archive over any live or reserved ``rules.yml`` ledger path."""
+    resolved_home = home.resolve(strict=False)
+    resolved_archive = archive_path.resolve(strict=False)
+    live_paths = {(resolved_home / FILE_NAME).resolve(strict=False)} | {
+        path.resolve(strict=False) for path, _ in files
+    }
+    projects_dir = resolved_home / "projects"
     if projects_dir.is_dir():
         for project_entry in projects_dir.iterdir():
             if project_entry.is_dir():
-                live_paths.add((project_entry / FILE_NAME).resolve())
-    if resolved_archive in live_paths:
+                live_paths.add((project_entry / FILE_NAME).resolve(strict=False))
+    try:
+        rel = resolved_archive.relative_to(resolved_home)
+    except ValueError:
+        rel = None
+    is_reserved = rel is not None and (
+        rel == Path(FILE_NAME)
+        or (len(rel.parts) == 3 and rel.parts[0] == "projects" and rel.parts[2] == FILE_NAME)
+    )
+    if resolved_archive in live_paths or is_reserved:
         raise ValueError(
             f"{archive_path}: archive destination resolves to live rules ledger ({resolved_archive})"
         )
@@ -1021,7 +1032,7 @@ def prune_home(
             if archived_records:
                 # Persist the archive atomically BEFORE removing any rules from live ledgers so a
                 # bad archive destination or malformed archive YAML can never destroy the only copy.
-                _append_archive(target_archive, archived_records, root=root, files=fresh_files)
+                _append_archive(target_archive, archived_records, home=root, files=fresh_files)
                 for path, container_kind, wrapper, kept in pending_writes:
                     if container_kind == "list":
                         _atomic_write_yaml(path, kept)

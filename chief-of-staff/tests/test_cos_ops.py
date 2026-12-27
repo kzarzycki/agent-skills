@@ -1341,3 +1341,89 @@ def test_cos_rules_supersede_rejects_remaining_active_rule_superseding_new_id(
         "old-rule",
         "blocker-rule",
     ]
+
+
+def test_cos_rules_supersede_refuses_dangling_archive_symlink_to_new_project_ledger(
+    cos_home: Path,
+) -> None:
+    """F13/F18: supersede into new project alpha refuses dangling daily archive symlink to absent projects/alpha/rules.yml."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Global rule that must remain intact when archive symlink targets absent project ledger.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    alpha_dir = cos_home / "projects" / "alpha"
+    assert not alpha_dir.exists()
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_link = archive_dir / "rules-2026-11-25.yml"
+    archive_link.symlink_to(alpha_dir / "rules.yml")
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="new-alpha",
+            scope="alpha",
+            kind="permanent",
+            rule="Attempts to supersede global old into new project alpha.",
+            source="chat 2026-11-25",
+            supersedes=["old"],
+            now=now,
+        )
+
+    assert not alpha_dir.exists()
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]
+
+
+def test_cos_rules_retire_holds_shared_rules_flock_during_writes(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F20: cos_rules_update(action='retire') holds the exact same <home>/.rules.lock flock as rules.py."""
+    import fcntl
+
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: retire-me\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Rule retired while verifying shared flock.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    lock_file = cos_home / ".rules.lock"
+    assert _rules.RULES_LOCK_NAME == ".rules.lock"
+    real_atomic_write = _rules._atomic_write_yaml
+    locked_writes: list[Path] = []
+
+    def _checking_atomic_write(path: Path, payload: object) -> None:
+        with lock_file.open("a+", encoding="utf-8") as probe, pytest.raises(BlockingIOError):
+            fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_writes.append(path.resolve())
+        real_atomic_write(path, payload)
+
+    monkeypatch.setattr(_rules, "_atomic_write_yaml", _checking_atomic_write)
+
+    res = ctx.cos_rules_update(action="retire", id="retire-me", reason="cleanup", now=now)
+    assert res["action"] == "retire"
+    expected_archive = (cos_home / "archive" / "rules-2026-11-25.yml").resolve()
+    assert expected_archive in locked_writes
+    assert ledger_path.resolve() in locked_writes
+
+    with lock_file.open("a+", encoding="utf-8") as probe:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
