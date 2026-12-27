@@ -98,7 +98,8 @@ or the owner's private network.
   traceback or the verifier's, and a refused seed is described by its length, hash and days left, which is how to check one. A proof run of the verifier itself (a smoke brief that only checks the harness receives the brief) adds `--no-post`: the report and the JSON line print and no comment is posted, so no `SATISFIED:` comment that looks like a verdict is left on the PR. In the VM, `verify --pr <n> --brief <file>` refuses a tree with uncommitted changes outside the report's folder, checks out the
   PR's head, runs Codex on the brief and posts the report as a PR comment. The worker's session only carries
   the pass: the lead sends it the brief `loop.py brief` prints, with `send --pr --wait`, asking it to save the
-  brief to a file, run that command detached, poll it and end its turn with the URL it prints, changing and
+  brief to a file, run that command detached, wait on it with `omnigent_agent.py wait-for --log <log> --pid <pid> --stall 0 --budget 570`
+  (`--stall 0` since `claude -p` prints nothing until it ends) and end its turn with the URL it prints, changing and
   reviewing nothing itself. `wait --pr` writes the comment to the report path, and the lead posts the verdict
   from it as for a host verifier. The VM has no Codex configuration: `cloud_verifier.py` reads the loop config's
   `agents.verifier` itself (the checkout's `.agents/loop.yml`; a host's `~/.agents/loop.yml` never travels to the VM; `by_risk` by the PR's rating, the `fallback` entry on the pass's harness), and `--model` and
@@ -173,3 +174,7 @@ or the owner's private network.
 - **Auto-fix stays off on loop PRs** (a cloud session that subscribes to its own PR), since it
   pushes fixes and replies on threads by its own judgment, which is the lead's triage, and the
   lead already briefs the worker on each fix.
+- **Multi-PR merge-gate queue on `agy-cloud` (#5506).** To run a repo's cloud merge gate sequentially across a pinned
+  batch of PRs on one `agy-cloud` VM, use the `cloud-run` skill's reusable template (`references/agy-cloud-gate-queue.md`)
+  or render it with `scripts/gate_queue_brief.py`, and always pass `--model <model>` explicitly when launching the
+  `agy-cloud` session so it never inherits a mismatched role default.

@@ -190,6 +190,43 @@ def digest(values: cos_values.Values, *, include_sent: bool = False) -> str:
     return "\n".join(out) + "\n"
 
 
+def digest_as_html(
+    values: cos_values.Values,
+    *,
+    include_sent: bool = False,
+    forks: list | None = None,
+    fork_fetcher=None,
+    now: datetime | None = None,
+) -> str:
+    """Render the draft morning digest as a self-contained interactive HTML page."""
+    import digest_html
+
+    log = values.path("decisions.file")
+    every, entries, last_sent = read(log)
+    if include_sent:
+        entries = every
+    waiting = needs_the_owner(values.path("board"))
+    fork_health = (
+        forks
+        if forks is not None
+        else digest_html.collect_forks_health(
+            values.get("digest.forks"), fetcher=fork_fetcher, now=now
+        )
+    )
+    return digest_html.render_html(
+        waiting=waiting,
+        entries=entries,
+        last_sent=last_sent,
+        include_sent=include_sent,
+        cos_session=values.get("cos_session"),
+        forks=fork_health,
+        repos_map=values.get("dashboard.repos"),
+        redact_patterns=values.get("dashboard.redact"),
+        no_undo_text=NO_UNDO,
+        generated_at=now.strftime("%Y-%m-%d %H:%M UTC") if now else None,
+    )
+
+
 def mark_sent(path: Path, via: str, *, now=None) -> str:
     """Record that the owner was sent the digest, by hand. Nothing is sent here."""
     via = _one_line("--via", via)
@@ -216,6 +253,17 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--diff", help="a unified diff of the change: a file, or - for stdin")
     d = sub.add_parser("digest", help="print the draft digest; it sends nothing")
     d.add_argument("--all", action="store_true", help="include decisions already sent")
+    d.add_argument(
+        "--html",
+        action="store_true",
+        help="output a self-contained interactive HTML report (alias for --format html)",
+    )
+    d.add_argument(
+        "--format",
+        choices=("markdown", "html"),
+        default="markdown",
+        help="output format (default: markdown)",
+    )
     s = sub.add_parser("sent", help="record that you sent the digest by hand")
     s.add_argument("--via")
     a = ap.parse_args(argv)
@@ -238,7 +286,10 @@ def main(argv: list[str] | None = None) -> int:
             e = append(path, a.what, a.why, a.undo, by=a.by, ref=a.ref, diff=diff, now=a.now)
             print(f"logged: {e.what} (undo: {e.undo})")
         elif a.cmd == "digest":
-            sys.stdout.write(digest(v, include_sent=a.all))
+            if a.html or a.format == "html":
+                sys.stdout.write(digest_as_html(v, include_sent=a.all))
+            else:
+                sys.stdout.write(digest(v, include_sent=a.all))
         else:
             print(f"marked sent {mark_sent(path, a.via, now=a.now)}")
     except (LogError, cos_values.ValuesError) as e:
