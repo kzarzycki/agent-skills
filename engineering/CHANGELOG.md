@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.211 - 2026-12-27
+
+- Document backend-agnostic `role:<name>` routing targets in `orchestrating-agents` ([#5500](https://github.com/kzarzycki/agent-skills/issues/5500)).
+
 ## 0.37.210 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.

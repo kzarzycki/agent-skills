@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.211 - 2026-12-27
+
+- Add backend-agnostic file-based role routing directory (`scripts/role_directory.py` with `get`, `list`, `set`, `resolve`) and single-step atomic `takeover` command updating `roles.json`, `board.md`, and Omnigent `rebind` with graceful fallback ([#5500](https://github.com/kzarzycki/agent-skills/issues/5500)).
+
 ## 0.37.210 - 2026-12-27
 
 - `chief-of-staff`: add typed rule ledger (`rules.yml` + `scripts/rules.py check|active|prune`) with scope inheritance, read-time expiry filtering, mechanical pruning of expired temporary rules and closed `until_closed` workarounds, stale permanent rule review surfacing, board sprawl detection, `hygiene.py` integration, and `cos_rules_list` / `cos_rules_active` tools in `cos-ops` (#5494).
