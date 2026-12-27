@@ -15417,7 +15417,13 @@ def gate_plan(
     written = loop.get("gate_steps")
     unkeyed = set(loop.get("select", {}).get("unkeyed", []))
     if not written:
-        command, words, sets = gate(passed)
+        narrowed = narrowed_gate(passed)
+        if narrowed is not None:
+            command, words, sets = narrowed
+            unkeyed_names = {command, narrowing()}
+        else:
+            command, words, sets = gate(passed)
+            unkeyed_names = {command, loop.get("gate")}
         return [
             {
                 "name": WHOLE,
@@ -15428,7 +15434,7 @@ def gate_plan(
                 "legacy": True,
                 "paths": None,
                 "setting": None,
-                "unkeyed": bool({command, loop.get("gate"), narrowing()} & unkeyed),
+                "unkeyed": bool(unkeyed_names & unkeyed),
                 "on_demand": False,
                 "select": None,
             }
