@@ -551,7 +551,9 @@ def test_start_passes_a_model_the_host_has_no_list_for(
         raise omnigent_agent.Fail("HTTP 502: model options are unsupported for harness 'acp'")
 
     monkeypatch.setattr(og, "models", unsupported)
-    omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="sonnet")
+    omnigent_agent.start(
+        og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="gpt-6.3-astra"
+    )
     assert og.sessions
     assert "passing it unchecked" in capsys.readouterr().err
 
@@ -570,7 +572,9 @@ def test_start_passes_a_model_when_the_host_answers_501(
         raise failure
 
     monkeypatch.setattr(og, "models", not_implemented)
-    omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="sonnet")
+    omnigent_agent.start(
+        og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="gpt-6.3-astra"
+    )
     assert og.sessions
     assert "passing it unchecked" in capsys.readouterr().err
 
@@ -10813,6 +10817,7 @@ def test_archived_stalled_or_unreplied_verifier_does_not_block_fresh_start_5468(
         tmp_path / "r.md",
         "/x/engineering-loop/verifier.md",
         0,
+        workspace=str(tmp_path),
         about=omnigent_agent.pr_ref("o/r#7"),
     )
     assert sid and sid != "stalled-1"
@@ -10916,6 +10921,7 @@ def test_live_awaiting_approval_or_completed_archived_verifier_still_blocks_5468
             tmp_path / "r.md",
             "/x/engineering-loop/verifier.md",
             0,
+            workspace=str(tmp_path),
             about=omnigent_agent.pr_ref("o/r#7"),
         )
     assert not og.bodies
