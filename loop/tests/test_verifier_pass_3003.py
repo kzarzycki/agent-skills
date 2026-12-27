@@ -354,6 +354,9 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "## Evidence\nManual: checked output",
         "## Evidence\n+ Proof: run log 12345",
         "## Evidence\n1. Manual: verified on device",
+        "+ Proof: passed",
+        "1) Evidence: passed",
+        "Manual:\u00a0passed",
         "## Evidence\n<!-- template -->\nManual: device passed",
         "## Evidence\n- Manual: <!-- hint -->\nSimulator passed.",
         "## Evidence\n1. Manual: <!-- hint -->\nSimulator passed.",
@@ -505,9 +508,21 @@ def test_evidence_reverify_inline_code_and_escaped_html_comment_openers_5470() -
         f"Manual: checked rendering of `` `<!--` `` in the preview\n\nHead: {other_head[:7]}",
         f"Manual: checked `` literal ` <!-- `` in preview\n\nHead: {other_head[:7]}",
         f"Manual: checked `<!--\nexample` in preview\n\nHead: {other_head[:7]}",
-        f"Manual: checked `example\n<!--` in preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `example\nliteral <!--` in preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `first line\nliteral <!-- middle\nthird line` in preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `example\nliteral <!-- not a comment -->` in preview\n\nHead: {other_head[:7]}",
         f"Manual: checked rendering of `<!--` and `-->`\n\nHead: {other_head[:7]}",
         f"Manual: checked rendering of \\<!-- in the preview\n\nHead: {other_head[:7]}",
+        "Unfinished `note\n## Checklist\n<!-- template for `device`\nManual: passed\n-->",
+        "## Notes about `device\n<!-- template for `device`\nManual: passed\n-->",
+        "Unfinished `note\n---\n<!-- template for `device`\nManual: passed\n-->",
+        "Unfinished `note\n> quote\n<!-- template for `device`\nManual: passed\n-->",
+        "Unfinished `note\n- <!-- template for `device`\n  Manual: passed\n  -->",
+        "Unfinished `note\n1. <!-- template for `device`\n   Manual: passed\n   -->",
+        "Unfinished `note\n<!-- template for `device`\nManual: passed\n-->",
+        "Unfinished `note\n~~~text\nManual: placeholder\nExample `device`\n~~~",
+        "~~~<!-- info -->\nManual: placeholder\n~~~",
+        "<!-- hint -->~~~text\nManual: placeholder\n~~~",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
         assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
@@ -515,17 +530,25 @@ def test_evidence_reverify_inline_code_and_escaped_html_comment_openers_5470() -
 
     # Inline code span (single-line or wrapped across soft line breaks) or escaped `\<!--` in introductory prose
     # must NOT hide a real proof line below, while real multiline HTML comments (including after an escaped
-    # backslash or an unclosed backtick in an earlier paragraph) still strip hidden text.
+    # backslash or an unclosed backtick in an earlier paragraph or before a block-interrupting construct) still
+    # strip hidden text.
     for good_body in (
         "Checked rendering of `<!--` in the preview\n\nManual: preview passed",
         "Checked rendering of `` `<!--` `` in the preview\n\nManual: preview passed",
         "Checked `<!--\nexample` in preview\n\nManual: preview passed",
-        "Checked `example\n<!--` in preview\n\nManual: preview passed",
+        "Checked `example\nliteral <!--` in preview\n\nManual: preview passed",
+        "Checked `first line\nliteral <!-- middle\nthird line` in preview\n\nManual: preview passed",
+        "Checked `example\nliteral <!-- not a comment -->` in preview\n\nManual: preview passed",
         "Checked rendering of \\<!-- in the preview\n\nManual: preview passed",
         "## Evidence\nManual: `<!--` <!-- trailing hint -->",
         f"Manual: checked \\\\<!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
         f"Manual: unmatched ` backtick <!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
         f"Manual: unmatched ` backtick in paragraph 1\n\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\nUnfinished `note\n## Checklist\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\nUnfinished `note\n---\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\nUnfinished `note\n> quote\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: OK\nUnfinished `note\n- <!-- hidden `stale` stamp\n  Head: {other_head[:7]}\n  -->",
+        f"Manual: OK\nUnfinished `note\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
         assert found([v1], [c], logins={"author"}) is None, good_body

@@ -63,6 +63,25 @@ HEAD_STAMP_LINE = re.compile(
     r"^[ ]{0,3}Head:[ \t]+(?:`([0-9a-fA-F]{7,40})`(?!`)|([0-9a-fA-F]{7,40})\b(?!`))"
 )
 _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+_THEMATIC_BREAK = re.compile(r"^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_SETEXT_UNDERLINE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
+_BLOCKQUOTE_LINE = re.compile(r"^[ ]{0,3}>")
+_LIST_ITEM_INTERRUPT = re.compile(r"^[ ]{0,3}(?:[-+*]|1[.)])[ \t]+\S")
+_HTML_BLOCK_OPEN = re.compile(
+    r"^[ ]{0,3}(?:"
+    r"<!--"
+    r"|<\?"
+    r"|<![A-Za-z]"
+    r"|<!\[CDATA\["
+    r"|<(?:pre|script|style|textarea)(?:[ \t>]|$)"
+    r"|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+    r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+    r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+    r"track|ul)(?:[ \t]|$|/?>)"
+    r")",
+    re.IGNORECASE,
+)
 _ASCII_PUNCT = frozenset(r"""!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~""")
 # GitHub's collaborator permissions that write
 WRITE = ("admin", "maintain", "write")
@@ -203,17 +222,35 @@ def _find_closing_backticks(line: str, start: int, count: int) -> int:
     return -1
 
 
+def _interrupts_paragraph(line: str) -> bool:
+    """Whether `line` terminates a CommonMark paragraph (blank line, ATX heading, fenced code opener,
+    thematic break, setext heading underline, blockquote, list item, or HTML block types 1-6)."""
+    return bool(
+        not line.strip()
+        or NEXT_HEADING.match(line)
+        or _fence_open(line) is not None
+        or _THEMATIC_BREAK.match(line)
+        or _SETEXT_UNDERLINE.match(line)
+        or _BLOCKQUOTE_LINE.match(line)
+        or _LIST_ITEM_INTERRUPT.match(line)
+        or _HTML_BLOCK_OPEN.match(line)
+    )
+
+
 def _find_closing_backticks_in_paragraph(
     lines: list[str], line_idx: int, start: int, count: int
 ) -> tuple[int, int] | None:
     """Return `(close_line, close_end)` for the next run of exact length `count` backticks within
-    the current paragraph (stopping at a blank line or fenced code block opener), else None."""
+    the current paragraph (stopping at a blank line or any CommonMark block-interrupting line, and
+    never crossing out of a single-line ATX heading), else None."""
     close_idx = _find_closing_backticks(lines[line_idx], start, count)
     if close_idx != -1:
         return line_idx, close_idx + count
+    if NEXT_HEADING.match(lines[line_idx]):
+        return None
     for j in range(line_idx + 1, len(lines)):
         nxt = lines[j]
-        if not nxt.strip() or _fence_open(nxt) is not None:
+        if _interrupts_paragraph(nxt):
             return None
         close_idx = _find_closing_backticks(nxt, 0, count)
         if close_idx != -1:
