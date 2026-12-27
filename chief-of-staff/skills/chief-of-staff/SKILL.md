@@ -99,7 +99,7 @@ it quoted.
 - **Typed rule ledger (`rules.yml`).** Store standing rules, temporary pauses, and bug workarounds as
   typed entries in `rules.yml` (root for `global`, plus optional `projects/<scope>/rules.yml` inherited
   at read time) rather than free-form board prose; keep `board.md` focused on live operational state
-  and concise pointers to `rules.yml` / rule IDs (never duplicate rule text on the board). Every entry
+  and concise pointers to `rules.yml` (e.g. `rules.yml#<id>`, never duplicate rule text on the board). Every entry
   carries `source` provenance, `temporary` rules carry full UTC ISO-8601 `expires`, and `workaround`
   rules carry `until_closed` (`owner/repo#N`, `check: <cmd>`, or `condition: <description>`); validate
   with `scripts/rules.py check`, read with `scripts/rules.py active --scope <scope>` (or
@@ -138,7 +138,7 @@ go where the project's instructions keep them.
 
 ## Compaction hygiene
 
-- **Durable state stays in files.** Keep standing directives, helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
+- **Durable state stays in files.** Keep standing directives in `rules.yml` and helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
 - **Short pointer focus only.** Keep `/compact` focus to ~5–10 lines naming active items and which files to re-read; never tell `/compact` to keep the previous summary verbatim (it snowballs summaries to 40k–60k tokens and 5–8+ minute compactions).
 - **3-way compaction choice by role** (references/handover.md, Context rotation):
   - **Long-lived coordinators** (PMs, top-level coordinators, multi-PR lane leads) default to deterministic `shake` -> capped `handoff` — never additive verbatim summaries, since durable truth lives in `board.md`, the tracker, and report files.

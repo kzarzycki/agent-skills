@@ -21,8 +21,8 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   - Standing decisions: keep typed standing rules, temporary pauses, and workarounds in
     `rules.yml` (with `source` provenance quoting the date and session id, never "this session",
     which names someone else after a replacement) rather than duplicating rule prose on the board.
-    On `board.md`, keep only live operational state and pointers to `rules.yml` (or specific rule
-    IDs); your own reversible operational decisions go in a section of their own, since a
+    On `board.md`, keep only live operational state and pointers to `rules.yml` (e.g.
+    `rules.yml#<id>`); your own reversible operational decisions go in a section of their own, since a
     successor may revise yours but not the owner's.
   - Owner asks: one line per cause you involved the owner for, with its count and the issue
     proposing its fix once it repeats (Authority).

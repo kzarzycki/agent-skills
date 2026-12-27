@@ -1007,9 +1007,43 @@ def test_cos_rules_update_add_update_retire_supersede_and_jail(
     assert retired["action"] == "retire"
     assert dispatch_tool(ctx, "cos_rules_active", {"scope": "global", "now": now})["rules"] == []
 
-    # 5. Symlinked project rule file escaping cos_home is refused by resolved-path jail
+    # 5. Active conflict is rejected without modifying rules.yml (F16)
+    dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "add",
+            "id": "live-base",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Active base rule.",
+            "source": "chat 2026-11-25",
+            "now": now,
+        },
+    )
+    ledger_path = cos_home / "rules.yml"
+    ledger_before = ledger_path.read_text(encoding="utf-8")
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        dispatch_tool(
+            ctx,
+            "cos_rules_update",
+            {
+                "action": "add",
+                "id": "conflicting-add",
+                "scope": "global",
+                "kind": "permanent",
+                "rule": "Attempts to supersede active rule via add.",
+                "source": "chat 2026-11-25",
+                "supersedes": ["live-base"],
+                "now": now,
+            },
+        )
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+
+    # 6. Symlinked project rule file escaping cos_home is refused by resolved-path jail (F16)
     outside = tmp_path / "outside-rules.yml"
-    outside.write_text("rules: []\n", encoding="utf-8")
+    outside_before = "rules: []\n"
+    outside.write_text(outside_before, encoding="utf-8")
     evil_dir = cos_home / "projects" / "evil"
     evil_dir.mkdir(parents=True)
     (evil_dir / "rules.yml").symlink_to(outside)
@@ -1017,3 +1051,145 @@ def test_cos_rules_update_add_update_retire_supersede_and_jail(
         ctx.cos_rules_list(now=now)
     with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
         ctx.cos_rules_active(scope="evil", now=now)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_update(
+            action="add",
+            id="evil-rule",
+            scope="evil",
+            kind="permanent",
+            rule="Must not write outside jail.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+    assert outside.read_text(encoding="utf-8") == outside_before
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+
+
+def test_cos_rules_update_rejects_bidirectional_supersedes_conflicts(cos_home: Path) -> None:
+    """F4: cos_rules_update validates the full proposed ledger bidirectionally like rules.py check."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+
+    # Seed an expired rule and an active replacement that supersedes it (valid state)
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old-temp\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Old temporary rule.\n"
+        "    source: chat 2026-11-10\n"
+        "    expires: 2026-11-20T00:00:00Z\n"
+        "  - id: new-replacement\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Active replacement.\n"
+        "    source: chat 2026-11-21\n"
+        "    supersedes:\n"
+        "      - old-temp\n"
+        "      - retired-target\n",
+        encoding="utf-8",
+    )
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+    before = ledger_path.read_text(encoding="utf-8")
+
+    # 1. Extending expires on old-temp would make it active alongside new-replacement -> rejected
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="update",
+            id="old-temp",
+            expires="2026-12-01T00:00:00Z",
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+
+    # 2. Adding retired-target (already named by active new-replacement) -> rejected
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="add",
+            id="retired-target",
+            scope="global",
+            kind="permanent",
+            rule="Re-introduced target.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+
+
+def test_cos_rules_retire_readded_id_preserves_both_archive_records(cos_home: Path) -> None:
+    """F1: retiring a re-added rule with the same id preserves both distinct archive entries."""
+    import yaml
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    ctx.cos_rules_update(
+        action="add",
+        id="same-id",
+        scope="global",
+        kind="permanent",
+        rule="Original rule text.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ctx.cos_rules_update(action="retire", id="same-id", reason="first retire", now=now)
+
+    ctx.cos_rules_update(
+        action="add",
+        id="same-id",
+        scope="global",
+        kind="permanent",
+        rule="Updated distinct rule text.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ctx.cos_rules_update(action="retire", id="same-id", reason="second retire", now=now)
+
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+    archived = yaml.safe_load(archive_file.read_text(encoding="utf-8"))["rules"]
+    assert [r["rule"] for r in archived] == [
+        "Original rule text.",
+        "Updated distinct rule text.",
+    ]
+
+
+def test_prune_preserves_concurrent_cos_rules_update_add(cos_home: Path) -> None:
+    """F14: a rule added via cos_rules_update during prune's forge lookup survives prune intact."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ctx.cos_rules_update(
+        action="add",
+        id="closing-workaround",
+        scope="global",
+        kind="workaround",
+        rule="Skip flaky test while upstream is broken.",
+        source="issue org/repo#42",
+        until_closed="org/repo#42",
+        now=now,
+    )
+
+    def _forge_with_concurrent_add(ref: str) -> str:
+        assert ref == "org/repo#42"
+        ctx.cos_rules_update(
+            action="add",
+            id="concurrently-added-rule",
+            scope="global",
+            kind="permanent",
+            rule="Added mid-prune via MCP.",
+            source="chat 2026-11-25",
+            now=now,
+        )
+        return "closed"
+
+    res = _rules.prune_home(cos_home, now=now, forge_checker=_forge_with_concurrent_add)
+    assert [a["id"] for a in res["archived"]] == ["closing-workaround"]
+
+    active = ctx.cos_rules_active(scope="global", now=now)
+    assert [r["id"] for r in active["rules"]] == ["concurrently-added-rule"]

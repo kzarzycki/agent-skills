@@ -684,21 +684,21 @@ def test_prune_archive_safety_and_idempotent_retry(tmp_path: Path) -> None:
     assert ledger.read_text(encoding="utf-8") == original_text
     assert yaml.safe_load(wrong_shape.read_text(encoding="utf-8")) == {"entries": ["previous"]}
 
-    # 4. Retry safety: pre-existing archived rule ID is deduplicated (F1) + custom --archive check (F12)
+    # 4. Custom --archive destination writes newly archived record (F12) and deduplicates exact retries (F1)
     custom_archive = tmp_path / "custom-archive.yml"
     _write_yaml(
         custom_archive,
         {
             "rules": [
                 {
-                    "id": "expired-only-copy",
+                    "id": "unrelated-archived-rule",
                     "scope": "global",
                     "kind": "temporary",
-                    "rule": "Must not be lost if archive fails.",
-                    "source": "chat 2026-11-01",
-                    "expires": "2026-11-10T00:00:00Z",
-                    "archived_at": NOW,
-                    "archive_reason": "expired (2026-11-10T00:00:00Z)",
+                    "rule": "Previously archived unrelated rule.",
+                    "source": "chat 2026-10-01",
+                    "expires": "2026-10-10T00:00:00Z",
+                    "archived_at": "2026-10-11T00:00:00Z",
+                    "archive_reason": "expired (2026-10-10T00:00:00Z)",
                     "archived_from": "rules.yml",
                 }
             ]
@@ -725,8 +725,152 @@ def test_prune_archive_safety_and_idempotent_retry(tmp_path: Path) -> None:
     )
     assert proc_ok.returncode == 0, proc_ok.stderr
     archived_payload = yaml.safe_load(custom_archive.read_text(encoding="utf-8"))
-    assert [r["id"] for r in archived_payload["rules"]] == ["expired-only-copy"]
+    assert [r["id"] for r in archived_payload["rules"]] == [
+        "unrelated-archived-rule",
+        "expired-only-copy",
+    ]
     assert yaml.safe_load(ledger.read_text(encoding="utf-8"))["rules"] == []
+
+    # Simulate a retry after a crash between archive write and live ledger write:
+    # restoring the identical live rule and pruning again at a later timestamp deduplicates it.
+    ledger.write_text(original_text, encoding="utf-8")
+    proc_retry = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            "2026-11-25T13:00:00Z",
+            "--no-forge",
+            "--archive",
+            str(custom_archive),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_retry.returncode == 0, proc_retry.stderr
+    retry_payload = yaml.safe_load(custom_archive.read_text(encoding="utf-8"))
+    assert [r["id"] for r in retry_payload["rules"]] == [
+        "unrelated-archived-rule",
+        "expired-only-copy",
+    ]
+    assert yaml.safe_load(ledger.read_text(encoding="utf-8"))["rules"] == []
+
+
+def test_archive_dedup_preserves_distinct_records_with_same_id(tmp_path: Path) -> None:
+    """F1: archiving a re-added rule with the same id but different content/provenance preserves both."""
+    archive_file = tmp_path / "archive" / "rules-2026-11-25.yml"
+    _write_yaml(
+        archive_file,
+        {
+            "rules": [
+                {
+                    "id": "reused-id",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "First version of rule.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                    "archived_at": "2026-11-11T00:00:00Z",
+                    "archive_reason": "expired (2026-11-10T00:00:00Z)",
+                    "archived_from": "rules.yml",
+                }
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "reused-id",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Second distinct version of rule.",
+                    "source": "chat 2026-11-15",
+                    "expires": "2026-11-20T00:00:00Z",
+                }
+            ]
+        },
+    )
+    res = rules.prune_home(tmp_path, now=NOW, no_forge=True, archive_path=archive_file)
+    assert [a["id"] for a in res["archived"]] == ["reused-id"]
+    archived = yaml.safe_load(archive_file.read_text(encoding="utf-8"))["rules"]
+    assert len(archived) == 2
+    assert [r["rule"] for r in archived] == [
+        "First version of rule.",
+        "Second distinct version of rule.",
+    ]
+    assert yaml.safe_load((tmp_path / "rules.yml").read_text(encoding="utf-8"))["rules"] == []
+
+
+def test_prune_refuses_archive_pointing_at_live_ledger(tmp_path: Path) -> None:
+    """F13: prune refuses with exit 1 before any write when --archive resolves to a live ledger."""
+    root_ledger = tmp_path / "rules.yml"
+    proj_ledger = tmp_path / "projects" / "alpha" / "rules.yml"
+    _write_yaml(
+        root_ledger,
+        {
+            "rules": [
+                {
+                    "id": "expired-root",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not be clobbered.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    _write_yaml(
+        proj_ledger,
+        {
+            "rules": [
+                {
+                    "id": "alpha-perm",
+                    "scope": "alpha",
+                    "kind": "permanent",
+                    "rule": "Project rule.",
+                    "source": "chat 2026-11-01",
+                }
+            ]
+        },
+    )
+    root_before = root_ledger.read_text(encoding="utf-8")
+    proj_before = proj_ledger.read_text(encoding="utf-8")
+
+    symlink_archive = tmp_path / "sneaky-archive.yml"
+    symlink_archive.symlink_to(root_ledger)
+
+    for bad_archive in (root_ledger, proj_ledger, symlink_archive):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(RULES_SCRIPT),
+                "prune",
+                "--home",
+                str(tmp_path),
+                "--now",
+                NOW,
+                "--no-forge",
+                "--archive",
+                str(bad_archive),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 1
+        assert "live rules ledger" in proc.stderr
+        assert root_ledger.read_text(encoding="utf-8") == root_before
+        assert proj_ledger.read_text(encoding="utf-8") == proj_before
 
 
 def test_pm_active_from_project_dir_autodetects_coordinator_root(tmp_path: Path) -> None:
@@ -944,6 +1088,51 @@ def test_supersedes_conflicts_respect_expiry_and_disjoint_scopes(tmp_path: Path)
     # (verifies active supersession filters out the superseded ID while returning the replacement, F12)
     active_before = rules.active_rules(tmp_path, scope="global", now="2026-11-25T11:59:59.999999Z")
     assert [r["id"] for r in active_before] == ["replacement-for-expired"]
+
+    # F15: an EXPIRED replacement superseding a LIVE target passes check (exit 0) and active returns the live target
+    expired_repl_home = tmp_path / "expired-replacement-home"
+    _write_yaml(
+        expired_repl_home / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "live-target",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Still active because its temporary override expired.",
+                    "source": "chat 2026-11-01",
+                },
+                {
+                    "id": "expired-override",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Temporary override that already expired.",
+                    "source": "chat 2026-11-10",
+                    "expires": "2026-11-20T00:00:00Z",
+                    "supersedes": ["live-target"],
+                },
+            ]
+        },
+    )
+    proc_check = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "check",
+            "--home",
+            str(expired_repl_home),
+            "--now",
+            NOW,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_check.returncode == 0, proc_check.stderr
+    assert [r["id"] for r in rules.active_rules(expired_repl_home, scope="global", now=NOW)] == [
+        "live-target"
+    ]
 
     # Duplicate IDs across the ledger are still detected even if one is expired
     _write_yaml(

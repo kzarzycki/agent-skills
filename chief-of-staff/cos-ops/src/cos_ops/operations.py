@@ -830,11 +830,12 @@ class CosOpsContext:
             raise CosOpsError(str(exc)) from exc
 
         root = self.home.resolve()
-        lock_path = _jail_path(self.home / ".rules.yml.lock", self.home)
+        lock_path = _jail_path(self.home / _rules.RULES_LOCK_NAME, self.home)
         with _file_lock(lock_path):
             jailed_files = self._jail_rule_files()
             loaded_files: dict[Path, tuple[str | None, list[Any], str, dict[str, Any] | None]] = {}
             existing_by_id: dict[str, tuple[Path, int, dict[str, Any]]] = {}
+            all_loaded_rules: list[tuple[Path, int, str, dict[str, Any]]] = []
 
             for path, expected_scope in jailed_files:
                 rel = str(path.relative_to(root))
@@ -847,8 +848,10 @@ class CosOpsContext:
                     norm, _ = _rules.validate_rule(
                         raw, idx=idx, file_label=rel, expected_scope=expected_scope, now=None
                     )
-                    if norm is not None and norm["id"] not in existing_by_id:
-                        existing_by_id[norm["id"]] = (path, idx, norm)
+                    if norm is not None:
+                        all_loaded_rules.append((path, idx, rel, norm))
+                        if norm["id"] not in existing_by_id:
+                            existing_by_id[norm["id"]] = (path, idx, norm)
 
             def _target_for_scope(scope_arg: str | None) -> tuple[Path, str, str | None]:
                 if not isinstance(scope_arg, str) or not scope_arg.strip():
@@ -862,22 +865,28 @@ class CosOpsContext:
                     cleaned,
                 )
 
-            def _check_supersedes(candidate: dict[str, Any], *, ignore_ids: set[str]) -> None:
-                if not _rules.is_rule_active(candidate, now_dt):
-                    return
-                for old_id in candidate.get("supersedes", ()):
-                    if old_id in ignore_ids:
+            def _check_proposed_conflicts(
+                *,
+                added: tuple[str, dict[str, Any]] | None = None,
+                replaced: tuple[Path, int, str, dict[str, Any]] | None = None,
+                removed: dict[Path, set[int]] | None = None,
+            ) -> None:
+                proposed: list[tuple[str, dict[str, Any]]] = []
+                for p, i, r_rel, r_norm in all_loaded_rules:
+                    if removed and i in removed.get(p, ()):
                         continue
-                    found = existing_by_id.get(old_id)
-                    if found is not None:
-                        _, _, old_norm = found
-                        if _rules.is_rule_active(old_norm, now_dt) and _rules.scopes_overlap(
-                            candidate["scope"], old_norm["scope"]
-                        ):
-                            raise CosOpsError(
-                                f"Unresolved supersedes conflict: {old_id!r} is still active; "
-                                "use action='supersede' or retire it first."
-                            )
+                    if replaced is not None and p == replaced[0] and i == replaced[1]:
+                        proposed.append((replaced[2], replaced[3]))
+                    else:
+                        proposed.append((r_rel, r_norm))
+                if added is not None:
+                    proposed.append(added)
+                conflicts = _rules.find_supersedes_conflicts(proposed, now_dt)
+                if conflicts:
+                    raise CosOpsError(
+                        "; ".join(conflicts)
+                        + " (use action='supersede' or retire the conflicting rule first)"
+                    )
 
             def _candidate_dict(cleaned_scope: str) -> dict[str, Any]:
                 payload: dict[str, Any] = {
@@ -913,7 +922,7 @@ class CosOpsContext:
                     raise CosOpsError("; ".join(errs))
                 if norm["id"] in existing_by_id:
                     raise CosOpsError(f"Duplicate rule id {norm['id']!r}.")
-                _check_supersedes(norm, ignore_ids=set())
+                _check_proposed_conflicts(added=(rel, norm))
                 if target_path in loaded_files:
                     _, entries, container_kind, wrapper = loaded_files[target_path]
                 else:
@@ -960,7 +969,7 @@ class CosOpsContext:
                 )
                 if errs or norm is None:
                     raise CosOpsError("; ".join(errs))
-                _check_supersedes(norm, ignore_ids={cleaned_id})
+                _check_proposed_conflicts(replaced=(target_path, idx, rel, norm))
                 entries[idx] = norm
                 self._write_rule_ledger(target_path, entries, container_kind, wrapper)
                 return {"action": "update", "file": rel, "rule": norm}
@@ -1036,6 +1045,8 @@ class CosOpsContext:
                             "archived_from": str(old_path.relative_to(root)),
                         }
                     )
+
+            _check_proposed_conflicts(added=(rel, norm), removed=removals_by_path)
 
             archive_rel: str | None = None
             if archive_records:

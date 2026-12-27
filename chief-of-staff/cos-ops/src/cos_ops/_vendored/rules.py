@@ -18,7 +18,9 @@ rather than copy-pasted across boards.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -26,7 +28,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +45,7 @@ except ImportError:
     )
 
 FILE_NAME = "rules.yml"
+RULES_LOCK_NAME = ".rules.lock"
 VALID_KINDS = ("permanent", "temporary", "workaround")
 MAX_TEMPORARY_TTL_DAYS = 14
 DEFAULT_STALE_PERMANENT_DAYS = 60
@@ -346,6 +349,19 @@ def _atomic_write_yaml(path: Path, payload: Any) -> None:
         raise
 
 
+@contextlib.contextmanager
+def rules_lock(home: Path) -> Iterator[None]:
+    """Acquire the shared exclusive advisory lock protecting rule ledgers under *home*."""
+    lock_path = home.resolve() / RULES_LOCK_NAME
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def validate_rule(
     raw: Any,
     *,
@@ -485,6 +501,32 @@ def validate_rule(
     return normalized, []
 
 
+def find_supersedes_conflicts(
+    all_rules: list[tuple[str, dict[str, Any]]],
+    now: dt.datetime,
+) -> list[str]:
+    """Return unresolved active overlapping-scope ``supersedes`` conflict errors."""
+    errors: list[str] = []
+    active_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
+    for rel, rule in all_rules:
+        if is_rule_active(rule, now) and rule["id"] not in active_by_id:
+            active_by_id[rule["id"]] = (rel, rule)
+
+    for rel, rule in all_rules:
+        if not is_rule_active(rule, now):
+            continue
+        for old_id in rule.get("supersedes", ()):
+            target = active_by_id.get(old_id)
+            if target is not None:
+                old_rel, old_rule = target
+                if scopes_overlap(rule["scope"], old_rule["scope"]):
+                    errors.append(
+                        f"{rel}:{rule['id']}: unresolved supersedes conflict — "
+                        f"{old_id!r} is still active in {old_rel}"
+                    )
+    return errors
+
+
 def check_home(
     home: Path,
     *,
@@ -529,23 +571,7 @@ def check_home(
                 seen_ids[rid] = rel
             all_rules.append((rel, norm))
 
-    active_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
-    for rel, rule in all_rules:
-        if is_rule_active(rule, now_dt) and rule["id"] not in active_by_id:
-            active_by_id[rule["id"]] = (rel, rule)
-
-    for rel, rule in all_rules:
-        if not is_rule_active(rule, now_dt):
-            continue
-        for old_id in rule.get("supersedes", ()):
-            target = active_by_id.get(old_id)
-            if target is not None:
-                old_rel, old_rule = target
-                if scopes_overlap(rule["scope"], old_rule["scope"]):
-                    errors.append(
-                        f"{rel}:{rule['id']}: unresolved supersedes conflict — "
-                        f"{old_id!r} is still active in {old_rel}"
-                    )
+    errors.extend(find_supersedes_conflicts(all_rules, now_dt))
 
     return {
         "ok": not errors,
@@ -749,19 +775,60 @@ def _load_archive_rules(archive_path: Path) -> list[dict[str, Any]]:
     return []
 
 
+_ARCHIVE_METADATA_KEYS = frozenset(
+    {"archived_at", "archive_reason", "archived_reason", "archived_from"}
+)
+
+
+def _normalize_fingerprint_value(value: Any) -> Any:
+    if isinstance(value, dt.datetime):
+        return _iso_z(value) if value.tzinfo is not None else value.isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_normalize_fingerprint_value(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _normalize_fingerprint_value(v) for k, v in sorted(value.items())}
+    return value
+
+
+def _archive_fingerprint(entry: Any) -> str | None:
+    """Canonical fingerprint of a rule's content and provenance, ignoring archive metadata."""
+    if not isinstance(entry, dict):
+        return None
+    filtered = {
+        str(k): _normalize_fingerprint_value(v)
+        for k, v in entry.items()
+        if k not in _ARCHIVE_METADATA_KEYS and v is not None
+    }
+    return json.dumps(filtered, sort_keys=True, separators=(",", ":"))
+
+
 def _append_archive(archive_path: Path, archived_entries: list[dict[str, Any]]) -> None:
     existing_rules = _load_archive_rules(archive_path)
-    seen_ids = {
-        r["id"] for r in existing_rules if isinstance(r, dict) and isinstance(r.get("id"), str)
-    }
+    seen_fingerprints = {fp for r in existing_rules if (fp := _archive_fingerprint(r)) is not None}
     for entry in archived_entries:
-        rid = entry.get("id") if isinstance(entry, dict) else None
-        if isinstance(rid, str) and rid in seen_ids:
+        fp = _archive_fingerprint(entry)
+        if fp is not None and fp in seen_fingerprints:
             continue
         existing_rules.append(entry)
-        if isinstance(rid, str):
-            seen_ids.add(rid)
+        if fp is not None:
+            seen_fingerprints.add(fp)
     _atomic_write_yaml(archive_path, {"rules": existing_rules})
+
+
+def _assert_archive_not_live_ledger(
+    archive_path: Path,
+    root: Path,
+    files: list[tuple[Path, str | None]],
+) -> None:
+    """Refuse to write an archive over any live ``rules.yml`` ledger."""
+    resolved_archive = archive_path.resolve()
+    live_paths = {(root / FILE_NAME).resolve()} | {path.resolve() for path, _ in files}
+    if resolved_archive in live_paths:
+        raise ValueError(
+            f"{archive_path}: archive destination resolves to live rules ledger ({resolved_archive})"
+        )
 
 
 def prune_home(
@@ -779,123 +846,177 @@ def prune_home(
     """Archive expired temporary rules and closed workarounds; surface stale permanent rules and board sprawl."""
     now_dt = _utc_now(now)
     root = home.resolve()
-    files = discover_rule_files(root)
+    initial_files = discover_rule_files(root)
     checker = forge_checker or _gh_issue_state
     forge_cache: dict[str, str] = {}
-
-    archived_summary: list[dict[str, Any]] = []
-    archived_records: list[dict[str, Any]] = []
-    stale_permanent: list[dict[str, Any]] = []
-    not_reached: list[str] = []
-    pending_writes: list[tuple[Path, str, dict[str, Any] | None, list[Any]]] = []
+    forge_errors: list[str] = []
 
     target_archive = (
         archive_path.expanduser()
         if archive_path is not None
         else root / "archive" / f"rules-{now_dt.date().isoformat()}.yml"
     )
+    _assert_archive_not_live_ledger(target_archive, root, initial_files)
 
-    for path, expected_scope in files:
-        rel = str(path.relative_to(root))
-        try:
-            entries, container_kind, wrapper = _load_yaml_entries(path)
-        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
-            not_reached.append(f"{rel} ({exc})")
-            continue
+    # Phase 1: perform any forge lookups outside the lock so concurrent writers are not blocked
+    # on network I/O and cannot deadlock if a callback invokes cos_rules_update.
+    if not no_forge:
+        for path, expected_scope in initial_files:
+            rel = str(path.relative_to(root))
+            try:
+                entries, _, _ = _load_yaml_entries(path)
+            except (OSError, ValueError, TypeError, yaml.YAMLError):
+                continue
+            for idx, raw in enumerate(entries):
+                norm, rule_errors = validate_rule(
+                    raw, idx=idx, file_label=rel, expected_scope=expected_scope, now=None
+                )
+                if rule_errors or norm is None or norm["kind"] != "workaround":
+                    continue
+                if "expires" in norm and not is_rule_active(norm, now_dt):
+                    continue
+                until_closed = norm.get("until_closed", "")
+                if GH_REF_RE.match(until_closed) and until_closed not in forge_cache:
+                    try:
+                        state = checker(until_closed)
+                        forge_cache[until_closed] = (state or "").strip().lower()
+                    except (
+                        RuntimeError,
+                        OSError,
+                        ValueError,
+                        subprocess.TimeoutExpired,
+                    ) as exc:
+                        forge_errors.append(f"{until_closed} ({exc})")
+                        forge_cache[until_closed] = ""
 
-        kept: list[Any] = []
-        changed = False
+    def _evaluate_files(
+        current_files: list[tuple[Path, str | None]],
+    ) -> tuple[
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[str],
+        list[tuple[Path, str, dict[str, Any] | None, list[Any]]],
+    ]:
+        archived_summary: list[dict[str, Any]] = []
+        archived_records: list[dict[str, Any]] = []
+        stale_permanent: list[dict[str, Any]] = []
+        read_errors: list[str] = []
+        pending_writes: list[tuple[Path, str, dict[str, Any] | None, list[Any]]] = []
 
-        for idx, raw in enumerate(entries):
-            norm, rule_errors = validate_rule(
-                raw, idx=idx, file_label=rel, expected_scope=expected_scope, now=None
-            )
-            if rule_errors or norm is None:
-                kept.append(raw)
+        for path, expected_scope in current_files:
+            rel = str(path.relative_to(root))
+            try:
+                entries, container_kind, wrapper = _load_yaml_entries(path)
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                read_errors.append(f"{rel} ({exc})")
                 continue
 
-            kind = norm["kind"]
-            archive_reason: str | None = None
+            kept: list[Any] = []
+            changed = False
 
-            if kind == "temporary" and "expires" in norm:
-                if not is_rule_active(norm, now_dt):
-                    archive_reason = f"expired ({norm['expires']})"
-            elif kind == "workaround":
-                until_closed = norm.get("until_closed", "")
-                if "expires" in norm and not is_rule_active(norm, now_dt):
-                    archive_reason = f"expired ({norm['expires']})"
-                if archive_reason is None and not no_forge and GH_REF_RE.match(until_closed):
-                    if until_closed not in forge_cache:
-                        try:
-                            state = checker(until_closed)
-                            forge_cache[until_closed] = (state or "").strip().lower()
-                        except (
-                            RuntimeError,
-                            OSError,
-                            ValueError,
-                            subprocess.TimeoutExpired,
-                        ) as exc:
-                            not_reached.append(f"{until_closed} ({exc})")
-                            forge_cache[until_closed] = ""
-                    if forge_cache[until_closed] in ("closed", "merged"):
+            for idx, raw in enumerate(entries):
+                norm, rule_errors = validate_rule(
+                    raw, idx=idx, file_label=rel, expected_scope=expected_scope, now=None
+                )
+                if rule_errors or norm is None:
+                    kept.append(raw)
+                    continue
+
+                kind = norm["kind"]
+                archive_reason: str | None = None
+
+                if kind == "temporary" and "expires" in norm:
+                    if not is_rule_active(norm, now_dt):
+                        archive_reason = f"expired ({norm['expires']})"
+                elif kind == "workaround":
+                    until_closed = norm.get("until_closed", "")
+                    if "expires" in norm and not is_rule_active(norm, now_dt):
+                        archive_reason = f"expired ({norm['expires']})"
+                    if (
+                        archive_reason is None
+                        and not no_forge
+                        and GH_REF_RE.match(until_closed)
+                        and forge_cache.get(until_closed) in ("closed", "merged")
+                    ):
                         archive_reason = (
                             f"until_closed resolved ({until_closed} is {forge_cache[until_closed]})"
                         )
-            elif kind == "permanent":
-                ref_date = parse_utc_date(norm.get("confirmed_at")) or extract_source_date(
-                    norm.get("source", "")
-                )
-                if ref_date is not None:
-                    age_days = (now_dt.date() - ref_date).days
-                    if age_days >= stale_days:
-                        stale_permanent.append(
-                            {
-                                "id": norm["id"],
-                                "scope": norm["scope"],
-                                "age_days": age_days,
-                                "last_confirmed": ref_date.isoformat(),
-                                "rule": norm["rule"],
-                                "file": rel,
-                            }
-                        )
+                elif kind == "permanent":
+                    ref_date = parse_utc_date(norm.get("confirmed_at")) or extract_source_date(
+                        norm.get("source", "")
+                    )
+                    if ref_date is not None:
+                        age_days = (now_dt.date() - ref_date).days
+                        if age_days >= stale_days:
+                            stale_permanent.append(
+                                {
+                                    "id": norm["id"],
+                                    "scope": norm["scope"],
+                                    "age_days": age_days,
+                                    "last_confirmed": ref_date.isoformat(),
+                                    "rule": norm["rule"],
+                                    "file": rel,
+                                }
+                            )
 
-            if archive_reason is not None:
-                changed = True
-                archived_summary.append(
-                    {
-                        "id": norm["id"],
-                        "scope": norm["scope"],
-                        "kind": kind,
-                        "reason": archive_reason,
-                        "file": rel,
-                    }
-                )
-                archived_records.append(
-                    {
-                        **norm,
-                        "archived_at": _iso_z(now_dt),
-                        "archive_reason": archive_reason,
-                        "archived_from": rel,
-                    }
-                )
-            else:
-                kept.append(raw)
+                if archive_reason is not None:
+                    changed = True
+                    archived_summary.append(
+                        {
+                            "id": norm["id"],
+                            "scope": norm["scope"],
+                            "kind": kind,
+                            "reason": archive_reason,
+                            "file": rel,
+                        }
+                    )
+                    archived_records.append(
+                        {
+                            **norm,
+                            "archived_at": _iso_z(now_dt),
+                            "archive_reason": archive_reason,
+                            "archived_from": rel,
+                        }
+                    )
+                else:
+                    kept.append(raw)
 
-        if changed:
-            pending_writes.append((path, container_kind, wrapper, kept))
+            if changed:
+                pending_writes.append((path, container_kind, wrapper, kept))
 
-    if archived_records and not dry_run:
-        # Persist the archive atomically BEFORE removing any rules from live ledgers so a bad
-        # archive destination or malformed archive YAML can never destroy the only copy of a rule.
-        _append_archive(target_archive, archived_records)
-        for path, container_kind, wrapper, kept in pending_writes:
-            if container_kind == "list":
-                _atomic_write_yaml(path, kept)
-            else:
-                payload = dict(wrapper or {})
-                payload["rules"] = kept
-                _atomic_write_yaml(path, payload)
+        return archived_summary, archived_records, stale_permanent, read_errors, pending_writes
 
+    # Phase 2: under the shared lock, re-discover, re-read, and re-validate live ledgers before
+    # persisting the archive and updated ledgers so concurrent cos_rules_update writes survive.
+    if dry_run:
+        archived_summary, archived_records, stale_permanent, read_errors, _ = _evaluate_files(
+            initial_files
+        )
+    else:
+        with rules_lock(root):
+            fresh_files = discover_rule_files(root)
+            _assert_archive_not_live_ledger(target_archive, root, fresh_files)
+            (
+                archived_summary,
+                archived_records,
+                stale_permanent,
+                read_errors,
+                pending_writes,
+            ) = _evaluate_files(fresh_files)
+            if archived_records:
+                # Persist the archive atomically BEFORE removing any rules from live ledgers so a
+                # bad archive destination or malformed archive YAML can never destroy the only copy.
+                _append_archive(target_archive, archived_records)
+                for path, container_kind, wrapper, kept in pending_writes:
+                    if container_kind == "list":
+                        _atomic_write_yaml(path, kept)
+                    else:
+                        payload = dict(wrapper or {})
+                        payload["rules"] = kept
+                        _atomic_write_yaml(path, payload)
+
+    not_reached = [*forge_errors, *read_errors]
     board_path = resolve_board_path(root, board, configured_board=configured_board)
     board_sprawl = check_board_sprawl(board_path) if board_path is not None else []
 
