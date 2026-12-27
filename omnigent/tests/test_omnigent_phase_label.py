@@ -25,6 +25,7 @@ def test_a_verifier_carries_its_pr_and_the_verify_phase(tmp_path: Path) -> None:
         tmp_path / "r.md",
         "/x/engineering-loop/verifier.md",
         0,
+        workspace=str(tmp_path),
         about=omnigent_agent.pr_ref("o/r#9"),
     )
     assert labels(og) == {"omni.role": "verifier", "omni.phase": "verify", "omni.pr": "o/r#9"}

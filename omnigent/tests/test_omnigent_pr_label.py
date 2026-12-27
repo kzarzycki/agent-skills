@@ -44,6 +44,7 @@ def test_a_verifier_is_labelled_with_the_pr_it_reviews(tmp_path: Path) -> None:
         tmp_path / "r.md",
         VERIFIER,
         0,
+        workspace=str(tmp_path),
         about=omnigent_agent.pr_ref("o/r#9"),
     )
     assert labels(og) == {"omni.role": "verifier", "omni.phase": "verify", "omni.pr": "o/r#9"}
@@ -57,7 +58,9 @@ def test_a_pr_whose_repository_does_not_resolve_keeps_its_number_and_the_start_g
 
     monkeypatch.setattr(omnigent_agent, "pr_repo", no_repo)
     og = base.Posting()
-    omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", VERIFIER, 0, about=5)
+    omnigent_agent.start(
+        og, "codex", "t", "do X", tmp_path / "r.md", VERIFIER, 0, workspace=str(tmp_path), about=5
+    )
     assert labels(og) == {"omni.role": "verifier", "omni.phase": "verify", "omni.pr": "#5"}
 
 
