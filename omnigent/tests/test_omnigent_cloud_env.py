@@ -138,8 +138,8 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     omnigent_agent.launch_dir(url, "main", "env_given", tmp_path / "ld2", here=tmp_path)
     assert pin(tmp_path / "ld2") == "env_given"
     # a launch dir that is a worktree of a checkout, with no cloud.env: the repository's
-    git("remote", "add", "local", url, cwd=plain)
-    git("push", "-q", "local", "main:plain", cwd=plain)
+    git("remote", "set-url", "origin", url, cwd=plain)
+    git("push", "-q", "origin", "main:plain", cwd=plain)
     git("push", "-q", url, "main:side", cwd=unknown)
     # ...but the checkout pins another environment, which a cloud session there would take (#1152): the pin is
     # never read back as the environment (#4037), so the launch dir is refused, naming both
