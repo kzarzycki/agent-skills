@@ -187,7 +187,7 @@ def test_codex_pass_on_head_allows_evidence_reverify_after_satisfied_no_5470(
         {
             "user": {"login": "author"},
             "created_at": "2026-12-27T01:05:00Z",
-            "body": "Manual proof: simulator pass log.",
+            "body": "Manual: simulator pass log.",
         }
     ]
     answers = {
@@ -206,7 +206,28 @@ def test_codex_pass_on_head_allows_evidence_reverify_after_satisfied_no_5470(
     monkeypatch.setattr(omnigent_agent, "_can_write", lambda login: login == "writer")
     assert omnigent_agent.codex_pass_on_head(7) is None
 
+    # Earlier SATISFIED: yes followed by SATISFIED: no + proof still refuses
+    answers["repos/{owner}/{repo}/pulls/7/reviews"] = json.dumps(
+        [
+            {
+                "user": {"login": "writer"},
+                "commit_id": head,
+                "submitted_at": "2026-12-27T00:50:00Z",
+                "body": "Verifier (codex/terra-6.1/med), pass 1\nVERDICT: 0 blocker\nSATISFIED: yes\n",
+            },
+            {
+                "user": {"login": "writer"},
+                "commit_id": head,
+                "submitted_at": "2026-12-27T01:00:00Z",
+                "body": "Verifier (codex/terra-6.1/med), pass 2\nVERDICT: 0 blocker\nSATISFIED: no\n",
+            },
+        ]
+    )
+    why_yes = omnigent_agent.codex_pass_on_head(7)
+    assert why_yes and "codex/terra-6.1/med, pass 2" in why_yes
+
     # Removing the new comment restores the refusal
+    answers["repos/{owner}/{repo}/pulls/7/reviews"] = json.dumps(reviews)
     answers["repos/{owner}/{repo}/issues/7/comments"] = "[]"
     why = omnigent_agent.codex_pass_on_head(7)
     assert why and "codex/terra-6.1/med, pass 1" in why

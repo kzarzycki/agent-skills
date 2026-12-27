@@ -10363,10 +10363,13 @@ def completed_pass(og: Omnigent, sid: str) -> bool:
 
 
 def _json_arrays(text: str) -> list[Any]:
-    """Decode ``gh api --paginate``'s concatenated JSON arrays; raises ``ValueError`` or ``TypeError`` on malformed
-    JSON."""
+    """Decode ``gh api --paginate``'s concatenated JSON arrays; raises ``ValueError`` or ``TypeError`` on blank or
+    malformed JSON."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty JSON array response")
     items: list[Any] = []
     at, decoder = 0, json.JSONDecoder()
+    found = False
     while at < len(text):
         if text[at].isspace():
             at += 1
@@ -10374,22 +10377,32 @@ def _json_arrays(text: str) -> list[Any]:
         part, at = decoder.raw_decode(text, at)
         if not isinstance(part, list):
             raise TypeError("expected JSON array")
+        found = True
         items.extend(part)
+    if not found:
+        raise ValueError("no JSON array in response")
     return items
 
 
 def _parse_session_time(value: Any, parse_iso: Callable[[Any], datetime | None]) -> datetime | None:
-    """Parse an Omnigent session's ``created_at`` (ISO-8601 string or positive epoch seconds) to UTC, else None."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    """Parse an Omnigent session's ``created_at`` (ISO-8601 string with timezone or positive epoch seconds) to UTC,
+    else None (out-of-range epochs such as milliseconds fail closed without raising)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        num = float(value)
+        if not math.isfinite(num) or num <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
     return parse_iso(value)
 
 
 def evidence_reverify_timestamp(label: str, head: str) -> datetime | None:
     """When PR ``label`` (``owner/name#N``) on ``head`` has a prior Codex verifier verdict ending ``SATISFIED: no``
-    (and no ``SATISFIED: yes`` verdict on ``head``) with a trusted non-verifier PR comment posted strictly after
-    the latest verdict's timestamp, return the newest such comment's UTC timestamp; otherwise return None.
-    Fails closed (returns None) whenever GitHub metadata cannot be read or parsed (#5470)."""
+    (and no ``SATISFIED: yes`` verdict on ``head``) with a newly created trusted non-verifier PR evidence comment
+    posted strictly after every relevant verdict timestamp, return the newest such comment's UTC timestamp; otherwise
+    return None. Fails closed (returns None) whenever GitHub metadata cannot be read, validated, or parsed (#5470)."""
     found = pr_label(label)
     if not found or not head:
         return None
@@ -10399,9 +10412,19 @@ def evidence_reverify_timestamp(label: str, head: str) -> datetime | None:
     repo, number = found
     try:
         pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+        if not isinstance(pull, dict):
+            return None
+        pull_head = pull.get("head", {}).get("sha") if isinstance(pull.get("head"), dict) else None
+        author_login = (
+            pull.get("user", {}).get("login") if isinstance(pull.get("user"), dict) else None
+        )
+        if not isinstance(pull_head, str) or pull_head != head:
+            return None
+        if not isinstance(author_login, str) or not author_login.strip():
+            return None
         reviews = _json_arrays(gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews"))
         comments = _json_arrays(gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments"))
-        logins = {pull["user"]["login"]}
+        logins = {author_login}
     except (Fail, ValueError, KeyError, TypeError):
         return None
     try:  # the account running this: no answer only narrows who counts
@@ -10430,10 +10453,11 @@ def earlier_verifier_session(
     assistant turn (``completed_pass``: ``phase="final_answer"`` or a turn-ending unphased reply, not
     ``phase="commentary"`` or a mid-turn preamble before a tool call) ran no pass (#4778, #5468); a live one still
     counts, since its start may be briefing it or waiting for approval now. When every earlier pass on ``head`` is
-    archived and the latest recorded Codex verdict on ``head`` ended ``SATISFIED: no`` (never ``SATISFIED: yes``) with
-    a trusted non-verifier PR comment posted strictly after that verdict (and after each earlier completed session's
-    ``created_at``), a fresh evidence-only re-verify pass is permitted (#5470); unreadable PR metadata fails closed.
-    Sessions that can't be listed are none known."""
+    archived, every recorded Codex verdict on ``head`` has a valid timestamp, the latest ended ``SATISFIED: no``
+    (never ``SATISFIED: yes``, including ``same-family``), and a newly created trusted non-verifier PR evidence comment
+    was posted strictly after every verdict timestamp and strictly after every earlier completed session's valid
+    ``created_at``, a fresh evidence-only re-verify pass is permitted (#5470); missing/unparseable session timestamps
+    or unreadable/incomplete PR metadata fail closed. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10470,7 +10494,7 @@ def earlier_verifier_session(
     parse_iso = getattr(shared, "parse_timestamp", lambda _: None)
     for s in completed:
         created = _parse_session_time(s.get("created_at"), parse_iso)
-        if created is not None and created >= evidence_at:
+        if created is None or created >= evidence_at:
             return s
     return {}
 

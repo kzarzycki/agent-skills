@@ -95,11 +95,15 @@ def _verdict_review(
 
 def _evidence_comment(
     created_at: str | None,
-    body: str = "Manual proof: verified on device.",
+    body: str = "Manual: verified on device.",
     login: str = "writer",
     updated_at: str | None = None,
+    user_type: str | None = None,
 ) -> dict:
-    item: dict = {"body": body, "user": {"login": login}}
+    user: dict = {"login": login}
+    if user_type is not None:
+        user["type"] = user_type
+    item: dict = {"body": body, "user": user}
     if created_at is not None:
         item["created_at"] = created_at
     if updated_at is not None:
@@ -171,3 +175,129 @@ def test_evidence_reverify_compares_against_latest_verdict_on_head_5470() -> Non
     # new comment strictly after v2 -> allowed again
     proof2 = _evidence_comment("2026-12-27T01:15:00Z")
     assert found([v1, v2], [proof1, proof2]) is None
+
+
+def test_evidence_reverify_rejects_status_edits_verifier_questions_and_untrusted_bots_5470() -> (
+    None
+):
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    # plain status update with no evidence marker
+    status = _evidence_comment("2026-12-27T01:05:00Z", body="Still waiting for the simulator.")
+    assert found([v1], [status]) == ("codex/terra-6.1/med", "1")
+    # blank text
+    blank = _evidence_comment("2026-12-27T01:05:00Z", body="   \n")
+    assert found([v1], [blank]) == ("codex/terra-6.1/med", "1")
+    # empty heading or quoted marker
+    empty_heading = _evidence_comment("2026-12-27T01:05:00Z", body="## Evidence\n   ")
+    quoted = _evidence_comment("2026-12-27T01:05:00Z", body="> Manual: quoted from issue")
+    assert found([v1], [empty_heading, quoted]) == ("codex/terra-6.1/med", "1")
+    # edited comment: created_at <= verdict, updated_at > verdict
+    edited = _evidence_comment(
+        "2026-12-27T00:50:00Z",
+        body="Manual: edited after verdict.",
+        updated_at="2026-12-27T01:05:00Z",
+    )
+    assert found([v1], [edited]) == ("codex/terra-6.1/med", "1")
+    # cloud verifier question (even if it mentions Manual:)
+    question = _evidence_comment(
+        "2026-12-27T01:05:00Z",
+        body=(
+            "## Verifier question\nManual: can you confirm?\n\n"
+            "<details><summary>Details</summary>\n\nManual: can you confirm?\n\n</details>\n"
+        ),
+    )
+    assert found([v1], [question]) == ("codex/terra-6.1/med", "1")
+    # bot matching PR author's login without write permission
+    bot = _evidence_comment(
+        "2026-12-27T01:05:00Z",
+        body="Evidence: bot comment.",
+        login="pr-bot[bot]",
+        user_type="Bot",
+    )
+    assert found([v1], [bot], logins={"pr-bot[bot]"}) == ("codex/terra-6.1/med", "1")
+    # valid documented markers are accepted
+    for body in (
+        "## Evidence\nSimulator pass log attached.",
+        "Evidence: screenshot attached.",
+        "Proof: run log 12345.",
+        f"Head: {HEAD}\nManual: device passed. Log attached.",
+    ):
+        ok = _evidence_comment("2026-12-27T01:05:00Z", body=body, login="author")
+        assert found([v1], [ok], logins={"author"}) is None
+
+
+def test_evidence_reverify_folded_details_cannot_override_visible_satisfied_yes_5470() -> None:
+    review_with_folded_example = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": (
+            "Verifier (codex/terra-6.1/med), pass 1 on abc\n"
+            "VERDICT: 0 blocker\nSATISFIED: yes\n\n"
+            "<details><summary>Details</summary>\n\n"
+            "Example failure line:\nSATISFIED: no\n\n"
+            "</details>\n"
+        ),
+    }
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    assert found([review_with_folded_example], [proof]) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([review_with_folded_example], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_recognizes_same_family_and_earlier_yes_veto_5470() -> None:
+    v1_no = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    v2_same_family_yes = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:02:00Z",
+        "user": {"login": "writer"},
+        "body": "Verifier (codex/test/high, same-family), pass 2 on abc\nVERDICT: 0 blocker\nSATISFIED: yes\n",
+    }
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+    assert found([v1_no, v2_same_family_yes], [proof]) == ("codex/test/high, same-family", "2")
+    assert vp.evidence_reverify_at([v1_no, v2_same_family_yes], [proof], HEAD, (), writes) is None
+
+    # cloud comment signature with `, same-family` also vetoes
+    cloud_same_family_yes = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:02:00Z",
+        "body": (
+            f"## Verifier report\nHead: {HEAD}\nVERDICT: 0 blocker\nSATISFIED: yes\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {HEAD}\nSATISFIED: yes\nVerifier: codex/test/high, same-family, pass 2\n\n</details>\n"
+        ),
+    }
+    assert found([v1_no], [cloud_same_family_yes, proof]) == ("codex/test/high, same-family", "2")
+
+    # earlier SATISFIED: yes followed by later SATISFIED: no + proof still vetoes
+    v1_yes = _verdict_review("yes", "2026-12-27T01:00:00Z", pass_num=1)
+    v2_no = _verdict_review("no", "2026-12-27T01:02:00Z", pass_num=2)
+    assert found([v1_yes, v2_no], [proof]) == ("codex/terra-6.1/med", "2")
+    assert vp.evidence_reverify_at([v1_yes, v2_no], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_refuses_ambiguous_ordering_or_undated_sibling_verdict_5470() -> None:
+    # pass 2 at 01:01, proof at 01:05, folded pass 1 at 01:10 -> proof is older than pass 1
+    v2_early = _verdict_review("no", "2026-12-27T01:01:00Z", pass_num=2)
+    proof_mid = _evidence_comment("2026-12-27T01:05:00Z")
+    v1_late_folded = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:10:00Z",
+        "body": (
+            f"## Verifier report\nHead: {HEAD}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {HEAD}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    assert found([v2_early], [proof_mid, v1_late_folded]) == ("codex/terra-6.1/med", "2")
+    assert (
+        vp.evidence_reverify_at([v2_early], [proof_mid, v1_late_folded], HEAD, (), writes) is None
+    )
+    # proof strictly after EVERY verdict timestamp (01:15 > 01:10) is permitted
+    proof_late = _evidence_comment("2026-12-27T01:15:00Z")
+    assert found([v2_early], [proof_mid, v1_late_folded, proof_late]) is None
+
+    # same-number undated negative review beside a dated record fails closed
+    v1_dated = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    v1_undated = _verdict_review("no", None, pass_num=1)
+    assert found([v1_dated, v1_undated], [proof_late]) == ("codex/terra-6.1/med", "1")
+    assert vp.evidence_reverify_at([v1_dated, v1_undated], [proof_late], HEAD, (), writes) is None

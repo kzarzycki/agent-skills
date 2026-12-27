@@ -62,11 +62,14 @@ gatekeeper skill's verbs-records.md, local-ci, records, selection and verdict).
 
 A second pass of one family on a head it already reviewed is refused by `record verdict`; `--force` posts it anyway
 (the same section). When a prior Codex pass on an unchanged head ended `SATISFIED: no` solely for missing external
-proof (such as a `Manual:` or live evidence comment), post the proof as a new PR comment and start a fresh verifier
-pass: both `verifier_pass.py` and `omnigent_agent.py` allow a fresh Codex pass on an unchanged head once the prior
-session is archived, the latest Codex verdict on that head ended `SATISFIED: no` (never `SATISFIED: yes`), and a
-trusted non-verifier PR comment was posted strictly after that verdict's timestamp; record the updated verdict with
-`record verdict --force`.
+proof, post the proof as a newly created PR comment carrying an explicit evidence marker (`## Evidence` with content,
+or a `Manual:`, `Evidence:`, or `Proof:` line) and start a fresh verifier pass: both `verifier_pass.py` and
+`omnigent_agent.py` allow a fresh Codex pass on an unchanged head once every earlier Codex session on that head is
+archived, every recorded Codex verdict on that head has a valid timestamp, the latest ended `SATISFIED: no` (never
+`SATISFIED: yes`, including `same-family` passes), and the new trusted non-verifier proof comment's `created_at`
+(edits via `updated_at`, plain status updates, and `## Verifier question` comments do not qualify) is strictly after
+every verdict timestamp and every earlier completed session's valid `created_at` (failing closed on missing or invalid
+timestamps or incomplete PR metadata); record the updated verdict with `record verdict --force`.
 
 ## PRs: concerns, stacks and takeovers
 
