@@ -5043,7 +5043,7 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
             return None  # a selected package in apm.yml is missing from head lock or at a different commit
         base_lock = file_at(pull["baseRefOid"], "apm.lock.yaml")
         base = pinned_pack(base_lock)
-        base_pack_packages = set(base[2]) if base else set()
+        base_pack_packages, base_all_deployed = _all_pack_lock_entries(base_lock)
         if not set(packages).issubset(set(head_selected) | base_pack_packages):
             return None  # newly introduced lock-only PACK_REPO package not selected in apm.yml
         if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
@@ -5079,7 +5079,7 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
         placed,
         base_placed,
         selected=selected,
-        base_deployed=base[3] if base else None,
+        base_deployed=base_all_deployed or None,
     ):
         return None
     try:
@@ -5087,7 +5087,14 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
             base_lock, head_lock or "", commit, ref, tag, files, set(head_selected)
         ):
             return None
-    except (ValueError, KeyError, TypeError, yaml.YAMLError):
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        yaml.YAMLError,
+    ):
         return None
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
@@ -5460,6 +5467,24 @@ def _is_pack_lock_dep(dep: Any) -> bool:
     )
 
 
+def _all_pack_lock_entries(
+    lock: str | None,
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """All `PACK_REPO` `(package_names, deployed_pairs)` in `apm.lock.yaml` across every commit, not only
+    `engineering`'s commit."""
+    data = _load_yaml_strict(lock)
+    if data is None:
+        return set(), []
+    if not isinstance(data, dict):
+        raise TypeError("apm.lock.yaml is not a mapping")
+    deps = [dep for dep in data.get("dependencies") or [] if _is_pack_lock_dep(dep)]
+    pkgs = {dep["virtual_path"] for dep in deps}
+    deployed = [
+        (dep["virtual_path"], str(path)) for dep in deps for path in dep.get("deployed_files") or []
+    ]
+    return pkgs, deployed
+
+
 def pinned_pack(
     lock: str | None,
 ) -> tuple[str, str, list[str], list[tuple[str, str]]] | None:
@@ -5703,6 +5728,26 @@ LOCK_DEP_ALLOWED_KEYS = LOCK_DEP_IDENTITY_KEYS | LOCK_DEP_GENERATED_KEYS
 DEPLOYMENT_RECORD_KEYS = frozenset(
     {"kind", "target", "value", "runtime", "scope", "owners", "active_owner", "content_hash"}
 )
+DEPLOYMENT_TARGET_ROOTS: dict[str, frozenset[str]] = {
+    ".agents": frozenset({"agents", "antigravity", "codex", "copilot", "opencode"}),
+    ".claude": frozenset({"claude"}),
+    ".codex": frozenset({"codex"}),
+    ".cursor": frozenset({"cursor"}),
+    ".gemini": frozenset({"gemini"}),
+    ".github": frozenset({"copilot", "github"}),
+    ".opencode": frozenset({"opencode"}),
+    ".windsurf": frozenset({"windsurf"}),
+}
+
+
+def _hash_source_path(virtual: str, path: str, tagged: dict[str, tuple[str, str]]) -> str | None:
+    if (want := tag_source(virtual, path)) is None:
+        return None
+    if want in tagged:
+        return want
+    if is_skill_license(path) and "LICENSE" in tagged:
+        return "LICENSE"
+    return None
 
 
 def _is_pack_deployment(rec: dict[str, Any]) -> bool:
@@ -5724,10 +5769,12 @@ def _deployments_only_bump_pack(
     verified_pkg_files: dict[str, set[str]],
     verified_pkg_hashes: dict[str, dict[str, str] | None],
     stale_pack_vps: set[str],
+    tagged: dict[str, tuple[str, str]],
 ) -> bool:
     """Validate APM v4 top-level `deployments` records: non-`PACK_REPO` records stay strictly identical between base
     and head, stale `PACK_REPO` records stay verbatim from base, and bumped `PACK_REPO` records must match the
-    verified head lock's `deployed_files` and `deployed_file_hashes` with no extra keys."""
+    verified head lock's `deployed_files`, `deployed_file_hashes`, target root prefix, and full coverage with no extra
+    keys."""
     prefix = f"{PACK_REPO}/"
     base_pack = [r for r in base_deploys if _is_pack_deployment(r)]
     base_other = [r for r in base_deploys if not _is_pack_deployment(r)]
@@ -5735,11 +5782,15 @@ def _deployments_only_bump_pack(
     head_other = [r for r in head_deploys if not _is_pack_deployment(r)]
     if not _strict_equal(base_other, head_other):
         return False
+    base_stale_pack = [
+        r for r in base_pack if all(o.removeprefix(prefix) in stale_pack_vps for o in r["owners"])
+    ]
+    head_stale_pack: list[dict[str, Any]] = []
+    seen_bumped: set[tuple[str, str]] = set()
     for rec in head_pack:
         rec_pkgs = [o.removeprefix(prefix) for o in rec["owners"]]
         if all(pkg in stale_pack_vps for pkg in rec_pkgs):
-            if not any(_strict_equal(rec, b) for b in base_pack):
-                return False
+            head_stale_pack.append(rec)
             continue
         if not set(rec).issubset(DEPLOYMENT_RECORD_KEYS):
             return False
@@ -5750,20 +5801,43 @@ def _deployments_only_bump_pack(
         value = rec.get("value")
         if not isinstance(value, str):
             return False
+        root_prefix = value.split("/", 1)[0]
+        target = rec.get("target")
+        if not isinstance(target, str) or target not in DEPLOYMENT_TARGET_ROOTS.get(
+            root_prefix, ()
+        ):
+            return False
         content_hash = rec.get("content_hash")
         if content_hash is not None and not isinstance(content_hash, str):
             return False
         for pkg in rec_pkgs:
             if pkg not in verified_pkg_files or value not in verified_pkg_files[pkg]:
                 return False
+            pair = (pkg, value)
+            if pair in seen_bumped:
+                return False
+            seen_bumped.add(pair)
+            is_file = _hash_source_path(pkg, value, tagged) is not None
             pkg_hashes = verified_pkg_hashes.get(pkg)
-            if pkg_hashes is not None:
-                if content_hash is None:
-                    if value in pkg_hashes:
-                        return False
-                elif pkg_hashes.get(value) != content_hash:
+            if is_file:
+                if (
+                    not isinstance(content_hash, str)
+                    or not content_hash
+                    or pkg_hashes is None
+                    or pkg_hashes.get(value) != content_hash
+                ):
                     return False
-    return True
+            else:
+                if content_hash is not None:
+                    return False
+                if pkg_hashes is not None and value in pkg_hashes:
+                    return False
+    if not _strict_equal(base_stale_pack, head_stale_pack):
+        return False
+    expected_bumped = {
+        (vp, entry) for vp, entries in verified_pkg_files.items() for entry in entries
+    }
+    return seen_bumped == expected_bumped
 
 
 def _lock_only_bumps_pack(
@@ -5779,7 +5853,8 @@ def _lock_only_bumps_pack(
     bumped `PACK_REPO` entries resolved at `commit` (with verified `resolved_ref`, allowed keys, unchanged non-generated
     fields, and verified `deployed_files`/`deployed_file_hashes`), and verified `PACK_REPO` entries in APM v4's
     top-level `deployments` list. Every non-`PACK_REPO` dependency, deployment record, and top-level non-generated
-    field must be strictly unchanged, and no unrelated or stale-commit lock dependency may be added or modified."""
+    field must be strictly unchanged, and no unrelated, duplicate, or stale-commit lock dependency may be added or
+    modified."""
     head_data = _load_yaml_strict(head_lock)
     if not isinstance(head_data, dict):
         return False
@@ -5788,27 +5863,35 @@ def _lock_only_bumps_pack(
     if not isinstance(head_deps, list) or not all(isinstance(d, dict) for d in head_deps):
         return False
 
-    def hash_path_in_tag(virtual: str, path: str) -> bool:
-        if (want := tag_source(virtual, path)) is None:
-            return False
-        return want in tagged or (is_skill_license(path) and "LICENSE" in tagged)
+    head_pack = [d for d in head_deps if _is_pack_lock_dep(d)]
+    if len({d["virtual_path"] for d in head_pack}) != len(head_pack):
+        return False
+
+    source_hashes: dict[str, str] = {}
+
+    def expected_file_hash(virtual: str, path: str) -> str | None:
+        src = _hash_source_path(virtual, path, tagged)
+        if src is None:
+            return None
+        if src not in source_hashes:
+            text = file_at(commit, src, repo=PACK_REPO)
+            if text is None:
+                return None
+            source_hashes[src] = f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
+        return source_hashes[src]
 
     verified_pkg_files: dict[str, set[str]] = {}
     verified_pkg_hashes: dict[str, dict[str, str] | None] = {}
-    head_matched = [
-        d
-        for d in head_deps
-        if _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() == commit.lower()
-    ]
+    head_matched = [d for d in head_pack if str(d.get("resolved_commit")).lower() == commit.lower()]
     for dep in head_matched:
         vp = dep["virtual_path"]
         if not set(dep).issubset(LOCK_DEP_ALLOWED_KEYS):
             return False
         dep_ref = dep.get("resolved_ref")
-        if (
-            (selected_pkgs is None or vp in selected_pkgs)
-            and dep_ref is not None
-            and (not isinstance(dep_ref, str) or dep_ref not in _allowed_pack_refs(vp, ref, tag))
+        if (selected_pkgs is None or vp in selected_pkgs) and (
+            not isinstance(dep_ref, str)
+            or not dep_ref
+            or dep_ref not in _allowed_pack_refs(vp, ref, tag)
         ):
             return False
         raw_files = dep.get("deployed_files")
@@ -5825,10 +5908,11 @@ def _lock_only_bumps_pack(
                 isinstance(k, str) and isinstance(v, str) for k, v in raw_hashes.items()
             ):
                 return False
-            for path in raw_hashes:
-                if not hash_path_in_tag(vp, path):
-                    return False
+            for path, digest in raw_hashes.items():
                 if not any(path == entry or path.startswith(f"{entry}/") for entry in dep_files):
+                    return False
+                expected = expected_file_hash(vp, path)
+                if expected is None or digest != expected:
                     return False
         verified_pkg_files[vp] = set(dep_files)
         verified_pkg_hashes[vp] = dict(raw_hashes) if raw_hashes is not None else None
@@ -5854,7 +5938,7 @@ def _lock_only_bumps_pack(
             ):
                 return False
             if not _deployments_only_bump_pack(
-                [], raw_head_deploys or [], verified_pkg_files, verified_pkg_hashes, set()
+                [], raw_head_deploys or [], verified_pkg_files, verified_pkg_hashes, set(), tagged
             ):
                 return False
         return True
@@ -5883,11 +5967,7 @@ def _lock_only_bumps_pack(
             head_rest = {k: v for k, v in dep.items() if k not in LOCK_DEP_GENERATED_KEYS}
             if not _strict_equal(base_rest, head_rest):
                 return False
-    head_stale = [
-        d
-        for d in head_deps
-        if _is_pack_lock_dep(d) and str(d.get("resolved_commit")).lower() != commit.lower()
-    ]
+    head_stale = [d for d in head_pack if str(d.get("resolved_commit")).lower() != commit.lower()]
     if not all(any(_strict_equal(d, bd) for bd in base_pack) for d in head_stale):
         return False
     if "deployments" in base_data or "deployments" in head_data:
@@ -5910,6 +5990,7 @@ def _lock_only_bumps_pack(
             verified_pkg_files,
             verified_pkg_hashes,
             stale_pack_vps,
+            tagged,
         ):
             return False
     return True
