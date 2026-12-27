@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.215 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.214 - 2026-12-27
 
 - `chief-of-staff`: upgrade decision log (`scripts/decisions.py`, `scripts/digest_html.py`, `cos-ops`) to monthly-rotated structured JSONL (`decisions-YYYY-MM.jsonl`) with validated `actor`/`kind`/`scope`/`refs`, grouped markdown and HTML morning digests across month boundaries, read-only fallback to legacy `decisions.md`, automatic `kind: "policy"` audit emission from `rules.py` prunes and `cos_rules_update`, and guidance in `SKILL.md` / `roles/pm.md` to stop routine PR/issue double-logging (#5495).
