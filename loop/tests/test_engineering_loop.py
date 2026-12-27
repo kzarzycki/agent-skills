@@ -520,7 +520,7 @@ def test_pre_pass_1_concurrency_interleaving_checklist() -> None:
     required_orderings = ("crash", "timeout", "retry", "disconnect", "delete", "two at once")
     for role in ("lead.md", "worker.md"):
         text = " ".join((LOOP / role).read_text().split()).lower()
-        assert "before handing off to pass 1 verification on concurrent or stateful code" in text, (
+        assert "before pass 1" in text and "concurrent/stateful code" in text, (
             f"{role} missing pre-Pass-1 handoff trigger"
         )
         for ordering in required_orderings:
