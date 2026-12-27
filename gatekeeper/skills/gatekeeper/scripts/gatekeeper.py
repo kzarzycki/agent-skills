@@ -18936,48 +18936,94 @@ def skip_pass(
     return None if record is None else record | step_field(step) | {"skipped": base}
 
 
+_SELECT_WORKTREES: dict[tuple[str, str], tuple[Path, Path]] = {}
+_SELECT_ATEXIT_REGISTERED = False
+
+
+def _remove_select_worktree(common_dir: str, scratch: Path, where: Path) -> None:
+    """Remove one cached selection worktree and its scratch directory."""
+    with contextlib.suppress(subprocess.CalledProcessError, OSError):
+        subprocess.run(
+            ["git", f"--git-dir={common_dir}", "worktree", "remove", "--force", str(where)],
+            capture_output=True,
+            check=False,
+        )
+    shutil.rmtree(scratch, ignore_errors=True)
+    with contextlib.suppress(subprocess.CalledProcessError, OSError):
+        subprocess.run(
+            ["git", f"--git-dir={common_dir}", "worktree", "prune"],
+            capture_output=True,
+            check=False,
+        )
+
+
+def clear_select_worktrees() -> None:
+    """Remove all cached selection worktrees."""
+    items = list(_SELECT_WORKTREES.items())
+    _SELECT_WORKTREES.clear()
+    for (common_dir, _base), (scratch, where) in items:
+        _remove_select_worktree(common_dir, scratch, where)
+
+
+def _select_worktree(base: str) -> Path:
+    """Return a cached detached worktree of `base` for the current repo, created with hooks disabled.
+    Assumes selectors are read-only."""
+    global _SELECT_ATEXIT_REGISTERED
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    key = (str(common), base)
+    cached = _SELECT_WORKTREES.get(key)
+    if cached is not None:
+        scratch, where = cached
+        if where.is_dir():
+            return where
+        _SELECT_WORKTREES.pop(key, None)
+        _remove_select_worktree(str(common), scratch, where)
+    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
+    root = common / "approvals" / "select"
+    root.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="gate-select-", dir=root))
+    where = scratch / "base"
+    try:
+        git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(where), base)
+    except (subprocess.CalledProcessError, OSError):
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    _SELECT_WORKTREES[key] = (scratch, where)
+    if not _SELECT_ATEXIT_REGISTERED:
+        atexit.register(clear_select_worktrees)
+        _SELECT_ATEXIT_REGISTERED = True
+    return where
+
+
 def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, str]:
     """Whether gate step `step`'s `select` picks `commit` against `base`, and the line that says why. The selector
     runs from a detached worktree of `base`, never from the head, so a PR can't pick its own judge, with no shell,
     `GATE_BASE`, `GATE_HEAD` and `GATE_STEP` set; exit 0 picks the step, SELECT_SKIP_EXIT does not, and anything
     else (another exit, no worktree, no start, over SELECT_SECONDS) picks it, since the step's inputs may have
-    changed."""
+    changed. Hooks are disabled in selection worktrees and one worktree is reused per (git_common_dir, base) until
+    cleared at process exit."""
     name = step["name"]
     _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
-    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
-    root = (
-        Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-        / "approvals"
-        / "select"
-    )
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="gate-select-", dir=root) as scratch:
-        where = Path(scratch) / "base"
-        try:
-            git("worktree", "add", "-q", "--detach", str(where), base)
-        except (subprocess.CalledProcessError, OSError) as exc:
-            cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
-            return (
-                True,
-                f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
-            )
-        try:
-            ran = subprocess.run(
-                words,
-                cwd=where,
-                env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
-                capture_output=True,
-                text=True,
-                timeout=SELECT_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
-        finally:
-            with contextlib.suppress(subprocess.CalledProcessError, OSError):
-                git("worktree", "remove", "--force", str(where))
-            with contextlib.suppress(subprocess.CalledProcessError, OSError):
-                git("worktree", "prune")
+    try:
+        where = _select_worktree(base)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+        return (
+            True,
+            f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
+        )
+    try:
+        ran = subprocess.run(
+            words,
+            cwd=where,
+            env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
+            capture_output=True,
+            text=True,
+            timeout=SELECT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
     said = " ".join((ran.stdout + ran.stderr).split())[:300]
     said = f": {said}" if said else ""
     if ran.returncode == SELECT_SKIP_EXIT:
