@@ -325,8 +325,13 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "- Manual:\n  next line only",
         "Template:\n```markdown\nManual: <paste simulator output here>\n```",
         "Template:\n~~~text\nEvidence: <placeholder>\n~~~",
+        "Template:\n````markdown\n```\nManual: placeholder inside 4-backtick fence\n````",
         "```markdown\n## Evidence\nPlaceholder log\n```",
         "## Evidence\n```\n```\n## Status\nStill waiting.",
+        "## Evidence\n<!-- paste result here -->",
+        "## Evidence\n<!--\npaste simulator output here\n-->",
+        f"## Evidence\nHead: {HEAD}",
+        f"## Evidence\nHead: `{HEAD[:7]}`",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
         assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
@@ -335,8 +340,12 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
     # Complete ## Evidence heading with non-blank text or fenced log content IS accepted
     for good_body in (
         "## Evidence\nLog attached.\n## Status\nready for re-verify",
+        "  ## Evidence\nSimulator pass log attached.",
+        "## Evidence\n<!-- template -->\nManual: device passed",
         "## Evidence\n```text\nPASS 12/12\n```",
+        "## Evidence\n```html\n<!-- log output -->\n```",
         "## Evidence\n~~~\nPASS 12/12\n~~~",
+        "```foo`bar\nManual: verified on device.",
     ):
         good = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
         assert found([v1], [good], logins={"author"}) is None, good_body
@@ -378,29 +387,53 @@ def test_evidence_reverify_nested_and_unclosed_details_cannot_override_satisfied
     assert found([unclosed_review], [proof]) == ("codex/terra-6.1/med", "1")
     assert vp.evidence_reverify_at([unclosed_review], [proof], HEAD, (), writes) is None
 
+    # Inline-coded </details> and fenced HTML </details> inside Criteria cannot close the fold
+    for details_body in (
+        "### Criteria\n\nClose tags like `</details>` must stay folded.\n\n```\nSATISFIED: no\n```\n",
+        "### Criteria\n\n```html\n</details>\n```\n\nSATISFIED: no\n",
+    ):
+        folded_review = {
+            "commit_id": HEAD,
+            "submitted_at": "2026-12-27T01:00:00Z",
+            "user": {"login": "writer"},
+            "body": folding.fold(
+                "Verifier (codex/terra-6.1/med), pass 1 on abc",
+                summary="VERDICT: 0 blocker\nSATISFIED: yes",
+                details=details_body,
+            ),
+        }
+        assert found([folded_review], [proof]) == ("codex/terra-6.1/med", "1"), details_body
+        assert vp.evidence_reverify_at([folded_review], [proof], HEAD, (), writes) is None
+
 
 def test_evidence_reverify_rejects_mismatched_head_stamp_and_accepts_matching_or_unstamped_5470() -> (
     None
 ):
     v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
     other_head = "b" * 40
-    # Conflicting Head: stamp (full or short SHA) is ignored even with valid evidence markers
+    # Conflicting Head: stamp (full, short, backticked, or after proof) is ignored even with valid evidence markers
     for bad_body in (
         f"Head: {other_head}\nManual: verified on device.",
+        f"Head: `{other_head}`\n## Evidence\nSimulator log attached.",
         f"Head: {other_head[:7]}\n## Evidence\nSimulator log attached.",
+        f"Head: `{other_head[:7]}`\nManual: verified on device.",
         f"  Head: {other_head[:12]}\nProof: run log 12345.",
+        f"Manual: verified on device.\nHead: {other_head[:7]}",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
         assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
         assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
 
-    # Matching full/short Head:, unstamped proof, and fenced Head: inside log are accepted
+    # Matching full/short/backticked Head:, unstamped proof, and fenced Head: inside log are accepted
     for good_body in (
         "Manual: verified on device.",
         f"Head: {HEAD}\nManual: verified on device.",
+        f"Head: `{HEAD}`\nManual: verified on device.",
         f"Head: {HEAD[:12]}\nManual: verified on device.",
+        f"Head: `{HEAD[:7]}`\nManual: verified on device.",
         f"Head: {HEAD[:7].upper()}\nEvidence: screenshot attached.",
         f"## Evidence\n```text\nHead: {other_head}\nPASS\n```",
+        f"## Evidence\n```text\nHead: `{other_head[:7]}`\nPASS\n```",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
         assert found([v1], [c], logins={"author"}) is None, good_body

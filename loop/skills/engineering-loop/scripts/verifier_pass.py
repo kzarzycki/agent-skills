@@ -47,14 +47,16 @@ SIGNATURE = re.compile(r"^Verifier: (codex[^\n]*?), pass (\d+)\s*$", re.MULTILIN
 ANY_SIGNATURE = re.compile(r"^Verifier: [^\n]+, pass \d+\s*$", re.MULTILINE)
 VERDICT_LINE = re.compile(r"^VERDICT:\s*\S", re.MULTILINE)
 SATISFIED_LINE = re.compile(r"^SATISFIED:\s*(\S+)", re.MULTILINE)
-# strip balanced or unclosed <details>...</details> blocks (including nested ones) so folded examples never
-# override a visible review verdict
-_DETAILS_TAG = re.compile(r"<(/?)details(?=[\s/>])[^>]*>", re.IGNORECASE)
+# gatekeeper's fold() always puts the visible verdict summary before the first <details> tag, so anything
+# inside or after the first <details> tag (nested folds, inline-coded or fenced </details>) never overrides it
+_DETAILS_OPEN = re.compile(r"<details(?=[\s/>])", re.IGNORECASE)
 # explicit proof/evidence markers required for a newly created PR comment to authorize evidence-only re-verify (#5470)
 EVIDENCE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+Evidence[ \t]*$", re.IGNORECASE)
 NEXT_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
 EVIDENCE_LABEL = re.compile(r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE)
-HEAD_STAMP_LINE = re.compile(r"^[ ]{0,3}Head:[ \t]+([0-9a-fA-F]{7,40})\b")
+HEAD_STAMP_LINE = re.compile(
+    r"^[ ]{0,3}Head:[ \t]+(?:`([0-9a-fA-F]{7,40})`(?!`)|([0-9a-fA-F]{7,40})\b(?!`))"
+)
 _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 # GitHub's collaborator permissions that write
 WRITE = ("admin", "maintain", "write")
@@ -123,28 +125,9 @@ def pr_author_login(pull: Any) -> str | None:
     return login if isinstance(login, str) and login.strip() else None
 
 
-def _strip_details(text: str) -> str:
-    """Remove all `<details>...</details>` blocks (including nested or unclosed ones) from `text`."""
-    out: list[str] = []
-    depth = 0
-    pos = 0
-    for m in _DETAILS_TAG.finditer(text):
-        if not m.group(1):
-            if depth == 0:
-                out.append(text[pos : m.start()])
-            depth += 1
-        elif depth > 0:
-            depth -= 1
-            if depth == 0:
-                pos = m.end()
-    if depth == 0:
-        out.append(text[pos:])
-    return "".join(out)
-
-
 def _visible_body(body: str) -> str:
-    """The visible part of `body` with folded `<details>...</details>` blocks removed."""
-    return _strip_details(body)
+    """The visible prefix of `body` strictly before the first `<details` tag."""
+    return _DETAILS_OPEN.split(body, maxsplit=1)[0]
 
 
 def _satisfied_value(body: str) -> str:
@@ -197,13 +180,37 @@ def _is_fence_close(line: str, fence: tuple[str, int]) -> bool:
     return bool(re.match(rf"^[ ]{{0,3}}{re.escape(char)}{{{length},}}[ \t]*$", line))
 
 
+def _strip_html_comment_line(line: str, in_comment: bool) -> tuple[str, bool]:
+    """Strip HTML comments (`<!-- ... -->`, including multiline) from `line`, returning `(cleaned, in_comment)`."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(line):
+        if in_comment:
+            end = line.find("-->", pos)
+            if end == -1:
+                return "".join(out), True
+            pos = end + 3
+            in_comment = False
+        else:
+            start = line.find("<!--", pos)
+            if start == -1:
+                out.append(line[pos:])
+                break
+            out.append(line[pos:start])
+            pos = start + 4
+            in_comment = True
+    return "".join(out), in_comment
+
+
 def _has_evidence_marker(body: str) -> bool:
     """Whether `body` explicitly carries proof/evidence via a documented marker (a complete `## Evidence` heading
-    with non-blank content before the next markdown heading, or a `Manual:`, `Evidence:`, or `Proof:` line with
-    non-whitespace content on the same line), ignoring headings and labels inside fenced code blocks while
-    counting fenced log blocks inside an already-opened `## Evidence` section as valid evidence content."""
+    with non-blank, non-comment, non-`Head:`-stamp content before the next markdown heading, or a `Manual:`,
+    `Evidence:`, or `Proof:` line with non-whitespace content on the same line), ignoring headings, labels, and
+    HTML comments outside fenced code blocks while counting non-blank fenced log blocks inside an already-opened
+    `## Evidence` section as valid evidence content."""
     fence: tuple[str, int] | None = None
     in_evidence = False
+    in_html_comment = False
     for line in body.splitlines():
         if fence is not None:
             if _is_fence_close(line, fence):
@@ -211,20 +218,24 @@ def _has_evidence_marker(body: str) -> bool:
             elif in_evidence and line.strip():
                 return True
             continue
-        opened = _fence_open(line)
+        cleaned, in_html_comment = _strip_html_comment_line(line, in_html_comment)
+        opened = _fence_open(cleaned)
         if opened is not None:
             fence = opened
             continue
-        if EVIDENCE_LABEL.match(line):
+        if EVIDENCE_LABEL.match(cleaned):
             return True
-        if EVIDENCE_HEADING.match(line):
+        if EVIDENCE_HEADING.match(cleaned):
             in_evidence = True
             continue
         if in_evidence:
-            if NEXT_HEADING.match(line):
+            if NEXT_HEADING.match(cleaned):
                 in_evidence = False
                 continue
-            if line.strip():
+            head_match = HEAD_STAMP_LINE.match(cleaned)
+            if head_match and not cleaned[head_match.end() :].strip():
+                continue
+            if cleaned.strip():
                 return True
     return False
 
@@ -235,18 +246,20 @@ def _has_mismatched_head_stamp(body: str, head: str) -> bool:
     if not target:
         return False
     fence: tuple[str, int] | None = None
+    in_html_comment = False
     for line in body.splitlines():
         if fence is not None:
             if _is_fence_close(line, fence):
                 fence = None
             continue
-        opened = _fence_open(line)
+        cleaned, in_html_comment = _strip_html_comment_line(line, in_html_comment)
+        opened = _fence_open(cleaned)
         if opened is not None:
             fence = opened
             continue
-        m = HEAD_STAMP_LINE.match(line)
+        m = HEAD_STAMP_LINE.match(cleaned)
         if m:
-            stamp = m.group(1).lower()
+            stamp = (m.group(1) or m.group(2)).lower()
             if not (target.startswith(stamp) or stamp.startswith(target)):
                 return True
     return False
