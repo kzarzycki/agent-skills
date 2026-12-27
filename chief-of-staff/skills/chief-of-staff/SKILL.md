@@ -131,7 +131,9 @@ go where the project's instructions keep them.
 
 - **Durable state stays in files.** Keep standing directives, helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
 - **Short pointer focus only.** Keep `/compact` focus to ~5–10 lines naming active items and which files to re-read; never tell `/compact` to keep the previous summary verbatim (it snowballs summaries to 40k–60k tokens and 5–8+ minute compactions).
-- **Compaction order.** Prefer deterministic `shake` compaction first when tool output dominates context, then capped `handoff` or native background compaction when prose dominates (references/handover.md, Context rotation).
+- **3-way compaction choice by role** (references/handover.md, Context rotation):
+  - **Long-lived coordinators** (PMs, top-level coordinators, multi-PR lane leads) default to deterministic `shake` -> capped `handoff` — never additive verbatim summaries, since durable truth lives in `board.md`, the tracker, and report files.
+  - **Single-task deep-debugging / design leads** use deterministic `shake` -> native `summarize` mid-problem (preserving disproved hypotheses and the narrative trail without a giant custom focus so native background precompute can run) and `handoff` at phase/task boundaries.
 
 ## Topic files
 

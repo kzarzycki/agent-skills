@@ -40,7 +40,17 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff"
         (
             "SKILL.md",
             "Compaction hygiene",
-            ("board.md", "5–10", "verbatim", "shake", "handoff"),
+            (
+                "board.md",
+                "5–10",
+                "never tell `/compact` to keep the previous summary verbatim",
+                "capped `handoff`",
+                "Long-lived coordinators",
+                "`shake` -> capped `handoff`",
+                "Single-task deep-debugging / design leads",
+                "`shake` -> native `summarize`",
+                "phase/task boundaries",
+            ),
         ),
         ("roles/pm.md", "What you do", ("Compaction hygiene", "SKILL.md, Compaction hygiene")),
     ],
