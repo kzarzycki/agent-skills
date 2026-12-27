@@ -1139,7 +1139,7 @@ def check_rules(
         now=now,
         dry_run=not archive,
         no_forge=no_forge,
-        board=values.path("board"),
+        configured_board=values.path("board"),
     )
     for item in pruned["archived"]:
         if archive:

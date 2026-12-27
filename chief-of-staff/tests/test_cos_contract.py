@@ -439,6 +439,9 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
     assert "mcp__cos-ops__cos_board_read" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_get" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_set" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_list" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_active" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_rules_update" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_tracker_issue" in frontmatter["tools"]
     assert "Bash" not in frontmatter["tools"]
 

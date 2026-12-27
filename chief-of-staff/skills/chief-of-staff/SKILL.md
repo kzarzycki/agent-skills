@@ -96,12 +96,15 @@ it quoted.
 - **Rules are merged, not appended.** Write a new rule into the rule it touches, so a changed
   instruction file stays flat or shorter in net lines, and delete a rule to lift it, since every
   session that loads the file pays for each line.
-- **Typed rule ledger (`rules.yml`).** Store standing rules, temporary pauses, and bug workarounds in
-  `rules.yml` (root for `global`, plus optional `projects/<scope>/rules.yml` inherited at read time)
-  rather than free-form board prose. Every entry carries `source` provenance, `temporary` rules carry
-  UTC `expires`, and `workaround` rules carry `until_closed`; validate with `scripts/rules.py check`,
-  read with `scripts/rules.py active --scope <scope>` (or `cos_rules_active`), and prune expired or
-  resolved entries with `scripts/rules.py prune` (wired into `scripts/hygiene.py`).
+- **Typed rule ledger (`rules.yml`).** Store standing rules, temporary pauses, and bug workarounds as
+  typed entries in `rules.yml` (root for `global`, plus optional `projects/<scope>/rules.yml` inherited
+  at read time) rather than free-form board prose; keep `board.md` focused on live operational state
+  and concise pointers to `rules.yml` / rule IDs (never duplicate rule text on the board). Every entry
+  carries `source` provenance, `temporary` rules carry full UTC ISO-8601 `expires`, and `workaround`
+  rules carry `until_closed` (`owner/repo#N`, `check: <cmd>`, or `condition: <description>`); validate
+  with `scripts/rules.py check`, read with `scripts/rules.py active --scope <scope>` (or
+  `cos_rules_active`), manage via `cos_rules_update`, and prune expired or resolved entries with
+  `scripts/rules.py prune` (wired into `scripts/hygiene.py`).
 - **Needing the owner less.** Each time you involve the owner (a question, an approval, an
   action only they can take), note its cause in the handover's Owner asks. When a cause repeats,
   propose what removes it as an issue: a line of project policy, a script, a clearer brief. An

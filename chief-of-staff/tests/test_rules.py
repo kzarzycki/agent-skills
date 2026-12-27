@@ -413,7 +413,7 @@ def test_prune_archives_expired_temp_and_closed_workarounds_and_surfaces_stale_a
                     "kind": "workaround",
                     "rule": "Keep fallback until kernel 6.12 rollout.",
                     "source": "chat 2026-11-05",
-                    "until_closed": "kernel >= 6.12 on all runners",
+                    "until_closed": "condition: kernel >= 6.12 on all runners",
                 },
             ]
         },
@@ -588,3 +588,528 @@ def test_hygiene_runs_rules_check_and_prune_when_present(tmp_path: Path) -> None
     assert "archived rule [expired-temp]" in joined
     assert "Untyped rule sneaking back in." in joined
     assert (tmp_path / "archive" / "rules-2026-11-25.yml").is_file()
+
+
+# ── Pass 2 regression tests (F1, F3, F5-F10, F12) ────────────────────────────
+
+
+def test_prune_archive_safety_and_idempotent_retry(tmp_path: Path) -> None:
+    """F1: bad archive destinations never delete rules from the live ledger; retries dedupe."""
+    ledger = tmp_path / "rules.yml"
+    initial = {
+        "rules": [
+            {
+                "id": "expired-only-copy",
+                "scope": "global",
+                "kind": "temporary",
+                "rule": "Must not be lost if archive fails.",
+                "source": "chat 2026-11-01",
+                "expires": "2026-11-10T00:00:00Z",
+            }
+        ]
+    }
+    _write_yaml(ledger, initial)
+    original_text = ledger.read_text(encoding="utf-8")
+
+    # 1. Directory archive destination -> exit 1, live ledger untouched
+    dir_dest = tmp_path / "archive_dir"
+    dir_dest.mkdir()
+    proc_dir = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            str(dir_dest),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_dir.returncode == 1
+    assert ledger.read_text(encoding="utf-8") == original_text
+
+    # 2. Malformed archive YAML -> exit 1, live ledger untouched
+    malformed = tmp_path / "malformed.yml"
+    malformed.write_text("rules: [unclosed\n", encoding="utf-8")
+    proc_bad = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            str(malformed),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_bad.returncode == 1
+    assert ledger.read_text(encoding="utf-8") == original_text
+
+    # 3. Valid YAML of unexpected shape -> exit 1, archive & live ledger both untouched
+    wrong_shape = tmp_path / "wrong-shape.yml"
+    wrong_shape.write_text("entries:\n  - previous\n", encoding="utf-8")
+    proc_shape = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            str(wrong_shape),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_shape.returncode == 1
+    assert ledger.read_text(encoding="utf-8") == original_text
+    assert yaml.safe_load(wrong_shape.read_text(encoding="utf-8")) == {"entries": ["previous"]}
+
+    # 4. Retry safety: pre-existing archived rule ID is deduplicated (F1) + custom --archive check (F12)
+    custom_archive = tmp_path / "custom-archive.yml"
+    _write_yaml(
+        custom_archive,
+        {
+            "rules": [
+                {
+                    "id": "expired-only-copy",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not be lost if archive fails.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                    "archived_at": NOW,
+                    "archive_reason": "expired (2026-11-10T00:00:00Z)",
+                    "archived_from": "rules.yml",
+                }
+            ]
+        },
+    )
+    proc_ok = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            str(custom_archive),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stderr
+    archived_payload = yaml.safe_load(custom_archive.read_text(encoding="utf-8"))
+    assert [r["id"] for r in archived_payload["rules"]] == ["expired-only-copy"]
+    assert yaml.safe_load(ledger.read_text(encoding="utf-8"))["rules"] == []
+
+
+def test_pm_active_from_project_dir_autodetects_coordinator_root(tmp_path: Path) -> None:
+    """F3: invoking `rules.py active --scope alpha` inside projects/alpha inherits global rules."""
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "global-rule",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Inherited global rule.",
+                    "source": "chat 2026-11-01",
+                }
+            ]
+        },
+    )
+    alpha_dir = tmp_path / "projects" / "alpha"
+    _write_yaml(
+        alpha_dir / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "alpha-rule",
+                    "scope": "alpha",
+                    "kind": "permanent",
+                    "rule": "Project-scoped rule.",
+                    "source": "chat 2026-11-02",
+                }
+            ]
+        },
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "active",
+            "--scope",
+            "alpha",
+            "--now",
+            NOW,
+            "--json",
+        ],
+        cwd=str(alpha_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert [r["id"] for r in payload["rules"]] == ["global-rule", "alpha-rule"]
+
+
+def test_until_closed_rejects_placeholders_and_malformed_refs(tmp_path: Path) -> None:
+    """F5: placeholders and malformed GitHub refs are rejected; valid refs and structured conditions pass."""
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "bad-tbd",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Placeholder.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "TBD",
+                },
+                {
+                    "id": "bad-todo",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Placeholder todo.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "TODO",
+                },
+                {
+                    "id": "bad-na",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Placeholder na.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "N/A",
+                },
+                {
+                    "id": "bad-none",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Placeholder none.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "none",
+                },
+                {
+                    "id": "bad-gh-ref",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Malformed ref.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "org/repo#abc",
+                },
+                {
+                    "id": "bad-check-placeholder",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Check placeholder.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "check: TBD",
+                },
+                {
+                    "id": "good-gh-ref",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Valid GitHub ref.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "org/repo#123",
+                },
+                {
+                    "id": "good-check",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Valid check command.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "check: gh pr view 123 --json state",
+                },
+                {
+                    "id": "good-condition",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Valid structured condition.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "condition: upstream v2.1 ships",
+                },
+            ]
+        },
+    )
+    res = rules.check_home(tmp_path, now=NOW)
+    assert res["ok"] is False
+    joined = "\n".join(res["errors"])
+    for bad_id in (
+        "bad-tbd",
+        "bad-todo",
+        "bad-na",
+        "bad-none",
+        "bad-gh-ref",
+        "bad-check-placeholder",
+    ):
+        assert f"{bad_id}.until_closed" in joined
+    for good_id in ("good-gh-ref", "good-check", "good-condition"):
+        assert good_id not in joined
+
+
+def test_supersedes_conflicts_respect_expiry_and_disjoint_scopes(tmp_path: Path) -> None:
+    """F6 & F12: expired entries and disjoint scopes do not trigger supersedes conflicts; duplicates still do."""
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-exact",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Expires at exact NOW instant.",
+                    "source": "chat 2026-11-20",
+                    "expires": NOW,
+                },
+                {
+                    "id": "replacement-for-expired",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Replaces expired-exact cleanly.",
+                    "source": "chat 2026-11-25",
+                    "supersedes": ["expired-exact"],
+                },
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "alpha" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "alpha-active",
+                    "scope": "alpha",
+                    "kind": "permanent",
+                    "rule": "Active in alpha.",
+                    "source": "chat 2026-11-01",
+                }
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "beta" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "beta-replaces-alpha",
+                    "scope": "beta",
+                    "kind": "permanent",
+                    "rule": "Disjoint scope supersedes alpha-active.",
+                    "source": "chat 2026-11-20",
+                    "supersedes": ["alpha-active"],
+                }
+            ]
+        },
+    )
+    res = rules.check_home(tmp_path, now=NOW)
+    assert res["ok"] is True, res["errors"]
+
+    # Exact expiry instant boundary in active_rules (F6 & F12): expires == NOW is NOT active
+    active_at_now = rules.active_rules(tmp_path, scope="global", now=NOW)
+    assert [r["id"] for r in active_at_now] == ["replacement-for-expired"]
+
+    # 1 microsecond before NOW, expired-exact would be active, and replacement-for-expired supersedes it
+    # (verifies active supersession filters out the superseded ID while returning the replacement, F12)
+    active_before = rules.active_rules(tmp_path, scope="global", now="2026-11-25T11:59:59.999999Z")
+    assert [r["id"] for r in active_before] == ["replacement-for-expired"]
+
+    # Duplicate IDs across the ledger are still detected even if one is expired
+    _write_yaml(
+        tmp_path / "projects" / "gamma" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-exact",
+                    "scope": "gamma",
+                    "kind": "permanent",
+                    "rule": "Duplicate of expired rule id.",
+                    "source": "chat 2026-11-20",
+                }
+            ]
+        },
+    )
+    dup_res = rules.check_home(tmp_path, now=NOW)
+    assert dup_res["ok"] is False
+    assert any("duplicate rule id" in e for e in dup_res["errors"])
+
+
+def test_unquoted_yaml_utc_timestamps_in_source_and_confirmed_at(tmp_path: Path) -> None:
+    """F7: unquoted YAML UTC timestamps in source and confirmed_at normalize identically to quoted strings."""
+    (tmp_path / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: unquoted-ts\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Unquoted timestamp provenance.\n"
+        "    source: 2026-11-25T12:00:00Z\n"
+        "    confirmed_at: 2026-11-25T12:00:00Z\n"
+        "  - id: quoted-ts\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Quoted timestamp provenance.\n"
+        '    source: "2026-11-25T12:00:00Z"\n'
+        '    confirmed_at: "2026-11-25T12:00:00Z"\n',
+        encoding="utf-8",
+    )
+    chk = rules.check_home(tmp_path, now=NOW)
+    assert chk["ok"] is True, chk["errors"]
+    active = rules.active_rules(tmp_path, scope="global", now=NOW)
+    assert [r["id"] for r in active] == ["unquoted-ts", "quoted-ts"]
+    assert active[0]["source"] == active[1]["source"] == "2026-11-25T12:00:00Z"
+    assert active[0]["confirmed_at"] == active[1]["confirmed_at"] == "2026-11-25T12:00:00Z"
+
+
+def test_expires_rejects_date_only_and_preserves_subsecond_precision(tmp_path: Path) -> None:
+    """F8: date-only expires are rejected and subsecond timestamps are not prematurely expired."""
+    (tmp_path / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: date-only-unquoted\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Date-only unquoted.\n"
+        "    source: chat 2026-11-25\n"
+        "    expires: 2026-11-26\n"
+        "  - id: date-only-quoted\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Date-only quoted.\n"
+        "    source: chat 2026-11-25\n"
+        '    expires: "2026-11-26"\n',
+        encoding="utf-8",
+    )
+    bad = rules.check_home(tmp_path, now=NOW)
+    assert bad["ok"] is False
+    joined = "\n".join(bad["errors"])
+    assert "date-only-unquoted.expires" in joined
+    assert "date-only-quoted.expires" in joined
+
+    # Subsecond precision preserved in check, active, and prune
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "subsec-rule",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Expires 900ms after whole second.",
+                    "source": "chat 2026-11-25",
+                    "expires": "2026-11-25T12:00:00.900Z",
+                }
+            ]
+        },
+    )
+    assert rules.check_home(tmp_path, now=NOW)["ok"] is True
+    active_before = rules.active_rules(tmp_path, scope="global", now="2026-11-25T12:00:00Z")
+    assert [r["id"] for r in active_before] == ["subsec-rule"]
+    assert active_before[0]["expires"] == "2026-11-25T12:00:00.9Z"
+
+    prune_before = rules.prune_home(tmp_path, now="2026-11-25T12:00:00Z", no_forge=True)
+    assert prune_before["archived"] == []
+
+    active_at = rules.active_rules(tmp_path, scope="global", now="2026-11-25T12:00:00.900Z")
+    assert active_at == []
+    prune_at = rules.prune_home(tmp_path, now="2026-11-25T12:00:00.900Z", no_forge=True)
+    assert [item["id"] for item in prune_at["archived"]] == ["subsec-rule"]
+
+
+def test_hygiene_falls_back_to_root_board_md_when_configured_board_missing(
+    tmp_path: Path,
+) -> None:
+    """F9: hygiene.py scans root board.md when default configured board does not exist."""
+    (tmp_path / "board.md").write_text(
+        "# Board\n\n## Standing decisions\n- Untyped rule in root board.md.\n",
+        encoding="utf-8",
+    )
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "perm-ok",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Keep rules typed.",
+                    "source": "chat 2026-11-20",
+                }
+            ]
+        },
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(HYGIENE_SCRIPT),
+            "--home",
+            str(tmp_path),
+            "--today",
+            "2026-11-25",
+            "--no-rules-forge",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"},
+    )
+    assert proc.returncode == 1
+    rep = json.loads(proc.stdout)
+    assert any("Untyped rule in root board.md." in line for line in rep["rules"])
+
+
+def test_misspelled_top_level_wrapper_fails_check_while_empty_passes(tmp_path: Path) -> None:
+    """F10: misspelled top-level mapping key (rulez:) fails check; empty files still pass."""
+    (tmp_path / "rules.yml").write_text(
+        "rulez:\n  - id: oops\n    scope: global\n    kind: permanent\n    rule: x\n    source: y\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", str(RULES_SCRIPT), "check", "--home", str(tmp_path), "--now", NOW],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "rules:" in proc.stderr
+
+    # Truly empty file passes
+    (tmp_path / "rules.yml").write_text("", encoding="utf-8")
+    proc_empty = subprocess.run(
+        [sys.executable, "-B", str(RULES_SCRIPT), "check", "--home", str(tmp_path), "--now", NOW],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_empty.returncode == 0

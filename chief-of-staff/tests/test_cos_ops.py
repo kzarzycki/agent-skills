@@ -458,7 +458,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Disabled by default for BOTH read and issue tools
     disabled_ctx = CosOpsContext(home=cos_home, enable_tracker=False, http_json=fake_http)
-    assert len(list_tools(disabled_ctx)) == 12
+    assert len(list_tools(disabled_ctx)) == 13
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
     with pytest.raises(SecurityError, match="disabled"):
@@ -472,7 +472,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
-    assert len(list_tools(ctx)) == 14
+    assert len(list_tools(ctx)) == 15
 
     ctx.cos_tracker_read(repo="example/repo", kind="pr", number=42)
     ctx.cos_tracker_issue(
@@ -566,7 +566,7 @@ def test_mcp_server_survives_unexpected_tool_errors_and_cli_subparser_flags(
     rc = cli_main(["tools", "--home", str(cos_home), "--enable-tracker"])
     assert rc == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out) == 14
+    assert len(tools_out) == 15
 
 
 def test_source_contains_zero_shell_or_merge_endpoints() -> None:
@@ -916,3 +916,104 @@ def test_cos_rules_list_and_active_tools(cos_home: Path) -> None:
     for bad_scope in ("../outside", "alpha/beta", ".."):
         with pytest.raises(SecurityError, match="Invalid rule scope"):
             ctx.cos_rules_active(scope=bad_scope)
+
+
+def test_cos_rules_update_add_update_retire_supersede_and_jail(
+    cos_home: Path, tmp_path: Path
+) -> None:
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+
+    # 1. Add global and project rules
+    added = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "add",
+            "id": "global-policy",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Keep boards short.",
+            "source": "chat 2026-11-25",
+            "now": now,
+        },
+    )
+    assert added["action"] == "add"
+    assert added["rule"]["id"] == "global-policy"
+
+    # Schema validation errors are rejected
+    with pytest.raises(CosOpsError, match="until_closed"):
+        dispatch_tool(
+            ctx,
+            "cos_rules_update",
+            {
+                "action": "add",
+                "id": "bad-wa",
+                "scope": "alpha",
+                "kind": "workaround",
+                "rule": "Broken workaround.",
+                "source": "chat 2026-11-25",
+                "until_closed": "TBD",
+                "now": now,
+            },
+        )
+
+    # 2. Update existing rule
+    updated = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "update",
+            "id": "global-policy",
+            "rule": "Keep boards under 4 KB.",
+            "confirmed_at": "2026-11-25",
+            "now": now,
+        },
+    )
+    assert updated["rule"]["rule"] == "Keep boards under 4 KB."
+    assert updated["rule"]["confirmed_at"] == "2026-11-25"
+
+    # 3. Supersede replaces and archives the old rule atomically
+    superseded = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "supersede",
+            "id": "global-policy-v2",
+            "scope": "global",
+            "kind": "permanent",
+            "rule": "Keep boards under 3 KB.",
+            "source": "chat 2026-11-25",
+            "supersedes": ["global-policy"],
+            "now": now,
+        },
+    )
+    assert superseded["retired_ids"] == ["global-policy"]
+    assert superseded["archive_file"] == "archive/rules-2026-11-25.yml"
+    active = dispatch_tool(ctx, "cos_rules_active", {"scope": "global", "now": now})
+    assert [r["id"] for r in active["rules"]] == ["global-policy-v2"]
+
+    # 4. Retire archives and removes the rule
+    retired = dispatch_tool(
+        ctx,
+        "cos_rules_update",
+        {
+            "action": "retire",
+            "id": "global-policy-v2",
+            "reason": "no longer needed",
+            "now": now,
+        },
+    )
+    assert retired["action"] == "retire"
+    assert dispatch_tool(ctx, "cos_rules_active", {"scope": "global", "now": now})["rules"] == []
+
+    # 5. Symlinked project rule file escaping cos_home is refused by resolved-path jail
+    outside = tmp_path / "outside-rules.yml"
+    outside.write_text("rules: []\n", encoding="utf-8")
+    evil_dir = cos_home / "projects" / "evil"
+    evil_dir.mkdir(parents=True)
+    (evil_dir / "rules.yml").symlink_to(outside)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_list(now=now)
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_active(scope="evil", now=now)

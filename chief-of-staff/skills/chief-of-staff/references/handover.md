@@ -18,9 +18,11 @@ buys nothing, but a lead missing from the board is one a successor never finds:
 - **Shape.** One page (about 4 KB), overwritten in place, with these sections:
   - Owner contact: your Omnigent session id (the one `start` subscribes as, `own_id` in the
     script), harness, host and checkout, and your predecessor's session id.
-  - Standing decisions: the owner's, one line each, quoted with the date and the session
-    id they were given in, never "this session", which names someone else after a
-    replacement. Your own decisions under them go in a section of their own, since a
+  - Standing decisions: keep typed standing rules, temporary pauses, and workarounds in
+    `rules.yml` (with `source` provenance quoting the date and session id, never "this session",
+    which names someone else after a replacement) rather than duplicating rule prose on the board.
+    On `board.md`, keep only live operational state and pointers to `rules.yml` (or specific rule
+    IDs); your own reversible operational decisions go in a section of their own, since a
     successor may revise yours but not the owner's.
   - Owner asks: one line per cause you involved the owner for, with its count and the issue
     proposing its fix once it repeats (Authority).

@@ -173,6 +173,36 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "cos_rules_update",
+        "description": (
+            "Add, update, retire, or supersede a typed rule in the path-jailed rules.yml "
+            "ledger with full schema and conflict validation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "update", "retire", "supersede"],
+                },
+                "id": {"type": "string"},
+                "scope": {"type": "string"},
+                "kind": {"type": "string", "enum": ["permanent", "temporary", "workaround"]},
+                "rule": {"type": "string"},
+                "source": {"type": "string"},
+                "expires": {"type": "string"},
+                "until_closed": {"type": "string"},
+                "supersedes": {"type": "array", "items": {"type": "string"}},
+                "confirmed_at": {"type": "string"},
+                "ttl_override": {"type": "string"},
+                "reason": {"type": "string"},
+                "now": {"type": "string"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TRACKER_TOOL_SCHEMAS: list[dict[str, Any]] = [

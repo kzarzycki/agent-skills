@@ -49,7 +49,27 @@ DEFAULT_STALE_PERMANENT_DAYS = 60
 
 ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-GH_REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)$")
+GH_REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9]\d*)$")
+UNTIL_CLOSED_STRUCTURED_RE = re.compile(r"^(check|condition)\s*:\s*(.+)$", re.IGNORECASE)
+UNTIL_CLOSED_PLACEHOLDERS = frozenset(
+    {
+        "tbd",
+        "todo",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "pending",
+        "fixme",
+        "fix",
+        "?",
+        "-",
+        "...",
+        "later",
+        "soon",
+    }
+)
 ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EMBEDDED_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 
@@ -91,10 +111,11 @@ def _utc_now(now: dt.datetime | str | None = None) -> dt.datetime:
     return parsed
 
 
-def parse_utc_timestamp(value: Any, *, end_of_day_for_date: bool = False) -> dt.datetime | None:
-    """Parse a UTC ISO-8601 timestamp or YYYY-MM-DD date into a timezone-aware UTC datetime.
+def parse_utc_timestamp(value: Any) -> dt.datetime | None:
+    """Parse a full UTC ISO-8601 timestamp into a timezone-aware UTC datetime.
 
-    Naive datetimes with a time component (missing timezone / 'Z') are rejected.
+    Date-only values (``YYYY-MM-DD`` / ``datetime.date``) and naive datetimes
+    (missing timezone / ``Z``) are rejected. Subsecond precision is preserved.
     """
     if value is None or isinstance(value, bool):
         return None
@@ -103,20 +124,14 @@ def parse_utc_timestamp(value: Any, *, end_of_day_for_date: bool = False) -> dt.
             return None
         return value.astimezone(dt.UTC)
     if isinstance(value, dt.date):
-        if end_of_day_for_date:
-            return dt.datetime(value.year, value.month, value.day, 23, 59, 59, tzinfo=dt.UTC)
-        return dt.datetime(value.year, value.month, value.day, 0, 0, 0, tzinfo=dt.UTC)
+        return None
     if not isinstance(value, str):
         return None
     raw = value.strip()
-    if not raw:
+    if not raw or ISO_DATE_ONLY_RE.match(raw):
         return None
-    if ISO_DATE_ONLY_RE.match(raw):
-        try:
-            d = dt.date.fromisoformat(raw)
-        except ValueError:
-            return None
-        return parse_utc_timestamp(d, end_of_day_for_date=end_of_day_for_date)
+    if "T" not in raw and "t" not in raw and " " not in raw:
+        return None
     try:
         parsed = dt.datetime.fromisoformat(raw)
     except ValueError:
@@ -162,7 +177,110 @@ def extract_source_date(source: str) -> dt.date | None:
 
 
 def _iso_z(ts: dt.datetime) -> str:
-    return ts.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc = ts.astimezone(dt.UTC)
+    if utc.microsecond:
+        frac = f"{utc.microsecond:06d}".rstrip("0")
+        return utc.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_source(value: Any) -> str | None:
+    """Normalize provenance ``source`` (accepting unquoted YAML UTC datetimes/dates)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            return None
+        return _iso_z(value)
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
+
+
+def _normalize_confirmed_at(value: Any) -> str | None:
+    """Normalize ``confirmed_at`` to YYYY-MM-DD (for dates) or ISO-8601 UTC string (for timestamps)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            return None
+        return _iso_z(value)
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if ISO_DATE_ONLY_RE.match(raw):
+            try:
+                return dt.date.fromisoformat(raw).isoformat()
+            except ValueError:
+                return None
+        ts = parse_utc_timestamp(raw)
+        return _iso_z(ts) if ts is not None else None
+    return None
+
+
+def validate_until_closed(value: Any) -> tuple[str | None, str | None]:
+    """Validate workaround ``until_closed``: accepts ``owner/repo#N``, ``check: <cmd>``, or ``condition: <desc>``."""
+    if not isinstance(value, str) or not value.strip():
+        return (
+            None,
+            "required owner/repo#N, 'check: <cmd>', or 'condition: <description>' for workarounds",
+        )
+    cleaned = value.strip()
+    if cleaned.lower() in UNTIL_CLOSED_PLACEHOLDERS:
+        return None, f"placeholder {cleaned!r} is not a checkable condition"
+    if GH_REF_RE.match(cleaned):
+        return cleaned, None
+    m = UNTIL_CLOSED_STRUCTURED_RE.match(cleaned)
+    if m:
+        prefix, body = m.group(1).lower(), m.group(2).strip()
+        if not body or body.lower() in UNTIL_CLOSED_PLACEHOLDERS:
+            return (
+                None,
+                f"'{prefix}:' condition must specify a concrete checkable target (got {body!r})",
+            )
+        return f"{prefix}: {body}", None
+    if "#" in cleaned or "/" in cleaned:
+        return (
+            None,
+            f"malformed GitHub ref {cleaned!r} (expected owner/repo#N, 'check: <cmd>', or 'condition: <description>')",
+        )
+    return (
+        None,
+        f"uncheckable until_closed {cleaned!r} (expected owner/repo#N, 'check: <cmd>', or 'condition: <description>')",
+    )
+
+
+def detect_coordinator_home(start: Path | None = None) -> Path:
+    """Return coordinator root, auto-detecting ``../..`` when invoked inside ``projects/<name>``."""
+    cwd = (start or Path.cwd()).resolve()
+    for candidate in (cwd, *cwd.parents):
+        if candidate.parent.name == "projects" and candidate.parent.parent != candidate.parent:
+            root = candidate.parent.parent
+            if any(
+                (root / marker).is_file() for marker in (FILE_NAME, "cos.yml", "cos-values.yml")
+            ):
+                return root
+    return cwd
+
+
+def is_rule_active(rule: dict[str, Any], now: dt.datetime) -> bool:
+    """Shared read-time active predicate: a rule is active iff it has not expired at *now*."""
+    if "expires" in rule:
+        exp_dt = parse_utc_timestamp(rule["expires"])
+        if exp_dt is not None and exp_dt <= now:
+            return False
+    return True
+
+
+def scopes_overlap(scope_a: str, scope_b: str) -> bool:
+    """Return True when two rule scopes overlap (``global`` overlaps every scope)."""
+    return scope_a == "global" or scope_b == "global" or scope_a == scope_b
 
 
 def discover_rule_files(home: Path) -> list[tuple[Path, str | None]]:
@@ -198,7 +316,12 @@ def _load_yaml_entries(path: Path) -> tuple[list[Any], str, dict[str, Any] | Non
     if isinstance(data, list):
         return data, "list", None
     if isinstance(data, dict):
-        rules = data.get("rules")
+        if not data:
+            return [], "dict", {"rules": []}
+        if "rules" not in data:
+            keys = ", ".join(sorted(str(k) for k in data))
+            raise ValueError(f"{path}: top-level mapping must contain 'rules:' key (got: {keys})")
+        rules = data["rules"]
         if rules is None:
             return [], "dict", dict(data)
         if not isinstance(rules, list):
@@ -263,9 +386,9 @@ def validate_rule(
     if not isinstance(rule_text, str) or not rule_text.strip():
         errors.append(f"{label}.rule: must be a non-empty string")
 
-    source = raw.get("source")
-    if not isinstance(source, str) or not source.strip():
-        errors.append(f"{label}.source: required provenance (non-empty string)")
+    source_norm = _normalize_source(raw.get("source"))
+    if source_norm is None:
+        errors.append(f"{label}.source: required provenance (non-empty string or UTC timestamp)")
 
     ttl_override = raw.get("ttl_override")
     if ttl_override is not None and (not isinstance(ttl_override, str) or not ttl_override.strip()):
@@ -277,10 +400,11 @@ def validate_rule(
         if expires_raw is None:
             errors.append(f"{label}.expires: required UTC ISO-8601 timestamp for temporary rules")
         else:
-            expires_dt = parse_utc_timestamp(expires_raw, end_of_day_for_date=True)
+            expires_dt = parse_utc_timestamp(expires_raw)
             if expires_dt is None:
                 errors.append(
-                    f"{label}.expires: invalid UTC ISO-8601 timestamp/date ({expires_raw!r})"
+                    f"{label}.expires: invalid UTC ISO-8601 timestamp ({expires_raw!r}); "
+                    "full UTC timestamp required (date-only values are not allowed)"
                 )
             elif (
                 now is not None
@@ -297,19 +421,20 @@ def validate_rule(
         if kind == "permanent":
             errors.append(f"{label}.expires: permanent rules must not set expires")
         else:
-            expires_dt = parse_utc_timestamp(expires_raw, end_of_day_for_date=True)
+            expires_dt = parse_utc_timestamp(expires_raw)
             if expires_dt is None:
                 errors.append(
-                    f"{label}.expires: invalid UTC ISO-8601 timestamp/date ({expires_raw!r})"
+                    f"{label}.expires: invalid UTC ISO-8601 timestamp ({expires_raw!r}); "
+                    "full UTC timestamp required (date-only values are not allowed)"
                 )
 
-    until_closed = raw.get("until_closed")
+    until_closed_raw = raw.get("until_closed")
+    until_closed_norm: str | None = None
     if kind == "workaround":
-        if not isinstance(until_closed, str) or not until_closed.strip():
-            errors.append(
-                f"{label}.until_closed: required owner/repo#N or checkable condition for workarounds"
-            )
-    elif until_closed is not None:
+        until_closed_norm, uc_err = validate_until_closed(until_closed_raw)
+        if uc_err is not None:
+            errors.append(f"{label}.until_closed: {uc_err}")
+    elif until_closed_raw is not None:
         errors.append(f"{label}.until_closed: only valid on workaround rules")
 
     supersedes_raw = raw.get("supersedes")
@@ -325,11 +450,11 @@ def validate_rule(
                 errors.append(f"{label}.supersedes: rule cannot supersede itself")
 
     confirmed_raw = raw.get("confirmed_at")
-    confirmed_date: dt.date | None = None
+    confirmed_norm: str | None = None
     if confirmed_raw is not None:
-        confirmed_date = parse_utc_date(confirmed_raw)
-        if confirmed_date is None:
-            errors.append(f"{label}.confirmed_at: invalid UTC date ({confirmed_raw!r})")
+        confirmed_norm = _normalize_confirmed_at(confirmed_raw)
+        if confirmed_norm is None:
+            errors.append(f"{label}.confirmed_at: invalid UTC date/timestamp ({confirmed_raw!r})")
 
     if errors:
         return None, errors
@@ -338,23 +463,23 @@ def validate_rule(
     assert isinstance(scope, str)
     assert isinstance(kind, str)
     assert isinstance(rule_text, str)
-    assert isinstance(source, str)
+    assert isinstance(source_norm, str)
 
     normalized: dict[str, Any] = {
         "id": rid,
         "scope": scope,
         "kind": kind,
         "rule": rule_text.strip(),
-        "source": source.strip(),
+        "source": source_norm,
     }
     if expires_dt is not None:
         normalized["expires"] = _iso_z(expires_dt)
-    if isinstance(until_closed, str) and until_closed.strip():
-        normalized["until_closed"] = until_closed.strip()
+    if until_closed_norm is not None:
+        normalized["until_closed"] = until_closed_norm
     if supersedes:
         normalized["supersedes"] = supersedes
-    if confirmed_date is not None:
-        normalized["confirmed_at"] = confirmed_date.isoformat()
+    if confirmed_norm is not None:
+        normalized["confirmed_at"] = confirmed_norm
     if isinstance(ttl_override, str) and ttl_override.strip():
         normalized["ttl_override"] = ttl_override.strip()
     return normalized, []
@@ -404,14 +529,23 @@ def check_home(
                 seen_ids[rid] = rel
             all_rules.append((rel, norm))
 
-    active_ids = set(seen_ids)
+    active_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
     for rel, rule in all_rules:
+        if is_rule_active(rule, now_dt) and rule["id"] not in active_by_id:
+            active_by_id[rule["id"]] = (rel, rule)
+
+    for rel, rule in all_rules:
+        if not is_rule_active(rule, now_dt):
+            continue
         for old_id in rule.get("supersedes", ()):
-            if old_id in active_ids:
-                errors.append(
-                    f"{rel}:{rule['id']}: unresolved supersedes conflict — "
-                    f"{old_id!r} is still active in {seen_ids[old_id]}"
-                )
+            target = active_by_id.get(old_id)
+            if target is not None:
+                old_rel, old_rule = target
+                if scopes_overlap(rule["scope"], old_rule["scope"]):
+                    errors.append(
+                        f"{rel}:{rule['id']}: unresolved supersedes conflict — "
+                        f"{old_id!r} is still active in {old_rel}"
+                    )
 
     return {
         "ok": not errors,
@@ -452,7 +586,7 @@ def list_rules(
                 continue
             assert norm is not None
             if scope is None or norm["scope"] == scope:
-                rules_out.append({**norm, "file": rel})
+                rules_out.append({**norm, "file": rel, "active": is_rule_active(norm, now_dt)})
 
     return {
         "files": [str(p.relative_to(root)) for p, _ in files],
@@ -499,11 +633,8 @@ def active_rules(
             r_scope = norm["scope"]
             if r_scope != "global" and r_scope != scope:
                 continue
-            # Read-time expiry filtering
-            if "expires" in norm:
-                exp_dt = parse_utc_timestamp(norm["expires"], end_of_day_for_date=True)
-                if exp_dt is not None and exp_dt <= now_dt:
-                    continue
+            if not is_rule_active(norm, now_dt):
+                continue
             if r_scope == "global":
                 global_rules.append(norm)
             else:
@@ -559,29 +690,77 @@ def check_board_sprawl(board_path: Path) -> list[str]:
     return findings
 
 
-def _resolve_board_path(home: Path, board: Path | None) -> Path | None:
+def resolve_board_path(
+    home: Path,
+    board: Path | None = None,
+    *,
+    configured_board: Path | None = None,
+) -> Path | None:
+    """Resolve the board path to scan for rule sprawl, falling back to ``<home>/board.md``."""
     if board is not None:
         return board.expanduser()
-    try:
-        values = cos_values.load(home=home)
-        configured = values.path("board")
-        if configured.is_file():
-            return configured
-    except cos_values.ValuesError:
-        pass
+    if configured_board is not None:
+        candidate = configured_board.expanduser()
+        if candidate.is_file():
+            return candidate
+    else:
+        try:
+            values = cos_values.load(home=home)
+            configured = values.path("board")
+            if configured.is_file():
+                return configured
+        except cos_values.ValuesError:
+            pass
     fallback = home / "board.md"
     return fallback if fallback.is_file() else None
 
 
-def _append_archive(archive_path: Path, archived_entries: list[dict[str, Any]]) -> None:
-    existing_rules: list[dict[str, Any]] = []
-    if archive_path.is_file():
+def _resolve_board_path(home: Path, board: Path | None) -> Path | None:
+    return resolve_board_path(home, board)
+
+
+def _load_archive_rules(archive_path: Path) -> list[dict[str, Any]]:
+    """Validate an existing archive destination and return its archived rule list."""
+    if archive_path.exists():
+        if archive_path.is_dir():
+            raise IsADirectoryError(f"{archive_path}: archive destination is a directory")
         loaded = yaml.safe_load(archive_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict) and isinstance(loaded.get("rules"), list):
-            existing_rules = list(loaded["rules"])
-        elif isinstance(loaded, list):
-            existing_rules = list(loaded)
-    existing_rules.extend(archived_entries)
+        if loaded is None:
+            return []
+        if isinstance(loaded, list):
+            return list(loaded)
+        if isinstance(loaded, dict):
+            if not loaded:
+                return []
+            if "rules" not in loaded:
+                keys = ", ".join(sorted(str(k) for k in loaded))
+                raise ValueError(
+                    f"{archive_path}: unexpected archive YAML shape (missing 'rules:' key; got: {keys})"
+                )
+            rules_val = loaded["rules"]
+            if rules_val is None:
+                return []
+            if not isinstance(rules_val, list):
+                raise TypeError(f"{archive_path}: archive 'rules' must be a list")
+            return list(rules_val)
+        raise ValueError(
+            f"{archive_path}: unexpected archive YAML shape (expected mapping with 'rules:' or list)"
+        )
+    return []
+
+
+def _append_archive(archive_path: Path, archived_entries: list[dict[str, Any]]) -> None:
+    existing_rules = _load_archive_rules(archive_path)
+    seen_ids = {
+        r["id"] for r in existing_rules if isinstance(r, dict) and isinstance(r.get("id"), str)
+    }
+    for entry in archived_entries:
+        rid = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(rid, str) and rid in seen_ids:
+            continue
+        existing_rules.append(entry)
+        if isinstance(rid, str):
+            seen_ids.add(rid)
     _atomic_write_yaml(archive_path, {"rules": existing_rules})
 
 
@@ -595,6 +774,7 @@ def prune_home(
     forge_checker: ForgeChecker | None = None,
     stale_days: int = DEFAULT_STALE_PERMANENT_DAYS,
     board: Path | None = None,
+    configured_board: Path | None = None,
 ) -> dict[str, Any]:
     """Archive expired temporary rules and closed workarounds; surface stale permanent rules and board sprawl."""
     now_dt = _utc_now(now)
@@ -607,6 +787,7 @@ def prune_home(
     archived_records: list[dict[str, Any]] = []
     stale_permanent: list[dict[str, Any]] = []
     not_reached: list[str] = []
+    pending_writes: list[tuple[Path, str, dict[str, Any] | None, list[Any]]] = []
 
     target_archive = (
         archive_path.expanduser()
@@ -637,15 +818,12 @@ def prune_home(
             archive_reason: str | None = None
 
             if kind == "temporary" and "expires" in norm:
-                exp_dt = parse_utc_timestamp(norm["expires"], end_of_day_for_date=True)
-                if exp_dt is not None and exp_dt <= now_dt:
+                if not is_rule_active(norm, now_dt):
                     archive_reason = f"expired ({norm['expires']})"
             elif kind == "workaround":
                 until_closed = norm.get("until_closed", "")
-                if "expires" in norm:
-                    exp_dt = parse_utc_timestamp(norm["expires"], end_of_day_for_date=True)
-                    if exp_dt is not None and exp_dt <= now_dt:
-                        archive_reason = f"expired ({norm['expires']})"
+                if "expires" in norm and not is_rule_active(norm, now_dt):
+                    archive_reason = f"expired ({norm['expires']})"
                 if archive_reason is None and not no_forge and GH_REF_RE.match(until_closed):
                     if until_closed not in forge_cache:
                         try:
@@ -703,7 +881,14 @@ def prune_home(
             else:
                 kept.append(raw)
 
-        if changed and not dry_run:
+        if changed:
+            pending_writes.append((path, container_kind, wrapper, kept))
+
+    if archived_records and not dry_run:
+        # Persist the archive atomically BEFORE removing any rules from live ledgers so a bad
+        # archive destination or malformed archive YAML can never destroy the only copy of a rule.
+        _append_archive(target_archive, archived_records)
+        for path, container_kind, wrapper, kept in pending_writes:
             if container_kind == "list":
                 _atomic_write_yaml(path, kept)
             else:
@@ -711,10 +896,7 @@ def prune_home(
                 payload["rules"] = kept
                 _atomic_write_yaml(path, payload)
 
-    if archived_records and not dry_run:
-        _append_archive(target_archive, archived_records)
-
-    board_path = _resolve_board_path(root, board)
+    board_path = resolve_board_path(root, board, configured_board=configured_board)
     board_sprawl = check_board_sprawl(board_path) if board_path is not None else []
 
     return {
@@ -735,7 +917,7 @@ def _build_parser() -> argparse.ArgumentParser:
     shared.add_argument(
         "--home",
         default=argparse.SUPPRESS,
-        help="coordinator home directory holding rules.yml (default: current directory)",
+        help="coordinator home directory holding rules.yml (default: auto-detect from CWD)",
     )
     shared.add_argument(
         "--now",
@@ -805,7 +987,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     ap = _build_parser()
     args = ap.parse_args(argv)
-    home = Path(args.home).expanduser() if args.home else Path.cwd()
+    home = Path(args.home).expanduser() if args.home else detect_coordinator_home()
 
     try:
         now_dt = _utc_now(args.now)
@@ -848,15 +1030,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "prune":
-        res = prune_home(
-            home,
-            now=now_dt,
-            dry_run=args.dry_run,
-            archive_path=Path(args.archive) if args.archive else None,
-            no_forge=args.no_forge,
-            stale_days=args.stale_days,
-            board=Path(args.board) if args.board else None,
-        )
+        try:
+            res = prune_home(
+                home,
+                now=now_dt,
+                dry_run=args.dry_run,
+                archive_path=Path(args.archive) if args.archive else None,
+                no_forge=args.no_forge,
+                stale_days=args.stale_days,
+                board=Path(args.board) if args.board else None,
+            )
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         if args.json:
             print(json.dumps(res, indent=2))
         else:
