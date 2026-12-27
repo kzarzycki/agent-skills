@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.216 - 2026-12-27
+
+- engineering-loop: add a concise pre-Pass-1 concurrency and stateful-code checklist to `lead.md` and `worker.md` requiring enumeration and a deterministic test per applicable failure/interleaving ordering (**crash**, **timeout**, **retry**, **disconnect**, **delete**, **two at once**) before Pass 1 verification (#5565).
+
 ## 0.37.215 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
