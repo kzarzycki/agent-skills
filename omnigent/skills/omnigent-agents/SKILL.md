@@ -1,6 +1,8 @@
 ---
 name: omnigent-agents
 description: The Omnigent backend of orchestrating-agents - start, message, wait on, watch, approve, broadcast, list and close Omnigent sessions with omnigent_agent.py, with reports and questions as files. Use when orchestrating-agents' backend is omnigent, or when a script needs omnigent_agent.py's signature, wait-until or capacity.
+metadata:
+  requires: "python3 node"
 ---
 
 # Orchestrating with Omnigent
@@ -75,9 +77,41 @@ session that started them. A session that starts workers keeps each one's backgr
 `run`, or a `watch <session>...` on them, and reads their reports before it reports
 itself; it does not end its work while one is still out.
 
-**Host steps over SSH.** Run a short read-only check or setup step on another host (a log, a status, a load
-check; never what orchestrating-agents' rule *Host work* lists) as `python3 scripts/omnigent_agent.py ssh <host>
---why <purpose> -- <command...>`. Use this call, never a bare `ssh`, since a host whose SSH layer asks the owner to approve each
+**Reading remote hosts without SSH.** Prefer Omnigent's host MCP tools (`sys_host_list`,
+`sys_host_read_file`, `sys_host_inspect_workspace`) over SSH whenever reading remote files,
+checking path existence, or inspecting host load. `scripts/host_read.mjs` wraps those tools
+(resolving both unprefixed `sys_host_*` and `mcp__omnigent__sys_host_*` bindings on the passed
+object, `globalThis.tools`, or `globalThis`, and decoding MCP content envelopes automatically):
+`rd1(host, path)` / `readHostFile` transparently reassembles files larger than 64 KB via
+`next_offset`, `rd(host, ...paths)` / `readHostFiles` reads multiple paths in parallel while
+isolating per-path errors as `{error}`, `has(host, path)` checks existence (returning `false`
+on missing paths and throwing on gateway or validation errors), `hostId(name)` caches host-ID
+lookups, and `hostLoad()` returns concise `{name, status, running, res}` rows across online
+hosts.
+
+In Node ESM scripts (`node` required):
+
+```js
+import { createHostReaders } from "./scripts/host_read.mjs";
+const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
+```
+
+In a code-mode REPL (where `exec` does not support ES `import`, Node's `fs` global is unavailable,
+and MCP tools are bound on `tools` as `tools.mcp__omnigent__sys_host_*`), read the trusted module
+text via the REPL's `exec_command` (or `read_file`) tool:
+
+```js
+const res = await tools.exec_command({ cmd: "cat <skill-dir>/scripts/host_read.mjs" });
+if (res.exit_code !== 0) throw new Error(res.output || `cat failed (${res.exit_code})`);
+const src = res.output.replace(/^export\s+/gm, "");
+const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
+const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
+```
+
+**Host steps over SSH.** Only when the MCP host tools above cannot perform the step, run a short
+read-only check or setup step on another host (never what orchestrating-agents' rule *Host work*
+lists) as `python3 scripts/omnigent_agent.py ssh <host> --why <purpose> -- <command...>`. Use this
+call, never a bare `ssh`, since a host whose SSH layer asks the owner to approve each
 connection (an SSH check) shows the owner a login link with no word of who asks or why. It runs `ssh -o
 BatchMode=yes <host> <command>` (one word after `--` is a shell command as written; several are joined as
 argv, quoted for the remote shell) and passes its output and exit code through. When ssh prints the check's
