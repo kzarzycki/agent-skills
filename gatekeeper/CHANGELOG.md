@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.205 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.204 - 2026-12-27
 
 - gatekeeper: `ask.py` now delegates plugin-cache and sibling-skill discovery to `_installed.py` (`in_tree_folders`/`cached_folders`) instead of duplicating the `~/.claude/plugins/cache` lookup inline (#4770).
