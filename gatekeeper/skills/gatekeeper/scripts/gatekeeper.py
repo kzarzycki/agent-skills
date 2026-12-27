@@ -703,16 +703,23 @@ def source(policy: str | None) -> str:
 
 
 @functools.cache
-def yaml12() -> Any:
-    """A safe loader with YAML 1.2 booleans, the loop config's (loop_config.py): only `true` and `false` are booleans,
-    so a bare `on`, `off`, `yes` or `no` stays a string, and typed() refuses it where a boolean is meant."""
+def _yaml12_loader(use_libyaml: bool) -> Any:
+    base = yaml.CSafeLoader if use_libyaml else yaml.SafeLoader
 
-    class Loader(yaml.SafeLoader):
+    class Loader(base):  # type: ignore[valid-type, misc]
         """YAML 1.2 booleans."""
+
+        if use_libyaml:
+
+            def __init__(self, stream: Any) -> None:
+                # libyaml's CParser checks exact str, rejecting str subclasses such as Policy.
+                if type(stream) is not str and isinstance(stream, str):
+                    stream = str.__str__(stream)
+                super().__init__(stream)
 
     Loader.yaml_implicit_resolvers = {
         ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
-        for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()
+        for ch, rs in base.yaml_implicit_resolvers.items()
     }
     Loader.add_implicit_resolver(
         "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"), list("tf")
@@ -720,12 +727,21 @@ def yaml12() -> Any:
     return Loader
 
 
-def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
-    """The policy file's text, parsed whole as YAML 1.2 (yaml12); refused when it is no YAML mapping. A key set twice
-    is refused, since YAML would keep the last one silently."""
+def yaml12() -> Any:
+    """A safe loader with YAML 1.2 booleans, the loop config's (loop_config.py): only `true` and `false` are booleans,
+    so a bare `on`, `off`, `yes` or `no` stays a string, and typed() refuses it where a boolean is meant. Uses
+    `yaml.CSafeLoader` when libyaml is available."""
+    return _yaml12_loader(
+        bool(getattr(yaml, "__with_libyaml__", False) and hasattr(yaml, "CSafeLoader"))
+    )
+
+
+@functools.lru_cache(maxsize=64)
+def _parse_policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    loader = yaml12()
     try:
-        once(yaml.compose(text, Loader=yaml12()), file)
-        data = yaml.load(text, Loader=yaml12())
+        once(yaml.compose(text, Loader=loader), file)
+        data = yaml.load(text, Loader=loader)
     except yaml.YAMLError as exc:
         raise Refused(f"{file} is not YAML: {exc}") from None
     if data is None:  # an empty file: no settings
@@ -733,6 +749,13 @@ def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise Refused(f"{file} is not YAML sections of `key: value`, but {data!r}")
     return data
+
+
+def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    """The policy file's text, parsed whole as YAML 1.2 (yaml12); refused when it is no YAML mapping. A key set twice
+    is refused, since YAML would keep the last one silently."""
+    raw = str.__str__(text) if type(text) is not str and isinstance(text, str) else text
+    return copy.deepcopy(_parse_policy_block(raw, file))
 
 
 # the policy's old spellings (#4755), each with the section and key it is now: refused, naming the new one, since an
