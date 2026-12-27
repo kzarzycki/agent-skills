@@ -75,9 +75,20 @@ session that started them. A session that starts workers keeps each one's backgr
 `run`, or a `watch <session>...` on them, and reads their reports before it reports
 itself; it does not end its work while one is still out.
 
-**Host steps over SSH.** Run a short read-only check or setup step on another host (a log, a status, a load
-check; never what orchestrating-agents' rule *Host work* lists) as `python3 scripts/omnigent_agent.py ssh <host>
---why <purpose> -- <command...>`. Use this call, never a bare `ssh`, since a host whose SSH layer asks the owner to approve each
+**Reading remote hosts without SSH.** Prefer Omnigent's host MCP tools (`sys_host_list`,
+`sys_host_read_file`, `sys_host_inspect_workspace`) over SSH whenever reading remote files,
+checking path existence, or inspecting host load. In code-mode REPLs and Node scripts, import
+`scripts/host_read.mjs` (or call `createHostReaders(tools)` with explicit bindings): `rd1(host,
+path)` / `readHostFile` transparently reassembles files larger than 64 KB via `next_offset`,
+`rd(host, ...paths)` / `readHostFiles` reads multiple paths in parallel while isolating per-path
+errors as `{error}`, `has(host, path)` checks existence without throwing on missing files,
+`hostId(name)` caches host-ID lookups, and `hostLoad()` returns concise `{name, status, running,
+res}` rows across online hosts.
+
+**Host steps over SSH.** Only when the MCP host tools above cannot perform the step, run a short
+read-only check or setup step on another host (never what orchestrating-agents' rule *Host work*
+lists) as `python3 scripts/omnigent_agent.py ssh <host> --why <purpose> -- <command...>`. Use this
+call, never a bare `ssh`, since a host whose SSH layer asks the owner to approve each
 connection (an SSH check) shows the owner a login link with no word of who asks or why. It runs `ssh -o
 BatchMode=yes <host> <command>` (one word after `--` is a shell command as written; several are joined as
 argv, quoted for the remote shell) and passes its output and exit code through. When ssh prints the check's
