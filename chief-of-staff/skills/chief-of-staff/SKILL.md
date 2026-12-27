@@ -127,6 +127,12 @@ Say what you did or need and link what the other side must read. Never decide fo
 setup's owner, and never relay its owner's words as yours. A send waits for the owner; drafts
 go where the project's instructions keep them.
 
+## Compaction hygiene
+
+- **Durable state stays in files.** Keep standing directives, helper scripts, PR/issue state, and queues in `board.md` or repo files — never copy them verbatim into `/compact` focus instructions.
+- **Short pointer focus only.** Keep `/compact` focus to ~5–10 lines naming active items and which files to re-read; never tell `/compact` to keep the previous summary verbatim (it snowballs summaries to 40k–60k tokens and 5–8+ minute compactions).
+- **Compaction order.** Prefer deterministic `shake` compaction first when tool output dominates context, then capped `handoff` or native background compaction when prose dominates (references/handover.md, Context rotation).
+
 ## Topic files
 
 Read the file before acting on its subject; the names in the middle column are its sections.
