@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.217 - 2026-12-27
+
+- `engineering-loop`: `loop.py` (`over_budget()` / `brief`) now honours recorded owner `Approved: pass` (`By: owner`) PR comments for strictly one additional pass per recorded go (never unlimited), and `SKILL.md` explicitly bans opening a replacement PR to reset the pass budget (#5566).
+
 ## 0.37.216 - 2026-12-27
 
 - engineering-loop: add a concise pre-Pass-1 concurrency and stateful-code checklist to `lead.md` and `worker.md` requiring enumeration and a deterministic test per applicable failure/interleaving ordering (**crash**, **timeout**, **retry**, **disconnect**, **delete**, **two at once**) before Pass 1 verification (#5565).
