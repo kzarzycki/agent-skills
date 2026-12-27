@@ -286,8 +286,11 @@ test("has distinguishes missing paths from gateway and invalid-path inspection e
   const inspectMap = new Map([
     ["h-alpha:/workspace/err-missing.md", { error: "ENOENT: not found" }],
     ["h-alpha:/workspace/meta-only", { path: "/workspace/meta-only", is_git_repo: true }],
+    ["h-alpha:/workspace/meta-size", { path: "/workspace/meta-size", size: 42 }],
     ["h-alpha:/workspace/gateway-err", { error: "502 bad gateway" }],
     ["h-alpha:relative/path.md", { error: "path must be absolute" }],
+    ["h-alpha:relative/ENOENT", { isError: true, error: "invalid_arguments" }],
+    ["h-alpha:/workspace/ENOENT.log", { error: "502 bad gateway" }],
   ]);
   const { tools, calls } = makeTools({ files, inspectMap });
   const api = createHostReaders(tools);
@@ -296,19 +299,55 @@ test("has distinguishes missing paths from gateway and invalid-path inspection e
   assert.equal(await api.has("alpha", "/workspace/absent.md"), false);
   assert.equal(await api.has("alpha", "/workspace/err-missing.md"), false);
   assert.equal(await api.has("alpha", "/workspace/meta-only"), true);
+  assert.equal(await api.has("alpha", "/workspace/meta-size"), true);
   assert.deepEqual(calls.inspect[0], {
     host_id: "h-alpha",
     path: "/workspace/present.md",
   });
 
-  // Returned non-missing errors must throw rather than silently returning false
+  // Returned non-missing errors must throw rather than silently returning false,
+  // even when the echoed file path itself contains ENOENT
   await assert.rejects(() => api.has("alpha", "/workspace/gateway-err"), /502 bad gateway/);
   await assert.rejects(() => api.has("alpha", "relative/path.md"), /path must be absolute/);
+  await assert.rejects(() => api.has("alpha", "relative/ENOENT"), /invalid_arguments/);
+  await assert.rejects(() => api.has("alpha", "/workspace/ENOENT.log"), /502 bad gateway/);
+
+  // Strict inspection object validation (F4): reject unrecognized objects, non-boolean exists, arrays
+  for (const badInspect of [
+    { unexpected: true },
+    { content: [{ type: "text", text: JSON.stringify({ unexpected: true }) }] },
+    { exists: "false" },
+    { exists: 1 },
+    [],
+    { content: [{ type: "text", text: "[]" }] },
+  ]) {
+    const { tools: badInspectTools } = makeTools({
+      sys_host_inspect_workspace: async () => badInspect,
+    });
+    const badInspectApi = createHostReaders(badInspectTools);
+    await assert.rejects(
+      () => badInspectApi.has("alpha", "/workspace/check"),
+      /unrecognized response/i,
+    );
+    await assert.rejects(
+      () => badInspectApi.inspectHostPath("alpha", "/workspace/check"),
+      /unrecognized response/i,
+    );
+  }
+
+  // Host-lookup errors must propagate even if the error message matches missing-file patterns
+  const { tools: hostNotFoundTools } = makeTools({
+    hostsResponse: { error: "host not found" },
+  });
+  await assert.rejects(
+    () => createHostReaders(hostNotFoundTools).has("alpha", "/workspace/present.md"),
+    /host not found/,
+  );
 
   // Thrown not-found error also returns false; gateway/unknown-host errors still throw
   const { tools: throwingTools } = makeTools({
     sys_host_inspect_workspace: async ({ path }) => {
-      if (path === "/workspace/boom") {
+      if (path === "/workspace/boom" || path === "/workspace/ENOENT.log") {
         throw new Error("502 bad gateway");
       }
       throw new Error("No such file or directory");
@@ -317,6 +356,7 @@ test("has distinguishes missing paths from gateway and invalid-path inspection e
   const throwingApi = createHostReaders(throwingTools);
   assert.equal(await throwingApi.has("alpha", "/workspace/gone"), false);
   await assert.rejects(() => throwingApi.has("alpha", "/workspace/boom"), /502 bad gateway/);
+  await assert.rejects(() => throwingApi.has("alpha", "/workspace/ENOENT.log"), /502 bad gateway/);
   await assert.rejects(() => throwingApi.has("ghost", "/workspace/gone"), /Unknown host "ghost"/);
 });
 
@@ -444,7 +484,9 @@ test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) ac
   for (const badPayload of [
     null,
     "raw-string",
+    [],
     { unexpected: true },
+    { content: [{ type: "text", text: JSON.stringify({ unexpected: true }) }] },
     { content: [{ type: "text", text: "not-json" }] },
     { content: [] },
     [{ type: "image", data: "abc" }],
@@ -458,10 +500,6 @@ test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) ac
       () => badApi.rd1("alpha", "/workspace/x.txt"),
       /unrecognized|invalid JSON|without a text payload/i,
     );
-    if (badPayload && typeof badPayload === "object" && "unexpected" in badPayload) {
-      // Plain object without error/exists is treated as metadata-only by has()
-      continue;
-    }
     await assert.rejects(
       () => badApi.has("alpha", "/workspace/x.txt"),
       /unrecognized|invalid JSON|without a text payload/i,
@@ -472,17 +510,35 @@ test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) ac
 test("top-level exports bind lazily to globalThis and globalThis.tools (prefixed and unprefixed)", async () => {
   const files = new Map([["h-alpha:/workspace/hi.txt", "hi"]]);
   const { tools } = makeTools({ files });
-  const saved = {
-    tools: globalThis.tools,
-    sys_host_list: globalThis.sys_host_list,
-    sys_host_read_file: globalThis.sys_host_read_file,
-    sys_host_inspect_workspace: globalThis.sys_host_inspect_workspace,
-    mcp__omnigent__sys_host_list: globalThis.mcp__omnigent__sys_host_list,
-    mcp__omnigent__sys_host_read_file: globalThis.mcp__omnigent__sys_host_read_file,
-    mcp__omnigent__sys_host_inspect_workspace: globalThis.mcp__omnigent__sys_host_inspect_workspace,
+  const keys = [
+    "tools",
+    "sys_host_list",
+    "sys_host_read_file",
+    "sys_host_inspect_workspace",
+    "mcp__omnigent__sys_host_list",
+    "mcp__omnigent__sys_host_read_file",
+    "mcp__omnigent__sys_host_inspect_workspace",
+  ];
+  const saved = Object.fromEntries(keys.map((k) => [k, globalThis[k]]));
+  const resetGlobals = () => {
+    clearHostCache();
+    for (const k of keys) {
+      delete globalThis[k];
+    }
   };
   try {
-    clearHostCache();
+    // 1. globalThis.tools with short names (sys_host_*)
+    resetGlobals();
+    globalThis.tools = {
+      sys_host_list: tools.sys_host_list,
+      sys_host_read_file: tools.sys_host_read_file,
+      sys_host_inspect_workspace: tools.sys_host_inspect_workspace,
+    };
+    assert.equal(await globalHostId("alpha"), "h-alpha");
+    assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
+
+    // 2. globalThis.tools with prefixed names (mcp__omnigent__sys_host_*)
+    resetGlobals();
     globalThis.tools = {
       mcp__omnigent__sys_host_list: tools.sys_host_list,
       mcp__omnigent__sys_host_read_file: tools.sys_host_read_file,
@@ -491,11 +547,19 @@ test("top-level exports bind lazily to globalThis and globalThis.tools (prefixed
     assert.equal(await globalHostId("alpha"), "h-alpha");
     assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
 
-    clearHostCache();
-    delete globalThis.tools;
+    // 3. globalThis with short names (sys_host_*)
+    resetGlobals();
     globalThis.sys_host_list = tools.sys_host_list;
     globalThis.sys_host_read_file = tools.sys_host_read_file;
     globalThis.sys_host_inspect_workspace = tools.sys_host_inspect_workspace;
+    assert.equal(await globalHostId("alpha"), "h-alpha");
+    assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
+
+    // 4. globalThis with prefixed names (mcp__omnigent__sys_host_*)
+    resetGlobals();
+    globalThis.mcp__omnigent__sys_host_list = tools.sys_host_list;
+    globalThis.mcp__omnigent__sys_host_read_file = tools.sys_host_read_file;
+    globalThis.mcp__omnigent__sys_host_inspect_workspace = tools.sys_host_inspect_workspace;
     assert.equal(await globalHostId("alpha"), "h-alpha");
     assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
   } finally {

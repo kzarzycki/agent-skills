@@ -7,12 +7,14 @@
  *
  * Usage in Node ESM scripts:
  *   import { createHostReaders } from "./host_read.mjs";
- *   const { rd, rd1, has, hostLoad } = createHostReaders(tools);
+ *   const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
  *
- * Usage in a code-mode REPL (where `exec` does not support ES `import` and
- * tools are exposed on `tools` as `tools.mcp__omnigent__sys_host_*`):
- *   const src = fs.readFileSync("<skill-dir>/scripts/host_read.mjs", "utf8")
- *     .replace(/^export\s+/gm, "");
+ * Usage in a code-mode REPL (where `exec` does not support ES `import`, Node's
+ * `fs` global is unavailable, and tools are exposed on `tools` as
+ * `tools.mcp__omnigent__sys_host_*`; use `tools.exec_command` or `read_file`):
+ *   const res = await tools.exec_command({ cmd: "cat <skill-dir>/scripts/host_read.mjs" });
+ *   if (res.exit_code !== 0) throw new Error(res.stderr || `cat failed (${res.exit_code})`);
+ *   const src = res.stdout.replace(/^export\s+/gm, "");
  *   const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
  *   const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
  */
@@ -96,7 +98,12 @@ function decodeMcpResult(raw, toolName) {
       (typeof raw.message === "string" && raw.message) ||
       (typeof raw.content === "string" && raw.content) ||
       "MCP tool error";
-    throw new Error(`${toolName} failed: ${message}`);
+    const err = new Error(`${toolName} failed: ${message}`);
+    err.remoteError = message;
+    if (typeof raw.code === "string") {
+      err.code = raw.code;
+    }
+    throw err;
   }
 
   if (Array.isArray(raw.content)) {
@@ -104,6 +111,57 @@ function decodeMcpResult(raw, toolName) {
   }
 
   return raw;
+}
+
+function isMissingErrorDetail(detail) {
+  if (typeof detail === "string") {
+    return MISSING_ERROR_RE.test(detail);
+  }
+  if (!detail || typeof detail !== "object") {
+    return false;
+  }
+  for (const field of [detail.code, detail.error, detail.remoteError, detail.message]) {
+    if (typeof field === "string" && MISSING_ERROR_RE.test(field)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasRecognizedInspectMetadata(r) {
+  if (
+    typeof r.is_dir === "boolean" ||
+    typeof r.is_file === "boolean" ||
+    typeof r.is_git_repo === "boolean"
+  ) {
+    return true;
+  }
+  if (
+    typeof r.path === "string" &&
+    (typeof r.type === "string" || typeof r.size === "number")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function validateInspectObject(r, host, path) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) {
+    throw new Error(`Failed to inspect ${host}:${path}: unrecognized response`);
+  }
+  if (r.error) {
+    return r;
+  }
+  if ("exists" in r) {
+    if (typeof r.exists !== "boolean") {
+      throw new Error(`Failed to inspect ${host}:${path}: unrecognized response`);
+    }
+    return r;
+  }
+  if (hasRecognizedInspectMetadata(r)) {
+    return r;
+  }
+  throw new Error(`Failed to inspect ${host}:${path}: unrecognized response`);
 }
 
 function normalizeHostRows(response) {
@@ -272,37 +330,60 @@ export function createHostReaders(bindings, options = {}) {
     const sysHostInspectWorkspace = resolveTool(bindings, "sys_host_inspect_workspace");
     const raw = await sysHostInspectWorkspace({ host_id, path });
     const r = decodeMcpResult(raw, "sys_host_inspect_workspace");
-    if (!r || typeof r !== "object" || Array.isArray(r)) {
-      throw new Error(`Failed to inspect ${host}:${path}: unrecognized response`);
-    }
-    return r;
+    return validateInspectObject(r, host, path);
   }
 
   async function has(host, path) {
+    if (typeof path !== "string" || path.trim() === "") {
+      throw new Error("Path must be a non-empty string");
+    }
+    const host_id = await hostId(host);
+    const sysHostInspectWorkspace = resolveTool(bindings, "sys_host_inspect_workspace");
+
+    let raw;
     try {
-      const r = await inspectHostPath(host, path);
-      if (r.error) {
-        const message = typeof r.error === "string" ? r.error : String(r.error);
-        if (MISSING_ERROR_RE.test(message)) {
-          return false;
-        }
-        const err = new Error(`Failed to inspect ${host}:${path}: ${message}`);
-        err.host = host;
-        err.path = path;
-        err.remoteError = r.error;
-        throw err;
-      }
-      if (typeof r.exists === "boolean") {
-        return r.exists;
-      }
-      return true;
+      raw = await sysHostInspectWorkspace({ host_id, path });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (MISSING_ERROR_RE.test(message)) {
+      if (isMissingErrorDetail(err)) {
         return false;
       }
       throw err;
     }
+
+    let r;
+    try {
+      r = decodeMcpResult(raw, "sys_host_inspect_workspace");
+    } catch (err) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "remoteError" in err &&
+        isMissingErrorDetail({ code: err.code, remoteError: err.remoteError })
+      ) {
+        return false;
+      }
+      throw err;
+    }
+
+    validateInspectObject(r, host, path);
+
+    if (r.error) {
+      const message = typeof r.error === "string" ? r.error : String(r.error);
+      if (isMissingErrorDetail({ code: r.code, error: message, message: r.message })) {
+        return false;
+      }
+      const err = new Error(`Failed to inspect ${host}:${path}: ${message}`);
+      err.host = host;
+      err.path = path;
+      err.remoteError = r.error;
+      throw err;
+    }
+
+    if ("exists" in r) {
+      return r.exists;
+    }
+
+    return true;
   }
 
   async function hostLoad() {

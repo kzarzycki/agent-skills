@@ -96,12 +96,14 @@ import { createHostReaders } from "./scripts/host_read.mjs";
 const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
 ```
 
-In a code-mode REPL (where `exec` does not support ES `import` and MCP tools are bound on
-`tools` as `tools.mcp__omnigent__sys_host_*`):
+In a code-mode REPL (where `exec` does not support ES `import`, Node's `fs` global is unavailable,
+and MCP tools are bound on `tools` as `tools.mcp__omnigent__sys_host_*`), read the trusted module
+text via the REPL's `exec_command` (or `read_file`) tool:
 
 ```js
-const src = fs.readFileSync("<skill-dir>/scripts/host_read.mjs", "utf8")
-  .replace(/^export\s+/gm, "");
+const res = await tools.exec_command({ cmd: "cat <skill-dir>/scripts/host_read.mjs" });
+if (res.exit_code !== 0) throw new Error(res.stderr || `cat failed (${res.exit_code})`);
+const src = res.stdout.replace(/^export\s+/gm, "");
 const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
 const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
 ```
