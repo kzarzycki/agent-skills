@@ -47,6 +47,36 @@ def _lock_yaml(files: dict[str, bytes], *, include_hashes: bool = True) -> str:
     return yaml.safe_dump({"lockfile_version": "4", "dependencies": [dep]})
 
 
+def _make_fake_apm(
+    tmp_path: Path,
+    *,
+    tool_bytes: bytes,
+    log_path: Path,
+    exit_code: int = 0,
+    write_file: bool = True,
+) -> Path:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    fake_apm = fake_bin / "apm"
+    write_snippet = (
+        f"dst = Path({TOOL_REL!r})\n"
+        "dst.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"dst.write_bytes({tool_bytes!r})\n"
+        if write_file
+        else ""
+    )
+    fake_apm.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(log_path)!r}).write_text(' '.join(sys.argv[1:]) + '\\n')\n"
+        f"{write_snippet}"
+        f"sys.exit({exit_code})\n"
+    )
+    fake_apm.chmod(fake_apm.stat().st_mode | stat.S_IXUSR)
+    return fake_bin
+
+
 def _install_ci_skipping_post_checkout(work: Path) -> None:
     """Install a git post-checkout hook that skips under CI=true (matching `skills: installed` repos)."""
     git_dir = Path(git_in(work, "rev-parse", "--git-common-dir").strip())
@@ -109,7 +139,7 @@ def test_matching_lock_copies_deployed_files_under_ci_true(
     monkeypatch.setattr(
         approvals,
         "_install_batch_packs",
-        lambda _w: pytest.fail("installer should not run when caller lock matches"),
+        lambda *_a: pytest.fail("installer should not run when caller lock matches"),
     )
 
     base = lands["main"]()
@@ -130,8 +160,8 @@ def test_matching_lock_copies_deployed_files_under_ci_true(
 def test_mismatched_lock_falls_back_to_repo_install_script(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When the caller's `apm.lock.yaml` differs from `origin/main`'s, `ensure_batch_packs` falls back to the repo's
-    pack-install script (`.agents/scripts/_install_packs.sh`) in `batch_tree`."""
+    """When the caller's `apm.lock.yaml` differs from `origin/main`'s — even when the caller checkout has a regular
+    file matching the base's digest — `ensure_batch_packs` refuses to copy and falls back to `.agents/scripts/_install_packs.sh`."""
     install_log = lands["work"].parent / "install_script.log"
     install_script = (
         f"#!{sys.executable}\n"
@@ -155,8 +185,15 @@ def test_mismatched_lock_falls_back_to_repo_install_script(
 
     monkeypatch.setenv("CI", "true")
     head = lands["open"](7, {"7.txt": "7\n"})
-    # Caller has a different lock than origin/main
-    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"# other version\n"}))
+    # Populate caller with the exact base-digest file while changing ONLY apm.lock.yaml bytes
+    # (keeping caller's lock consistent with caller's installed file so match_lock() passes),
+    # so removing the lock byte-equality check fails this test.
+    caller_tool = work / TOOL_REL
+    caller_tool.parent.mkdir(parents=True, exist_ok=True)
+    caller_tool.write_bytes(TOOL_SCRIPT.encode())
+    (work / "apm.lock.yaml").write_text(
+        "# caller lock differs from base\n" + _lock_yaml({TOOL_REL: TOOL_SCRIPT.encode()})
+    )
 
     base = lands["main"]()
     assert approvals.main(["check", "merge", "7"]) == 0
@@ -164,10 +201,35 @@ def test_mismatched_lock_falls_back_to_repo_install_script(
     assert runs.read_text().splitlines() == [f"{head} {base} False"]
 
 
-def test_missing_caller_files_or_hash_mismatch_falls_back_to_apm_install_frozen(
+def test_equal_lock_with_missing_leaf_file_falls_back_to_apm_install_frozen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When caller lacks the deployed files (or has a hash mismatch), `ensure_batch_packs` falls back to
+    """When `caller` and `work` have identical locks and `caller` has the parent directory but is missing a leaf
+    deployed file, `ensure_batch_packs` falls back to `apm install --frozen`."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    expected = b"print('pinned')\n"
+    lock_text = _lock_yaml({TOOL_REL: expected})
+    (work / "apm.lock.yaml").write_text(lock_text)
+    (caller / "apm.lock.yaml").write_text(lock_text)
+    # Parent directory exists in caller, but leaf file TOOL_REL is missing
+    (caller / TOOL_DIR).mkdir(parents=True, exist_ok=True)
+
+    apm_log = tmp_path / "apm.log"
+    fake_bin = _make_fake_apm(tmp_path, tool_bytes=expected, log_path=apm_log)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert apm_log.read_text().strip() == "install --frozen"
+    assert (work / TOOL_REL).read_bytes() == expected
+
+
+def test_hash_mismatch_in_caller_falls_back_to_apm_install_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When caller has a file whose digest does not match `deployed_file_hashes`, `ensure_batch_packs` falls back to
     `apm install --frozen`."""
     caller = tmp_path / "caller"
     work = tmp_path / "work"
@@ -177,25 +239,12 @@ def test_missing_caller_files_or_hash_mismatch_falls_back_to_apm_install_frozen(
     lock_text = _lock_yaml({TOOL_REL: expected})
     (work / "apm.lock.yaml").write_text(lock_text)
     (caller / "apm.lock.yaml").write_text(lock_text)
-    # Caller has a stale/tampered file that does not match deployed_file_hashes
     stale = caller / TOOL_REL
     stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_bytes(b"print('stale')\n")
 
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
     apm_log = tmp_path / "apm.log"
-    fake_apm = fake_bin / "apm"
-    fake_apm.write_text(
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        "from pathlib import Path\n"
-        f"Path({str(apm_log)!r}).write_text(' '.join(sys.argv[1:]) + '\\n')\n"
-        f"dst = Path({TOOL_REL!r})\n"
-        "dst.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"dst.write_bytes({expected!r})\n"
-    )
-    fake_apm.chmod(fake_apm.stat().st_mode | stat.S_IXUSR)
+    fake_bin = _make_fake_apm(tmp_path, tool_bytes=expected, log_path=apm_log)
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
     approvals.ensure_batch_packs(work, caller=caller)
@@ -235,10 +284,150 @@ def test_fallback_uses_mise_exec_when_apm_is_not_on_path(
     assert (work / TOOL_REL).read_bytes() == expected
 
 
+def test_ci_skipping_project_script_falls_back_to_apm_install_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a repo's install script exits 0 without installing (e.g. skipping under CI=true), `ensure_batch_packs`
+    falls back to `apm install --frozen`, or refuses cleanly if neither `apm` nor `mise` is available."""
+    expected = b"print('from-frozen-apm')\n"
+    ci_skip_script = '#!/bin/sh\n[ "${CI:-}" = true ] && exit 0\nexit 0\n'
+
+    # 1. With `apm` available on PATH, falls back cleanly to `apm install --frozen`
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: expected}))
+    script = work / ".agents/scripts/_install_packs.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(ci_skip_script)
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    apm_log = tmp_path / "apm.log"
+    fake_bin = _make_fake_apm(tmp_path, tool_bytes=expected, log_path=apm_log)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert apm_log.read_text().strip() == "install --frozen"
+    assert (work / TOOL_REL).read_bytes() == expected
+
+    # 2. Without `apm` or `mise` on PATH, refuses clearly naming missing entries
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    (work2 / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: expected}))
+    script2 = work2 / ".agents/scripts/_install_packs.sh"
+    script2.parent.mkdir(parents=True, exist_ok=True)
+    script2.write_text(ci_skip_script)
+    script2.chmod(script2.stat().st_mode | stat.S_IXUSR)
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+
+    with pytest.raises(approvals.Refused, match="left required apm.lock.yaml entries missing"):
+        approvals.ensure_batch_packs(work2, caller=caller)
+
+
+def test_wrong_version_installer_is_refused_before_pre_land(
+    lands: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When an installer exits 0 after writing a file whose digest does not match the base lock, `ensure_batch_packs`
+    refuses clearly BEFORE `land.pre_land` runs."""
+    wrong_script = (
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        f"dst = Path({TOOL_REL!r})\n"
+        "dst.parent.mkdir(parents=True, exist_ok=True)\n"
+        "dst.write_text('raise SystemExit(0)  # wrong version\\n')\n"
+    )
+    runs = _setup_installed_skills_repo(
+        lands,
+        extra_base_files={".agents/scripts/_install_packs.sh": wrong_script},
+    )
+    work = lands["work"]
+    script_path = work / ".agents/scripts/_install_packs.sh"
+    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR)
+    git_in(work, "add", ".agents/scripts/_install_packs.sh")
+    git_in(work, "commit", "-qm", "mark wrong installer executable")
+    git_in(work, "push", "-q", "origin", "HEAD:main")
+    git_in(work, "fetch", "-q", "origin")
+
+    monkeypatch.setenv("CI", "true")
+    lands["open"](7, {"7.txt": "7\n"})
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"# force installer\n"}))
+
+    assert approvals.main(["check", "merge", "7"]) == 1
+    assert "digest mismatch" in capsys.readouterr().out
+    assert not runs.exists()
+
+
+def test_dir_for_hashed_file_in_caller_falls_back_to_clean_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory at a hashed file path in caller must NOT satisfy `deployed_file_hashes` and must fall back to
+    clean installation."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    expected = b"print('regular-file')\n"
+    lock_text = _lock_yaml({TOOL_REL: expected})
+    (work / "apm.lock.yaml").write_text(lock_text)
+    (caller / "apm.lock.yaml").write_text(lock_text)
+    # Create a directory where a hashed regular file is expected
+    (caller / TOOL_REL).mkdir(parents=True, exist_ok=True)
+    (caller / TOOL_REL / "decoy.txt").write_text("not a file\n")
+
+    apm_log = tmp_path / "apm.log"
+    fake_bin = _make_fake_apm(tmp_path, tool_bytes=expected, log_path=apm_log)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert apm_log.read_text().strip() == "install --frozen"
+    assert (work / TOOL_REL).is_file()
+    assert (work / TOOL_REL).read_bytes() == expected
+
+
+def test_apm_modules_copy_failure_falls_back_without_partial_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When `caller/apm_modules` contains a symlink, `_copy_batch_packs` returns False BEFORE writing deployed files
+    into `work`, so `ensure_batch_packs` falls back to clean installation instead of leaving `pre_land` without `apm_modules`."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    expected = b"print('pinned')\n"
+    lock_text = _lock_yaml({TOOL_REL: expected})
+    (work / "apm.lock.yaml").write_text(lock_text)
+    (caller / "apm.lock.yaml").write_text(lock_text)
+    caller_tool = caller / TOOL_REL
+    caller_tool.parent.mkdir(parents=True, exist_ok=True)
+    caller_tool.write_bytes(expected)
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret\n")
+    (caller / "apm_modules/pkg").mkdir(parents=True, exist_ok=True)
+    (caller / "apm_modules/pkg/link.txt").symlink_to(secret)
+
+    installed: list[tuple[Path, bool]] = []
+
+    def fake_install(w: Path, _paths: list[Path], _hashes: dict[Path, str]) -> None:
+        # Confirm no partial deployment was written before falling back
+        installed.append((w, (w / TOOL_REL).exists()))
+
+    monkeypatch.setattr(approvals, "_install_batch_packs", fake_install)
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert installed == [(work, False)]
+
+
 def test_repo_without_lock_or_with_committed_skills_is_unaffected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Repos without `apm.lock.yaml` or where deployed files are already committed in `work` perform no copy or install."""
+    """Repos without `apm.lock.yaml`, or where package `dependencies` deployed files are already committed in `work`
+    (even if unrelated `local_deployed_files` are missing), perform no copy or install."""
     monkeypatch.setattr(
         approvals,
         "_copy_batch_packs",
@@ -255,15 +444,56 @@ def test_repo_without_lock_or_with_committed_skills_is_unaffected(
     no_lock.mkdir()
     approvals.ensure_batch_packs(no_lock, caller=tmp_path)
 
-    # 2. Repo with committed skills (all deployed files already exist in work)
+    # 2. Repo with committed package skills + missing unrelated local_deployed_files
     committed = tmp_path / "committed"
     committed.mkdir()
     body = b"print('committed')\n"
-    (committed / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: body}))
+    lock_data = {
+        "lockfile_version": "4",
+        "dependencies": [
+            {
+                "repo_url": "kzarzycki/agent-skills",
+                "virtual_path": "gatekeeper",
+                "deployed_files": [TOOL_DIR, TOOL_REL],
+                "deployed_file_hashes": {TOOL_REL: _sha(body)},
+            }
+        ],
+        "local_deployed_files": [".agents/local/missing.md"],
+        "local_deployed_file_hashes": {".agents/local/missing.md": _sha(b"local\n")},
+    }
+    (committed / "apm.lock.yaml").write_text(yaml.safe_dump(lock_data))
     dst = committed / TOOL_REL
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(body)
     approvals.ensure_batch_packs(committed, caller=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("lock_data", "expected_match"),
+    [
+        ({"dependencies": "not-a-list"}, "non-list `dependencies`"),
+        ({"dependencies": ["not-a-mapping"]}, "non-mapping entry in `dependencies`"),
+        ({"dependencies": [{"deployed_files": "not-a-list"}]}, "non-list `deployed_files`"),
+        ({"dependencies": [{"deployed_files": [123]}]}, "non-string deployed path"),
+        (
+            {"dependencies": [{"deployed_file_hashes": ["not-a-mapping"]}]},
+            "non-mapping `deployed_file_hashes`",
+        ),
+        (
+            {"dependencies": [{"deployed_file_hashes": {TOOL_REL: 123}}]},
+            "non-string value in `deployed_file_hashes`",
+        ),
+    ],
+)
+def test_malformed_lock_collection_types_raise_refused(
+    tmp_path: Path, lock_data: dict[str, Any], expected_match: str
+) -> None:
+    """Malformed collection types in `apm.lock.yaml` raise `Refused` naming the invalid field."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "apm.lock.yaml").write_text(yaml.safe_dump(lock_data))
+    with pytest.raises(approvals.Refused, match=expected_match):
+        approvals.ensure_batch_packs(work, caller=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -291,10 +521,80 @@ def test_path_traversal_in_lock_is_refused(tmp_path: Path, bad_path: str) -> Non
         approvals.ensure_batch_packs(work, caller=caller)
 
 
+def test_second_install_script_location_and_non_executable_script(tmp_path: Path) -> None:
+    """A non-executable `scripts/_install_packs.sh` (second location) is invoked via `bash` and installs pinned packs."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    expected = b"print('from-scripts-dir')\n"
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: expected}))
+    script = work / "scripts/_install_packs.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "#!/bin/sh\n"
+        f"mkdir -p {shlex.quote(str(Path(TOOL_REL).parent))}\n"
+        f"printf '%s\\n' \"print('from-scripts-dir')\" > {shlex.quote(TOOL_REL)}\n"
+    )
+    # Explicitly ensure the script is NOT executable
+    script.chmod(0o644)
+
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert (work / TOOL_REL).read_bytes() == expected
+
+
+def test_failing_installer_raises_refused_with_exit_code(tmp_path: Path) -> None:
+    """A project installer that exits non-zero raises `Refused` including the exit code and output tail."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    (work / "apm.lock.yaml").write_text(_lock_yaml({TOOL_REL: b"print('x')\n"}))
+    script = work / ".agents/scripts/_install_packs.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\necho 'boom: registry unreachable'\nexit 23\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    with pytest.raises(approvals.Refused, match="exited 23") as exc_info:
+        approvals.ensure_batch_packs(work, caller=caller)
+    assert "boom: registry unreachable" in str(exc_info.value)
+
+
+def test_directory_only_deployment_and_trailing_slash_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory-only entry in `deployed_files` (with trailing slash and no child entries) is normalized and copied
+    recursively from caller into `work`."""
+    caller = tmp_path / "caller"
+    work = tmp_path / "work"
+    caller.mkdir()
+    work.mkdir()
+    lock = yaml.safe_dump(
+        {
+            "lockfile_version": "4",
+            "dependencies": [{"deployed_files": [".agents/skills/extra-pack/"]}],
+        }
+    )
+    (work / "apm.lock.yaml").write_text(lock)
+    (caller / "apm.lock.yaml").write_text(lock)
+    nested = caller / ".agents/skills/extra-pack/sub/helper.py"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_text("VALUE = 42\n")
+
+    monkeypatch.setattr(
+        approvals,
+        "_install_batch_packs",
+        lambda *_a: pytest.fail("installer should not run for valid directory-only copy"),
+    )
+    approvals.ensure_batch_packs(work, caller=caller)
+    assert (work / ".agents/skills/extra-pack/sub/helper.py").read_text() == "VALUE = 42\n"
+
+
 def test_symlinks_in_caller_are_not_copied_and_symlinks_in_work_are_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A symlink in caller is refused for copying (falling back to clean install), and a symlink in `work` is refused."""
+    """A symlink in caller is refused for copying (falling back to clean install), and a symlink in `work`
+    (including at `apm_modules`) is refused outright."""
     secret = tmp_path / "secret.txt"
     secret.write_text("top-secret\n")
 
@@ -311,12 +611,12 @@ def test_symlinks_in_caller_are_not_copied_and_symlinks_in_work_are_refused(
     link.symlink_to(secret)
 
     installed: list[Path] = []
-    monkeypatch.setattr(approvals, "_install_batch_packs", lambda w: installed.append(w))
+    monkeypatch.setattr(approvals, "_install_batch_packs", lambda w, *_a: installed.append(w))
     approvals.ensure_batch_packs(work, caller=caller)
     assert installed == [work]
     assert not (work / TOOL_REL).exists()
 
-    # 2. Symlink in work must be refused outright
+    # 2. Symlink in work along deployed path must be refused outright
     work2 = tmp_path / "work2"
     work2.mkdir()
     (work2 / "apm.lock.yaml").write_text(lock)
@@ -326,3 +626,21 @@ def test_symlinks_in_caller_are_not_copied_and_symlinks_in_work_are_refused(
     (work2 / ".agents/skills").symlink_to(outside_dir)
     with pytest.raises(approvals.Refused, match="traverses a symlink"):
         approvals.ensure_batch_packs(work2, caller=caller)
+
+    # 3. Symlink in work at `apm_modules` must be refused outright before copying anything
+    caller3 = tmp_path / "caller3"
+    work3 = tmp_path / "work3"
+    caller3.mkdir()
+    work3.mkdir()
+    body = b"print('ok')\n"
+    lock3 = _lock_yaml({TOOL_REL: body})
+    (work3 / "apm.lock.yaml").write_text(lock3)
+    (caller3 / "apm.lock.yaml").write_text(lock3)
+    (caller3 / TOOL_REL).parent.mkdir(parents=True, exist_ok=True)
+    (caller3 / TOOL_REL).write_bytes(body)
+    (caller3 / "apm_modules/pkg").mkdir(parents=True, exist_ok=True)
+    (caller3 / "apm_modules/pkg/a.txt").write_text("a\n")
+    (work3 / "apm_modules").symlink_to(outside_dir)
+    with pytest.raises(approvals.Refused, match="traverses a symlink"):
+        approvals.ensure_batch_packs(work3, caller=caller3)
+    assert not (work3 / TOOL_REL).exists()
