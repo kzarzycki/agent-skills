@@ -28,7 +28,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -810,10 +810,13 @@ def _append_archive(
     *,
     home: Path,
     files: list[tuple[Path, str | None]] | None = None,
+    forbidden_paths: Iterable[Path] = (),
 ) -> None:
     resolved_home = home.resolve(strict=False)
     live_files = files if files is not None else discover_rule_files(resolved_home)
-    _assert_archive_not_live_ledger(archive_path, resolved_home, live_files)
+    _assert_archive_not_live_ledger(
+        archive_path, resolved_home, live_files, forbidden_paths=forbidden_paths
+    )
     existing_rules = _load_archive_rules(archive_path)
     seen_fingerprints = {fp for r in existing_rules if (fp := _archive_fingerprint(r)) is not None}
     for entry in archived_entries:
@@ -830,29 +833,34 @@ def _assert_archive_not_live_ledger(
     archive_path: Path,
     home: Path,
     files: list[tuple[Path, str | None]],
+    *,
+    forbidden_paths: Iterable[Path] = (),
 ) -> None:
     """Refuse to write an archive over any live or reserved ``rules.yml`` ledger path."""
     resolved_home = home.resolve(strict=False)
-    resolved_archive = archive_path.resolve(strict=False)
-    live_paths = {(resolved_home / FILE_NAME).resolve(strict=False)} | {
-        path.resolve(strict=False) for path, _ in files
+    resolved_target = archive_path.resolve(strict=False)
+    live_paths: set[Path] = {
+        (resolved_home / FILE_NAME).resolve(strict=False),
+        *(path.resolve(strict=False) for path, _ in files),
+        *(path.resolve(strict=False) for path in forbidden_paths),
     }
     projects_dir = resolved_home / "projects"
+    projects_root = projects_dir.resolve(strict=False)
     if projects_dir.is_dir():
-        for project_entry in projects_dir.iterdir():
-            if project_entry.is_dir():
-                live_paths.add((project_entry / FILE_NAME).resolve(strict=False))
-    try:
-        rel = resolved_archive.relative_to(resolved_home)
-    except ValueError:
-        rel = None
-    is_reserved = rel is not None and (
-        rel == Path(FILE_NAME)
-        or (len(rel.parts) == 3 and rel.parts[0] == "projects" and rel.parts[2] == FILE_NAME)
+        with os.scandir(projects_dir) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=True) or entry.is_symlink():
+                    entry_path = Path(entry.path)
+                    live_paths.add((entry_path / FILE_NAME).resolve(strict=False))
+                    live_paths.add(entry_path.resolve(strict=False) / FILE_NAME)
+    is_reserved_project_ledger = (
+        resolved_target.name == FILE_NAME
+        and resolved_target.parent != projects_root
+        and resolved_target.parent.parent == projects_root
     )
-    if resolved_archive in live_paths or is_reserved:
+    if resolved_target in live_paths or is_reserved_project_ledger:
         raise ValueError(
-            f"{archive_path}: archive destination resolves to live rules ledger ({resolved_archive})"
+            f"{archive_path}: archive destination resolves to live rules ledger ({resolved_target})"
         )
 
 
@@ -881,7 +889,12 @@ def prune_home(
         if archive_path is not None
         else root / "archive" / f"rules-{now_dt.date().isoformat()}.yml"
     )
-    _assert_archive_not_live_ledger(target_archive, root, initial_files)
+    _assert_archive_not_live_ledger(
+        target_archive,
+        root,
+        initial_files,
+        forbidden_paths=(path for path, _ in initial_files),
+    )
 
     # Phase 1: perform any forge lookups outside the lock so concurrent writers are not blocked
     # on network I/O and cannot deadlock if a callback invokes cos_rules_update.
@@ -1021,7 +1034,12 @@ def prune_home(
     else:
         with rules_lock(root):
             fresh_files = discover_rule_files(root)
-            _assert_archive_not_live_ledger(target_archive, root, fresh_files)
+            _assert_archive_not_live_ledger(
+                target_archive,
+                root,
+                fresh_files,
+                forbidden_paths=(path for path, _ in fresh_files),
+            )
             (
                 archived_summary,
                 archived_records,
@@ -1032,7 +1050,13 @@ def prune_home(
             if archived_records:
                 # Persist the archive atomically BEFORE removing any rules from live ledgers so a
                 # bad archive destination or malformed archive YAML can never destroy the only copy.
-                _append_archive(target_archive, archived_records, home=root, files=fresh_files)
+                _append_archive(
+                    target_archive,
+                    archived_records,
+                    home=root,
+                    files=fresh_files,
+                    forbidden_paths=(path for path, _, _, _ in pending_writes),
+                )
                 for path, container_kind, wrapper, kept in pending_writes:
                     if container_kind == "list":
                         _atomic_write_yaml(path, kept)

@@ -1427,3 +1427,66 @@ def test_cos_rules_retire_holds_shared_rules_flock_during_writes(
     with lock_file.open("a+", encoding="utf-8") as probe:
         fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+
+
+@pytest.mark.parametrize("layout", ["projects_symlink", "project_entry_dangling_symlink"])
+@pytest.mark.parametrize("action", ["supersede", "retire"])
+def test_cos_rules_update_refuses_archive_symlink_across_symlinked_projects(
+    cos_home: Path, layout: str, action: str
+) -> None:
+    """F13: supersede and retire refuse daily archive symlink -> projects/alpha/rules.yml under symlinked projects layouts."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Global rule that must remain intact when archive symlink targets symlinked project ledger.\n"
+        "    source: chat 2026-11-01\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+
+    if layout == "projects_symlink":
+        store = cos_home / "store"
+        store.mkdir()
+        (cos_home / "projects").symlink_to("store")
+        absent_target = store / "alpha"
+    else:
+        projects_dir = cos_home / "projects"
+        projects_dir.mkdir()
+        (projects_dir / "alpha").symlink_to("../alpha-data")
+        absent_target = cos_home / "alpha-data"
+
+    assert not absent_target.exists()
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_link = archive_dir / "rules-2026-11-25.yml"
+    archive_link.symlink_to(cos_home / "projects" / "alpha" / "rules.yml")
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        if action == "supersede":
+            ctx.cos_rules_update(
+                action="supersede",
+                id="new-alpha",
+                scope="alpha",
+                kind="permanent",
+                rule="Attempts to supersede global old into symlinked project alpha.",
+                source="chat 2026-11-25",
+                supersedes=["old"],
+                now=now,
+            )
+        else:
+            ctx.cos_rules_update(
+                action="retire",
+                id="old",
+                reason="cleanup",
+                now=now,
+            )
+
+    assert not absent_target.exists()
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == ["old"]

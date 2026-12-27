@@ -1497,3 +1497,119 @@ def test_prune_archive_source_only_change_dedup_semantics(tmp_path: Path) -> Non
 
     archived = yaml.safe_load(archive_file.read_text(encoding="utf-8"))["rules"]
     assert [r["source"] for r in archived] == ["card-a", "card-b"]
+
+
+@pytest.mark.parametrize("layout", ["projects_symlink", "project_entry_dangling_symlink"])
+def test_prune_refuses_archive_through_symlinked_projects_layout(
+    tmp_path: Path, layout: str
+) -> None:
+    """F18: prune --no-forge --archive projects/alpha/rules.yml refuses when projects -> store or projects/alpha -> ../alpha-data."""
+    root_ledger = tmp_path / "rules.yml"
+    _write_yaml(
+        root_ledger,
+        {
+            "rules": [
+                {
+                    "id": "expired-root",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not create project ledger through symlinked projects layout.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    if layout == "projects_symlink":
+        store = tmp_path / "store"
+        store.mkdir()
+        (tmp_path / "projects").symlink_to("store")
+        absent_target = store / "alpha"
+    else:
+        projects_dir = tmp_path / "projects"
+        projects_dir.mkdir()
+        (projects_dir / "alpha").symlink_to("../alpha-data")
+        absent_target = tmp_path / "alpha-data"
+
+    assert not absent_target.exists()
+    root_before = root_ledger.read_text(encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            "projects/alpha/rules.yml",
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "live rules ledger" in proc.stderr
+    assert not absent_target.exists()
+    assert root_ledger.read_text(encoding="utf-8") == root_before
+
+
+def test_prune_refuses_archive_targeting_symlinked_live_ledger_alias(tmp_path: Path) -> None:
+    """F23: projects/bravo/rules.yml symlinked to home/data.yml refuses archive targeting data.yml."""
+    root_ledger = tmp_path / "rules.yml"
+    _write_yaml(
+        root_ledger,
+        {
+            "rules": [
+                {
+                    "id": "expired-root",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not overwrite aliased live project ledger.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    data_file = tmp_path / "data.yml"
+    _write_yaml(
+        data_file,
+        {
+            "rules": [
+                {
+                    "id": "bravo-live",
+                    "scope": "bravo",
+                    "kind": "permanent",
+                    "rule": "Live bravo rule stored at aliased data.yml.",
+                    "source": "chat 2026-11-20",
+                }
+            ]
+        },
+    )
+    bravo_dir = tmp_path / "projects" / "bravo"
+    bravo_dir.mkdir(parents=True)
+    (bravo_dir / "rules.yml").symlink_to(data_file)
+
+    root_before = root_ledger.read_text(encoding="utf-8")
+    data_before = data_file.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="live rules ledger"):
+        rules.prune_home(tmp_path, now=NOW, no_forge=True, archive_path=data_file)
+
+    assert root_ledger.read_text(encoding="utf-8") == root_before
+    assert data_file.read_text(encoding="utf-8") == data_before
+
+    # Directly verify the discovered-live-ledger check in _assert_archive_not_live_ledger.
+    other_alias = tmp_path / "external-live.yml"
+    with pytest.raises(ValueError, match="live rules ledger"):
+        rules._assert_archive_not_live_ledger(
+            other_alias,
+            tmp_path,
+            [(other_alias, "bravo")],
+        )

@@ -1002,6 +1002,7 @@ class CosOpsContext:
                         ],
                         home=root,
                         files=jailed_files,
+                        forbidden_paths=(target_path,),
                     )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     raise CosOpsError(f"Failed to archive rule {cleaned_id!r}: {exc}") from exc
@@ -1059,7 +1060,11 @@ class CosOpsContext:
                 )
                 try:
                     _rules._append_archive(
-                        archive_path, archive_records, home=root, files=jailed_files
+                        archive_path,
+                        archive_records,
+                        home=root,
+                        files=jailed_files,
+                        forbidden_paths=(target_path, *removals_by_path.keys()),
                     )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     raise CosOpsError(f"Failed to archive superseded rules: {exc}") from exc
