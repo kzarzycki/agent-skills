@@ -335,6 +335,11 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "## Evidence\n- Evidence:   ",
         "## Evidence\n* Proof:",
         "## Evidence\n  - Manual: <!--\npaste simulator output here\n-->",
+        "## Evidence\nManual:\u00a0<!-- hint -->",
+        "## Evidence\n+ Proof: <!-- hint -->",
+        "## Evidence\n1. Manual: <!-- hint -->",
+        "## Evidence\n2) Evidence:\u00a0",
+        "## Evidence\n\u00a0",
         f"## Evidence\nHead: {HEAD}",
         f"## Evidence\nHead: `{HEAD[:7]}`",
     ):
@@ -347,8 +352,12 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "## Evidence\nLog attached.\n## Status\nready for re-verify",
         "  ## Evidence\nSimulator pass log attached.",
         "## Evidence\nManual: checked output",
+        "## Evidence\n+ Proof: run log 12345",
+        "## Evidence\n1. Manual: verified on device",
         "## Evidence\n<!-- template -->\nManual: device passed",
         "## Evidence\n- Manual: <!-- hint -->\nSimulator passed.",
+        "## Evidence\n1. Manual: <!-- hint -->\nSimulator passed.",
+        "## Evidence\nManual:\u00a0<!-- hint -->\n```text\nPASS 12/12\n```",
         "## Evidence\nManual: <!-- hint -->\n```text\nPASS 12/12\n```",
         "## Evidence\n```text\nPASS 12/12\n```",
         "## Evidence\n```html\n<!-- log output -->\n```",
@@ -488,11 +497,15 @@ def test_evidence_reverify_inline_code_and_escaped_html_comment_openers_5470() -
     v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
     other_head = "b" * 40
 
-    # Inline backtick code spans and escaped `\<!--` must NOT open a multiline HTML comment
-    # that hides a conflicting Head: stamp on a following line (F17).
+    # Inline backtick code spans (including spans wrapped across soft line breaks within a paragraph
+    # and multi-backtick spans containing an unmatched shorter interior backtick run) and escaped `\<!--`
+    # must NOT open a multiline HTML comment that hides a conflicting Head: stamp on a following line (F17/F19).
     for bad_body in (
         f"Manual: checked rendering of `<!--` in the preview\n\nHead: {other_head[:7]}",
         f"Manual: checked rendering of `` `<!--` `` in the preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `` literal ` <!-- `` in preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `<!--\nexample` in preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked `example\n<!--` in preview\n\nHead: {other_head[:7]}",
         f"Manual: checked rendering of `<!--` and `-->`\n\nHead: {other_head[:7]}",
         f"Manual: checked rendering of \\<!-- in the preview\n\nHead: {other_head[:7]}",
     ):
@@ -500,16 +513,19 @@ def test_evidence_reverify_inline_code_and_escaped_html_comment_openers_5470() -
         assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
         assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
 
-    # Inline code span or escaped `\<!--` in introductory prose must NOT hide a real proof line below,
-    # while real multiline HTML comments (including after an escaped backslash or unclosed backtick)
-    # still strip hidden text.
+    # Inline code span (single-line or wrapped across soft line breaks) or escaped `\<!--` in introductory prose
+    # must NOT hide a real proof line below, while real multiline HTML comments (including after an escaped
+    # backslash or an unclosed backtick in an earlier paragraph) still strip hidden text.
     for good_body in (
         "Checked rendering of `<!--` in the preview\n\nManual: preview passed",
         "Checked rendering of `` `<!--` `` in the preview\n\nManual: preview passed",
+        "Checked `<!--\nexample` in preview\n\nManual: preview passed",
+        "Checked `example\n<!--` in preview\n\nManual: preview passed",
         "Checked rendering of \\<!-- in the preview\n\nManual: preview passed",
         "## Evidence\nManual: `<!--` <!-- trailing hint -->",
         f"Manual: checked \\\\<!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
         f"Manual: unmatched ` backtick <!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: unmatched ` backtick in paragraph 1\n\n<!-- hidden `stale` stamp\nHead: {other_head[:7]}\n-->",
     ):
         c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
         assert found([v1], [c], logins={"author"}) is None, good_body

@@ -53,9 +53,11 @@ _DETAILS_OPEN = re.compile(r"<details(?=[\s/>])", re.IGNORECASE)
 # explicit proof/evidence markers required for a newly created PR comment to authorize evidence-only re-verify (#5470)
 EVIDENCE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+Evidence[ \t]*$", re.IGNORECASE)
 NEXT_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
-EVIDENCE_LABEL = re.compile(r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE)
+EVIDENCE_LABEL = re.compile(
+    r"^(?:(?:[-*+]|\d+[.)])\s+)?(?:Manual|Evidence|Proof):\s+\S", re.IGNORECASE
+)
 EMPTY_EVIDENCE_LABEL = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]*$", re.IGNORECASE
+    r"^(?:(?:[-*+]|\d+[.)])\s+)?(?:Manual|Evidence|Proof):$", re.IGNORECASE
 )
 HEAD_STAMP_LINE = re.compile(
     r"^[ ]{0,3}Head:[ \t]+(?:`([0-9a-fA-F]{7,40})`(?!`)|([0-9a-fA-F]{7,40})\b(?!`))"
@@ -201,46 +203,100 @@ def _find_closing_backticks(line: str, start: int, count: int) -> int:
     return -1
 
 
-def _strip_html_comment_line(line: str, in_comment: bool) -> tuple[str, bool]:
-    """Strip HTML comments (`<!-- ... -->`, including multiline) from `line`, returning `(cleaned, in_comment)`.
-    Preserves inline backtick code spans and backslash-escaped ASCII punctuation outside HTML comments so
-    literal examples like `` `<!--` `` or `\\<!--` never open a multiline comment."""
-    out: list[str] = []
-    pos = 0
-    length = len(line)
-    while pos < length:
-        if in_comment:
-            end = line.find("-->", pos)
-            if end == -1:
-                return "".join(out), True
-            pos = end + 3
-            in_comment = False
-            continue
-        ch = line[pos]
-        if ch == "\\" and pos + 1 < length and line[pos + 1] in _ASCII_PUNCT:
-            out.append(line[pos : pos + 2])
-            pos += 2
-            continue
-        if ch == "`":
-            run_end = pos
-            while run_end < length and line[run_end] == "`":
-                run_end += 1
-            count = run_end - pos
-            close_idx = _find_closing_backticks(line, run_end, count)
-            if close_idx != -1:
-                out.append(line[pos : close_idx + count])
-                pos = close_idx + count
+def _find_closing_backticks_in_paragraph(
+    lines: list[str], line_idx: int, start: int, count: int
+) -> tuple[int, int] | None:
+    """Return `(close_line, close_end)` for the next run of exact length `count` backticks within
+    the current paragraph (stopping at a blank line or fenced code block opener), else None."""
+    close_idx = _find_closing_backticks(lines[line_idx], start, count)
+    if close_idx != -1:
+        return line_idx, close_idx + count
+    for j in range(line_idx + 1, len(lines)):
+        nxt = lines[j]
+        if not nxt.strip() or _fence_open(nxt) is not None:
+            return None
+        close_idx = _find_closing_backticks(nxt, 0, count)
+        if close_idx != -1:
+            return j, close_idx + count
+    return None
+
+
+def _iter_markdown_lines(body: str) -> Iterable[tuple[str, bool]]:
+    """Yield `(line, in_fence)` for each content line in `body`, tracking fenced code blocks,
+    HTML comments (`<!-- ... -->`, including multiline), backslash-escaped ASCII punctuation, and
+    inline backtick code spans (including spans wrapped across soft line breaks within a paragraph)."""
+    lines = body.splitlines()
+    fence: tuple[str, int] | None = None
+    in_comment = False
+    code_span_close: tuple[int, int] | None = None
+    for line_idx, line in enumerate(lines):
+        if fence is not None:
+            if _is_fence_close(line, fence):
+                fence = None
             else:
-                out.append(line[pos:run_end])
-                pos = run_end
+                yield line, True
             continue
-        if line.startswith("<!--", pos):
-            pos += 4
-            in_comment = True
+        if not in_comment and code_span_close is None:
+            opened = _fence_open(line)
+            if opened is not None:
+                fence = opened
+                continue
+        if code_span_close is not None and line_idx < code_span_close[0]:
+            yield line, False
             continue
-        out.append(ch)
-        pos += 1
-    return "".join(out), in_comment
+        out: list[str] = []
+        pos = 0
+        length = len(line)
+        if code_span_close is not None:
+            _, close_end = code_span_close
+            out.append(line[:close_end])
+            pos = close_end
+            code_span_close = None
+        while pos < length:
+            if in_comment:
+                end = line.find("-->", pos)
+                if end == -1:
+                    break
+                pos = end + 3
+                in_comment = False
+                continue
+            ch = line[pos]
+            if ch == "\\" and pos + 1 < length and line[pos + 1] in _ASCII_PUNCT:
+                out.append(line[pos : pos + 2])
+                pos += 2
+                continue
+            if ch == "`":
+                run_end = pos
+                while run_end < length and line[run_end] == "`":
+                    run_end += 1
+                count = run_end - pos
+                match = _find_closing_backticks_in_paragraph(lines, line_idx, run_end, count)
+                if match is not None:
+                    close_line, close_end = match
+                    if close_line == line_idx:
+                        out.append(line[pos:close_end])
+                        pos = close_end
+                    else:
+                        out.append(line[pos:])
+                        code_span_close = (close_line, close_end)
+                        pos = length
+                else:
+                    out.append(line[pos:run_end])
+                    pos = run_end
+                continue
+            if line.startswith("<!--", pos):
+                pos += 4
+                in_comment = True
+                continue
+            out.append(ch)
+            pos += 1
+        cleaned = "".join(out)
+        if code_span_close is None:
+            opened = _fence_open(cleaned)
+            if opened is not None:
+                fence = opened
+                continue
+        yield cleaned, False
 
 
 def _has_evidence_marker(body: str) -> bool:
@@ -249,37 +305,28 @@ def _has_evidence_marker(body: str) -> bool:
     `Manual:`, `Evidence:`, or `Proof:` line with non-whitespace content on the same line), ignoring headings,
     labels, and HTML comments outside fenced code blocks while counting non-blank fenced log blocks inside an
     already-opened `## Evidence` section as valid evidence content."""
-    fence: tuple[str, int] | None = None
     in_evidence = False
-    in_html_comment = False
-    for line in body.splitlines():
-        if fence is not None:
-            if _is_fence_close(line, fence):
-                fence = None
-            elif in_evidence and line.strip():
+    for line, in_fence in _iter_markdown_lines(body):
+        if in_fence:
+            if in_evidence and line.strip():
                 return True
             continue
-        cleaned, in_html_comment = _strip_html_comment_line(line, in_html_comment)
-        opened = _fence_open(cleaned)
-        if opened is not None:
-            fence = opened
-            continue
-        if EVIDENCE_LABEL.match(cleaned):
+        if EVIDENCE_LABEL.match(line):
             return True
-        if EVIDENCE_HEADING.match(cleaned):
+        if EVIDENCE_HEADING.match(line):
             in_evidence = True
             continue
         if in_evidence:
-            if NEXT_HEADING.match(cleaned):
+            if NEXT_HEADING.match(line):
                 in_evidence = False
                 continue
-            head_match = HEAD_STAMP_LINE.match(cleaned)
-            if head_match and not cleaned[head_match.end() :].strip():
+            head_match = HEAD_STAMP_LINE.match(line)
+            if head_match and not line[head_match.end() :].strip():
                 continue
-            if EMPTY_EVIDENCE_LABEL.match(cleaned):
+            stripped = line.strip()
+            if not stripped or EMPTY_EVIDENCE_LABEL.match(stripped):
                 continue
-            if cleaned.strip():
-                return True
+            return True
     return False
 
 
@@ -288,19 +335,10 @@ def _has_mismatched_head_stamp(body: str, head: str) -> bool:
     target = head.strip().lower()
     if not target:
         return False
-    fence: tuple[str, int] | None = None
-    in_html_comment = False
-    for line in body.splitlines():
-        if fence is not None:
-            if _is_fence_close(line, fence):
-                fence = None
+    for line, in_fence in _iter_markdown_lines(body):
+        if in_fence:
             continue
-        cleaned, in_html_comment = _strip_html_comment_line(line, in_html_comment)
-        opened = _fence_open(cleaned)
-        if opened is not None:
-            fence = opened
-            continue
-        m = HEAD_STAMP_LINE.match(cleaned)
+        m = HEAD_STAMP_LINE.match(line)
         if m:
             stamp = (m.group(1) or m.group(2)).lower()
             if not (target.startswith(stamp) or stamp.startswith(target)):
