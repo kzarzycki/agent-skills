@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.208 - 2026-12-27
+
+- cloud-run: add a reusable parameterized multi-PR merge-check (cloud gate) queue brief template (`references/agy-cloud-gate-queue.md`) and stdlib-only generator helper (`scripts/gate_queue_brief.py`) for `agy-cloud` sessions, capturing explicit `--model` launch reminders, one-time VM setup/repair rules, strict sequential per-PR loop guardrails, exact tree comment done criteria, red-gate handling, and security/reporting limits (#5506).
+
 ## 0.37.207 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
