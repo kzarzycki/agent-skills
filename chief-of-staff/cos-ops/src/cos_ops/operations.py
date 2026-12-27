@@ -48,6 +48,7 @@ if _SCRIPTS_DIR.is_dir():
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import cos_values as _cos_values
     import decisions as _decisions
+    import rules as _rules
     import start_gate as _start_gate
 
     _VALUES_KEYS = _cos_values.KEYS
@@ -56,11 +57,15 @@ if _SCRIPTS_DIR.is_dir():
     _APPEND_DECISION = _decisions.append
     _DIGEST_DECISIONS = _decisions.digest
     _MARK_SENT_DECISIONS = _decisions.mark_sent
+    _LIST_RULES = _rules.list_rules
+    _ACTIVE_RULES = _rules.active_rules
+    _RULES_SCOPE_RE = _rules.SCOPE_RE
 else:
     if str(_VENDORED_DIR) not in sys.path:
         sys.path.insert(0, str(_VENDORED_DIR))
     import cos_values as _cos_values  # type: ignore[no-redef]
     import decisions as _decisions  # type: ignore[no-redef]
+    import rules as _rules  # type: ignore[no-redef]
 
     _VALUES_KEYS = _cos_values.KEYS
     _LOAD_VALUES = _cos_values.load
@@ -68,6 +73,9 @@ else:
     _APPEND_DECISION = _decisions.append
     _DIGEST_DECISIONS = _decisions.digest
     _MARK_SENT_DECISIONS = _decisions.mark_sent
+    _LIST_RULES = _rules.list_rules
+    _ACTIVE_RULES = _rules.active_rules
+    _RULES_SCOPE_RE = _rules.SCOPE_RE
 
 BOARD_SIZE_WARNING_BYTES = 4096
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -723,6 +731,365 @@ class CosOpsContext:
             "etag": _sha256_text(serialized),
             **payload,
         }
+
+    # ── 8c. cos_rules_list / cos_rules_active / cos_rules_update ───────────
+
+    def _validate_rule_scope(self, scope: str) -> str:
+        cleaned = scope.strip()
+        if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+            raise SecurityError(f"Invalid rule scope {scope!r}.")
+        if not _RULES_SCOPE_RE.match(cleaned):
+            raise CosOpsError(f"Invalid rule scope {scope!r}.")
+        if cleaned != "global":
+            _jail_path(self.home / "projects" / cleaned / "rules.yml", self.home)
+        return cleaned
+
+    def _jail_rule_files(self) -> list[tuple[Path, str | None]]:
+        """Validate resolved-path containment for every rule ledger file under cos_home."""
+        _jail_path(self.home / "rules.yml", self.home)
+        projects_dir = self.home / "projects"
+        if projects_dir.exists() or projects_dir.is_symlink():
+            _jail_path(projects_dir, self.home)
+        discovered = _rules.discover_rule_files(self.home)
+        jailed: list[tuple[Path, str | None]] = []
+        for path, expected_scope in discovered:
+            jailed.append((_jail_path(path, self.home), expected_scope))
+        return jailed
+
+    def _write_rule_ledger(
+        self,
+        path: Path,
+        entries: list[Any],
+        container_kind: str,
+        wrapper: dict[str, Any] | None,
+    ) -> None:
+        jailed = _jail_path(path, self.home)
+        if container_kind == "list":
+            _rules._atomic_write_yaml(jailed, entries)
+        else:
+            payload = dict(wrapper or {})
+            payload["rules"] = entries
+            _rules._atomic_write_yaml(jailed, payload)
+
+    def cos_rules_list(
+        self,
+        *,
+        scope: str | None = None,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """List all parsed rules under the jailed cos_home (optionally filtered by scope)."""
+        self._jail_rule_files()
+        cleaned_scope = self._validate_rule_scope(scope) if scope is not None else None
+        try:
+            return _LIST_RULES(self.home, scope=cleaned_scope, now=now)
+        except ValueError as exc:
+            raise CosOpsError(str(exc)) from exc
+
+    def cos_rules_active(
+        self,
+        *,
+        scope: str,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """Return inherited active rules (global + scope) with read-time expiry filtering."""
+        _jail_path(self.home / "rules.yml", self.home)
+        cleaned_scope = self._validate_rule_scope(scope)
+        if cleaned_scope != "global":
+            _jail_path(self.home / "projects" / cleaned_scope / "rules.yml", self.home)
+        try:
+            active = _ACTIVE_RULES(self.home, scope=cleaned_scope, now=now)
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            raise CosOpsError(str(exc)) from exc
+        return {"scope": cleaned_scope, "rules": active}
+
+    def cos_rules_update(
+        self,
+        *,
+        action: str,
+        id: str | None = None,
+        scope: str | None = None,
+        kind: str | None = None,
+        rule: str | None = None,
+        source: str | None = None,
+        expires: str | None = None,
+        until_closed: str | None = None,
+        supersedes: list[str] | None = None,
+        confirmed_at: str | None = None,
+        ttl_override: str | None = None,
+        reason: str | None = None,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """Add, update, retire, or supersede a typed rule with full schema validation."""
+        if action not in ("add", "update", "retire", "supersede"):
+            raise CosOpsError(
+                f"Unsupported rules action {action!r} (expected 'add', 'update', 'retire', or 'supersede')."
+            )
+        try:
+            now_dt = _rules._utc_now(now)
+        except ValueError as exc:
+            raise CosOpsError(str(exc)) from exc
+
+        root = self.home.resolve()
+        lock_path = _jail_path(self.home / _rules.RULES_LOCK_NAME, self.home)
+        with _file_lock(lock_path):
+            jailed_files = self._jail_rule_files()
+            loaded_files: dict[Path, tuple[str | None, list[Any], str, dict[str, Any] | None]] = {}
+            existing_by_id: dict[str, tuple[Path, int, dict[str, Any]]] = {}
+            all_loaded_rules: list[tuple[Path, int, str, dict[str, Any]]] = []
+
+            for path, expected_scope in jailed_files:
+                rel = str(path.relative_to(root))
+                try:
+                    entries, container_kind, wrapper = _rules._load_yaml_entries(path)
+                except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                    raise CosOpsError(f"{rel}: failed to read YAML: {exc}") from exc
+                loaded_files[path] = (expected_scope, entries, container_kind, wrapper)
+                for idx, raw in enumerate(entries):
+                    norm, _ = _rules.validate_rule(
+                        raw, idx=idx, file_label=rel, expected_scope=expected_scope, now=None
+                    )
+                    if norm is not None:
+                        all_loaded_rules.append((path, idx, rel, norm))
+                        if norm["id"] not in existing_by_id:
+                            existing_by_id[norm["id"]] = (path, idx, norm)
+
+            def _target_for_scope(scope_arg: str | None) -> tuple[Path, str, str | None]:
+                if not isinstance(scope_arg, str) or not scope_arg.strip():
+                    raise CosOpsError("'scope' is required.")
+                cleaned = self._validate_rule_scope(scope_arg)
+                if cleaned == "global":
+                    return _jail_path(self.home / "rules.yml", self.home), cleaned, None
+                return (
+                    _jail_path(self.home / "projects" / cleaned / "rules.yml", self.home),
+                    cleaned,
+                    cleaned,
+                )
+
+            def _check_proposed_conflicts(
+                *,
+                added: tuple[str, dict[str, Any]] | None = None,
+                replaced: tuple[Path, int, str, dict[str, Any]] | None = None,
+                removed: dict[Path, set[int]] | None = None,
+            ) -> None:
+                proposed: list[tuple[str, dict[str, Any]]] = []
+                for p, i, r_rel, r_norm in all_loaded_rules:
+                    if removed and i in removed.get(p, ()):
+                        continue
+                    if replaced is not None and p == replaced[0] and i == replaced[1]:
+                        proposed.append((replaced[2], replaced[3]))
+                    else:
+                        proposed.append((r_rel, r_norm))
+                if added is not None:
+                    proposed.append(added)
+                conflicts = _rules.find_supersedes_conflicts(proposed, now_dt)
+                if conflicts:
+                    raise CosOpsError(
+                        "; ".join(conflicts)
+                        + " (use action='supersede' or retire the conflicting rule first)"
+                    )
+
+            def _candidate_dict(cleaned_scope: str) -> dict[str, Any]:
+                payload: dict[str, Any] = {
+                    "id": id,
+                    "scope": cleaned_scope,
+                    "kind": kind,
+                    "rule": rule,
+                    "source": source,
+                }
+                if expires is not None:
+                    payload["expires"] = expires
+                if until_closed is not None:
+                    payload["until_closed"] = until_closed
+                if supersedes is not None:
+                    payload["supersedes"] = list(supersedes)
+                if confirmed_at is not None:
+                    payload["confirmed_at"] = confirmed_at
+                if ttl_override is not None:
+                    payload["ttl_override"] = ttl_override
+                return payload
+
+            if action == "add":
+                target_path, cleaned_scope, expected_scope = _target_for_scope(scope)
+                rel = str(target_path.relative_to(root))
+                norm, errs = _rules.validate_rule(
+                    _candidate_dict(cleaned_scope),
+                    idx=0,
+                    file_label=rel,
+                    expected_scope=expected_scope,
+                    now=now_dt,
+                )
+                if errs or norm is None:
+                    raise CosOpsError("; ".join(errs))
+                if norm["id"] in existing_by_id:
+                    raise CosOpsError(f"Duplicate rule id {norm['id']!r}.")
+                _check_proposed_conflicts(added=(rel, norm))
+                if target_path in loaded_files:
+                    _, entries, container_kind, wrapper = loaded_files[target_path]
+                else:
+                    entries, container_kind, wrapper = [], "dict", {"rules": []}
+                entries.append(norm)
+                self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                return {"action": "add", "file": rel, "rule": norm}
+
+            if action == "update":
+                if not isinstance(id, str) or not id.strip():
+                    raise CosOpsError("action='update' requires 'id'.")
+                cleaned_id = id.strip()
+                if cleaned_id not in existing_by_id:
+                    raise CosOpsError(f"Rule {cleaned_id!r} not found.")
+                target_path, idx, old_norm = existing_by_id[cleaned_id]
+                expected_scope, entries, container_kind, wrapper = loaded_files[target_path]
+                rel = str(target_path.relative_to(root))
+                if scope is not None:
+                    cleaned_scope = self._validate_rule_scope(scope)
+                    if cleaned_scope != old_norm["scope"]:
+                        raise CosOpsError(
+                            f"Cannot change scope of rule {cleaned_id!r} via update; "
+                            "retire and add a new rule instead."
+                        )
+                merged = dict(old_norm)
+                for field_name, field_val in (
+                    ("kind", kind),
+                    ("rule", rule),
+                    ("source", source),
+                    ("expires", expires),
+                    ("until_closed", until_closed),
+                    ("supersedes", list(supersedes) if supersedes is not None else None),
+                    ("confirmed_at", confirmed_at),
+                    ("ttl_override", ttl_override),
+                ):
+                    if field_val is not None:
+                        merged[field_name] = field_val
+                norm, errs = _rules.validate_rule(
+                    merged,
+                    idx=idx,
+                    file_label=rel,
+                    expected_scope=expected_scope,
+                    now=now_dt,
+                )
+                if errs or norm is None:
+                    raise CosOpsError("; ".join(errs))
+                _check_proposed_conflicts(replaced=(target_path, idx, rel, norm))
+                entries[idx] = norm
+                self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                return {"action": "update", "file": rel, "rule": norm}
+
+            if action == "retire":
+                if not isinstance(id, str) or not id.strip():
+                    raise CosOpsError("action='retire' requires 'id'.")
+                cleaned_id = id.strip()
+                if cleaned_id not in existing_by_id:
+                    raise CosOpsError(f"Rule {cleaned_id!r} not found.")
+                target_path, idx, old_norm = existing_by_id[cleaned_id]
+                _, entries, container_kind, wrapper = loaded_files[target_path]
+                rel = str(target_path.relative_to(root))
+                _check_proposed_conflicts(removed={target_path: {idx}})
+                archive_path = _jail_path(
+                    self.home / "archive" / f"rules-{now_dt.date().isoformat()}.yml",
+                    self.home,
+                )
+                archive_reason = (reason or "").strip() or "retired via cos_rules_update"
+                try:
+                    _rules._append_archive(
+                        archive_path,
+                        [
+                            {
+                                **old_norm,
+                                "archived_at": _rules._iso_z(now_dt),
+                                "archive_reason": archive_reason,
+                                "archived_from": rel,
+                            }
+                        ],
+                        home=root,
+                        files=jailed_files,
+                        forbidden_paths=(target_path,),
+                    )
+                except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                    raise CosOpsError(f"Failed to archive rule {cleaned_id!r}: {exc}") from exc
+                del entries[idx]
+                self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+                return {
+                    "action": "retire",
+                    "id": cleaned_id,
+                    "file": rel,
+                    "archive_file": str(archive_path.relative_to(root)),
+                }
+
+            # action == "supersede"
+            if not supersedes:
+                raise CosOpsError("action='supersede' requires non-empty 'supersedes' rule IDs.")
+            target_path, cleaned_scope, expected_scope = _target_for_scope(scope)
+            rel = str(target_path.relative_to(root))
+            norm, errs = _rules.validate_rule(
+                _candidate_dict(cleaned_scope),
+                idx=0,
+                file_label=rel,
+                expected_scope=expected_scope,
+                now=now_dt,
+            )
+            if errs or norm is None:
+                raise CosOpsError("; ".join(errs))
+            if norm["id"] in existing_by_id:
+                raise CosOpsError(f"Duplicate rule id {norm['id']!r}.")
+
+            retired_ids: list[str] = []
+            archive_records: list[dict[str, Any]] = []
+            removals_by_path: dict[Path, set[int]] = {}
+            for old_id in norm["supersedes"]:
+                if old_id in existing_by_id:
+                    old_path, old_idx, old_norm = existing_by_id[old_id]
+                    retired_ids.append(old_id)
+                    removals_by_path.setdefault(old_path, set()).add(old_idx)
+                    archive_records.append(
+                        {
+                            **old_norm,
+                            "archived_at": _rules._iso_z(now_dt),
+                            "archive_reason": (reason or "").strip()
+                            or f"superseded by {norm['id']}",
+                            "archived_from": str(old_path.relative_to(root)),
+                        }
+                    )
+
+            _check_proposed_conflicts(added=(rel, norm), removed=removals_by_path)
+
+            archive_rel: str | None = None
+            if archive_records:
+                archive_path = _jail_path(
+                    self.home / "archive" / f"rules-{now_dt.date().isoformat()}.yml",
+                    self.home,
+                )
+                try:
+                    _rules._append_archive(
+                        archive_path,
+                        archive_records,
+                        home=root,
+                        files=jailed_files,
+                        forbidden_paths=(target_path, *removals_by_path.keys()),
+                    )
+                except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                    raise CosOpsError(f"Failed to archive superseded rules: {exc}") from exc
+                archive_rel = str(archive_path.relative_to(root))
+
+            for old_path, idxs in removals_by_path.items():
+                _, old_entries, old_kind, old_wrapper = loaded_files[old_path]
+                kept = [e for i, e in enumerate(old_entries) if i not in idxs]
+                loaded_files[old_path] = (loaded_files[old_path][0], kept, old_kind, old_wrapper)
+                if old_path != target_path:
+                    self._write_rule_ledger(old_path, kept, old_kind, old_wrapper)
+
+            if target_path in loaded_files:
+                _, entries, container_kind, wrapper = loaded_files[target_path]
+            else:
+                entries, container_kind, wrapper = [], "dict", {"rules": []}
+            entries.append(norm)
+            self._write_rule_ledger(target_path, entries, container_kind, wrapper)
+            return {
+                "action": "supersede",
+                "file": rel,
+                "rule": norm,
+                "retired_ids": retired_ids,
+                "archive_file": archive_rel,
+            }
 
     # ── 9. cos_tracker_read (opt-in standalone mode) ───────────────────────
 
