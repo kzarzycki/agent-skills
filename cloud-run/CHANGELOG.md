@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.209 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.208 - 2026-12-27
 
 - Document Antigravity cloud VM (`agy-cloud`) vs Claude cloud VM differences in `cloud-run` (`SKILL.md`), including explicit CLI tool installation and explicit project-owned SDK/tool path exports, and extend `claude_cloud.py check` to detect and validate `agy-cloud` VMs cleanly (#5505).
