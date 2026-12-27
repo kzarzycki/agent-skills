@@ -8289,8 +8289,10 @@ def _resolve_model_for_harness(
         isinstance(entry, dict) and entry.get("harness") == target
         for entry in (fallback_entries or [])
     )
+    has_target_pool = False
 
     def _find_harness_default() -> tuple[bool, str | None, str | None, str]:
+        nonlocal has_target_pool
         for entry in fallback_entries or []:
             if not isinstance(entry, dict):
                 continue
@@ -8308,6 +8310,8 @@ def _resolve_model_for_harness(
                 harness_for(pool.harness_id),
                 harness_for(pool.agent),
             ) or (harness and harness == pool.harness_id)
+            if matches_pool:
+                has_target_pool = True
             pool_id = pool.model.strip() if isinstance(pool.model, str) else ""
             if matches_pool and _candidate_ok(pool_id):
                 return True, pool_id, pool.effort, pool.source or "cloud.pools"
@@ -8362,12 +8366,19 @@ def _resolve_model_for_harness(
                 updated["effort"] = (fb_effort, fb_source)
             return updated
         other = _configured_incompatible_model()
-        if has_target_fallback or other is not None:
-            detail = (
-                f" (configured model {other[1]!r} at {other[0]} is incompatible with {target})"
-                if other is not None
-                else f" (matching fallback for {target} specifies no usable model)"
-            )
+        if has_target_fallback or has_target_pool or other is not None:
+            if other is not None:
+                detail = (
+                    f" (configured model {other[1]!r} at {other[0]} is incompatible with {target})"
+                )
+            elif has_target_fallback and has_target_pool:
+                detail = (
+                    f" (matching fallback and cloud.pools for {target} specify no usable model)"
+                )
+            elif has_target_pool:
+                detail = f" (matching cloud.pools for {target} specifies no usable model)"
+            else:
+                detail = f" (matching fallback for {target} specifies no usable model)"
             raise Fail(
                 f"loop.yml sets no compatible default model for harness {target} ({agent})"
                 f"{detail}: pass --model <id> or configure a default for {target} in loop.yml"

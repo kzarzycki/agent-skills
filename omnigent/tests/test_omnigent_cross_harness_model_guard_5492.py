@@ -439,6 +439,126 @@ def test_unset_role_with_configured_pool_reaches_creation(
     assert og.overrides[sid] == "gemini-4-neon-medium"
 
 
+@pytest.mark.parametrize("role_mode", ["unset", "worker", "lead"])
+@pytest.mark.parametrize("catalog_mode", ["direct", "host_501"])
+def test_matching_pool_with_unlisted_same_family_model_fails_fast_naming_model(
+    tmp_path: Path,
+    make_repo: Callable[[str], Path],
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    role_mode: str,
+    catalog_mode: str,
+) -> None:
+    """When no --model and no role model are set and cloud.pools.<harness> configures an unlisted
+    same-family model ID (via direct catalog or host catalog after 501), start() refuses pre-launch
+    naming --model without creating a session."""
+    repo = make_repo(
+        "harnesses: [agy]\n"
+        "cloud:\n"
+        "  pools:\n"
+        "    agy-cloud:\n"
+        "      soft_cap: 5\n"
+        "      model: gemini-other\n"
+    )
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    if catalog_mode == "direct":
+        monkeypatch.setattr(og, "models", lambda *_a, **_k: ["gemini-good"])
+    else:
+        og.host_rows = [
+            {
+                "host_id": og.host_id,
+                "name": "host",
+                "status": "online",
+                "harness_models": {omnigent_agent.AGY_CLOUD_HARNESS: ["gemini-good"]},
+            }
+        ]
+        monkeypatch.setattr(og, "models", _http_501)
+
+    with pytest.raises(omnigent_agent.Fail) as exc_info:
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            f"pool-unlisted-{role_mode}-{catalog_mode}",
+            "do X",
+            tmp_path / "r.md",
+            role_file("worker.md") if role_mode == "worker" else None,
+            0,
+            top_level=role_mode == "lead",
+            workspace=str(repo),
+        )
+    msg = str(exc_info.value)
+    assert "--model" in msg
+    assert "cloud.pools" in msg
+    assert not og.sessions
+
+
+@pytest.mark.parametrize("role_mode", ["unset", "worker", "lead"])
+@pytest.mark.parametrize(
+    ("case_kind", "pool_model_value"),
+    [
+        ("yaml", None),
+        ("pool_obj", ""),
+        ("pool_obj", "   "),
+        ("yaml", "opus"),
+    ],
+    ids=["missing", "empty", "whitespace", "wrong-family"],
+)
+def test_matching_pool_with_missing_empty_or_wrong_family_model_fails_fast_naming_model(
+    tmp_path: Path,
+    make_repo: Callable[[str], Path],
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    role_mode: str,
+    case_kind: str,
+    pool_model_value: str | None,
+) -> None:
+    """When no --model and no role model are set and cloud.pools.<harness> has a missing, empty,
+    or wrong-family model ID, start() refuses pre-launch naming --model without creating a session."""
+    model_line = (
+        f"      model: {pool_model_value}\n" if case_kind == "yaml" and pool_model_value else ""
+    )
+    repo = make_repo(
+        f"harnesses: [agy]\ncloud:\n  pools:\n    agy-cloud:\n      soft_cap: 5\n{model_line}"
+    )
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    monkeypatch.setattr(og, "models", _http_501)
+    if case_kind == "pool_obj":
+        monkeypatch.setattr(
+            omnigent_agent,
+            "configured_cloud_pools",
+            lambda _cfg: [
+                omnigent_agent.CloudPool(
+                    name="agy-cloud",
+                    agent="agy-cloud",
+                    harness_id=omnigent_agent.AGY_CLOUD_HARNESS,
+                    soft_cap=5,
+                    model=pool_model_value,
+                    effort=None,
+                    source="loop.yml cloud.pools.agy-cloud",
+                )
+            ],
+        )
+
+    with pytest.raises(omnigent_agent.Fail) as exc_info:
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            f"pool-bad-{role_mode}",
+            "do X",
+            tmp_path / "r.md",
+            role_file("worker.md") if role_mode == "worker" else None,
+            0,
+            top_level=role_mode == "lead",
+            workspace=str(repo),
+        )
+    msg = str(exc_info.value)
+    assert "--model" in msg
+    assert "cloud.pools" in msg
+    assert not og.sessions
+
+
 def test_same_family_role_default_unavailable_on_host_uses_valid_fallback(
     tmp_path: Path,
     make_repo: Callable[[str], Path],
@@ -497,6 +617,54 @@ def test_same_family_role_default_unavailable_without_working_fallback_fails_fas
     catalog, start() fails fast pre-launch naming --model."""
     repo = make_repo(
         f"harnesses: [agy]\nagents:\n  lead:\n    model: gemini-other\n{fallback_block}"
+    )
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    og.host_rows = [
+        {
+            "host_id": og.host_id,
+            "name": "host",
+            "status": "online",
+            "harness_models": {omnigent_agent.AGY_CLOUD_HARNESS: ["gemini-good"]},
+        }
+    ]
+    monkeypatch.setattr(og, "models", _http_501)
+
+    with pytest.raises(omnigent_agent.Fail) as exc_info:
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            "lead-title",
+            "do X",
+            tmp_path / "r.md",
+            None,
+            0,
+            top_level=True,
+            workspace=str(repo),
+        )
+    msg = str(exc_info.value)
+    assert "lists no such model" in msg
+    assert "--model" in msg
+    assert not og.sessions
+
+
+def test_unavailable_role_default_and_unlisted_same_family_pool_fails_fast_naming_model(
+    tmp_path: Path,
+    make_repo: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When both a same-family role default and a matching cloud.pools.<harness> model are absent
+    from the target host catalog, start() fails fast pre-launch and explicitly names --model."""
+    repo = make_repo(
+        "harnesses: [agy]\n"
+        "agents:\n"
+        "  lead:\n"
+        "    model: gemini-other\n"
+        "cloud:\n"
+        "  pools:\n"
+        "    agy-cloud:\n"
+        "      soft_cap: 5\n"
+        "      model: gemini-pool-missing\n"
     )
     og = FakeOmnigent()
     og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
@@ -764,6 +932,59 @@ def test_agy_cloud_validates_against_host_available_models_key_on_501(
         0,
         model="gemini-4-neon-medium",
     )
+    assert og.overrides[sid] == "gemini-4-neon-medium"
+
+    with pytest.raises(omnigent_agent.Fail, match="lists no such model"):
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            "t2",
+            "do X",
+            tmp_path / "r2.md",
+            None,
+            0,
+            model="gemini-nonexistent",
+        )
+    assert len(og.sessions) == 1
+
+
+def test_real_omnigent_models_uses_available_models_when_models_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise real Omnigent.models() when /model-options returns an empty `models` list and a
+    valid model ID appears only under `available_models`, asserting that ID reaches create()."""
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    orig_call = og.call
+    model_options_calls: list[str] = []
+
+    def _fake_call(method: str, path: str, body: object = None) -> dict:
+        if method == "GET" and path.endswith("/model-options"):
+            model_options_calls.append(path)
+            return {"models": [], "available_models": ["gemini-4-neon-medium"]}
+        return orig_call(method, path, body)
+
+    monkeypatch.setattr(og, "call", _fake_call)
+    monkeypatch.setattr(
+        og,
+        "model_options",
+        omnigent_agent.Omnigent.model_options.__get__(og, FakeOmnigent),
+        raising=False,
+    )
+    monkeypatch.setattr(og, "models", omnigent_agent.Omnigent.models.__get__(og, FakeOmnigent))
+
+    sid, _ = omnigent_agent.start(
+        og,
+        "agy-cloud",
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        model="gemini-4-neon-medium",
+    )
+    assert model_options_calls
     assert og.overrides[sid] == "gemini-4-neon-medium"
 
     with pytest.raises(omnigent_agent.Fail, match="lists no such model"):
