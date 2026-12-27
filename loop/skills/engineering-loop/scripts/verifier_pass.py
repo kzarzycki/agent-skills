@@ -54,10 +54,14 @@ _DETAILS_OPEN = re.compile(r"<details(?=[\s/>])", re.IGNORECASE)
 EVIDENCE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+Evidence[ \t]*$", re.IGNORECASE)
 NEXT_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
 EVIDENCE_LABEL = re.compile(r"^(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]+\S", re.IGNORECASE)
+EMPTY_EVIDENCE_LABEL = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:Manual|Evidence|Proof):[ \t]*$", re.IGNORECASE
+)
 HEAD_STAMP_LINE = re.compile(
     r"^[ ]{0,3}Head:[ \t]+(?:`([0-9a-fA-F]{7,40})`(?!`)|([0-9a-fA-F]{7,40})\b(?!`))"
 )
 _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+_ASCII_PUNCT = frozenset(r"""!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~""")
 # GitHub's collaborator permissions that write
 WRITE = ("admin", "maintain", "write")
 _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
@@ -180,34 +184,71 @@ def _is_fence_close(line: str, fence: tuple[str, int]) -> bool:
     return bool(re.match(rf"^[ ]{{0,3}}{re.escape(char)}{{{length},}}[ \t]*$", line))
 
 
+def _find_closing_backticks(line: str, start: int, count: int) -> int:
+    """Return the index of the next run of exactly `count` backticks at or after `start`, else -1."""
+    pos = start
+    length = len(line)
+    while pos < length:
+        idx = line.find("`", pos)
+        if idx == -1:
+            return -1
+        run_end = idx
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        if run_end - idx == count:
+            return idx
+        pos = run_end
+    return -1
+
+
 def _strip_html_comment_line(line: str, in_comment: bool) -> tuple[str, bool]:
-    """Strip HTML comments (`<!-- ... -->`, including multiline) from `line`, returning `(cleaned, in_comment)`."""
+    """Strip HTML comments (`<!-- ... -->`, including multiline) from `line`, returning `(cleaned, in_comment)`.
+    Preserves inline backtick code spans and backslash-escaped ASCII punctuation outside HTML comments so
+    literal examples like `` `<!--` `` or `\\<!--` never open a multiline comment."""
     out: list[str] = []
     pos = 0
-    while pos < len(line):
+    length = len(line)
+    while pos < length:
         if in_comment:
             end = line.find("-->", pos)
             if end == -1:
                 return "".join(out), True
             pos = end + 3
             in_comment = False
-        else:
-            start = line.find("<!--", pos)
-            if start == -1:
-                out.append(line[pos:])
-                break
-            out.append(line[pos:start])
-            pos = start + 4
+            continue
+        ch = line[pos]
+        if ch == "\\" and pos + 1 < length and line[pos + 1] in _ASCII_PUNCT:
+            out.append(line[pos : pos + 2])
+            pos += 2
+            continue
+        if ch == "`":
+            run_end = pos
+            while run_end < length and line[run_end] == "`":
+                run_end += 1
+            count = run_end - pos
+            close_idx = _find_closing_backticks(line, run_end, count)
+            if close_idx != -1:
+                out.append(line[pos : close_idx + count])
+                pos = close_idx + count
+            else:
+                out.append(line[pos:run_end])
+                pos = run_end
+            continue
+        if line.startswith("<!--", pos):
+            pos += 4
             in_comment = True
+            continue
+        out.append(ch)
+        pos += 1
     return "".join(out), in_comment
 
 
 def _has_evidence_marker(body: str) -> bool:
     """Whether `body` explicitly carries proof/evidence via a documented marker (a complete `## Evidence` heading
-    with non-blank, non-comment, non-`Head:`-stamp content before the next markdown heading, or a `Manual:`,
-    `Evidence:`, or `Proof:` line with non-whitespace content on the same line), ignoring headings, labels, and
-    HTML comments outside fenced code blocks while counting non-blank fenced log blocks inside an already-opened
-    `## Evidence` section as valid evidence content."""
+    with non-blank, non-comment, non-`Head:`-stamp, non-empty-label content before the next markdown heading, or a
+    `Manual:`, `Evidence:`, or `Proof:` line with non-whitespace content on the same line), ignoring headings,
+    labels, and HTML comments outside fenced code blocks while counting non-blank fenced log blocks inside an
+    already-opened `## Evidence` section as valid evidence content."""
     fence: tuple[str, int] | None = None
     in_evidence = False
     in_html_comment = False
@@ -234,6 +275,8 @@ def _has_evidence_marker(body: str) -> bool:
                 continue
             head_match = HEAD_STAMP_LINE.match(cleaned)
             if head_match and not cleaned[head_match.end() :].strip():
+                continue
+            if EMPTY_EVIDENCE_LABEL.match(cleaned):
                 continue
             if cleaned.strip():
                 return True

@@ -330,6 +330,11 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
         "## Evidence\n```\n```\n## Status\nStill waiting.",
         "## Evidence\n<!-- paste result here -->",
         "## Evidence\n<!--\npaste simulator output here\n-->",
+        "## Evidence\nManual: <!-- placeholder -->",
+        "## Evidence\nManual:",
+        "## Evidence\n- Evidence:   ",
+        "## Evidence\n* Proof:",
+        "## Evidence\n  - Manual: <!--\npaste simulator output here\n-->",
         f"## Evidence\nHead: {HEAD}",
         f"## Evidence\nHead: `{HEAD[:7]}`",
     ):
@@ -341,7 +346,10 @@ def test_evidence_reverify_rejects_partial_headings_empty_sections_and_multiline
     for good_body in (
         "## Evidence\nLog attached.\n## Status\nready for re-verify",
         "  ## Evidence\nSimulator pass log attached.",
+        "## Evidence\nManual: checked output",
         "## Evidence\n<!-- template -->\nManual: device passed",
+        "## Evidence\n- Manual: <!-- hint -->\nSimulator passed.",
+        "## Evidence\nManual: <!-- hint -->\n```text\nPASS 12/12\n```",
         "## Evidence\n```text\nPASS 12/12\n```",
         "## Evidence\n```html\n<!-- log output -->\n```",
         "## Evidence\n~~~\nPASS 12/12\n~~~",
@@ -474,3 +482,108 @@ def test_evidence_reverify_refuses_absent_or_unknown_satisfied_verdict_5470() ->
     for review_item in (absent, unknown):
         assert found([review_item], [proof]) == ("codex/terra-6.1/med", "1")
         assert vp.evidence_reverify_at([review_item], [proof], HEAD, (), writes) is None
+
+
+def test_evidence_reverify_inline_code_and_escaped_html_comment_openers_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    other_head = "b" * 40
+
+    # Inline backtick code spans and escaped `\<!--` must NOT open a multiline HTML comment
+    # that hides a conflicting Head: stamp on a following line (F17).
+    for bad_body in (
+        f"Manual: checked rendering of `<!--` in the preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked rendering of `` `<!--` `` in the preview\n\nHead: {other_head[:7]}",
+        f"Manual: checked rendering of `<!--` and `-->`\n\nHead: {other_head[:7]}",
+        f"Manual: checked rendering of \\<!-- in the preview\n\nHead: {other_head[:7]}",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=bad_body, login="author")
+        assert found([v1], [c], logins={"author"}) == ("codex/terra-6.1/med", "1"), bad_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is None
+
+    # Inline code span or escaped `\<!--` in introductory prose must NOT hide a real proof line below,
+    # while real multiline HTML comments (including after an escaped backslash or unclosed backtick)
+    # still strip hidden text.
+    for good_body in (
+        "Checked rendering of `<!--` in the preview\n\nManual: preview passed",
+        "Checked rendering of `` `<!--` `` in the preview\n\nManual: preview passed",
+        "Checked rendering of \\<!-- in the preview\n\nManual: preview passed",
+        "## Evidence\nManual: `<!--` <!-- trailing hint -->",
+        f"Manual: checked \\\\<!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
+        f"Manual: unmatched ` backtick <!-- hidden stale stamp\nHead: {other_head[:7]}\n-->",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=good_body, login="author")
+        assert found([v1], [c], logins={"author"}) is None, good_body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is not None
+
+
+def test_evidence_reverify_hidden_stamps_verdict_ordering_and_comment_edits_5470() -> None:
+    v1 = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=1)
+    other_head = "b" * 40
+
+    # F13-hidden-stamp: a stale Head: stamp inside an HTML comment beside real proof must be ignored.
+    for body in (
+        f"<!-- Head: {other_head[:7]} -->\nManual: verified on device.",
+        f"<!--\nHead: {other_head}\n-->\nManual: verified on device.",
+    ):
+        c = _evidence_comment("2026-12-27T01:05:00Z", body=body, login="author")
+        assert found([v1], [c], logins={"author"}) is None, body
+        assert vp.evidence_reverify_at([v1], [c], HEAD, {"author"}, writes) is not None
+
+    proof = _evidence_comment("2026-12-27T01:05:00Z")
+
+    # missing-state: latest-timestamp verdict has unknown/absent SATISFIED beside higher-numbered `no` pass.
+    v2_no_early = _verdict_review("no", "2026-12-27T01:00:00Z", pass_num=2)
+    v1_unknown_late = _verdict_review("maybe", "2026-12-27T01:02:00Z", pass_num=1)
+    v1_absent_late = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:02:00Z",
+        "user": {"login": "writer"},
+        "body": "Verifier (codex/terra-6.1/med), pass 1 on abc\nVERDICT: 0 blocker\n",
+    }
+    for bad_late in (v1_unknown_late, v1_absent_late):
+        assert found([v2_no_early, bad_late], [proof]) == ("codex/terra-6.1/med", "2")
+        assert vp.evidence_reverify_at([v2_no_early, bad_late], [proof], HEAD, (), writes) is None
+
+    # highest-pass: highest-numbered verdict has unknown/absent SATISFIED beside later `no` pass.
+    v2_unknown_early = _verdict_review("maybe", "2026-12-27T01:00:00Z", pass_num=2)
+    v2_absent_early = {
+        "commit_id": HEAD,
+        "submitted_at": "2026-12-27T01:00:00Z",
+        "user": {"login": "writer"},
+        "body": "Verifier (codex/terra-6.1/med), pass 2 on abc\nVERDICT: 0 blocker\n",
+    }
+    v1_no_late = _verdict_review("no", "2026-12-27T01:02:00Z", pass_num=1)
+    for bad_high in (v2_unknown_early, v2_absent_early):
+        assert found([bad_high, v1_no_late], [proof]) == ("codex/terra-6.1/med", "2")
+        assert vp.evidence_reverify_at([bad_high, v1_no_late], [proof], HEAD, (), writes) is None
+
+    # Control for missing-state and highest-pass: two out-of-order `SATISFIED: no` verdicts allow proof after both.
+    assert found([v2_no_early, v1_no_late], [proof]) is None
+    assert vp.evidence_reverify_at([v2_no_early, v1_no_late], [proof], HEAD, (), writes) is not None
+
+    # comment-edited: proof predating or equal to a verifier comment's `updated_at` is refused;
+    # proof strictly after `updated_at` is allowed.
+    edited_verdict = {
+        "user": {"login": "writer"},
+        "created_at": "2026-12-27T01:00:00Z",
+        "updated_at": "2026-12-27T01:10:00Z",
+        "body": (
+            f"## Verifier report\nHead: {HEAD}\nVERDICT: 0 blocker\nSATISFIED: no\n\n"
+            f"<details><summary>Details</summary>\n\n"
+            f"Head: {HEAD}\nSATISFIED: no\nVerifier: codex/sol-6.1/high, pass 1\n\n</details>\n"
+        ),
+    }
+    proof_before_edit = _evidence_comment("2026-12-27T01:05:00Z")
+    proof_at_edit = _evidence_comment("2026-12-27T01:10:00Z")
+    proof_after_edit = _evidence_comment("2026-12-27T01:15:00Z")
+    assert found([], [edited_verdict, proof_before_edit]) == ("codex/sol-6.1/high", "1")
+    assert (
+        vp.evidence_reverify_at([], [edited_verdict, proof_before_edit], HEAD, (), writes) is None
+    )
+    assert found([], [edited_verdict, proof_at_edit]) == ("codex/sol-6.1/high", "1")
+    assert vp.evidence_reverify_at([], [edited_verdict, proof_at_edit], HEAD, (), writes) is None
+    assert found([], [edited_verdict, proof_after_edit]) is None
+    assert (
+        vp.evidence_reverify_at([], [edited_verdict, proof_after_edit], HEAD, (), writes)
+        is not None
+    )
