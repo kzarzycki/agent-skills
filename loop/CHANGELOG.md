@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.210 - 2026-12-27
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.209 - 2026-12-27
 
 - engineering-loop: reword `Multi-PR merge-check queue` to `Multi-PR merge-gate queue` in `references/cloud-worker.md` so it no longer contains the retired `check queue` landing-path substring (#5539).
