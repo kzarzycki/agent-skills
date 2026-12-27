@@ -113,7 +113,11 @@ def test_takeover_updates_roles_board_and_calls_omnigent_rebind(tmp_path: Path) 
 
     def fake_rebind(server: str, role: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         captured.append((server, role, payload))
-        return 200, {"ok": True, "transferred_subscriptions": 3, "superseded_by": "sess-new"}
+        return 200, {
+            "ok": True,
+            "transferred_subscriptions": ["sub-1", "sub-2", "sub-3"],
+            "superseded_by": "sess-new",
+        }
 
     res = role_directory.takeover(
         "cos",
@@ -130,17 +134,17 @@ def test_takeover_updates_roles_board_and_calls_omnigent_rebind(tmp_path: Path) 
     assert res["target_id"] == "sess-new"
     assert res["previous_id"] == "sess-old"
     assert res["rebind_status"] == "rebound"
-    assert res["rebind_detail"]["transferred_subscriptions"] == 3
+    assert res["rebind_detail"]["transferred_subscriptions"] == ["sub-1", "sub-2", "sub-3"]
     assert res["board"]["updated"] is True
 
-    # Verify rebind payload
+    # Verify rebind payload matches SessionAliasRebindRequest schema
     assert len(captured) == 1
     assert captured[0][0] == "https://omnigent.example"
     assert captured[0][1] == "cos"
-    assert captured[0][2]["new_session_id"] == "sess-new"
-    assert captured[0][2]["previous_session_id"] == "sess-old"
-    assert captured[0][2]["transfer_subscriptions"] is True
-    assert captured[0][2]["replay_pending_prompts"] is True
+    assert captured[0][2] == {
+        "new_session_id": "sess-new",
+        "previous_session_id": "sess-old",
+    }
 
     # Verify board.md updated in place under ## Owner contact
     board_text = board_file.read_text(encoding="utf-8")
@@ -493,7 +497,11 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
     requests_seen: list[dict[str, Any]] = []
     next_response: dict[str, Any] = {
         "status": 200,
-        "body": {"ok": True, "transferred_subscriptions": 4, "superseded_by": "sess-2"},
+        "body": {
+            "ok": True,
+            "transferred_subscriptions": ["sub-1", "sub-2", "sub-3", "sub-4"],
+            "superseded_by": "sess-2",
+        },
     }
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -554,7 +562,12 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
             reason="live rotation",
         )
         assert res["rebind_status"] == "rebound"
-        assert res["rebind_detail"]["transferred_subscriptions"] == 4
+        assert res["rebind_detail"]["transferred_subscriptions"] == [
+            "sub-1",
+            "sub-2",
+            "sub-3",
+            "sub-4",
+        ]
         assert len(requests_seen) == 1
         req = requests_seen[0]
         assert req["method"] == "POST"
@@ -563,9 +576,6 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
         assert req["payload"] == {
             "new_session_id": "sess-2",
             "previous_session_id": "sess-1",
-            "transfer_subscriptions": True,
-            "replay_pending_prompts": True,
-            "reason": "live rotation",
         }
         assert role_directory.get_role("cos", path=roles_file)["target_id"] == "sess-2"
         assert "`sess-2`" in board_file.read_text(encoding="utf-8")
@@ -595,9 +605,9 @@ def test_takeover_real_http_server_rebind_200_and_409_rollback(
         assert len(requests_seen) == 2
         assert requests_seen[1]["payload"]["new_session_id"] == "sess-3"
 
-        # 3) 404 fallback notes native GET alias precedence in output
+        # 3) Plain FastAPI 404 (absent route) falls back and notes native GET alias precedence
         next_response["status"] = 404
-        next_response["body"] = {"error": "not found"}
+        next_response["body"] = {"detail": "Not Found"}
         rc_fallback = role_directory.main(
             [
                 "takeover",
@@ -1340,3 +1350,136 @@ def test_cli_yaml_only_input_end_to_end(tmp_path: Path, capsys: pytest.CaptureFi
     assert take["target_id"] == "yaml-sess-2"
     assert take["previous_id"] == "yaml-sess-1"
     assert "`yaml-sess-2`" in board_file.read_text(encoding="utf-8")
+
+
+# ── P7 F1: Distinguish structured 404 session-not-found from absent route ────
+
+
+def test_takeover_http_404_structured_session_not_found_fails_and_plain_falls_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import http.server
+    import threading
+
+    next_response: dict[str, Any] = {
+        "status": 404,
+        "body": {
+            "error": {
+                "code": "not_found",
+                "message": "Session not found",
+            }
+        },
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body_bytes = json.dumps(next_response["body"]).encode("utf-8")
+            self.send_response(next_response["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        roles_file = tmp_path / "roles.json"
+        board_file = tmp_path / "board.md"
+        board_before = "# Board\n\n## Owner contact\n\n- Role `cos`: `sess-old`\n"
+        board_file.write_text(board_before, encoding="utf-8")
+        role_directory.set_role("cos", target_id="sess-old", backend="omnigent", path=roles_file)
+        roles_before = roles_file.read_text(encoding="utf-8")
+
+        # 1) Structured 404 (session not found) must fail, preserve files, and clean staged temps.
+        with pytest.raises(role_directory.RoleDirectoryError, match="HTTP 404"):
+            role_directory.takeover(
+                "cos",
+                target_id="sess-nonexistent",
+                backend="omnigent",
+                path=roles_file,
+                board_path=board_file,
+                server=base_url,
+            )
+        assert roles_file.read_text(encoding="utf-8") == roles_before
+        assert board_file.read_text(encoding="utf-8") == board_before
+        assert [
+            p for p in tmp_path.iterdir() if p.name.startswith(".") and not p.name.endswith(".lock")
+        ] == []
+
+        rc_fail = role_directory.main(
+            [
+                "takeover",
+                "cos",
+                "--target",
+                "sess-nonexistent",
+                "--server",
+                base_url,
+                "--file",
+                str(roles_file),
+                "--board",
+                str(board_file),
+            ]
+        )
+        assert rc_fail == 1
+        assert "HTTP 404" in capsys.readouterr().err
+        assert roles_file.read_text(encoding="utf-8") == roles_before
+        assert board_file.read_text(encoding="utf-8") == board_before
+
+        # 2) Plain FastAPI missing-route 404 falls back cleanly to file-only takeover.
+        next_response["body"] = {"detail": "Not Found"}
+        res = role_directory.takeover(
+            "cos",
+            target_id="sess-fallback-ok",
+            backend="omnigent",
+            path=roles_file,
+            board_path=board_file,
+            server=base_url,
+        )
+        assert res["rebind_status"] == "fallback"
+        assert role_directory.get_role("cos", path=roles_file)["target_id"] == "sess-fallback-ok"
+        assert "`sess-fallback-ok`" in board_file.read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ── P7 F2: Non-native role slugs (pm.eu, PM) skip native rebind POST ─────────
+
+
+@pytest.mark.parametrize("role_name", ["pm.eu", "PM"])
+def test_takeover_non_native_role_slug_skips_native_rebind_and_preserves_key(
+    tmp_path: Path, role_name: str
+) -> None:
+    roles_file = tmp_path / "roles.json"
+    board_file = tmp_path / "board.md"
+    board_file.write_text("# Board\n", encoding="utf-8")
+
+    called = False
+
+    def fail_if_called(*_args: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal called
+        called = True
+        return 400, {"error": {"code": "invalid_alias", "message": "Invalid alias"}}
+
+    res = role_directory.takeover(
+        role_name,
+        target_id="sess-file-only",
+        backend="omnigent",
+        path=roles_file,
+        board_path=board_file,
+        server="https://omnigent.example",
+        rebind_fn=fail_if_called,
+    )
+    assert called is False
+    assert res["rebind_status"] == "fallback"
+    assert res["role"] == role_name
+    assert role_directory.get_role(role_name, path=roles_file)["target_id"] == "sess-file-only"
+    assert f"- Role `{role_name}`: `sess-file-only`" in board_file.read_text(encoding="utf-8")

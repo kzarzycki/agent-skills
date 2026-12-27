@@ -2577,6 +2577,7 @@ class Fail(Exception):
 
     code = 1
     status: int | None = None
+    body: Any = None
 
 
 class OverCapacity(Fail):
@@ -2718,11 +2719,9 @@ def _omnigent_python() -> str:
     return str(Path.home() / ".local/share/uv/tools/omnigent/bin/python")
 
 
-def error_body(e: HTTPError) -> str:
-    """``: <reason>`` from at most ``ERROR_BODY_BYTES`` of an HTTP error's body: its JSON
-    ``detail``, or ``error`` (Omnigent's ``{"error": {"message": ...}}``), else its text; ``""``
-    for none. A body can stall past the call's timeout, so it is read in a thread given
-    ``ERROR_BODY_SECONDS``, and one not read by then is named as such."""
+def _read_error_body(e: HTTPError) -> tuple[str, Any]:
+    """Read at most ``ERROR_BODY_BYTES`` of an HTTP error's body in a bounded thread,
+    returning ``(formatted_suffix, parsed_json_or_text)``."""
     got: list[bytes] = []
 
     def read() -> None:
@@ -2736,18 +2735,28 @@ def error_body(e: HTTPError) -> str:
     reader.start()
     reader.join(ERROR_BODY_SECONDS)
     if reader.is_alive():
-        return f" (body not read within {ERROR_BODY_SECONDS:g}s)"
-    text = (got[0] if got else b"").decode(errors="replace").strip()
+        return f" (body not read within {ERROR_BODY_SECONDS:g}s)", None
+    raw_text = (got[0] if got else b"").decode(errors="replace").strip()
     try:
-        data = json.loads(text)
+        data: Any = json.loads(raw_text)
     except ValueError:
         data = None
+    text = raw_text
     if isinstance(data, dict) and (data.get("detail") or data.get("error")):
         reason = data.get("detail") or data.get("error")
         if isinstance(reason, dict):
             reason = reason.get("message") or reason
         text = reason if isinstance(reason, str) else json.dumps(reason)
-    return f": {' '.join(text.split())}" if text else ""
+    suffix = f": {' '.join(text.split())}" if text else ""
+    return suffix, (data if data is not None else raw_text)
+
+
+def error_body(e: HTTPError) -> str:
+    """``: <reason>`` from at most ``ERROR_BODY_BYTES`` of an HTTP error's body: its JSON
+    ``detail``, or ``error`` (Omnigent's ``{"error": {"message": ...}}``), else its text; ``""``
+    for none. A body can stall past the call's timeout, so it is read in a thread given
+    ``ERROR_BODY_SECONDS``, and one not read by then is named as such."""
+    return _read_error_body(e)[0]
 
 
 # The query that leaves a session record without its items and spawn-tree usage.
@@ -2773,6 +2782,47 @@ ROLE_PREFIX = "role:"
 ROLE_DIRECTORY_FILES = ("roles.json", "roles.yml", "roles.yaml")
 ROLE_DIRECTORY_ENV = ("ROLE_DIRECTORY_FILE", "COS_ROLES_FILE")
 _ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_NATIVE_ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def _is_native_role_slug(role_name: str) -> bool:
+    """Whether *role_name* matches Omnigent's native ``role:<slug>`` validator."""
+    return bool(_NATIVE_ROLE_SLUG_RE.fullmatch(role_name))
+
+
+def _is_absent_rebind_route(exc: Fail) -> bool:
+    """Whether a ``Fail`` from ``POST /v1/session-aliases/role:<name>/rebind`` means the
+    endpoint itself is absent (405/501, or 404 with FastAPI's plain ``{"detail": "Not Found"}``
+    / non-structured body) rather than a structured domain rejection (e.g. 404 Session not found)."""
+    if exc.status in (405, 501):
+        return True
+    if exc.status != 404:
+        return False
+    body = getattr(exc, "body", None)
+    if body is not None:
+        parsed: Any = body
+        if isinstance(body, str) and body.strip():
+            with contextlib.suppress(json.JSONDecodeError, ValueError):
+                parsed = json.loads(body.strip())
+        if isinstance(parsed, dict):
+            if parsed.get("error"):
+                return False
+            detail = parsed.get("detail")
+            if isinstance(detail, str):
+                return "session" not in detail.lower()
+            return not ("code" in parsed or "session" in json.dumps(parsed).lower())
+        if isinstance(parsed, str):
+            lowered = parsed.lower()
+            return not ("session" in lowered or ('"error"' in lowered and '"code"' in lowered))
+        return False
+    # Fallback when Fail was raised without .body (e.g. unit-test stubs): inspect only the
+    # portion after "HTTP 404" so "/v1/session-aliases/" in the URL path never false-matches.
+    msg = str(exc)
+    tail = msg.split("HTTP 404", 1)[1] if "HTTP 404" in msg else msg
+    lowered_tail = tail.lower()
+    return not (
+        "session" in lowered_tail or ('"error"' in lowered_tail and '"code"' in lowered_tail)
+    )
 
 
 def _validate_role_name(raw: str) -> str:
@@ -2999,8 +3049,10 @@ class Omnigent:
                     print(f"{method} {path}: HTTP {e.code}; retrying", file=sys.stderr)
                     time.sleep(retries.pop(0))
                     continue
-                failure = Fail(f"{method} {path}: HTTP {e.code} {e.reason}{error_body(e)}")
+                suffix, payload = _read_error_body(e)
+                failure = Fail(f"{method} {path}: HTTP {e.code} {e.reason}{suffix}")
                 failure.status = e.code
+                failure.body = payload
                 raise failure from e
             except (
                 OSError,
@@ -3410,8 +3462,11 @@ class Omnigent:
 
     def resolve_role_alias(self, role: str) -> str | None:
         """Resolve a logical role name via Omnigent's native role alias endpoint.
-        Returns the bound session/target ID, or None if the server does not support
-        role aliases (HTTP 404/405/501) or the role is unbound."""
+        Returns the bound session/target ID, or None if the role name is not a valid
+        native alias slug, the server does not support role aliases (HTTP 404/405/501),
+        or the role is unbound."""
+        if not _is_native_role_slug(role):
+            return None
         try:
             data = self.call("GET", f"/v1/session-aliases/role:{quote(role, safe='')}")
         except Fail as e:
@@ -3433,14 +3488,16 @@ class Omnigent:
         transfer_subscriptions: bool = True,
         replay_pending_prompts: bool = True,
     ) -> dict | None:
-        """Atomically rebind a role alias on Omnigent (transferring subscriptions and
-        replaying pending prompts). Returns the response dict, or None if the server
-        does not yet expose the rebind route (HTTP 404/405/501)."""
-        body: dict[str, Any] = {
-            "new_session_id": target_id,
-            "transfer_subscriptions": transfer_subscriptions,
-            "replay_pending_prompts": replay_pending_prompts,
-        }
+        """Atomically rebind a role alias on Omnigent (which always transfers subscriptions
+        and replays pending prompts). Returns the response dict, or None if the role name is
+        not a valid native alias slug or the server does not yet expose the rebind route
+        (HTTP 404 missing route / 405 / 501). Raises ``Fail`` on structured 404 domain errors
+        (e.g. session not found) or other HTTP errors."""
+        if not transfer_subscriptions or not replay_pending_prompts:
+            raise Fail("native rebind always transfers subscriptions and replays pending prompts")
+        if not _is_native_role_slug(role):
+            return None
+        body: dict[str, Any] = {"new_session_id": target_id}
         if previous_id:
             body["previous_session_id"] = previous_id
         try:
@@ -3448,7 +3505,7 @@ class Omnigent:
                 "POST", f"/v1/session-aliases/role:{quote(role, safe='')}/rebind", body
             )
         except Fail as e:
-            if e.status in (*NO_ROUTE, 501):
+            if _is_absent_rebind_route(e):
                 return None
             raise
 

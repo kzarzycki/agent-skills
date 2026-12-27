@@ -58,7 +58,43 @@ ENV_FILE_VARS = ("ROLE_DIRECTORY_FILE", "COS_ROLES_FILE")
 ROLE_PREFIX = "role:"
 DEFAULT_BACKEND = "omnigent"
 _ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_UNSUPPORTED_REBIND_STATUSES = (404, 405, 501)
+_NATIVE_ROLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_UNSUPPORTED_REBIND_STATUSES = (405, 501)
+
+
+def _is_native_role_slug(role_name: str) -> bool:
+    """Whether *role_name* matches Omnigent's native ``role:<slug>`` validator."""
+    return bool(_NATIVE_ROLE_SLUG_RE.fullmatch(role_name))
+
+
+def _is_absent_rebind_route(status_code: int, body: dict[str, Any] | str) -> bool:
+    """Whether an HTTP response indicates the rebind route itself is absent.
+
+    Distinguishes a missing FastAPI route (404 with ``{"detail": "Not Found"}`` or
+    plain/empty body, or 405/501) from a structured Omnigent domain rejection such as
+    404 ``{"error": {"code": "not_found", "message": "Session not found"}}``.
+    """
+    if status_code in _UNSUPPORTED_REBIND_STATUSES:
+        return True
+    if status_code != 404:
+        return False
+    parsed: Any = body
+    if isinstance(body, str):
+        stripped = body.strip()
+        if stripped:
+            with contextlib.suppress(json.JSONDecodeError, ValueError):
+                parsed = json.loads(stripped)
+    if isinstance(parsed, dict):
+        if parsed.get("error"):
+            return False
+        detail = parsed.get("detail")
+        if isinstance(detail, str):
+            return "session" not in detail.lower()
+        return not ("code" in parsed or "session" in json.dumps(parsed).lower())
+    if isinstance(parsed, str):
+        lowered = parsed.lower()
+        return not ("session" in lowered or ('"error"' in lowered and '"code"' in lowered))
+    return False
 
 
 class RoleDirectoryError(ValueError):
@@ -608,7 +644,7 @@ def _default_rebind_request(
     except urllib.error.HTTPError as exc:
         body = ""
         with contextlib.suppress(Exception):
-            body = exc.read().decode("utf-8", errors="replace")[:300]
+            body = exc.read().decode("utf-8", errors="replace")[:2048]
         return int(exc.code), body
 
 
@@ -716,7 +752,13 @@ def takeover(
             # Perform Omnigent rebind BEFORE replacing live files so readers never observe
             # tentative or rejected targets while the HTTP request is in flight.
             if entry["backend"] == "omnigent" and not skip_rebind:
-                if not resolved_server:
+                if not _is_native_role_slug(name):
+                    rebind_status = "fallback"
+                    rebind_detail = (
+                        f"role name {name!r} is not an Omnigent native alias slug; "
+                        "completed file-only takeover."
+                    )
+                elif not resolved_server:
                     rebind_status = "fallback"
                     rebind_detail = (
                         "no Omnigent server configured; completed file-only takeover. "
@@ -724,15 +766,9 @@ def takeover(
                         "it still takes precedence over the file directory."
                     )
                 else:
-                    payload: dict[str, Any] = {
-                        "new_session_id": entry["target_id"],
-                        "transfer_subscriptions": True,
-                        "replay_pending_prompts": True,
-                    }
+                    payload: dict[str, Any] = {"new_session_id": entry["target_id"]}
                     if entry["previous_id"]:
                         payload["previous_session_id"] = entry["previous_id"]
-                    if cleaned_reason:
-                        payload["reason"] = cleaned_reason
                     caller = rebind_fn or _default_rebind_request
                     try:
                         status_code, body = caller(resolved_server, name, payload)
@@ -747,7 +783,7 @@ def takeover(
                         if 200 <= status_code < 300:
                             rebind_status = "rebound"
                             rebind_detail = body
-                        elif status_code in _UNSUPPORTED_REBIND_STATUSES:
+                        elif _is_absent_rebind_route(status_code, body):
                             rebind_status = "fallback"
                             rebind_detail = (
                                 f"Omnigent rebind endpoint unavailable (HTTP {status_code}); "

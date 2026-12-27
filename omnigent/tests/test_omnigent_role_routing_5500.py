@@ -153,24 +153,34 @@ def test_rebind_role_success_and_graceful_fallback() -> None:
         {
             ("POST", "/v1/session-aliases/role:cos/rebind"): {
                 "ok": True,
-                "transferred_subscriptions": 2,
+                "transferred_subscriptions": ["sub-1", "sub-2"],
                 "superseded_by": "sess-2",
             }
         }
     )
     res = og_ok.rebind_role("cos", "sess-2", previous_id="sess-1")
     assert res is not None
-    assert res["transferred_subscriptions"] == 2
+    assert res["transferred_subscriptions"] == ["sub-1", "sub-2"]
     assert og_ok.calls[0] == (
         "POST",
         "/v1/session-aliases/role:cos/rebind",
         {
             "new_session_id": "sess-2",
             "previous_session_id": "sess-1",
-            "transfer_subscriptions": True,
-            "replay_pending_prompts": True,
         },
     )
+
+    with pytest.raises(
+        omnigent_agent.Fail,
+        match="native rebind always transfers subscriptions and replays pending prompts",
+    ):
+        og_ok.rebind_role("cos", "sess-2", transfer_subscriptions=False)
+
+    with pytest.raises(
+        omnigent_agent.Fail,
+        match="native rebind always transfers subscriptions and replays pending prompts",
+    ):
+        og_ok.rebind_role("cos", "sess-2", replay_pending_prompts=False)
 
     og_old = _StubOmnigent({})
     assert og_old.rebind_role("cos", "sess-2", previous_id="sess-1") is None
@@ -596,3 +606,122 @@ def test_omnigent_agent_rejects_malformed_yaml(
     )
     assert rc != 0
     assert "malformed YAML" in capsys.readouterr().err
+
+
+# ── P7 F1: Distinguish structured 404 session-not-found from missing route ───
+
+
+def test_rebind_role_http_404_structured_vs_plain_missing_route() -> None:
+    import http.server
+    import threading
+
+    next_response: dict[str, Any] = {
+        "status": 404,
+        "body": {
+            "error": {
+                "code": "not_found",
+                "message": "Session not found",
+            }
+        },
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body_bytes = json.dumps(next_response["body"]).encode("utf-8")
+            self.send_response(next_response["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        og = object.__new__(omnigent_agent.Omnigent)
+        og.base = base_url
+        og.host_id = "host-1"
+        og._token = "tok"
+        og.loops = {}
+
+        # 1) Structured API 404 (session not found) must raise Fail, not fall back to None.
+        with pytest.raises(omnigent_agent.Fail, match="Session not found") as exc_info:
+            og.rebind_role("cos", "sess-nonexistent", previous_id="sess-1")
+        assert exc_info.value.status == 404
+
+        # 2) Plain FastAPI missing-route 404 falls back cleanly by returning None.
+        next_response["body"] = {"detail": "Not Found"}
+        assert og.rebind_role("cos", "sess-2", previous_id="sess-1") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ── P7 F2: Non-native role slugs (pm.eu, PM) skip native GET/POST ────────────
+
+
+@pytest.mark.parametrize("role_name,target_id", [("pm.eu", "sess-eu-1"), ("PM", "sess-pm-upper")])
+def test_non_native_role_slugs_skip_native_endpoint_and_resolve_from_file(
+    tmp_path: Path, role_name: str, target_id: str
+) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {role_name: {"backend": "omnigent", "target_id": target_id, "previous_id": None}},
+    )
+    bad_400 = omnigent_agent.Fail(f"GET /v1/session-aliases/role:{role_name}: HTTP 400 Bad Request")
+    bad_400.status = 400
+    og = _StubOmnigent(
+        {
+            ("GET", f"/v1/session-aliases/role:{role_name}"): bad_400,
+            ("POST", f"/v1/session-aliases/role:{role_name}/rebind"): bad_400,
+        }
+    )
+    og.roles_file = roles_file
+
+    assert og.session_id(f"role:{role_name}") == target_id
+    assert og.rebind_role(role_name, "sess-new", previous_id=target_id) is None
+    assert og.calls == []
+
+
+def test_valid_native_role_slug_still_propagates_http_400(tmp_path: Path) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "sess-1", "previous_id": None}},
+    )
+    bad_400 = omnigent_agent.Fail("GET /v1/session-aliases/role:cos: HTTP 400 Bad Request")
+    bad_400.status = 400
+    og = _StubOmnigent({("GET", "/v1/session-aliases/role:cos"): bad_400})
+    og.roles_file = roles_file
+
+    with pytest.raises(omnigent_agent.Fail, match="HTTP 400"):
+        og.session_id("role:cos")
+
+
+# ── P7 F4: Native GET response prefers session_id over target_id ─────────────
+
+
+def test_resolve_role_native_prefers_session_id_over_target_id(tmp_path: Path) -> None:
+    roles_file = _write_roles(
+        tmp_path / "roles.json",
+        {"cos": {"backend": "omnigent", "target_id": "file-cos-id", "previous_id": None}},
+    )
+    og = _StubOmnigent(
+        {
+            ("GET", "/v1/session-aliases/role:cos"): {
+                "alias": "role:cos",
+                "session_id": "native-session-wins",
+                "target_id": "legacy-target-loses",
+            }
+        }
+    )
+    og.roles_file = roles_file
+
+    assert og.resolve_role_alias("cos") == "native-session-wins"
+    assert og.session_id("role:cos") == "native-session-wins"
