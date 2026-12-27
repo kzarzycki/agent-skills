@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.208 - 2026-12-27
+
+- engineering-loop: cross-link `cloud-run`'s reusable `agy-cloud` multi-PR merge-check queue brief template and generator helper from `references/cloud-worker.md` (#5506).
+- Add an offline test fixture isolation rule and minimal pytest fixture snippet to `engineering-loop`'s `coding-standards.md` so tests isolate `HOME`, XDG cache/config dirs, git config/templates, and `PATH` from host state (#5507).
+
 ## 0.37.207 - 2026-12-27
 
 - `verifier_pass.py`: allow an evidence-only Codex re-verify on an unchanged PR head when every Codex verdict on that head has a valid timestamp, the latest ended `SATISFIED: no` (with no `SATISFIED: yes` pass, including `same-family`), and a newly created (`created_at`) trusted non-verifier PR comment carrying an explicit evidence marker (`## Evidence`, `Manual:`, `Evidence:`, or `Proof:`) was posted strictly after every verdict timestamp; keep plain updates, comment edits, `## Verifier question` comments, folded-example overrides, and missing/ambiguous timestamps refused (#5470).
