@@ -48,6 +48,7 @@ if _SCRIPTS_DIR.is_dir():
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import cos_values as _cos_values
     import decisions as _decisions
+    import rules as _rules
     import start_gate as _start_gate
 
     _VALUES_KEYS = _cos_values.KEYS
@@ -56,11 +57,15 @@ if _SCRIPTS_DIR.is_dir():
     _APPEND_DECISION = _decisions.append
     _DIGEST_DECISIONS = _decisions.digest
     _MARK_SENT_DECISIONS = _decisions.mark_sent
+    _LIST_RULES = _rules.list_rules
+    _ACTIVE_RULES = _rules.active_rules
+    _RULES_SCOPE_RE = _rules.SCOPE_RE
 else:
     if str(_VENDORED_DIR) not in sys.path:
         sys.path.insert(0, str(_VENDORED_DIR))
     import cos_values as _cos_values  # type: ignore[no-redef]
     import decisions as _decisions  # type: ignore[no-redef]
+    import rules as _rules  # type: ignore[no-redef]
 
     _VALUES_KEYS = _cos_values.KEYS
     _LOAD_VALUES = _cos_values.load
@@ -68,6 +73,9 @@ else:
     _APPEND_DECISION = _decisions.append
     _DIGEST_DECISIONS = _decisions.digest
     _MARK_SENT_DECISIONS = _decisions.mark_sent
+    _LIST_RULES = _rules.list_rules
+    _ACTIVE_RULES = _rules.active_rules
+    _RULES_SCOPE_RE = _rules.SCOPE_RE
 
 BOARD_SIZE_WARNING_BYTES = 4096
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -723,6 +731,47 @@ class CosOpsContext:
             "etag": _sha256_text(serialized),
             **payload,
         }
+
+    # ── 8c. cos_rules_list / cos_rules_active ──────────────────────────────
+
+    def _validate_rule_scope(self, scope: str) -> str:
+        cleaned = scope.strip()
+        if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+            raise SecurityError(f"Invalid rule scope {scope!r}.")
+        if not _RULES_SCOPE_RE.match(cleaned):
+            raise CosOpsError(f"Invalid rule scope {scope!r}.")
+        if cleaned != "global":
+            _jail_path(self.home / "projects" / cleaned / "rules.yml", self.home)
+        return cleaned
+
+    def cos_rules_list(
+        self,
+        *,
+        scope: str | None = None,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """List all parsed rules under the jailed cos_home (optionally filtered by scope)."""
+        _jail_path(self.home / "rules.yml", self.home)
+        cleaned_scope = self._validate_rule_scope(scope) if scope is not None else None
+        try:
+            return _LIST_RULES(self.home, scope=cleaned_scope, now=now)
+        except ValueError as exc:
+            raise CosOpsError(str(exc)) from exc
+
+    def cos_rules_active(
+        self,
+        *,
+        scope: str,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """Return inherited active rules (global + scope) with read-time expiry filtering."""
+        _jail_path(self.home / "rules.yml", self.home)
+        cleaned_scope = self._validate_rule_scope(scope)
+        try:
+            active = _ACTIVE_RULES(self.home, scope=cleaned_scope, now=now)
+        except ValueError as exc:
+            raise CosOpsError(str(exc)) from exc
+        return {"scope": cleaned_scope, "rules": active}
 
     # ── 9. cos_tracker_read (opt-in standalone mode) ───────────────────────
 

@@ -148,6 +148,31 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "cos_rules_list",
+        "description": "List typed rules across root and project rules.yml ledgers with schema lint errors.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string"},
+                "now": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cos_rules_active",
+        "description": "Return inherited active rules (global + scope) with read-time expiry filtering.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string"},
+                "now": {"type": "string"},
+            },
+            "required": ["scope"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TRACKER_TOOL_SCHEMAS: list[dict[str, Any]] = [

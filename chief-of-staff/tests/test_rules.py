@@ -1,0 +1,590 @@
+"""Unit tests for the typed rule ledger (scripts/rules.py) and hygiene.py integration (#5494)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
+RULES_SCRIPT = SCRIPTS / "rules.py"
+HYGIENE_SCRIPT = SCRIPTS / "hygiene.py"
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import rules
+
+NOW = "2026-11-25T12:00:00Z"
+
+
+def _run_rules(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(RULES_SCRIPT), "--home", str(home), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _write_yaml(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+# ── Schema checks (`rules.py check`) ─────────────────────────────────────────
+
+
+def test_check_no_rules_file_exits_zero(tmp_path: Path) -> None:
+    proc = _run_rules(tmp_path, "check", "--now", NOW)
+    assert proc.returncode == 0
+    assert "no rules.yml found" in proc.stdout
+
+
+def test_check_valid_root_and_project_rules(tmp_path: Path) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "no-force-push",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Never force-push shared branches.",
+                    "source": "decision-card-101 (2026-11-01)",
+                    "confirmed_at": "2026-11-10",
+                    "supersedes": ["legacy-push-rule"],
+                },
+                {
+                    "id": "freeze-releases",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Hold package releases during migration.",
+                    "source": "chat 2026-11-20T09:00:00Z",
+                    "expires": "2026-12-01T00:00:00Z",
+                },
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "alpha" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "wa-flaky-runner",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Pin CI runner image until upstream fix lands.",
+                    "source": "https://github.com/example/alpha/issues/42",
+                    "until_closed": "example/alpha#42",
+                }
+            ]
+        },
+    )
+    proc = _run_rules(tmp_path, "check", "--now", NOW, "--json")
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["rules_count"] == 3
+    assert payload["errors"] == []
+
+
+def test_check_rejects_sourceless_open_ended_temp_and_uncheckable_workaround(
+    tmp_path: Path,
+) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "missing-source",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Keep PRs small.",
+                },
+                {
+                    "id": "open-ended-temp",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Pause nightly deploys.",
+                    "source": "chat 2026-11-24T10:00:00Z",
+                },
+                {
+                    "id": "naive-temp-expires",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Pause builds.",
+                    "source": "chat 2026-11-24T10:00:00Z",
+                    "expires": "2026-11-30T12:00:00",
+                },
+                {
+                    "id": "uncheckable-wa",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Retry API calls twice.",
+                    "source": "chat 2026-11-24T10:00:00Z",
+                },
+                {
+                    "id": "Bad_ID",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Invalid id format.",
+                    "source": "chat 2026-11-24T10:00:00Z",
+                    "unknown_key": "nope",
+                },
+            ]
+        },
+    )
+    res = rules.check_home(tmp_path, now=NOW)
+    assert res["ok"] is False
+    joined = "\n".join(res["errors"])
+    assert "missing-source.source" in joined
+    assert "open-ended-temp.expires" in joined
+    assert "naive-temp-expires.expires" in joined
+    assert "uncheckable-wa.until_closed" in joined
+    assert "rules[4].id" in joined
+    assert "unknown key(s): unknown_key" in joined
+
+
+def test_check_enforces_temporary_max_ttl_unless_overridden(tmp_path: Path) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "too-long-temp",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Pause merges for a month.",
+                    "source": "chat 2026-11-25T10:00:00Z",
+                    "expires": "2026-12-25T00:00:00Z",
+                },
+                {
+                    "id": "justified-long-temp",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Hold release during holiday freeze.",
+                    "source": "decision-card-200",
+                    "expires": "2026-12-25T00:00:00Z",
+                    "ttl_override": "Owner-approved 30d holiday freeze",
+                },
+            ]
+        },
+    )
+    res = rules.check_home(tmp_path, now=NOW)
+    assert res["ok"] is False
+    assert len(res["errors"]) == 1
+    assert "too-long-temp.expires" in res["errors"][0]
+    assert "exceeds max 14d" in res["errors"][0]
+
+
+def test_check_rejects_duplicate_ids_scope_mismatch_and_supersedes_conflicts(
+    tmp_path: Path,
+) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "dup-rule",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Original global rule.",
+                    "source": "chat 2026-11-01",
+                },
+                {
+                    "id": "new-rule",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Replaces old-rule.",
+                    "source": "chat 2026-11-20",
+                    "supersedes": ["dup-rule"],
+                },
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "beta" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "dup-rule",
+                    "scope": "beta",
+                    "kind": "permanent",
+                    "rule": "Duplicate id in project file.",
+                    "source": "chat 2026-11-15",
+                },
+                {
+                    "id": "wrong-scope",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Global rule placed in project file.",
+                    "source": "chat 2026-11-15",
+                },
+            ]
+        },
+    )
+    res = rules.check_home(tmp_path, now=NOW)
+    assert res["ok"] is False
+    joined = "\n".join(res["errors"])
+    assert "duplicate rule id" in joined
+    assert "expected 'beta' in project file, got 'global'" in joined
+    assert "unresolved supersedes conflict" in joined
+
+
+# ── Inheritance & read-time expiry (`rules.py active`) ───────────────────────
+
+
+def test_active_inherits_global_and_scope_with_read_time_expiry_filtering(
+    tmp_path: Path,
+) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "global-perm",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Keep boards under 4 KB.",
+                    "source": "chat 2026-11-01",
+                },
+                {
+                    "id": "global-temp-expired",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Expired temporary pause.",
+                    "source": "chat 2026-11-10",
+                    "expires": "2026-11-20T00:00:00Z",
+                },
+                {
+                    "id": "global-temp-live",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Active temporary pause.",
+                    "source": "chat 2026-11-24",
+                    "expires": "2026-11-30T00:00:00Z",
+                },
+                {
+                    "id": "other-proj-rule",
+                    "scope": "gamma",
+                    "kind": "permanent",
+                    "rule": "Only for gamma.",
+                    "source": "chat 2026-11-01",
+                },
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "alpha" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "alpha-wa",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Skip slow job on alpha.",
+                    "source": "issue example/alpha#7",
+                    "until_closed": "example/alpha#7",
+                },
+                {
+                    "id": "alpha-temp-expired",
+                    "scope": "alpha",
+                    "kind": "temporary",
+                    "rule": "Expired alpha rule.",
+                    "source": "chat 2026-11-15",
+                    "expires": "2026-11-25T11:59:59Z",
+                },
+            ]
+        },
+    )
+
+    # CLI works with --home after subcommand too
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "active",
+            "--scope",
+            "alpha",
+            "--home",
+            str(tmp_path),
+            "--now",
+            NOW,
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert data["scope"] == "alpha"
+    ids = [r["id"] for r in data["rules"]]
+    assert ids == ["global-perm", "global-temp-live", "alpha-wa"]
+
+
+# ── Pruning (`rules.py prune`) ───────────────────────────────────────────────
+
+
+def test_prune_archives_expired_temp_and_closed_workarounds_and_surfaces_stale_and_sprawl(
+    tmp_path: Path,
+) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-pause",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Pause deploys overnight.",
+                    "source": "chat 2026-11-10",
+                    "expires": "2026-11-20T00:00:00Z",
+                },
+                {
+                    "id": "live-pause",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Keep batch size at 1.",
+                    "source": "chat 2026-11-24",
+                    "expires": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": "stale-perm-confirmed",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Require two reviewers on infra.",
+                    "source": "decision-card-10",
+                    "confirmed_at": "2026-08-01",
+                },
+                {
+                    "id": "stale-perm-from-source",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Run nightly smoke checks.",
+                    "source": "chat 2026-09-01T08:00:00Z",
+                },
+                {
+                    "id": "fresh-perm",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Keep changelog fragments per issue.",
+                    "source": "chat 2026-11-01",
+                    "confirmed_at": "2026-11-15",
+                },
+            ]
+        },
+    )
+    _write_yaml(
+        tmp_path / "projects" / "alpha" / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "wa-closed",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Pin dependency until bug is fixed.",
+                    "source": "chat 2026-11-01",
+                    "until_closed": "example/alpha#12",
+                },
+                {
+                    "id": "wa-open",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Retry flaky step.",
+                    "source": "chat 2026-11-05",
+                    "until_closed": "example/alpha#99",
+                },
+                {
+                    "id": "wa-unreachable",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Workaround on unreachable repo.",
+                    "source": "chat 2026-11-05",
+                    "until_closed": "example/private#5",
+                },
+                {
+                    "id": "wa-condition",
+                    "scope": "alpha",
+                    "kind": "workaround",
+                    "rule": "Keep fallback until kernel 6.12 rollout.",
+                    "source": "chat 2026-11-05",
+                    "until_closed": "kernel >= 6.12 on all runners",
+                },
+            ]
+        },
+    )
+    board = tmp_path / "board.md"
+    board.write_text(
+        "# Board\n\n"
+        "## Standing decisions\n"
+        "- See rules.yml for active standing rules.\n"
+        "- Temporary: do not merge Friday afternoon PRs.\n\n"
+        "## Active\n"
+        "- lead-1\n",
+        encoding="utf-8",
+    )
+
+    def fake_forge(ref: str) -> str:
+        if ref == "example/alpha#12":
+            return "closed"
+        if ref == "example/alpha#99":
+            return "open"
+        raise RuntimeError("HTTP 404")
+
+    # 1. Dry-run writes nothing
+    dry = rules.prune_home(tmp_path, now=NOW, dry_run=True, forge_checker=fake_forge, board=board)
+    assert {item["id"] for item in dry["archived"]} == {"expired-pause", "wa-closed"}
+    assert not (tmp_path / "archive").exists()
+
+    # 2. Real prune archives expired temporary + closed workaround, keeps the rest
+    res = rules.prune_home(tmp_path, now=NOW, dry_run=False, forge_checker=fake_forge, board=board)
+    assert {item["id"] for item in res["archived"]} == {"expired-pause", "wa-closed"}
+    archive_file = tmp_path / "archive" / "rules-2026-11-25.yml"
+    assert archive_file.is_file()
+    archived_data = yaml.safe_load(archive_file.read_text(encoding="utf-8"))
+    assert [r["id"] for r in archived_data["rules"]] == ["expired-pause", "wa-closed"]
+    assert all("archived_at" in r and "archive_reason" in r for r in archived_data["rules"])
+
+    root_after = yaml.safe_load((tmp_path / "rules.yml").read_text(encoding="utf-8"))
+    assert [r["id"] for r in root_after["rules"]] == [
+        "live-pause",
+        "stale-perm-confirmed",
+        "stale-perm-from-source",
+        "fresh-perm",
+    ]
+    alpha_after = yaml.safe_load(
+        (tmp_path / "projects" / "alpha" / "rules.yml").read_text(encoding="utf-8")
+    )
+    assert [r["id"] for r in alpha_after["rules"]] == [
+        "wa-open",
+        "wa-unreachable",
+        "wa-condition",
+    ]
+
+    # Stale permanent rules surfaced (60d+); fresh permanent rule excluded
+    stale_ids = {item["id"] for item in res["stale_permanent"]}
+    assert stale_ids == {"stale-perm-confirmed", "stale-perm-from-source"}
+
+    # Board sprawl flagged only for non-pointer bullet
+    assert len(res["board_sprawl"]) == 1
+    assert "do not merge Friday afternoon PRs" in res["board_sprawl"][0]
+
+    # Unreachable forge lookup reported cleanly without archiving
+    assert len(res["not_reached"]) == 1
+    assert "example/private#5" in res["not_reached"][0]
+
+
+def test_prune_no_forge_skips_github_lookups(tmp_path: Path) -> None:
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "wa-gh",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Keep retry enabled.",
+                    "source": "chat 2026-11-20",
+                    "until_closed": "example/repo#1",
+                }
+            ]
+        },
+    )
+    called: list[str] = []
+    res = rules.prune_home(
+        tmp_path,
+        now=NOW,
+        no_forge=True,
+        forge_checker=lambda ref: called.append(ref) or "closed",
+    )
+    assert called == []
+    assert res["archived"] == []
+    assert res["not_reached"] == []
+
+
+# ── hygiene.py integration ───────────────────────────────────────────────────
+
+
+def test_hygiene_graceful_noop_without_rules_yml(tmp_path: Path) -> None:
+    (tmp_path / "tmp" / "loop").mkdir(parents=True)
+    (tmp_path / "tmp" / "loop" / "chief-of-staff.md").write_text(
+        "# Board\n\n## Standing decisions\n- Legacy prose rule before rules.yml adoption.\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(HYGIENE_SCRIPT),
+            "--home",
+            str(tmp_path),
+            "--today",
+            "2026-11-25",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    rep = json.loads(proc.stdout)
+    assert rep["rules"] == []
+
+
+def test_hygiene_runs_rules_check_and_prune_when_present(tmp_path: Path) -> None:
+    (tmp_path / "tmp" / "loop").mkdir(parents=True)
+    (tmp_path / "tmp" / "loop" / "chief-of-staff.md").write_text(
+        "# Board\n\n## Standing decisions\n- Untyped rule sneaking back in.\n",
+        encoding="utf-8",
+    )
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "expired-temp",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Expired temporary rule.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                },
+                {
+                    "id": "sourceless",
+                    "scope": "global",
+                    "kind": "permanent",
+                    "rule": "Missing source.",
+                },
+            ]
+        },
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(HYGIENE_SCRIPT),
+            "--home",
+            str(tmp_path),
+            "--today",
+            "2026-11-25",
+            "--no-rules-forge",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"},
+    )
+    assert proc.returncode == 1
+    rep = json.loads(proc.stdout)
+    joined = "\n".join(rep["rules"])
+    assert "sourceless.source" in joined
+    assert "archived rule [expired-temp]" in joined
+    assert "Untyped rule sneaking back in." in joined
+    assert (tmp_path / "archive" / "rules-2026-11-25.yml").is_file()

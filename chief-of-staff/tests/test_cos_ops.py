@@ -458,7 +458,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Disabled by default for BOTH read and issue tools
     disabled_ctx = CosOpsContext(home=cos_home, enable_tracker=False, http_json=fake_http)
-    assert len(list_tools(disabled_ctx)) == 10
+    assert len(list_tools(disabled_ctx)) == 12
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
     with pytest.raises(SecurityError, match="disabled"):
@@ -472,7 +472,7 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
-    assert len(list_tools(ctx)) == 12
+    assert len(list_tools(ctx)) == 14
 
     ctx.cos_tracker_read(repo="example/repo", kind="pr", number=42)
     ctx.cos_tracker_issue(
@@ -566,7 +566,7 @@ def test_mcp_server_survives_unexpected_tool_errors_and_cli_subparser_flags(
     rc = cli_main(["tools", "--home", str(cos_home), "--enable-tracker"])
     assert rc == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out) == 12
+    assert len(tools_out) == 14
 
 
 def test_source_contains_zero_shell_or_merge_endpoints() -> None:
@@ -712,7 +712,7 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
 
     scripts_dir = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
     vendored_dir = COS_OPS_SRC / "cos_ops" / "_vendored"
-    for filename in ("cos_values.py", "decisions.py"):
+    for filename in ("cos_values.py", "decisions.py", "rules.py"):
         vendored_src = (
             (vendored_dir / filename)
             .read_text(encoding="utf-8")
@@ -867,3 +867,52 @@ def test_start_gate_sends_the_runner_token_a_restricted_session_holds(
     monkeypatch.setenv("OMNIGENT_API_TOKEN", "explicit-token")
     ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert seen[-1][1]["Authorization"] == "Bearer explicit-token"
+
+
+# ── #5494: typed rule ledger tools (cos_rules_list / cos_rules_active)
+
+
+def test_cos_rules_list_and_active_tools(cos_home: Path) -> None:
+    (cos_home / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: global-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Keep boards short.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: expired-rule\n"
+        "    scope: global\n"
+        "    kind: temporary\n"
+        "    rule: Pause deploys.\n"
+        "    source: chat 2026-11-10\n"
+        "    expires: 2026-11-20T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    proj_dir = cos_home / "projects" / "alpha"
+    proj_dir.mkdir(parents=True)
+    (proj_dir / "rules.yml").write_text(
+        "rules:\n"
+        "  - id: alpha-wa\n"
+        "    scope: alpha\n"
+        "    kind: workaround\n"
+        "    rule: Skip flaky job.\n"
+        "    source: issue example/alpha#9\n"
+        "    until_closed: example/alpha#9\n",
+        encoding="utf-8",
+    )
+
+    ctx = CosOpsContext(home=cos_home)
+    listed = dispatch_tool(ctx, "cos_rules_list", {"now": "2026-11-25T12:00:00Z"})
+    assert listed["errors"] == []
+    assert [r["id"] for r in listed["rules"]] == ["global-rule", "expired-rule", "alpha-wa"]
+
+    active = dispatch_tool(
+        ctx, "cos_rules_active", {"scope": "alpha", "now": "2026-11-25T12:00:00Z"}
+    )
+    assert active["scope"] == "alpha"
+    assert [r["id"] for r in active["rules"]] == ["global-rule", "alpha-wa"]
+
+    # Path traversal in scope is refused by the jail
+    for bad_scope in ("../outside", "alpha/beta", ".."):
+        with pytest.raises(SecurityError, match="Invalid rule scope"):
+            ctx.cos_rules_active(scope=bad_scope)
