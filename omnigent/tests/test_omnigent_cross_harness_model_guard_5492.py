@@ -1,0 +1,383 @@
+"""omnigent_agent.py: harness-aware role default models and cross-harness model guard (#5492)."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
+    FakeOmnigent,
+    no_sleep,
+    omnigent_agent,
+)
+
+
+def _init_repo_with_loop_yml(root: Path, loop_yml: str) -> None:
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    agents_dir = root / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    lines = loop_yml.splitlines(keepends=True)
+    local_lines = [line for line in lines if line.startswith("harnesses:")]
+    repo_lines = [line for line in lines if not line.startswith("harnesses:")]
+    (agents_dir / "loop.yml").write_text("".join(repo_lines))
+    if local_lines:
+        (agents_dir / "loop.local.yml").write_text("".join(local_lines))
+
+
+def _http_501(*_args: object, **_kwargs: object) -> list[str]:
+    err = omnigent_agent.Fail(
+        "GET model-options: HTTP 501 Not Implemented: no configured model for harness 'acp'"
+    )
+    err.status = 501
+    raise err
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("opus", "claude"),
+        ("sonnet", "claude"),
+        ("haiku", "claude"),
+        ("opus[1m]", "claude"),
+        ("claude-opus-5-5", "claude"),
+        ("claude-sonnet-4-6", "claude"),
+        ("claude-haiku-4-5", "claude"),
+        ("gemini-4-neon-medium", "gemini"),
+        ("gemini-helium-medium", "gemini"),
+        ("gemini-2.5-pro", "gemini"),
+        ("helium", "gemini"),
+        ("helium-medium", "gemini"),
+        ("neon", "gemini"),
+        ("neon-high", "gemini"),
+        ("carbon", "gemini"),
+        ("hydrogen", "gemini"),
+        ("argon", "gemini"),
+        ("gpt-6.3-astra", "codex"),
+        ("gpt-6.1-sol", "codex"),
+        ("codex-mini", "codex"),
+        ("o1", "codex"),
+        ("o1-pro", "codex"),
+        ("o3", "codex"),
+        ("o3-mini", "codex"),
+        ("o4-mini", "codex"),
+        ("custom-vendor-model", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_model_family_classification(model: str | None, expected: str) -> None:
+    assert omnigent_agent.model_family(model) == expected
+
+
+@pytest.mark.parametrize(
+    ("agent", "harness", "target_name"),
+    [
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "agy-cloud"),
+        ("antigravity-native-ui", omnigent_agent.AGY_HARNESS, "agy"),
+        ("codex", "codex-native", "codex"),
+    ],
+)
+@pytest.mark.parametrize("as_lead", [True, False])
+def test_role_default_opus_fails_fast_for_non_claude_harnesses_without_fallback(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    harness: str,
+    target_name: str,
+    as_lead: bool,
+) -> None:
+    """When loop.yml sets lead.model/worker.model: opus and no compatible default exists for the
+    target harness, start() refuses pre-launch and names --model without booting any session/VM."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo_with_loop_yml(
+        repo,
+        "harnesses: [claude, agy, codex]\n"
+        "agents:\n"
+        "  lead:\n"
+        "    model: opus\n"
+        "  worker:\n"
+        "    model: opus\n",
+    )
+    og = FakeOmnigent()
+    og.harnesses = {agent: harness}
+    monkeypatch.setattr(og, "models", _http_501)
+
+    with pytest.raises(omnigent_agent.Fail) as exc_info:
+        omnigent_agent.start(
+            og,
+            agent,
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            None if as_lead else role_file("worker.md"),
+            0,
+            top_level=as_lead,
+            workspace=str(repo),
+            permission_mode=omnigent_agent.BYPASS
+            if harness == omnigent_agent.AGY_HARNESS and not as_lead
+            else None,
+        )
+    msg = str(exc_info.value)
+    assert "opus" in msg
+    assert target_name in msg
+    assert "--model" in msg
+    assert not og.sessions
+
+
+@pytest.mark.parametrize(
+    ("agent", "harness", "expected_model"),
+    [
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "gemini-4-neon-medium"),
+        ("antigravity-native-ui", omnigent_agent.AGY_HARNESS, "gemini-helium-medium"),
+        ("codex", "codex-native", "gpt-6.3-astra"),
+    ],
+)
+def test_role_default_opus_falls_back_to_harness_fallback_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    harness: str,
+    expected_model: str,
+) -> None:
+    """When loop.yml sets lead.model: opus with harness-specific fallback entries, starting
+    agy-cloud, agy, or codex without --model uses that harness's own fallback model, never opus."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo_with_loop_yml(
+        repo,
+        "harnesses: [claude, agy, codex]\n"
+        "agents:\n"
+        "  lead:\n"
+        "    model: opus\n"
+        "    effort: high\n"
+        "    fallback:\n"
+        "      - {harness: agy-cloud, model: gemini-4-neon-medium}\n"
+        "      - {harness: agy, model: gemini-helium-medium}\n"
+        "      - {harness: codex, model: gpt-6.3-astra, effort: high}\n",
+    )
+    og = FakeOmnigent()
+    og.harnesses = {agent: harness}
+    og.listed = [expected_model]
+    monkeypatch.setattr(
+        og,
+        "models",
+        _http_501 if agent == "agy-cloud" else (lambda *_a, **_k: [expected_model]),
+    )
+
+    sid, _ = omnigent_agent.start(
+        og,
+        agent,
+        "lead-title",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        top_level=True,
+        workspace=str(repo),
+    )
+    assert og.overrides[sid] == expected_model
+    assert og.overrides[sid] != "opus"
+    if agent in ("agy-cloud", "antigravity-native-ui"):
+        assert og.efforts[sid] is None
+    else:
+        assert og.efforts[sid] == "high"
+
+
+def test_role_default_opus_falls_back_to_cloud_pool_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When loop.yml sets lead.model: opus and cloud.pools.agy-cloud configures a Gemini model,
+    starting agy-cloud without --model falls back to the pool's compatible default model."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo_with_loop_yml(
+        repo,
+        "harnesses: [claude, agy]\n"
+        "agents:\n"
+        "  lead:\n"
+        "    model: opus\n"
+        "cloud:\n"
+        "  pools:\n"
+        "    agy-cloud:\n"
+        "      soft_cap: 5\n"
+        "      model: gemini-4-neon-medium\n",
+    )
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    monkeypatch.setattr(og, "models", _http_501)
+
+    sid, _ = omnigent_agent.start(
+        og,
+        "agy-cloud",
+        "lead-title",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        top_level=True,
+        workspace=str(repo),
+    )
+    assert og.overrides[sid] == "gemini-4-neon-medium"
+
+
+@pytest.mark.parametrize(
+    ("agent", "harness", "bad_model", "target_name"),
+    [
+        # Claude models refused on agy-cloud / agy / codex
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "opus", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "sonnet", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "haiku", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "claude-opus-5-5", "agy-cloud"),
+        ("antigravity-native-ui", omnigent_agent.AGY_HARNESS, "opus", "agy"),
+        ("codex", "codex-native", "opus", "codex"),
+        ("codex", "codex-native", "claude-sonnet-4-6", "codex"),
+        # Gemini / Antigravity models refused on claude / claude-cloud / codex
+        ("claude", "claude-native", "gemini-4-neon-medium", "claude"),
+        ("claude-cloud", omnigent_agent.CLOUD_HARNESS, "gemini-helium-medium", "claude-cloud"),
+        ("claude", "claude-native", "helium-medium", "claude"),
+        ("claude", "claude-native", "neon-high", "claude"),
+        ("claude", "claude-native", "carbon", "claude"),
+        ("claude", "claude-native", "hydrogen", "claude"),
+        ("claude", "claude-native", "argon", "claude"),
+        ("codex", "codex-native", "gemini-4-neon-medium", "codex"),
+        # OpenAI / Codex models refused on claude / claude-cloud / agy / agy-cloud
+        ("claude", "claude-native", "gpt-6.3-astra", "claude"),
+        ("claude-cloud", omnigent_agent.CLOUD_HARNESS, "o3-mini", "claude-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "gpt-6.3-astra", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "codex-mini", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "o1-pro", "agy-cloud"),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "o4-mini", "agy-cloud"),
+        ("antigravity-native-ui", omnigent_agent.AGY_HARNESS, "gpt-6.3-astra", "agy"),
+    ],
+)
+def test_explicit_incompatible_model_fails_fast_even_without_host_model_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    harness: str,
+    bad_model: str,
+    target_name: str,
+) -> None:
+    """Explicit --model from another vendor family is refused pre-launch even when the host has
+    no model list (HTTP 501), naming both the model and target harness."""
+    og = FakeOmnigent()
+    og.harnesses = {agent: harness}
+    models_called = False
+
+    def fail_if_called(*_a: object, **_k: object) -> list[str]:
+        nonlocal models_called
+        models_called = True
+        return _http_501()
+
+    monkeypatch.setattr(og, "models", fail_if_called)
+
+    with pytest.raises(omnigent_agent.Fail) as exc_info:
+        omnigent_agent.start(
+            og,
+            agent,
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            None,
+            0,
+            model=bad_model,
+        )
+    msg = str(exc_info.value)
+    assert bad_model in msg
+    assert target_name in msg
+    assert not og.sessions
+    assert not models_called
+
+
+@pytest.mark.parametrize(
+    ("agent", "harness", "good_model", "no_model_list"),
+    [
+        ("claude", "claude-native", "opus", False),
+        ("claude-cloud", omnigent_agent.CLOUD_HARNESS, "opus", True),
+        ("antigravity-native-ui", omnigent_agent.AGY_HARNESS, "gemini-4-neon-medium", False),
+        ("agy-cloud", omnigent_agent.AGY_CLOUD_HARNESS, "gemini-4-neon-medium", True),
+        ("codex", "codex-native", "gpt-6.3-astra", False),
+    ],
+)
+def test_valid_same_family_models_succeed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    harness: str,
+    good_model: str,
+    no_model_list: bool,
+) -> None:
+    """Valid same-family models continue to launch normally on native and cloud harnesses."""
+    og = FakeOmnigent()
+    og.harnesses = {agent: harness}
+    og.listed = [good_model]
+    if no_model_list:
+        monkeypatch.setattr(og, "models", _http_501)
+
+    sid, _ = omnigent_agent.start(
+        og,
+        agent,
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        model=good_model,
+    )
+    assert og.overrides[sid] == good_model
+
+
+def test_agy_cloud_validates_against_host_info_available_models_on_501(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When /model-options returns 501 for agy-cloud but host info exposes available models for
+    acp:agy-cloud, start() validates against that list and refuses unlisted models pre-launch."""
+    og = FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    og.host_rows = [
+        {
+            "host_id": og.host_id,
+            "name": "host",
+            "status": "online",
+            "harness_models": {
+                omnigent_agent.AGY_CLOUD_HARNESS: [
+                    "gemini-4-neon-medium",
+                    "gemini-helium-medium",
+                ]
+            },
+        }
+    ]
+    monkeypatch.setattr(og, "models", _http_501)
+
+    # Listed Gemini model succeeds
+    sid, _ = omnigent_agent.start(
+        og,
+        "agy-cloud",
+        "t",
+        "do X",
+        tmp_path / "r.md",
+        None,
+        0,
+        model="gemini-4-neon-medium",
+    )
+    assert og.overrides[sid] == "gemini-4-neon-medium"
+
+    # Unlisted Gemini model is refused pre-launch against the host info list
+    with pytest.raises(omnigent_agent.Fail, match="lists no such model"):
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            "t2",
+            "do X",
+            tmp_path / "r2.md",
+            None,
+            0,
+            model="gemini-nonexistent",
+        )
+    assert len(og.sessions) == 1

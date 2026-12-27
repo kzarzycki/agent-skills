@@ -2929,7 +2929,9 @@ class Omnigent:
         default with no error, so ``start`` refuses one."""
         found = self.model_options(name, host_id)
         ids = [str(i) for r in found["models"] for i in (r.get("id"), r.get("model")) if i]
-        return list(dict.fromkeys(ids + [str(i) for i in found.get("routable_models") or []]))
+        extra = [str(i) for i in found.get("routable_models") or []]
+        extra += _extract_model_ids(found.get("available_models"))
+        return list(dict.fromkeys(ids + extra))
 
     def model_options(self, name: str, host_id: str | None = None) -> dict:
         """The model picker of agent ``name``'s harness on the host it would run on, its ``models``
@@ -8104,6 +8106,211 @@ def family_alias(
     return family
 
 
+_CLAUDE_MODEL_RE = re.compile(r"^(?:claude(?:[-_.]|$)|(?:opus|sonnet|haiku)(?:[-_.\[]|$))")
+_GEMINI_MODEL_RE = re.compile(r"^(?:gemini(?:[-_.]|$)|helium|neon|carbon|hydrogen|argon)")
+_CODEX_MODEL_RE = re.compile(r"^(?:gpt[-_.]|codex(?:[-_.]|$)|o[134](?:$|[-_.\da-z]))")
+
+
+def model_family(model: str | None) -> str:
+    """The vendor model family a model id belongs to (`claude`, `gemini`, `codex`), else ''."""
+    low = (model or "").strip().lower()
+    if not low:
+        return ""
+    if _CLAUDE_MODEL_RE.match(low):
+        return "claude"
+    if _GEMINI_MODEL_RE.match(low):
+        return "gemini"
+    if _CODEX_MODEL_RE.match(low):
+        return "codex"
+    return ""
+
+
+def target_harness_family(agent: str, harness: str = "") -> str:
+    """The expected model family for `agent`/`harness` (`claude`, `gemini`, `codex`), else ''."""
+    for candidate in (harness, agent):
+        if not candidate:
+            continue
+        bare = re.match(r"[^/,\s]*", candidate.strip())[0].lower().removeprefix("acp:")  # type: ignore[index]
+        if bare in LOOP_CONFIG.HARNESS_IDS["claude"]:
+            return "claude"
+        if bare in LOOP_CONFIG.HARNESS_IDS["agy"]:
+            return "gemini"
+        if bare in LOOP_CONFIG.HARNESS_IDS["codex"]:
+            return "codex"
+        canonical = harness_for(candidate)
+        if canonical in ("claude", "claude-cloud"):
+            return "claude"
+        if canonical in ("agy", "agy-cloud"):
+            return "gemini"
+        if canonical == "codex":
+            return "codex"
+    return ""
+
+
+def model_compatible_with_harness(model: str, agent: str, harness: str = "") -> bool:
+    """Whether `model` belongs to a model family compatible with `agent`/`harness`.
+    Returns True when either the model family or the target harness family is unknown."""
+    mf = model_family(model)
+    hf = target_harness_family(agent, harness)
+    if not mf or not hf:
+        return True
+    return mf == hf
+
+
+def refuse_incompatible_model(
+    model: str, agent: str, harness: str = "", source: str = "model"
+) -> None:
+    """Refuse a model from another vendor family pre-launch, naming both the model and target harness."""
+    if model_compatible_with_harness(model, agent, harness):
+        return
+    mf = model_family(model)
+    target = harness_for(harness) or harness_for(agent) or agent
+    raise Fail(
+        f"{source}: model {model!r} ({mf}) is incompatible with harness {target} ({agent});"
+        f" pass a compatible --model for {target}"
+    )
+
+
+def _extract_model_ids(raw: Any) -> list[str]:
+    """Extract string model ids from a list of model strings or model-option dicts."""
+    if not isinstance(raw, list):
+        return []
+    ids: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            ids.append(item.strip())
+        elif isinstance(item, dict):
+            for key in ("id", "model"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    ids.append(val.strip())
+    return list(dict.fromkeys(ids))
+
+
+def _host_harness_models(og: Omnigent, agent: str, harness: str, host_id: str | None) -> list[str]:
+    """Check server agent record and `/v1/hosts` info for available models when `/model-options`
+    is unsupported (e.g., `agy-cloud`), returning [] when none are exposed."""
+    if hasattr(og, "record"):
+        with contextlib.suppress(Fail, KeyError, TypeError, AttributeError):
+            rec = og.record(agent)
+            if isinstance(rec, dict):
+                for key in ("available_models", "models", "model_options"):
+                    if found := _extract_model_ids(rec.get(key)):
+                        return found
+    target_host = host_id or getattr(og, "host_id", None)
+    keys = tuple(dict.fromkeys(k for k in (harness, harness.removeprefix("acp:"), agent) if k))
+    with contextlib.suppress(Fail, KeyError, TypeError, AttributeError):
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if target_host and row.get("host_id") not in (target_host, None):
+                continue
+            for container_key in (
+                "harness_models",
+                "available_models",
+                "harnesses",
+                "configured_harnesses",
+            ):
+                container = row.get(container_key)
+                if not isinstance(container, dict):
+                    continue
+                for k in keys:
+                    entry = container.get(k)
+                    if isinstance(entry, list):
+                        if found := _extract_model_ids(entry):
+                            return found
+                    elif isinstance(entry, dict):
+                        for sub in ("available_models", "models", "model_options"):
+                            if found := _extract_model_ids(entry.get(sub)):
+                                return found
+    return []
+
+
+def _resolve_model_for_harness(
+    got: dict[str, tuple[Any, str]],
+    config: Any,
+    agent: str,
+    harness: str,
+    *,
+    explicit_model: str | None,
+    explicit_effort: str | None,
+) -> dict[str, tuple[Any, str]]:
+    """Apply a role's default model from `loop.yml` only when it belongs to the harness being
+    started; otherwise fall back to a compatible harness-specific default (`fallback` or
+    `cloud.pools`), or fail fast naming `--model` before launch (#5492)."""
+    if explicit_model:
+        return got
+    target = harness_for(harness) or harness_for(agent) or agent
+    target_fam = target_harness_family(agent, harness)
+    role_model, role_source = got["model"]
+    role_harness = got.get("harness", (None, ""))[0]
+    role_harness_fam = target_harness_family(role_harness, role_harness) if role_harness else ""
+
+    incompatible = bool(
+        role_model
+        and (
+            not model_compatible_with_harness(str(role_model), agent, harness)
+            or (role_harness_fam and target_fam and role_harness_fam != target_fam)
+        )
+    )
+
+    def _find_harness_default() -> tuple[bool, str | None, str | None, str]:
+        fallback_entries, fb_layer = got.get("fallback", (None, ""))
+        for entry in fallback_entries or []:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("harness") != target:
+                continue
+            fb_model = entry.get("model")
+            if fb_model is None:
+                return True, None, entry.get("effort"), f"{fb_layer} fallback"
+            if model_compatible_with_harness(str(fb_model), agent, harness):
+                return True, str(fb_model), entry.get("effort"), f"{fb_layer} fallback"
+        for pool in configured_cloud_pools(config):
+            matches_pool = target in (
+                pool.name,
+                harness_for(pool.harness_id),
+                harness_for(pool.agent),
+            ) or (harness and harness == pool.harness_id)
+            if (
+                matches_pool
+                and pool.model
+                and model_compatible_with_harness(str(pool.model), agent, harness)
+            ):
+                return True, str(pool.model), pool.effort, pool.source or "cloud.pools"
+        return False, None, None, ""
+
+    if incompatible:
+        found, fb_model, fb_effort, fb_source = _find_harness_default()
+        if found:
+            updated = dict(got)
+            updated["model"] = (fb_model, fb_source if fb_model else "harness")
+            updated["effort"] = (
+                (explicit_effort, "flag")
+                if explicit_effort
+                else (fb_effort, fb_source if fb_effort else "harness")
+            )
+            return updated
+        mf = model_family(str(role_model)) or role_harness_fam or "another harness"
+        raise Fail(
+            f"{role_source} model {role_model!r} ({mf}) is incompatible with harness {target}"
+            f" ({agent}), and loop.yml sets no compatible default model for {target}:"
+            f" pass --model <id> or configure a default for {target} in loop.yml"
+        )
+
+    if not role_model:
+        found, fb_model, fb_effort, fb_source = _find_harness_default()
+        if found and fb_model:
+            updated = dict(got)
+            updated["model"] = (fb_model, fb_source)
+            if not explicit_effort and not got["effort"][0] and fb_effort:
+                updated["effort"] = (fb_effort, fb_source)
+            return updated
+
+    return got
+
+
 def granted_mode(info: dict) -> str:
     """The permission mode session record ``info`` says the session got: the server's own
     ``permission_mode`` field (a cloud session's), else its ``omnigent.acp.permission_mode`` label
@@ -8268,6 +8475,15 @@ def start(
         got["effort"] = (
             (effort, "flag") if effort else (own_effort, own_source if own_effort else "harness")
         )
+    else:
+        got = _resolve_model_for_harness(
+            got,
+            config,
+            agent,
+            harness,
+            explicit_model=model,
+            explicit_effort=effort,
+        )
     (chosen, source), (picked, effort_source) = got["model"], got["effort"]
     print(
         f"model: {chosen or 'the harness default'} (from {source}), effort:"
@@ -8277,6 +8493,7 @@ def start(
     model = chosen
     source = f"{source} model"
     if chosen:
+        refuse_incompatible_model(chosen, agent, harness, source)
         try:
             listed = og.models(agent, host_id)
         except Fail as e:
@@ -8285,13 +8502,15 @@ def start(
                 raise Fail(
                     f"{source}: can't read {agent}'s model list ({e}), so can't check it"
                 ) from e
-            # An ACP agent's catalog comes from its own session/new, which the host can't ask
-            # before a session exists; the agent refuses or ignores an id it doesn't take.
-            print(
-                f"{source}: the host has no model list for {agent}; passing it unchecked",
-                file=sys.stderr,
-            )
-            listed = [chosen]
+            listed = _host_harness_models(og, agent, harness, host_id)
+            if not listed:
+                # An ACP agent's catalog comes from its own session/new, which the host can't ask
+                # before a session exists; the agent refuses or ignores an id it doesn't take.
+                print(
+                    f"{source}: the host has no model list for {agent}; passing it unchecked",
+                    file=sys.stderr,
+                )
+                listed = [chosen]
         try:
             named = family_alias(og, agent, chosen, listed, host_id)
         except Fail as e:
