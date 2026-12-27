@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.207 - 2026-12-27
+
+- `omnigent_agent.py`: allow `start --role verifier` to launch a fresh Codex pass on an unchanged PR head when every earlier Codex session on that head is archived, every recorded Codex verdict on that head has a valid timestamp with the latest ending `SATISFIED: no` (never `SATISFIED: yes`, including `same-family`), and a newly created (`created_at`) trusted non-verifier PR evidence comment (`## Evidence`, `Manual:`, `Evidence:`, or `Proof:`) was posted strictly after every verdict timestamp and strictly after every earlier completed session's valid `created_at`, failing closed on missing/invalid session timestamps or incomplete/unreadable PR metadata (#5470).
+
 ## 0.37.206 - 2026-12-27
 
 - No changes in this package; bumped in lockstep.
