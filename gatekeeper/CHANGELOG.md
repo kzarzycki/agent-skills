@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.203 - 2026-12-27
+
+- gatekeeper: `pre_land_run()` now ensures pinned deployed pack files listed in `apm.lock.yaml` are present in the throwaway `batch_tree` worktree before running `land.pre_land` (copying matching pinned files and `apm_modules` from the caller checkout when locks match, else installing via the repo's install script or `apm install --frozen`), so `skills: installed` repos whose `post-checkout` hook skips under `CI=true` no longer fail `pre_land` while repos without `apm.lock.yaml` or with committed skills remain unaffected (#5474).
+
 ## 0.37.202 - 2026-12-26
 
 - gatekeeper: `precommit_hook_line()` now honors `default_install_hook_types` in `.pre-commit-config.yaml`, checking every configured hook under `git rev-parse --git-path hooks/<type>` and running plain `pre-commit install` when any is missing while preserving the `PRECOMMIT_INSTALL` fallback when the key is absent or invalid (#5471).
