@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_CHUNK_LIMIT,
@@ -9,26 +11,39 @@ import {
   rd1 as globalRd1,
 } from "../skills/omnigent-agents/scripts/host_read.mjs";
 
+const HELPER_PATH = fileURLToPath(
+  new URL("../skills/omnigent-agents/scripts/host_read.mjs", import.meta.url),
+);
+
 const SAMPLE_HOSTS = [
   {
     host_id: "h-alpha",
     name: "alpha",
     status: "online",
-    running_sessions: 2,
+    running_sessions_count: 3,
+    running_sessions: 99,
     resources: { load_1m: 0.75, mem_available_mb: 8192 },
   },
   {
     host_id: "h-beta",
     name: "beta",
     status: "online",
-    running: 1,
+    running_sessions_count: 0,
+    running_sessions: 5,
     res: { load_1m: 1.5, mem_available_mb: 4096 },
+  },
+  {
+    host_id: "h-delta",
+    name: "delta",
+    status: "online",
+    running_sessions: 2,
+    resources: { load_1m: 0.25, mem_available_mb: 16384 },
   },
   {
     host_id: "h-gamma",
     name: "gamma",
     status: "offline",
-    running_sessions: 0,
+    running_sessions_count: 0,
     resources: { load_1m: 0.0, mem_available_mb: 0 },
   },
 ];
@@ -85,7 +100,7 @@ function makeTools(overrides = {}) {
   return { tools, calls };
 }
 
-test("hostRows calls sys_host_list({ compact: true }) and normalizes shapes", async () => {
+test("hostRows calls sys_host_list({ compact: true }), normalizes shapes, and rejects unrecognized replies", async () => {
   for (const response of [
     SAMPLE_HOSTS,
     { hosts: SAMPLE_HOSTS },
@@ -99,8 +114,10 @@ test("hostRows calls sys_host_list({ compact: true }) and normalizes shapes", as
     assert.deepEqual(calls.list, [{ compact: true }]);
   }
 
-  const { tools: nullTools } = makeTools({ hostsResponse: null });
-  assert.deepEqual(await createHostReaders(nullTools).hostRows(), []);
+  for (const badResponse of [null, undefined, "not-an-object", 42, { unexpected: true }]) {
+    const { tools: badTools } = makeTools({ hostsResponse: badResponse });
+    await assert.rejects(() => createHostReaders(badTools).hostRows(), /unrecognized response/i);
+  }
 
   const { tools: errTools } = makeTools({ hostsResponse: { error: "server down" } });
   await assert.rejects(
@@ -207,7 +224,7 @@ test("rd1 stops cleanly when next_offset does not advance (next_offset <= offset
   assert.equal(readCount, 2);
 });
 
-test("rd / readHostFiles reads in parallel and isolates per-path failures", async () => {
+test("rd / readHostFiles reads in parallel with deterministic barrier and isolates per-path failures", async () => {
   const large = "X".repeat(DEFAULT_CHUNK_LIMIT + 512);
   const files = new Map([
     ["h-alpha:/workspace/one.txt", "first"],
@@ -216,13 +233,25 @@ test("rd / readHostFiles reads in parallel and isolates per-path failures", asyn
 
   let inFlight = 0;
   let maxInFlight = 0;
+  let arrived = 0;
+  let releaseBarrier;
+  const barrier = new Promise((resolve) => {
+    releaseBarrier = resolve;
+  });
+
   const base = makeTools({ files });
   const tools = {
     ...base.tools,
     sys_host_read_file: async (args) => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      if ((args.offset ?? 0) === 0 && arrived < 3) {
+        arrived += 1;
+        if (arrived === 3) {
+          releaseBarrier();
+        }
+        await barrier;
+      }
       try {
         return await base.tools.sys_host_read_file(args);
       } finally {
@@ -240,7 +269,7 @@ test("rd / readHostFiles reads in parallel and isolates per-path failures", asyn
   );
 
   assert.equal(base.calls.list.length, 1, "cold cache should resolve host once before Promise.all");
-  assert.ok(maxInFlight >= 2, `expected parallel reads, max in-flight was ${maxInFlight}`);
+  assert.equal(maxInFlight, 3, `expected all 3 reads in flight concurrently, got ${maxInFlight}`);
   assert.equal(out["/workspace/one.txt"], "first");
   assert.equal(out["/workspace/big.txt"], large);
   assert.equal(typeof out["/workspace/missing.txt"], "object");
@@ -252,11 +281,13 @@ test("rd / readHostFiles reads in parallel and isolates per-path failures", asyn
   assert.deepEqual(await api.rd("alpha"), {});
 });
 
-test("has checks path existence without throwing on missing files", async () => {
+test("has distinguishes missing paths from gateway and invalid-path inspection errors", async () => {
   const files = new Map([["h-alpha:/workspace/present.md", "ok"]]);
   const inspectMap = new Map([
     ["h-alpha:/workspace/err-missing.md", { error: "ENOENT: not found" }],
     ["h-alpha:/workspace/meta-only", { path: "/workspace/meta-only", is_git_repo: true }],
+    ["h-alpha:/workspace/gateway-err", { error: "502 bad gateway" }],
+    ["h-alpha:relative/path.md", { error: "path must be absolute" }],
   ]);
   const { tools, calls } = makeTools({ files, inspectMap });
   const api = createHostReaders(tools);
@@ -270,7 +301,11 @@ test("has checks path existence without throwing on missing files", async () => 
     path: "/workspace/present.md",
   });
 
-  // Thrown not-found error also returns false; unknown host still throws
+  // Returned non-missing errors must throw rather than silently returning false
+  await assert.rejects(() => api.has("alpha", "/workspace/gateway-err"), /502 bad gateway/);
+  await assert.rejects(() => api.has("alpha", "relative/path.md"), /path must be absolute/);
+
+  // Thrown not-found error also returns false; gateway/unknown-host errors still throw
   const { tools: throwingTools } = makeTools({
     sys_host_inspect_workspace: async ({ path }) => {
       if (path === "/workspace/boom") {
@@ -285,7 +320,7 @@ test("has checks path existence without throwing on missing files", async () => 
   await assert.rejects(() => throwingApi.has("ghost", "/workspace/gone"), /Unknown host "ghost"/);
 });
 
-test("hostLoad returns concise { name, status, running, res } for online hosts only", async () => {
+test("hostLoad reads canonical running_sessions_count first (preserving 0) for online hosts only", async () => {
   const { tools } = makeTools();
   const api = createHostReaders(tools);
 
@@ -294,32 +329,173 @@ test("hostLoad returns concise { name, status, running, res } for online hosts o
     {
       name: "alpha",
       status: "online",
-      running: 2,
+      running: 3,
       res: { load_1m: 0.75, mem_available_mb: 8192 },
     },
     {
       name: "beta",
       status: "online",
-      running: 1,
+      running: 0,
       res: { load_1m: 1.5, mem_available_mb: 4096 },
+    },
+    {
+      name: "delta",
+      status: "online",
+      running: 2,
+      res: { load_1m: 0.25, mem_available_mb: 16384 },
     },
   ]);
 });
 
-test("top-level exports bind lazily to globalThis tools", async () => {
+test("createHostReaders resolves mcp__omnigent__sys_host_* bindings and works in code-mode REPL without import", async () => {
+  const files = new Map([["h-alpha:/workspace/repl.txt", "from-repl"]]);
+  const { tools } = makeTools({ files });
+  const prefixedTools = {
+    mcp__omnigent__sys_host_list: tools.sys_host_list,
+    mcp__omnigent__sys_host_read_file: tools.sys_host_read_file,
+    mcp__omnigent__sys_host_inspect_workspace: tools.sys_host_inspect_workspace,
+  };
+
+  const api = createHostReaders(prefixedTools);
+  assert.equal(await api.hostId("alpha"), "h-alpha");
+  assert.equal(await api.rd1("alpha", "/workspace/repl.txt"), "from-repl");
+  assert.equal(await api.has("alpha", "/workspace/repl.txt"), true);
+  assert.equal((await api.hostLoad())[0].running, 3);
+
+  // Code-mode REPL loading without ES `import`
+  const src = fs.readFileSync(HELPER_PATH, "utf8").replace(/^export\s+/gm, "");
+  const { createHostReaders: replCreate } = new Function(
+    `${src}\nreturn { createHostReaders };`,
+  )();
+  const replApi = replCreate(prefixedTools);
+  assert.equal(await replApi.rd1("alpha", "/workspace/repl.txt"), "from-repl");
+  assert.equal(await replApi.has("alpha", "/workspace/missing.txt"), false);
+});
+
+test("decodes MCP envelopes ({ content: [...] } and [{ type: 'text', text }]) across all helpers", async () => {
+  const files = new Map([
+    ["h-alpha:/workspace/a.txt", "alpha-data"],
+    ["h-alpha:/workspace/b.txt", "beta-data"],
+  ]);
+
+  const wrapEnvelope = (payload) => ({
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+  });
+  const wrapBlocks = (payload) => [{ type: "text", text: JSON.stringify(payload) }];
+
+  for (const [label, wrap] of [
+    ["envelope", wrapEnvelope],
+    ["blocks", wrapBlocks],
+  ]) {
+    const base = makeTools({ files });
+    const wrappedTools = {
+      mcp__omnigent__sys_host_list: async (args) => wrap(await base.tools.sys_host_list(args)),
+      mcp__omnigent__sys_host_read_file: async (args) =>
+        wrap(await base.tools.sys_host_read_file(args)),
+      mcp__omnigent__sys_host_inspect_workspace: async (args) =>
+        wrap(await base.tools.sys_host_inspect_workspace(args)),
+    };
+    const api = createHostReaders(wrappedTools);
+
+    assert.equal((await api.hostRows()).length, SAMPLE_HOSTS.length, `${label}: hostRows`);
+    assert.equal(await api.rd1("alpha", "/workspace/a.txt"), "alpha-data", `${label}: rd1`);
+    assert.deepEqual(
+      await api.rd("alpha", "/workspace/a.txt", "/workspace/b.txt"),
+      { "/workspace/a.txt": "alpha-data", "/workspace/b.txt": "beta-data" },
+      `${label}: rd`,
+    );
+    assert.equal(await api.has("alpha", "/workspace/a.txt"), true, `${label}: has true`);
+    assert.equal(await api.has("alpha", "/workspace/nope.txt"), false, `${label}: has false`);
+    assert.equal((await api.hostLoad())[1].running, 0, `${label}: hostLoad`);
+  }
+
+  // isError: true envelopes and unrecognized replies throw clear errors
+  const { tools: isErrListTools } = makeTools({
+    sys_host_list: async () => ({
+      content: [{ type: "text", text: "daemon unavailable" }],
+      isError: true,
+    }),
+  });
+  await assert.rejects(
+    () => createHostReaders(isErrListTools).hostRows(),
+    /sys_host_list failed: daemon unavailable/,
+  );
+
+  const { tools: isErrReadTools } = makeTools({
+    sys_host_read_file: async () => ({
+      content: [{ type: "text", text: "permission denied" }],
+      isError: true,
+    }),
+    sys_host_inspect_workspace: async ({ path }) => {
+      if (path === "/workspace/missing") {
+        return { content: [{ type: "text", text: "ENOENT: not found" }], isError: true };
+      }
+      return { content: [{ type: "text", text: "502 bad gateway" }], isError: true };
+    },
+  });
+  const isErrApi = createHostReaders(isErrReadTools);
+  await assert.rejects(() => isErrApi.rd1("alpha", "/workspace/secret"), /permission denied/);
+  const rdOut = await isErrApi.rd("alpha", "/workspace/secret");
+  assert.match(rdOut["/workspace/secret"].error, /permission denied/);
+  assert.equal(await isErrApi.has("alpha", "/workspace/missing"), false);
+  await assert.rejects(() => isErrApi.has("alpha", "/workspace/err"), /502 bad gateway/);
+
+  // Unrecognized/non-object/malformed MCP replies must throw rather than returning empty values
+  for (const badPayload of [
+    null,
+    "raw-string",
+    { unexpected: true },
+    { content: [{ type: "text", text: "not-json" }] },
+    { content: [] },
+    [{ type: "image", data: "abc" }],
+  ]) {
+    const { tools: badReadTools } = makeTools({
+      sys_host_read_file: async () => badPayload,
+      sys_host_inspect_workspace: async () => badPayload,
+    });
+    const badApi = createHostReaders(badReadTools);
+    await assert.rejects(
+      () => badApi.rd1("alpha", "/workspace/x.txt"),
+      /unrecognized|invalid JSON|without a text payload/i,
+    );
+    if (badPayload && typeof badPayload === "object" && "unexpected" in badPayload) {
+      // Plain object without error/exists is treated as metadata-only by has()
+      continue;
+    }
+    await assert.rejects(
+      () => badApi.has("alpha", "/workspace/x.txt"),
+      /unrecognized|invalid JSON|without a text payload/i,
+    );
+  }
+});
+
+test("top-level exports bind lazily to globalThis and globalThis.tools (prefixed and unprefixed)", async () => {
   const files = new Map([["h-alpha:/workspace/hi.txt", "hi"]]);
   const { tools } = makeTools({ files });
   const saved = {
+    tools: globalThis.tools,
     sys_host_list: globalThis.sys_host_list,
     sys_host_read_file: globalThis.sys_host_read_file,
     sys_host_inspect_workspace: globalThis.sys_host_inspect_workspace,
+    mcp__omnigent__sys_host_list: globalThis.mcp__omnigent__sys_host_list,
+    mcp__omnigent__sys_host_read_file: globalThis.mcp__omnigent__sys_host_read_file,
+    mcp__omnigent__sys_host_inspect_workspace: globalThis.mcp__omnigent__sys_host_inspect_workspace,
   };
   try {
     clearHostCache();
+    globalThis.tools = {
+      mcp__omnigent__sys_host_list: tools.sys_host_list,
+      mcp__omnigent__sys_host_read_file: tools.sys_host_read_file,
+      mcp__omnigent__sys_host_inspect_workspace: tools.sys_host_inspect_workspace,
+    };
+    assert.equal(await globalHostId("alpha"), "h-alpha");
+    assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
+
+    clearHostCache();
+    delete globalThis.tools;
     globalThis.sys_host_list = tools.sys_host_list;
     globalThis.sys_host_read_file = tools.sys_host_read_file;
     globalThis.sys_host_inspect_workspace = tools.sys_host_inspect_workspace;
-
     assert.equal(await globalHostId("alpha"), "h-alpha");
     assert.equal(await globalRd1("alpha", "/workspace/hi.txt"), "hi");
   } finally {

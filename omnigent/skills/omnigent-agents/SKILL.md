@@ -1,6 +1,8 @@
 ---
 name: omnigent-agents
 description: The Omnigent backend of orchestrating-agents - start, message, wait on, watch, approve, broadcast, list and close Omnigent sessions with omnigent_agent.py, with reports and questions as files. Use when orchestrating-agents' backend is omnigent, or when a script needs omnigent_agent.py's signature, wait-until or capacity.
+metadata:
+  requires: "python3 node"
 ---
 
 # Orchestrating with Omnigent
@@ -77,13 +79,32 @@ itself; it does not end its work while one is still out.
 
 **Reading remote hosts without SSH.** Prefer Omnigent's host MCP tools (`sys_host_list`,
 `sys_host_read_file`, `sys_host_inspect_workspace`) over SSH whenever reading remote files,
-checking path existence, or inspecting host load. In code-mode REPLs and Node scripts, import
-`scripts/host_read.mjs` (or call `createHostReaders(tools)` with explicit bindings): `rd1(host,
-path)` / `readHostFile` transparently reassembles files larger than 64 KB via `next_offset`,
-`rd(host, ...paths)` / `readHostFiles` reads multiple paths in parallel while isolating per-path
-errors as `{error}`, `has(host, path)` checks existence without throwing on missing files,
-`hostId(name)` caches host-ID lookups, and `hostLoad()` returns concise `{name, status, running,
-res}` rows across online hosts.
+checking path existence, or inspecting host load. `scripts/host_read.mjs` wraps those tools
+(resolving both unprefixed `sys_host_*` and `mcp__omnigent__sys_host_*` bindings on the passed
+object, `globalThis.tools`, or `globalThis`, and decoding MCP content envelopes automatically):
+`rd1(host, path)` / `readHostFile` transparently reassembles files larger than 64 KB via
+`next_offset`, `rd(host, ...paths)` / `readHostFiles` reads multiple paths in parallel while
+isolating per-path errors as `{error}`, `has(host, path)` checks existence (returning `false`
+on missing paths and throwing on gateway or validation errors), `hostId(name)` caches host-ID
+lookups, and `hostLoad()` returns concise `{name, status, running, res}` rows across online
+hosts.
+
+In Node ESM scripts (`node` required):
+
+```js
+import { createHostReaders } from "./scripts/host_read.mjs";
+const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
+```
+
+In a code-mode REPL (where `exec` does not support ES `import` and MCP tools are bound on
+`tools` as `tools.mcp__omnigent__sys_host_*`):
+
+```js
+const src = fs.readFileSync("<skill-dir>/scripts/host_read.mjs", "utf8")
+  .replace(/^export\s+/gm, "");
+const { createHostReaders } = new Function(`${src}\nreturn { createHostReaders };`)();
+const { rd, rd1, has, hostLoad, hostId } = createHostReaders(tools);
+```
 
 **Host steps over SSH.** Only when the MCP host tools above cannot perform the step, run a short
 read-only check or setup step on another host (never what orchestrating-agents' rule *Host work*
