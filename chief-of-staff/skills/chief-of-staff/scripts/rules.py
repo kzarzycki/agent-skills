@@ -804,7 +804,16 @@ def _archive_fingerprint(entry: Any) -> str | None:
     return json.dumps(filtered, sort_keys=True, separators=(",", ":"))
 
 
-def _append_archive(archive_path: Path, archived_entries: list[dict[str, Any]]) -> None:
+def _append_archive(
+    archive_path: Path,
+    archived_entries: list[dict[str, Any]],
+    *,
+    root: Path | None = None,
+    files: list[tuple[Path, str | None]] | None = None,
+) -> None:
+    if root is not None:
+        live_files = files if files is not None else discover_rule_files(root)
+        _assert_archive_not_live_ledger(archive_path, root, live_files)
     existing_rules = _load_archive_rules(archive_path)
     seen_fingerprints = {fp for r in existing_rules if (fp := _archive_fingerprint(r)) is not None}
     for entry in archived_entries:
@@ -825,6 +834,11 @@ def _assert_archive_not_live_ledger(
     """Refuse to write an archive over any live ``rules.yml`` ledger."""
     resolved_archive = archive_path.resolve()
     live_paths = {(root / FILE_NAME).resolve()} | {path.resolve() for path, _ in files}
+    projects_dir = root / "projects"
+    if projects_dir.is_dir():
+        for project_entry in projects_dir.iterdir():
+            if project_entry.is_dir():
+                live_paths.add((project_entry / FILE_NAME).resolve())
     if resolved_archive in live_paths:
         raise ValueError(
             f"{archive_path}: archive destination resolves to live rules ledger ({resolved_archive})"
@@ -1007,7 +1021,7 @@ def prune_home(
             if archived_records:
                 # Persist the archive atomically BEFORE removing any rules from live ledgers so a
                 # bad archive destination or malformed archive YAML can never destroy the only copy.
-                _append_archive(target_archive, archived_records)
+                _append_archive(target_archive, archived_records, root=root, files=fresh_files)
                 for path, container_kind, wrapper, kept in pending_writes:
                     if container_kind == "list":
                         _atomic_write_yaml(path, kept)

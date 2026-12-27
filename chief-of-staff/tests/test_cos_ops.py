@@ -1061,6 +1061,16 @@ def test_cos_rules_update_add_update_retire_supersede_and_jail(
             source="chat 2026-11-25",
             now=now,
         )
+    with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
+        ctx.cos_rules_update(
+            action="add",
+            id="global-blocked-by-evil-symlink",
+            scope="global",
+            kind="permanent",
+            rule="Global add must also fail when an unrelated project ledger symlink escapes jail.",
+            source="chat 2026-11-25",
+            now=now,
+        )
     assert outside.read_text(encoding="utf-8") == outside_before
     assert ledger_path.read_text(encoding="utf-8") == ledger_before
 
@@ -1193,3 +1203,141 @@ def test_prune_preserves_concurrent_cos_rules_update_add(cos_home: Path) -> None
 
     active = ctx.cos_rules_active(scope="global", now=now)
     assert [r["id"] for r in active["rules"]] == ["concurrently-added-rule"]
+
+
+def test_cos_rules_update_refuses_archive_symlink_to_live_ledger(cos_home: Path) -> None:
+    """F13: retire and supersede refuse when the daily archive symlink points at a live ledger."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ctx.cos_rules_update(
+        action="add",
+        id="live-rule",
+        scope="global",
+        kind="permanent",
+        rule="Must never be erased by an archive symlink.",
+        source="chat 2026-11-25",
+        now=now,
+    )
+    ledger_path = cos_home / "rules.yml"
+    ledger_before = ledger_path.read_text(encoding="utf-8")
+
+    archive_dir = cos_home / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    daily_archive = archive_dir / "rules-2026-11-25.yml"
+    daily_archive.symlink_to(ledger_path)
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(action="retire", id="live-rule", reason="try retire", now=now)
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "live-rule"
+    ]
+
+    with pytest.raises(CosOpsError, match="live rules ledger"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="live-rule-v2",
+            scope="global",
+            kind="permanent",
+            rule="Replacement must not run when archive symlink targets live ledger.",
+            source="chat 2026-11-25",
+            supersedes=["live-rule"],
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == ledger_before
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "live-rule"
+    ]
+
+
+def test_cos_rules_retire_validates_remaining_supersedes_conflicts(cos_home: Path) -> None:
+    """F19: retire succeeds when resolving a conflict and fails when leaving an unrelated conflict."""
+    from cos_ops.operations import _rules
+
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: base-a\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Base rule with an active conflict.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: repl-a\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Replacement conflicting with base-a.\n"
+        "    source: chat 2026-11-10\n"
+        "    supersedes:\n"
+        "      - base-a\n"
+        "  - id: unrelated-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Unrelated active rule.\n"
+        "    source: chat 2026-11-15\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+
+    # Retiring an unrelated rule leaves the base-a/repl-a conflict -> fails before any write
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(action="retire", id="unrelated-rule", now=now)
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert not archive_file.exists()
+
+    # Retiring base-a resolves the conflict -> succeeds
+    retired = ctx.cos_rules_update(action="retire", id="base-a", reason="resolve conflict", now=now)
+    assert retired["action"] == "retire"
+    assert retired["id"] == "base-a"
+    assert _rules.check_home(cos_home, now=now)["ok"] is True
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "repl-a",
+        "unrelated-rule",
+    ]
+
+
+def test_cos_rules_supersede_rejects_remaining_active_rule_superseding_new_id(
+    cos_home: Path,
+) -> None:
+    """F22: supersede rejects when a remaining active rule supersedes the newly introduced ID."""
+    ctx = CosOpsContext(home=cos_home)
+    now = "2026-11-25T12:00:00Z"
+    ledger_path = cos_home / "rules.yml"
+    ledger_path.write_text(
+        "rules:\n"
+        "  - id: old-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Original rule to be superseded.\n"
+        "    source: chat 2026-11-01\n"
+        "  - id: blocker-rule\n"
+        "    scope: global\n"
+        "    kind: permanent\n"
+        "    rule: Already supersedes new-rule.\n"
+        "    source: chat 2026-11-10\n"
+        "    supersedes:\n"
+        "      - new-rule\n",
+        encoding="utf-8",
+    )
+    before = ledger_path.read_text(encoding="utf-8")
+    archive_file = cos_home / "archive" / "rules-2026-11-25.yml"
+
+    with pytest.raises(CosOpsError, match="unresolved supersedes conflict"):
+        ctx.cos_rules_update(
+            action="supersede",
+            id="new-rule",
+            scope="global",
+            kind="permanent",
+            rule="Attempts to introduce an ID already superseded by blocker-rule.",
+            source="chat 2026-11-25",
+            supersedes=["old-rule"],
+            now=now,
+        )
+    assert ledger_path.read_text(encoding="utf-8") == before
+    assert not archive_file.exists()
+    assert [r["id"] for r in ctx.cos_rules_active(scope="global", now=now)["rules"]] == [
+        "old-rule",
+        "blocker-rule",
+    ]

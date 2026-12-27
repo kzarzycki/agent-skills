@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
@@ -1302,3 +1303,151 @@ def test_misspelled_top_level_wrapper_fails_check_while_empty_passes(tmp_path: P
         check=False,
     )
     assert proc_empty.returncode == 0
+
+
+def test_prune_refuses_archive_creating_absent_project_ledger(tmp_path: Path) -> None:
+    """F18: prune --archive rules.yml from projects/alpha refuses even before projects/alpha/rules.yml exists."""
+    root_ledger = tmp_path / "rules.yml"
+    _write_yaml(
+        root_ledger,
+        {
+            "rules": [
+                {
+                    "id": "expired-root",
+                    "scope": "global",
+                    "kind": "temporary",
+                    "rule": "Must not write archive into absent project ledger.",
+                    "source": "chat 2026-11-01",
+                    "expires": "2026-11-10T00:00:00Z",
+                }
+            ]
+        },
+    )
+    alpha_dir = tmp_path / "projects" / "alpha"
+    alpha_dir.mkdir(parents=True)
+    root_before = root_ledger.read_text(encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RULES_SCRIPT),
+            "prune",
+            "--now",
+            NOW,
+            "--no-forge",
+            "--archive",
+            "rules.yml",
+        ],
+        cwd=str(alpha_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "live rules ledger" in proc.stderr
+    assert not (alpha_dir / "rules.yml").exists()
+    assert root_ledger.read_text(encoding="utf-8") == root_before
+
+
+def test_prune_holds_flock_during_writes_and_discovers_mid_forge_project_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F20: second nonblocking flock fails during archive/live writes; mid-forge project ledger joins pass 2."""
+    import fcntl
+
+    _write_yaml(
+        tmp_path / "rules.yml",
+        {
+            "rules": [
+                {
+                    "id": "closing-workaround",
+                    "scope": "global",
+                    "kind": "workaround",
+                    "rule": "Skip flaky test while upstream is broken.",
+                    "source": "issue org/repo#42",
+                    "until_closed": "org/repo#42",
+                }
+            ]
+        },
+    )
+    lock_file = tmp_path / rules.RULES_LOCK_NAME
+    real_atomic_write = rules._atomic_write_yaml
+    locked_writes: list[Path] = []
+
+    def _checking_atomic_write(path: Path, payload: object) -> None:
+        with lock_file.open("a+", encoding="utf-8") as probe, pytest.raises(BlockingIOError):
+            fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_writes.append(path.resolve())
+        real_atomic_write(path, payload)
+
+    monkeypatch.setattr(rules, "_atomic_write_yaml", _checking_atomic_write)
+
+    beta_ledger = tmp_path / "projects" / "beta" / "rules.yml"
+
+    def _forge_creates_project_ledger(ref: str) -> str:
+        assert ref == "org/repo#42"
+        # Phase 1 runs outside the lock, so a nonblocking flock succeeds here.
+        with lock_file.open("a+", encoding="utf-8") as probe:
+            fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+        _write_yaml(
+            beta_ledger,
+            {
+                "rules": [
+                    {
+                        "id": "beta-expired",
+                        "scope": "beta",
+                        "kind": "temporary",
+                        "rule": "Expired rule added during forge lookup.",
+                        "source": "chat 2026-11-01",
+                        "expires": "2026-11-10T00:00:00Z",
+                    },
+                    {
+                        "id": "beta-keep",
+                        "scope": "beta",
+                        "kind": "permanent",
+                        "rule": "Active rule added during forge lookup.",
+                        "source": "chat 2026-11-20",
+                    },
+                ]
+            },
+        )
+        return "closed"
+
+    res = rules.prune_home(tmp_path, now=NOW, forge_checker=_forge_creates_project_ledger)
+    assert [a["id"] for a in res["archived"]] == ["closing-workaround", "beta-expired"]
+
+    expected_archive = (tmp_path / "archive" / "rules-2026-11-25.yml").resolve()
+    assert expected_archive in locked_writes
+    assert (tmp_path / "rules.yml").resolve() in locked_writes
+    assert beta_ledger.resolve() in locked_writes
+
+    remaining_beta = yaml.safe_load(beta_ledger.read_text(encoding="utf-8"))["rules"]
+    assert [r["id"] for r in remaining_beta] == ["beta-keep"]
+
+
+def test_prune_archive_source_only_change_dedup_semantics(tmp_path: Path) -> None:
+    """F21: archiving identical text/expiry with source card-a, card-b, card-b retains card-a and card-b once each."""
+    archive_file = tmp_path / "archive" / "rules-2026-11-25.yml"
+    for src in ("card-a", "card-b", "card-b"):
+        _write_yaml(
+            tmp_path / "rules.yml",
+            {
+                "rules": [
+                    {
+                        "id": "same-id",
+                        "scope": "global",
+                        "kind": "temporary",
+                        "rule": "Identical rule text.",
+                        "source": src,
+                        "expires": "2026-11-10T00:00:00Z",
+                    }
+                ]
+            },
+        )
+        res = rules.prune_home(tmp_path, now=NOW, no_forge=True, archive_path=archive_file)
+        assert [a["id"] for a in res["archived"]] == ["same-id"]
+
+    archived = yaml.safe_load(archive_file.read_text(encoding="utf-8"))["rules"]
+    assert [r["source"] for r in archived] == ["card-a", "card-b"]

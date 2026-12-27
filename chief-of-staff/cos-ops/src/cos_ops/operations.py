@@ -983,12 +983,14 @@ class CosOpsContext:
                 target_path, idx, old_norm = existing_by_id[cleaned_id]
                 _, entries, container_kind, wrapper = loaded_files[target_path]
                 rel = str(target_path.relative_to(root))
+                _check_proposed_conflicts(removed={target_path: {idx}})
                 archive_path = _jail_path(
                     self.home / "archive" / f"rules-{now_dt.date().isoformat()}.yml",
                     self.home,
                 )
                 archive_reason = (reason or "").strip() or "retired via cos_rules_update"
                 try:
+                    _rules._assert_archive_not_live_ledger(archive_path, root, jailed_files)
                     _rules._append_archive(
                         archive_path,
                         [
@@ -999,6 +1001,8 @@ class CosOpsContext:
                                 "archived_from": rel,
                             }
                         ],
+                        root=root,
+                        files=jailed_files,
                     )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     raise CosOpsError(f"Failed to archive rule {cleaned_id!r}: {exc}") from exc
@@ -1055,7 +1059,10 @@ class CosOpsContext:
                     self.home,
                 )
                 try:
-                    _rules._append_archive(archive_path, archive_records)
+                    _rules._assert_archive_not_live_ledger(archive_path, root, jailed_files)
+                    _rules._append_archive(
+                        archive_path, archive_records, root=root, files=jailed_files
+                    )
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     raise CosOpsError(f"Failed to archive superseded rules: {exc}") from exc
                 archive_rel = str(archive_path.relative_to(root))
