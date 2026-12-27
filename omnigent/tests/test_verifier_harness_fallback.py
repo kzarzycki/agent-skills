@@ -428,7 +428,7 @@ def test_a_model_set_with_no_harness_runs_on_the_first_default_candidate_only(
 # --- agy's quota bucket is read for the model that runs (#4058 F1) ---
 
 
-PARTNER_M = "claude-sonnet-5-5-medium"  # a partner model agy serves, its effort in its id
+PARTNER_M = "partner-5-5-medium"  # a partner model agy serves, its effort in its id
 
 
 def on_this_host(og: FakeOmnigent) -> None:

@@ -77,6 +77,15 @@ def test_a_pass_with_requested_posts_four_numbers_and_edits_the_post_time_once(p
     assert int(got["start"]) >= 5 and int(got["review"]) >= 1
 
 
+def test_stale_ran_from_an_earlier_pass_does_not_leak_into_the_next_report(pass_run) -> None:
+    brief, _, posts, _ = pass_run
+    cv.RAN[0], cv.RELAYED[0] = "gpt-6.1-sol", "stale"
+    assert cv.verify(7, brief, None, None, requested=time.time() - 5) == 0
+    assert posts[0].startswith(cv.folded_report(REPORT).rstrip("\n"))
+    assert "gpt-6.1-sol" not in posts[0]
+    assert cv.RAN[0] == "" and cv.RELAYED[0] == ""
+
+
 def test_the_folded_report_keeps_the_behaviour_change_line_in_view() -> None:
     """#5306: the gate reads it from the visible closing lines."""
     said = "Behaviour change: no (test_login)"

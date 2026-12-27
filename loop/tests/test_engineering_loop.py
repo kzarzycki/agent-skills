@@ -496,3 +496,19 @@ def test_coding_standards_requires_offline_test_fixture_isolation(
         check=False,
     )
     assert commit.returncode == 0, f"git commit failed under isolated_env: {commit.stderr}"
+
+
+def test_recurring_finding_class_triggers_design_rethink() -> None:
+    """#5508: when the same finding class returns in a second review pass, stop stacking point guards and rethink the design."""
+    triage = section_of((LOOP / "SKILL.md").read_text(), "Triage")
+    worker = " ".join((LOOP / "worker.md").read_text().split())
+
+    assert "same class of finding returns in a second review pass" in triage
+    assert "stop stacking point guards" in triage
+    assert "rethink the underlying design" in triage
+    assert "unify single-source validators" in triage
+    assert "narrow the state machine" in triage
+
+    assert "same class of finding returns in a second review pass" in worker
+    assert "stop stacking point guards" in worker
+    assert "(SKILL.md, Triage)" in worker

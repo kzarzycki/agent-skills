@@ -213,6 +213,7 @@ import fcntl
 import hashlib
 import http.client
 import importlib.util
+import inspect
 import io
 import json
 import math
@@ -2929,7 +2930,9 @@ class Omnigent:
         default with no error, so ``start`` refuses one."""
         found = self.model_options(name, host_id)
         ids = [str(i) for r in found["models"] for i in (r.get("id"), r.get("model")) if i]
-        return list(dict.fromkeys(ids + [str(i) for i in found.get("routable_models") or []]))
+        extra = [str(i) for i in found.get("routable_models") or []]
+        extra += _extract_model_ids(found.get("available_models"))
+        return list(dict.fromkeys(ids + extra))
 
     def model_options(self, name: str, host_id: str | None = None) -> dict:
         """The model picker of agent ``name``'s harness on the host it would run on, its ``models``
@@ -6225,38 +6228,68 @@ def _can_write(login: str) -> bool:
 
 
 def earlier_codex_pass(
-    reviews: list[Any], comments: list[Any], head: str, logins: Any = ()
+    reviews: list[Any],
+    comments: list[Any],
+    head: str,
+    logins: Any = (),
+    *,
+    allow_evidence_reverify: bool = True,
 ) -> tuple[str, str] | None:
     """The (family, pass) of the newest Codex verifier pass already on `head`, else None, by verifier_pass.py's
     predicate (the heading first, a trusted author), the one cloud_verifier.py's guard uses too."""
     shared = _load_verifier_pass()
-    return (
-        shared.earlier_codex_pass(reviews, comments, head, logins, _can_write) if shared else None
-    )
+    if not shared:
+        return None
+    if not allow_evidence_reverify:
+        try:
+            params = inspect.signature(shared.earlier_codex_pass).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "allow_evidence_reverify" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return shared.earlier_codex_pass(
+                reviews, comments, head, logins, _can_write, allow_evidence_reverify=False
+            )
+    return shared.earlier_codex_pass(reviews, comments, head, logins, _can_write)
 
 
 def codex_pass_on_head(pr: int | None) -> str | None:
     """Why a Codex verifier start on ``pr`` is refused, or None: its head already has a Codex pass. An answer from
-    GitHub that can't be read is no refusal, since the start itself is what the lead asked for."""
+    GitHub that can't be read is no refusal, since the start itself is what the lead asked for; incomplete PR metadata
+    or blank/non-JSON paginated responses disable the evidence-only exception so it fails closed."""
     if not pr:
         return None
+    shared = _load_verifier_pass()
+    parse_arrays = getattr(shared, "parse_json_arrays", _json_arrays)
+    author_of = getattr(shared, "pr_author_login", _pr_author_login)
+    metadata_ok = True
     try:
 
         def get(path: str) -> list[Any]:
+            nonlocal metadata_ok
             out = subprocess.run(
                 ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/{path}"],
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout
-            items, at, decoder = [], 0, json.JSONDecoder()
-            while at < len(out):
-                if out[at].isspace():
-                    at += 1
-                    continue
-                part, at = decoder.raw_decode(out, at)
-                items += part if isinstance(part, list) else []
-            return items
+            try:
+                return parse_arrays(out)
+            except (ValueError, TypeError):
+                metadata_ok = False
+                items: list[Any] = []
+                at, decoder = 0, json.JSONDecoder()
+                while at < len(out):
+                    if out[at].isspace():
+                        at += 1
+                        continue
+                    try:
+                        part, at = decoder.raw_decode(out, at)
+                    except ValueError:
+                        break
+                    items += part if isinstance(part, list) else []
+                return items
 
         pull = json.loads(
             subprocess.run(
@@ -6266,20 +6299,32 @@ def codex_pass_on_head(pr: int | None) -> str | None:
                 check=True,
             ).stdout
         )
+        if not isinstance(pull, dict):
+            return None
         head = pull["head"]["sha"]
-        logins = {pull["user"]["login"]}
+        if not isinstance(head, str) or not head.strip():
+            return None
+        author = author_of(pull)
+        if author:
+            logins = {author}
+        else:
+            logins = set()
+            metadata_ok = False
         try:  # the account running this: no answer only narrows who counts
-            logins.add(
-                json.loads(
-                    subprocess.run(
-                        ["gh", "api", "user"], capture_output=True, text=True, check=True
-                    ).stdout
-                )["login"]
+            me = json.loads(
+                subprocess.run(
+                    ["gh", "api", "user"], capture_output=True, text=True, check=True
+                ).stdout
             )
+            me_login = me.get("login") if isinstance(me, dict) else None
+            if isinstance(me_login, str) and me_login.strip():
+                logins.add(me_login)
         except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError):
             pass
+        reviews = get(f"pulls/{pr}/reviews")
+        comments = get(f"issues/{pr}/comments")
         again = earlier_codex_pass(
-            get(f"pulls/{pr}/reviews"), get(f"issues/{pr}/comments"), head, logins
+            reviews, comments, head, logins, allow_evidence_reverify=metadata_ok
         )
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError):
         return None
@@ -6287,7 +6332,8 @@ def codex_pass_on_head(pr: int | None) -> str | None:
         return None
     return (
         f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on an"
-        " unchanged head repeats it. Push a fix and verify the new head, or start the verifier on another harness (--harness)"
+        " unchanged head repeats it. Push a fix and verify the new head, post new evidence after a SATISFIED: no"
+        " verdict, or start the verifier on another harness (--harness)"
     )
 
 
@@ -8104,6 +8150,287 @@ def family_alias(
     return family
 
 
+_CLAUDE_MODEL_RE = re.compile(r"^(?:claude(?:[-_.]|$)|(?:opus|sonnet|haiku|fable)(?:[-_.\[]|$))")
+_GEMINI_MODEL_RE = re.compile(r"^(?:gemini(?:[-_.]|$)|helium|neon|carbon|hydrogen|argon)")
+_CODEX_MODEL_RE = re.compile(r"^(?:gpt[-_.]|codex(?:[-_.]|$)|o[134](?:$|[-_.\da-z]))")
+
+
+def model_family(model: str | None) -> str:
+    """The vendor model family a model id belongs to (`claude`, `gemini`, `codex`), else ''."""
+    low = (model or "").strip().lower()
+    if not low:
+        return ""
+    if _CLAUDE_MODEL_RE.match(low):
+        return "claude"
+    if _GEMINI_MODEL_RE.match(low):
+        return "gemini"
+    if _CODEX_MODEL_RE.match(low):
+        return "codex"
+    return ""
+
+
+def target_harness_family(agent: str, harness: str = "") -> str:
+    """The expected model family for `agent`/`harness` (`claude`, `gemini`, `codex`), else ''."""
+    for candidate in (harness, agent):
+        if not candidate:
+            continue
+        bare = re.match(r"[^/,\s]*", candidate.strip())[0].lower().removeprefix("acp:")  # type: ignore[index]
+        if bare in LOOP_CONFIG.HARNESS_IDS["claude"]:
+            return "claude"
+        if bare in LOOP_CONFIG.HARNESS_IDS["agy"]:
+            return "gemini"
+        if bare in LOOP_CONFIG.HARNESS_IDS["codex"]:
+            return "codex"
+        canonical = harness_for(candidate)
+        if canonical in ("claude", "claude-cloud"):
+            return "claude"
+        if canonical in ("agy", "agy-cloud"):
+            return "gemini"
+        if canonical == "codex":
+            return "codex"
+    return ""
+
+
+def model_compatible_with_harness(model: str, agent: str, harness: str = "") -> bool:
+    """Whether `model` belongs to a model family compatible with `agent`/`harness`.
+    Returns True when either the model family or the target harness family is unknown."""
+    mf = model_family(model)
+    hf = target_harness_family(agent, harness)
+    if not mf or not hf:
+        return True
+    return mf == hf
+
+
+def refuse_incompatible_model(
+    model: str, agent: str, harness: str = "", source: str = "model"
+) -> None:
+    """Refuse a model from another vendor family pre-launch, naming both the model and target harness."""
+    if model_compatible_with_harness(model, agent, harness):
+        return
+    mf = model_family(model)
+    target = harness_for(harness) or harness_for(agent) or agent
+    raise Fail(
+        f"{source}: model {model!r} ({mf}) is incompatible with harness {target} ({agent});"
+        f" pass a compatible --model for {target}"
+    )
+
+
+def _extract_model_ids(raw: Any) -> list[str]:
+    """Extract string model ids from a list of model strings or model-option dicts."""
+    if not isinstance(raw, list):
+        return []
+    ids: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            ids.append(item.strip())
+        elif isinstance(item, dict):
+            for key in ("id", "model"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    ids.append(val.strip())
+    return list(dict.fromkeys(ids))
+
+
+def _host_harness_models(og: Omnigent, agent: str, harness: str, host_id: str | None) -> list[str]:
+    """Check selected host `/v1/hosts` info first, then the server agent record, for available
+    models when `/model-options` is unsupported (e.g., `agy-cloud`), returning [] when none are
+    exposed."""
+    target_host = host_id or getattr(og, "host_id", None)
+    keys = tuple(dict.fromkeys(k for k in (harness, harness.removeprefix("acp:"), agent) if k))
+    with contextlib.suppress(Fail, KeyError, TypeError, AttributeError):
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+        ordered = (
+            [r for r in rows if isinstance(r, dict) and r.get("host_id") == target_host]
+            + [r for r in rows if isinstance(r, dict) and r.get("host_id") is None]
+            if target_host
+            else [r for r in rows if isinstance(r, dict)]
+        )
+        for row in ordered:
+            for container_key in (
+                "harness_models",
+                "available_models",
+                "harnesses",
+                "configured_harnesses",
+            ):
+                container = row.get(container_key)
+                if not isinstance(container, dict):
+                    continue
+                for k in keys:
+                    entry = container.get(k)
+                    if isinstance(entry, list):
+                        if found := _extract_model_ids(entry):
+                            return found
+                    elif isinstance(entry, dict):
+                        for sub in ("available_models", "models", "model_options"):
+                            if found := _extract_model_ids(entry.get(sub)):
+                                return found
+    if hasattr(og, "record"):
+        with contextlib.suppress(Fail, KeyError, TypeError, AttributeError):
+            rec = og.record(agent)
+            if isinstance(rec, dict):
+                for key in ("available_models", "models", "model_options"):
+                    if found := _extract_model_ids(rec.get(key)):
+                        return found
+    return []
+
+
+def _resolve_model_for_harness(
+    got: dict[str, tuple[Any, str]],
+    config: Any,
+    agent: str,
+    harness: str,
+    *,
+    explicit_model: str | None,
+    explicit_effort: str | None,
+    og: Omnigent | None = None,
+    host_id: str | None = None,
+    load_catalog: Callable[[], list[str] | None] | None = None,
+) -> dict[str, tuple[Any, str]]:
+    """Apply a role's default model from `loop.yml` only when it belongs to the harness being
+    started and is available in the target catalog (when exposed); otherwise fall back to a
+    compatible, available harness-specific default (`fallback` or `cloud.pools`), or fail fast
+    naming `--model` before launch (#5492)."""
+    if explicit_model:
+        return got
+    target = harness_for(harness) or harness_for(agent) or agent
+    target_fam = target_harness_family(agent, harness)
+    role_model, role_source = got["model"]
+    role_model_id = role_model.strip() if isinstance(role_model, str) else ""
+    role_harness = got.get("harness", (None, ""))[0]
+    role_harness_fam = target_harness_family(role_harness, role_harness) if role_harness else ""
+
+    def _in_catalog(candidate: str) -> bool:
+        if load_catalog is None:
+            return True
+        catalog = load_catalog()
+        if catalog is None:
+            return True
+        if candidate in catalog:
+            return True
+        if og is not None and re.fullmatch(r"claude-(sonnet|opus|haiku)-\d+(?:-\d+)*", candidate):
+            with contextlib.suppress(Fail):
+                return family_alias(og, agent, candidate, catalog, host_id) in catalog
+        return False
+
+    def _candidate_ok(candidate: str) -> bool:
+        return bool(
+            candidate
+            and model_compatible_with_harness(candidate, agent, harness)
+            and _in_catalog(candidate)
+        )
+
+    incompatible = bool(
+        role_model_id
+        and (
+            not model_compatible_with_harness(role_model_id, agent, harness)
+            or (role_harness_fam and target_fam and role_harness_fam != target_fam)
+        )
+    )
+    role_unavailable = bool(role_model_id and not incompatible and not _in_catalog(role_model_id))
+
+    fallback_entries, fb_layer = got.get("fallback", (None, ""))
+    has_target_fallback = any(
+        isinstance(entry, dict) and entry.get("harness") == target
+        for entry in (fallback_entries or [])
+    )
+    has_target_pool = False
+
+    def _find_harness_default() -> tuple[bool, str | None, str | None, str]:
+        nonlocal has_target_pool
+        for entry in fallback_entries or []:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("harness") != target:
+                continue
+            fb_model = entry.get("model")
+            fb_id = fb_model.strip() if isinstance(fb_model, str) else ""
+            if not fb_id:
+                continue
+            if _candidate_ok(fb_id):
+                return True, fb_id, entry.get("effort"), f"{fb_layer} fallback"
+        for pool in configured_cloud_pools(config):
+            matches_pool = target in (
+                pool.name,
+                harness_for(pool.harness_id),
+                harness_for(pool.agent),
+            ) or (harness and harness == pool.harness_id)
+            if matches_pool:
+                has_target_pool = True
+            pool_id = pool.model.strip() if isinstance(pool.model, str) else ""
+            if matches_pool and _candidate_ok(pool_id):
+                return True, pool_id, pool.effort, pool.source or "cloud.pools"
+        return False, None, None, ""
+
+    def _configured_incompatible_model() -> tuple[str, str] | None:
+        leaves_fn = getattr(config, "leaves", None)
+        if not callable(leaves_fn):
+            return None
+        for key, val, _src in leaves_fn():
+            if not (key.startswith("agents.") and key.endswith(".model")):
+                continue
+            if key.startswith("agents.verifier."):
+                continue
+            val_id = val.strip() if isinstance(val, str) else ""
+            if val_id and not model_compatible_with_harness(val_id, agent, harness):
+                return key, val_id
+        return None
+
+    if incompatible or role_unavailable:
+        found, fb_model, fb_effort, fb_source = _find_harness_default()
+        if found and fb_model:
+            updated = dict(got)
+            updated["model"] = (fb_model, fb_source)
+            updated["effort"] = (
+                (explicit_effort, "flag")
+                if explicit_effort
+                else (fb_effort, fb_source if fb_effort else "harness")
+            )
+            return updated
+        if incompatible:
+            mf = model_family(role_model_id) or role_harness_fam or "another harness"
+            raise Fail(
+                f"{role_source} model {role_model_id!r} ({mf}) is incompatible with harness {target}"
+                f" ({agent}), and loop.yml sets no compatible default model for {target}:"
+                f" pass --model <id> or configure a default for {target} in loop.yml"
+            )
+        catalog = load_catalog() if load_catalog is not None else None
+        listed_str = ", ".join(catalog) if catalog else "none"
+        raise Fail(
+            f"{role_source} model: {agent} lists no such model {role_model_id!r};"
+            f" it lists {listed_str}; pass --model <id> or configure a default for {target}"
+            " in loop.yml"
+        )
+
+    if not role_model_id:
+        found, fb_model, fb_effort, fb_source = _find_harness_default()
+        if found and fb_model:
+            updated = dict(got)
+            updated["model"] = (fb_model, fb_source)
+            if not explicit_effort and not got["effort"][0] and fb_effort:
+                updated["effort"] = (fb_effort, fb_source)
+            return updated
+        other = _configured_incompatible_model()
+        if has_target_fallback or has_target_pool or other is not None:
+            if other is not None:
+                detail = (
+                    f" (configured model {other[1]!r} at {other[0]} is incompatible with {target})"
+                )
+            elif has_target_fallback and has_target_pool:
+                detail = (
+                    f" (matching fallback and cloud.pools for {target} specify no usable model)"
+                )
+            elif has_target_pool:
+                detail = f" (matching cloud.pools for {target} specifies no usable model)"
+            else:
+                detail = f" (matching fallback for {target} specifies no usable model)"
+            raise Fail(
+                f"loop.yml sets no compatible default model for harness {target} ({agent})"
+                f"{detail}: pass --model <id> or configure a default for {target} in loop.yml"
+            )
+
+    return got
+
+
 def granted_mode(info: dict) -> str:
     """The permission mode session record ``info`` says the session got: the server's own
     ``permission_mode`` field (a cloud session's), else its ``omnigent.acp.permission_mode`` label
@@ -8259,6 +8586,26 @@ def start(
         lambda: job_attributes(role_name, brief, workspace or os.getcwd(), local, about),
         {"model": model, "effort": effort},
     )
+    catalog_loaded = False
+    catalog_models: list[str] | None = None
+    catalog_error: Fail | None = None
+
+    def _load_target_catalog() -> list[str] | None:
+        nonlocal catalog_loaded, catalog_models, catalog_error
+        if not catalog_loaded:
+            catalog_loaded = True
+            try:
+                catalog_models = og.models(agent, host_id)
+            except Fail as e:
+                # a current host answers an ACP harness with HTTP 501; an older one says "unsupported for harness" (#2797)
+                if e.status != 501 and "unsupported for harness" not in str(e):
+                    catalog_error = e
+                    catalog_models = None
+                else:
+                    found = _host_harness_models(og, agent, harness, host_id)
+                    catalog_models = found if found else None
+        return catalog_models
+
     if chosen is not None:
         # a verifier's candidate (verifier_candidates): its own entry's model and effort, never another harness's
         own_model, own_effort, own_source = chosen
@@ -8267,6 +8614,18 @@ def start(
         )
         got["effort"] = (
             (effort, "flag") if effort else (own_effort, own_source if own_effort else "harness")
+        )
+    else:
+        got = _resolve_model_for_harness(
+            got,
+            config,
+            agent,
+            harness,
+            explicit_model=model,
+            explicit_effort=effort,
+            og=og,
+            host_id=host_id,
+            load_catalog=_load_target_catalog,
         )
     (chosen, source), (picked, effort_source) = got["model"], got["effort"]
     print(
@@ -8277,14 +8636,13 @@ def start(
     model = chosen
     source = f"{source} model"
     if chosen:
-        try:
-            listed = og.models(agent, host_id)
-        except Fail as e:
-            # a current host answers an ACP harness with HTTP 501; an older one says "unsupported for harness" (#2797)
-            if e.status != 501 and "unsupported for harness" not in str(e):
-                raise Fail(
-                    f"{source}: can't read {agent}'s model list ({e}), so can't check it"
-                ) from e
+        refuse_incompatible_model(chosen, agent, harness, source)
+        listed_catalog = _load_target_catalog()
+        if catalog_error is not None:
+            raise Fail(
+                f"{source}: can't read {agent}'s model list ({catalog_error}), so can't check it"
+            ) from catalog_error
+        if listed_catalog is None:
             # An ACP agent's catalog comes from its own session/new, which the host can't ask
             # before a session exists; the agent refuses or ignores an id it doesn't take.
             print(
@@ -8292,6 +8650,8 @@ def start(
                 file=sys.stderr,
             )
             listed = [chosen]
+        else:
+            listed = listed_catalog
         try:
             named = family_alias(og, agent, chosen, listed, host_id)
         except Fail as e:
@@ -10302,7 +10662,8 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: dict) -> str
     return (
         f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first.get('id')}: {again}"
         " on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
-        " head, or start the verifier on another harness (--harness)"
+        " head, post new evidence after a SATISFIED: no verdict, or start the verifier on another"
+        " harness (--harness)"
     )
 
 
@@ -10360,6 +10721,100 @@ def completed_pass(og: Omnigent, sid: str) -> bool:
         return True
 
 
+def _pr_author_login(pull: Any) -> str | None:
+    """The non-empty PR author login from a GitHub pull object, else None."""
+    if not isinstance(pull, dict):
+        return None
+    user = pull.get("user")
+    if not isinstance(user, dict):
+        return None
+    login = user.get("login")
+    return login if isinstance(login, str) and login.strip() else None
+
+
+def _json_arrays(text: str) -> list[Any]:
+    """Decode ``gh api --paginate``'s concatenated JSON arrays; raises ``ValueError`` or ``TypeError`` on blank or
+    malformed JSON."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty JSON array response")
+    items: list[Any] = []
+    at, decoder = 0, json.JSONDecoder()
+    found = False
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        part, at = decoder.raw_decode(text, at)
+        if not isinstance(part, list):
+            raise TypeError("expected JSON array")
+        found = True
+        items.extend(part)
+    if not found:
+        raise ValueError("no JSON array in response")
+    return items
+
+
+def _parse_session_time(value: Any, parse_iso: Callable[[Any], datetime | None]) -> datetime | None:
+    """Parse an Omnigent session's ``created_at`` (ISO-8601 string with timezone or positive epoch seconds) to UTC,
+    else None (out-of-range epochs such as milliseconds or huge integers fail closed without raising)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            num = float(value)
+        except (ValueError, OverflowError, TypeError):
+            return None
+        if not math.isfinite(num) or num <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parse_iso(value)
+
+
+def evidence_reverify_timestamp(label: str, head: str) -> datetime | None:
+    """When PR ``label`` (``owner/name#N``) on ``head`` has a prior Codex verifier verdict ending ``SATISFIED: no``
+    (and no ``SATISFIED: yes`` verdict on ``head``) with a newly created trusted non-verifier PR evidence comment
+    posted strictly after every relevant verdict timestamp, return the newest such comment's UTC timestamp; otherwise
+    return None. Fails closed (returns None) whenever GitHub metadata cannot be read, validated, or parsed (#5470)."""
+    found = pr_label(label)
+    if not found or not head:
+        return None
+    shared = _load_verifier_pass()
+    if shared is None or not hasattr(shared, "evidence_reverify_at"):
+        return None
+    parse_arrays = getattr(shared, "parse_json_arrays", _json_arrays)
+    author_of = getattr(shared, "pr_author_login", _pr_author_login)
+    repo, number = found
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+        if not isinstance(pull, dict):
+            return None
+        pull_head = pull.get("head", {}).get("sha") if isinstance(pull.get("head"), dict) else None
+        author_login = author_of(pull)
+        if not isinstance(pull_head, str) or pull_head != head:
+            return None
+        if not author_login:
+            return None
+        reviews = parse_arrays(gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews"))
+        comments = parse_arrays(gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments"))
+        logins = {author_login}
+    except (Fail, ValueError, KeyError, TypeError):
+        return None
+    try:  # the account running this: no answer only narrows who counts
+        logins.add(json.loads(gh("api", "user"))["login"])
+    except (Fail, ValueError, KeyError, TypeError):
+        pass
+
+    def writer(login: str) -> bool:
+        try:
+            got = gh("api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission")
+        except Fail:
+            return False
+        return bool(shared.can_write(got))
+
+    return shared.evidence_reverify_at(reviews, comments, head, logins, writer)
+
+
 def earlier_verifier_session(
     og: Omnigent, label: str, head: str, own: str = "", harness: str = ""
 ) -> dict:
@@ -10370,8 +10825,12 @@ def earlier_verifier_session(
     read still counts. An archived session whose status is ``awaiting_approval`` or that never produced a completed
     assistant turn (``completed_pass``: ``phase="final_answer"`` or a turn-ending unphased reply, not
     ``phase="commentary"`` or a mid-turn preamble before a tool call) ran no pass (#4778, #5468); a live one still
-    counts, since its start may be briefing it or waiting for approval now. Sessions that can't be listed are none
-    known."""
+    counts, since its start may be briefing it or waiting for approval now. When every earlier pass on ``head`` is
+    archived, every recorded Codex verdict on ``head`` has a valid timestamp, the latest ended ``SATISFIED: no``
+    (never ``SATISFIED: yes``, including ``same-family``), and a newly created trusted non-verifier PR evidence comment
+    was posted strictly after every verdict timestamp and strictly after every earlier completed session's valid
+    ``created_at``, a fresh evidence-only re-verify pass is permitted (#5470); missing/unparseable session timestamps
+    or unreadable/incomplete PR metadata fail closed. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10388,15 +10847,27 @@ def earlier_verifier_session(
         and (not harness or harness_of_session(s) in ("", harness_for(harness)))
     ]
     found.sort(key=lambda s: (str(s.get("created_at") or ""), str(s.get("id"))))
+    completed: list[dict] = []
     for s in found:
         # with ``own`` (a session this start just made, not briefed yet): one named is another only when it came first
         if s.get("id") == own:
-            return {}
+            break
         # ponytail: an unbriefed live session is a start in flight, so creation order arbitrates two starts as before;
         # one whose archive failed blocks the head until reaped. Upgrade: a server-side claim on the head.
         if not s.get("archived"):
             return s
         if str(s.get("status")) != "awaiting_approval" and completed_pass(og, str(s.get("id"))):
+            completed.append(s)
+    if not completed:
+        return {}
+    evidence_at = evidence_reverify_timestamp(label, head)
+    if evidence_at is None:
+        return completed[0]
+    shared = _load_verifier_pass()
+    parse_iso = getattr(shared, "parse_timestamp", lambda _: None)
+    for s in completed:
+        created = _parse_session_time(s.get("created_at"), parse_iso)
+        if created is None or created >= evidence_at:
             return s
     return {}
 
