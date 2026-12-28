@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.222 - 2026-12-28
+
+- gatekeeper: a pack bump whose `apm.lock.yaml` has indirect pack packages (apm's `depth` and `resolved_by`) can now be proven a tag pin, and a failed or empty read of the pack's repository is said on stderr instead of showing only as a missing verifier review (#5626).
+
 ## 0.37.221 - 2026-12-28
 
 - No changes in this package; bumped in lockstep.
