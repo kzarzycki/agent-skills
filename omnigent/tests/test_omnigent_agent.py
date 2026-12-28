@@ -3883,6 +3883,49 @@ def test_a_failed_create_with_no_session_made_fails_the_start(tmp_path: Path) ->
     assert og.posts == 0
 
 
+def create_answering(status: int | None, detail: str = "") -> FakeOmnigent:
+    """A server whose create leaves a session of the title behind and fails with ``status``."""
+    og = FakeOmnigent()
+    made = og.create
+
+    def create(*args: object, **kwargs: object) -> str:
+        made(*args, **kwargs)  # type: ignore[arg-type]
+        error = omnigent_agent.Fail(f"POST /v1/sessions: HTTP {status} {detail}")
+        error.status = status
+        raise error
+
+    og.create = create  # type: ignore[method-assign]
+    return og
+
+
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [
+        (503, "host is at its max_running_sessions"),
+        (503, "host is at its max_load"),
+        (500, "Internal Server Error"),
+        (400, "Bad Request"),
+        (429, "Too Many Requests"),
+    ],
+)
+def test_a_refused_create_fails_the_start_and_briefs_no_session(
+    tmp_path: Path, status: int, detail: str
+) -> None:
+    og = create_answering(status, detail)
+    looked: list[str] = []
+    og.find = lambda title, after, top_level=False: looked.append(title) or "s0"  # type: ignore[func-returns-value,method-assign]
+    with pytest.raises(omnigent_agent.Fail, match=f"start failed: .*HTTP {status} {detail}"):
+        omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert looked == [] and og.posts == 0
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_a_create_a_gateway_lost_briefs_the_session_it_made(tmp_path: Path, status: int) -> None:
+    og = create_answering(status)
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert sid == "s0" and og.posts == 1
+
+
 def test_the_lookup_matches_the_title_under_the_parent_created_after_the_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
