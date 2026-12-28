@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.225 - 2026-12-28
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.224 - 2026-12-28
 
 - chief-of-staff: a coordinator archives a finished worker, verifier or helper session as soon as it collects its report, by default; active leads and kept or pinned sessions stay open (#5629).
