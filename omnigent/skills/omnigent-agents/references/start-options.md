@@ -18,6 +18,8 @@ A claude-cloud child takes `auto` or `bypassPermissions`, sent as the session cr
 named mode gives `auto`, since in the cloud `auto` still prompts and a child never gets more than its starter.
 With neither, `start` sends no mode and the host's agent default applies. A variable naming any other mode
 is not applied to it, and `start` says so on stderr. `start` refuses a flag naming any other mode for it.
+Another cloud harness's child (`agy-cloud`) takes no mode, from the flag (refused), the variable or the starter,
+since the server answers HTTP 400 to bypass for an agent whose definition declares no default that skips approval.
 Omnigent hands bypass on only from a session that runs in it itself and answers any other creator's
 bypass request with HTTP 400, which `start` reports as the create's failure. Either way `start` prints the mode
 the session got, read back from its record (`session <id>: permission mode <mode>`, `unknown` when
