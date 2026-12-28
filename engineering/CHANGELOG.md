@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.220 - 2026-12-28
+
+- Take in `mattpocock/skills` `6634aff3..a4351dd7` (#5615): `domain-modeling` ported (qualify a generic noun with the concept that owns it when it means two things in one context), `implement` ported (build test-first with `tdd` before any behaviour change), `improve-codebase-architecture` ported (the HTML report's Mermaid init drops `securityLevel: "loose"`).
+
 ## 0.37.219 - 2026-12-27
 
 - docs(cloud-run,engineering-loop): require cloud sessions working a multi-item queue over an ACP bridge to end turns cleanly between items (#5607).
