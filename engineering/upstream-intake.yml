@@ -190,7 +190,7 @@
 - upstream: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   skill: implement
   decision: ported
-  note: "Build test-first with tdd before any behaviour change, not only where it fits"
+  note: "Build test-first with tdd before any behaviour change, not only where it fits; tdd agrees the seams, the spec's count"
 - upstream: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   skill: improve-codebase-architecture
   decision: ported
