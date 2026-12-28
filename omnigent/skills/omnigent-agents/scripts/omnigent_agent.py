@@ -7809,10 +7809,7 @@ def ambiguous(e: Fail) -> bool:
     refusal, a 503 over capacity included (#5621)."""
     if e.status is not None:
         return e.status in (502, 504)
-    return any(
-        isinstance(c, (OSError, http.client.HTTPException)) and not isinstance(c, HTTPError)
-        for c in _causes(e)
-    )
+    return any(isinstance(c, (OSError, http.client.HTTPException)) for c in _causes(e))
 
 
 def configures_cloud(row: dict, harness: str = CLOUD_HARNESS) -> bool | None:
