@@ -2,210 +2,210 @@ apiVersion: vendir.k14s.io/v1alpha1
 directories:
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/ask-matt
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/claude-handoff
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/code-review
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/codebase-design
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/diagnosing-bugs
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/domain-modeling
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/grill-with-docs
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/grilling
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/handoff
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/implement
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/implement-spec
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/improve-codebase-architecture
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/loop-me
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/pr
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/prototype
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/research
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/retro
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/tdd
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/teach
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/to-spec
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/to-tickets
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/triage
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/wait-what
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/wayfinder
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: skills/wizard
 - contents:
   - git:
-      commitTitle: 'GitLab template: glab mr note create (#1629)...'
-      sha: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+      commitTitle: 'implement: call tdd before changing behaviour (#1654)...'
+      sha: a4351dd7ce7ab86cc94a183efb05abaccbae2470
       tags:
-      - v1.3.2-70-g6634aff
+      - v1.3.2-77-ga4351dd
     path: .
   path: LICENSES/mattpocock-skills
 kind: LockConfig
