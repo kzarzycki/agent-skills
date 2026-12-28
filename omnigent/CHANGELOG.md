@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.223 - 2026-12-28
+
+- `omnigent_agent.py start`: a cloud child on a harness other than `claude-cloud` (such as `agy-cloud`) no longer
+  inherits its starter's permission mode, so a `bypassPermissions` session can start it (#5628). A
+  `--permission-mode` flag for it is now refused.
+
 ## 0.37.222 - 2026-12-28
 
 - No changes in this package; bumped in lockstep.
