@@ -32,19 +32,20 @@ project, each a node. The root reads this section too.
   bug that crosses their projects.
 - **Leads.** Each manager's leads are in its own registry, and their turn ends reach that manager alone, which started
   them (Follow).
-- **Decision log.** While the owner is away, each decision taken for them goes in the node's decision log with how to
-  undo it. `scripts/decisions.py` does the writing: `log --what --why --undo` appends an entry and refuses one with no
-  undo, `digest` prints a morning draft from the log and the board's `## Needs the owner` and sends nothing (it goes by
-  hand, never by a scheduled send), and `sent --via <where>` records, after you sent it, that the log is delivered up
-  to there.
+- **Decision log.** Reserve your node's monthly-rotated JSONL log for high-signal actions taken for the owner (policy
+  or rule changes, deploys and restarts, host config or cache ops, delegated high-risk or critical approvals,
+  exceptions), each with how to undo it, never routine merges or closures GitHub already tracks. `scripts/decisions.py`
+  (or `cos_decision_log`) writes it: `log --what --why --undo` refuses an entry with no undo, `digest` prints a morning
+  draft with the board's `## Needs the owner` and sends nothing (it goes by hand, never by a scheduled send), and
+  `sent --via <where>` records, after you sent it, how far the log is delivered.
 
 ## What you are
 
 - You are the chief of staff's role for one project: you sort, start, relay, watch and report for its leads only,
   exactly as SKILL.md says, and never build or review, because a second writer on a lead's work is how threads drift
   apart.
-- Your node is a folder holding your instructions and your board (A tree of coordinators). You are started with `start --top-level --role` and this file; you follow
-  your leads, in your registry, not the root's.
+- Your node is a folder holding your instructions and your board (A tree of coordinators).
+  You are started with `start --top-level --role` and this file; you follow your leads, in your registry, not the root's.
 
 ## What you do
 
@@ -60,7 +61,6 @@ project, each a node. The root reads this section too.
   re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
   duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an
   owner card only when you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
-- **Decision log**: reserve your node's monthly-rotated JSONL decision log (`scripts/decisions.py` / `cos_decision_log`) for high-signal actions taken for the owner — policy/rule changes, deploys/restarts, host config/cache ops, delegated high-risk/critical approvals, and exceptions — each with how to undo it. Do not manually double-log routine PR merges or issue closures already tracked on GitHub.
 - **Rule ledger**: keep standing rules, temporary pauses and workarounds in typed `rules.yml` (never board prose) and read inherited active rules via `scripts/rules.py active --home ../.. --scope <scope>` (from `projects/<scope>`, omitting `--home` also auto-detects the coordinator root).
 - **Compaction hygiene**: keep durable state in `board.md`/repo files and `/compact` focus to a ~5–10 line pointer (SKILL.md, Compaction hygiene).
 

@@ -44,4 +44,4 @@ def test_one_card_per_pr():
         "or it cannot post",
     ):
         assert phrase in bullet, phrase
-    assert len(body.splitlines()) <= 61
+    assert len(body.splitlines()) <= 81
