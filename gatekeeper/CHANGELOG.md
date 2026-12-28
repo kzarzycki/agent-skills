@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.225 - 2026-12-28
+
+- An explicit `bot_lanes.<login>.waive`, `[]` included, now replaces the default waivers of a `verifier: tag-pin`
+  lane, so a project can require a linked issue or `## Evidence` there; a lane that omits `waive` still waives both (#5639).
+
 ## 0.37.224 - 2026-12-28
 
 - No changes in this package; bumped in lockstep.
