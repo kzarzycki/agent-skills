@@ -7333,7 +7333,7 @@ def given_line(given: str, reason: str | None) -> str:
     if reason is None:
         return given
     text = reason.strip()
-    if not text or len(text.splitlines()) != 1 or "</details>" in text.lower():
+    if len(text.splitlines()) != 1 or "</details>" in text.lower():  # empty is no line either
         raise Refused(
             "--reason is one line, the approver's words or a link to them, with no `</details>`"
         )
