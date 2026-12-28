@@ -75,6 +75,7 @@ What holds a change sits in three scopes, each configured where its owner can ch
 
 Every key, `tracker:` included (`spec`, `checks`, `risk`, `land`, `land.needs`, `incubating`, `issue_lint`, `breakglass`,
 `bot_lanes`): [references/policy-keys.md](references/policy-keys.md).
+An explicit `bot_lanes.<login>.waive`, `[]` included, replaces a `verifier: tag-pin` lane's default waivers.
 
 ## Where each setting lives
 
