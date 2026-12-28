@@ -5081,6 +5081,27 @@ def same_family(
     )
 
 
+def pack_read(what: str, read: Callable[[], Any]) -> Any:
+    """read(), a read of PACK_REPO that a tag-pin proof needs. One that fails or finds nothing is said once on stderr
+    and then goes on as it would (raised, or None, so no proof): the refusal that follows names only the missing
+    review, never the read behind it (#5626)."""
+
+    def say(why: str) -> None:
+        line = f"no tag-pin proof: reading {what} of {PACK_REPO} failed: {why}"
+        if line not in DEPRECATED:
+            DEPRECATED.add(line)
+            print(line, file=sys.stderr)
+
+    try:
+        found = read()
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError) as exc:
+        say(stderr_of(exc))
+        raise
+    if found is None:
+        say("nothing readable there (absent, truncated, or no access)")
+    return found
+
+
 def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | None:
     """Core tag-pin proof for `pin_target()`. When `allow_subset` is False, any package restricting its skill set via
     `skills:` or a `<pkg>/skills/<name>` subpath is refused (preserving pre-#5479 full-package semantics outside
@@ -5132,7 +5153,7 @@ def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | Non
             return None  # newly introduced lock-only PACK_REPO package not selected in apm.yml
         if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
             return None
-        released = tag_tree(PACK_REPO, tag)
+        released = pack_read(f"tag {tag}", lambda: tag_tree(PACK_REPO, tag))
         placed = tree(
             pull["headRefOid"]
         )  # one read of the head's tree, for deployed_is_tag() below
@@ -5448,7 +5469,7 @@ def merged_hooks_are_tag(
                 folder, _, name = path.partition("/")
                 if folder != virtual or not HOOK_DOCUMENT.fullmatch(name):
                     continue
-                text = file_at(commit, path, repo=PACK_REPO)
+                text = pack_read(path, functools.partial(file_at, commit, path, repo=PACK_REPO))
                 if text is None:
                     return False
                 text = text.replace(
@@ -5479,7 +5500,7 @@ def sha_tag(sha: str) -> str | None:
             not name.endswith(("-dev", "-next")),
             name,
         )
-        for name, commit in repo_tags(PACK_REPO).items()
+        for name, commit in pack_read("the tags", lambda: repo_tags(PACK_REPO)).items()
         if (match := PACK_TAG.fullmatch(name)) and commit.lower() == sha.lower()
     ]
     return max(found)[2] if found else None
@@ -5794,6 +5815,9 @@ LOCK_DEP_IDENTITY_KEYS = frozenset(
         "package_type",
         "package_targets",
         "skill_subset",
+        # apm writes both on an indirect package only; compared base to head like the rest (#5626)
+        "depth",
+        "resolved_by",
     }
 )
 LOCK_DEP_GENERATED_KEYS = frozenset(
@@ -5969,7 +5993,7 @@ def _lock_only_bumps_pack(
         if src is None:
             return None
         if src not in source_hashes:
-            text = file_at(commit, src, repo=PACK_REPO)
+            text = pack_read(src, lambda: file_at(commit, src, repo=PACK_REPO))
             if text is None:
                 return None
             source_hashes[src] = f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
@@ -5981,6 +6005,10 @@ def _lock_only_bumps_pack(
     for dep in head_matched:
         vp = dep["virtual_path"]
         if not set(dep).issubset(LOCK_DEP_ALLOWED_KEYS):
+            return False
+        # an indirect pack package: at least two levels down, and brought in by the pack itself
+        depth = dep.get("depth", 2)
+        if type(depth) is not int or depth < 2 or dep.get("resolved_by", PACK_REPO) != PACK_REPO:
             return False
         dep_ref = dep.get("resolved_ref")
         if (selected_pkgs is None or vp in selected_pkgs) and (
