@@ -136,6 +136,7 @@ def test_an_unsupported_mode_from_the_environment_is_not_applied_to_a_cloud_star
     err = capsys.readouterr().err
     assert "OMNIGENT_PERMISSION_MODE=plan is not applied" in err
     assert "--permission-mode plan" not in err
+    assert "pass --permission-mode auto or bypassPermissions to set its mode" in err
     assert "takes no permission mode" not in err
 
 
@@ -170,3 +171,63 @@ def test_a_skip_mode_starter_gives_its_cloud_child_bypass_not_auto(
     got, source = omnigent_agent.starter_mode(og, cloud=True)
     assert got == mode
     assert source.startswith("me")
+
+
+@pytest.mark.parametrize("env", [None, "bypassPermissions"])
+def test_a_bypass_starter_s_agy_cloud_child_is_created_with_no_permission_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    env: str | None,
+) -> None:
+    if env:
+        monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", env)
+    else:
+        monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "me")
+    og = base.FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    og.info = lambda s: {
+        "id": s,
+        "harness": "claude-native",
+        "permission_mode": "bypassPermissions",
+    }  # type: ignore[method-assign]
+    omnigent_agent.start(og, "agy-cloud", "t", "do X", tmp_path / "r.md", None, 0)
+    asked = og.modes["s0"]
+    assert asked is None
+    # no advice to pass a flag that this start would refuse
+    assert "pass --permission-mode" not in capsys.readouterr().err
+
+    # what start asked for, through the real create: the POST /v1/sessions body
+    calls = base._agent_server(
+        monkeypatch,
+        {"/v1/projects": {"data": []}, "/v1/sessions": {"id": "s1"}, "/v1/sessions/p": {"id": "p"}},
+    )
+    monkeypatch.setattr(omnigent_agent, "own_id", lambda: "")
+    monkeypatch.setattr(omnigent_agent, "parent_id", lambda: "p")
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent,
+        "agent",
+        lambda self, name: {"id": name, "harness": omnigent_agent.AGY_CLOUD_HARNESS},
+    )
+    omnigent_agent.Omnigent().create("agy-cloud", "t", permission_mode=asked)
+    method, path, body = calls[-1]
+    assert (method, path) == ("POST", "/v1/sessions")
+    assert "permission_mode" not in body
+
+
+def test_a_cloud_mode_flag_is_refused_for_an_agy_cloud_start(tmp_path: Path) -> None:
+    og = base.FakeOmnigent()
+    og.harnesses = {"agy-cloud": omnigent_agent.AGY_CLOUD_HARNESS}
+    with pytest.raises(omnigent_agent.Fail, match="a agy-cloud session fails to launch"):
+        omnigent_agent.start(
+            og,
+            "agy-cloud",
+            "t",
+            "do X",
+            tmp_path / "r.md",
+            None,
+            0,
+            permission_mode="bypassPermissions",
+        )
+    assert not og.modes
