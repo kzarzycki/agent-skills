@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.224 - 2026-12-28
+
+- omnigent-agents: archiving finished worker and verifier sessions on report collection is the documented default, with its exceptions (#5629).
+
 ## 0.37.223 - 2026-12-28
 
 - `omnigent_agent.py start`: a cloud child on a harness other than `claude-cloud` (such as `agy-cloud`) no longer
