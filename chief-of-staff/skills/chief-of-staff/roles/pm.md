@@ -34,7 +34,8 @@ project's own limits and merge rules sit in the node folder's instructions, wher
 - **Ask down, report up** only what changes the root's work; a cross-project bug goes to the other manager. A bug,
   drop or inefficiency also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
-  lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks.
+  lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks. Sessions you
+  collect from are closed at once (SKILL.md, Authority, Close finished children).
 - **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to about that topic. Relay,
   re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
   duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an
