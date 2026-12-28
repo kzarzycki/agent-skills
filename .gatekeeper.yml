@@ -3,6 +3,7 @@
 # in pre-commit. The loop's operational config (harnesses, cloud worker) is .agents/loop.yml.
 
 spec:
+<<<<<<< before updating
   auto: true
 
 checks:
@@ -48,6 +49,105 @@ bot_lanes:
       - "*/apm.yml"
       - "*/.claude-plugin/plugin.json"
       - "*/README.md"
+=======
+  # specs approved by policy, with no owner record; any other waits for the owner
+  auto:
+    - bug
+    - follow-up
+    - sub-issue
+    # a spec labelled spec:paths whose PR stays inside these globs: docs and tests only. The matcher's `*` also crosses
+    # `/`, so a file-name glob such as `test_*.py` would approve production code under `test_service/`: tests are
+    # named by directory.
+    - paths:
+        - docs/**
+        - "*.md"
+        - tests/**
+        - test/**
+        - "*/tests/**"
+        - "*/test/**"
+        - "*.test.[jt]s"
+        - "*.test.[jt]sx"
+        - "*.spec.[jt]s"
+        - "*.spec.[jt]sx"
+
+branches:
+  # a team's long-lived project branch: people merge their own PRs, and the loop does not hold them
+  "project/*":
+    land: {require_trail: false}
+    spec: {required: false}
+
+checks:
+  # the merge check `local-ci` runs on a clean checkout of the head
+  full: mise run check:all
+
+issue_lint:
+  # how the gatekeeper holds an issue and its spec to the Issue & Spec Standard: off lints nothing, warn reports each
+  # finding and blocks nothing, enforce refuses to approve or build a spec with an error. Existing repos adopting enforce
+  # can add `since: "YYYY-MM-DD"` (quoted so YAML keeps it a string) to grandfather older issues.
+  mode: enforce
+
+# verifier:
+#   cross_family: required   # hard team gate only; personal best-effort cross-family verification goes in ~/.agents/loop.yml,
+#   see https://github.com/kzarzycki/agent-skills/blob/main/docs/guides/cross-family.md
+
+risk:
+  # the levels, lowest first (policy.md, risk.levels): each row's `when` raises a change to it, and `spec` and `merge` say
+  # what it asks. A person approves a high-risk spec, then the PR merges on its gates; critical asks a person's go on the
+  # head. The verifier's rating raises a change to `high` too. The pack pins (apm.yml, apm.lock.yaml) are in no row's
+  # paths, so a pin change outside a lane is an ordinary change. A `risk:critical` label (Renovate's core and
+  # security-sensitive tiers, renovate.json) rates a PR critical as well, but only on a pack that holds agent-skills#4674
+  # (the gatekeeper then reads the label); an older pack checks the paths alone.
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        verifier: true
+        paths:   # the project's own risk paths, which a person approves the spec for: add them here
+          - CODEOWNERS
+      spec: approval
+      merge: gates
+    - name: critical
+      label: risk:critical
+      when:
+        paths:
+          - .github/**
+          - .gatekeeper.yml
+          - .agents/loop.*
+      merge: approval
+
+bot_lanes:
+  # Bot lanes: a bot's PRs land under the paths and verifier mode set here, on your token (see .agents/loop.md § Approvals).
+  pack-bump:   # the pack's own bump PRs, which `apm.lock.yaml` pins to a release tag; the verifier reviews each
+    branch: claude/ready-pack-bump-
+    verifier: required
+    paths:
+      - apm.yml
+      - apm.lock.yaml
+      - .agents/skills/**
+      - .claude/**
+  renovate-pack-bump:  # Renovate pack-bump PRs: no issue, evidence, or verifier once tag-pin proves the released bytes
+    branch: renovate/agent-packages
+    verifier: tag-pin
+    waive: [evidence]
+    paths:
+      - apm.yml
+      - apm.lock.yaml
+      - .agents/skills/**
+      - .claude/**
+  renovate:    # deps:renovate's routine group; third-party code, so its PRs keep the cross-family verifier
+    branch: renovate/
+    verifier: required
+    waive: [issue, evidence]
+    paths:
+      - uv.lock
+      - package-lock.json
+      - pyproject.toml
+      - package.json
+      - mise.toml
+      - .pre-commit-config.yaml
+      - .github/workflows/*.yml
+>>>>>>> after updating
 
 land:
   # PRs into main merge through the Mergify merge queue `.mergify.yml` configures: land posts `land` and adds
@@ -60,6 +160,7 @@ land:
   batch_wait_seconds: 30
 
 select:
+<<<<<<< before updating
   # The files every test reads, or that select the tests: a change to one runs the whole suite (outside the merge queue;
   # under `build_inputs_in_queue: floor` the queue adds nothing for one, and the nightly workflow runs the suite after
   # the merge). The selector's own code is one: a change to the selector can't be judged by the selector it changes
@@ -124,6 +225,12 @@ issue_lint:
   # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky
   # comment per issue. `enforce` follows after a week or two of real traffic.
   mode: warn
+=======
+  # Checks whose pass is never reused, because they read what no record key covers (a live service,
+  # a credential that rotates, the host itself): each a `checks.steps` step's `name` or `command`, or the
+  # `checks.full` command. This project's merge check is `mise run check:all`, which reads only the tree.
+  unkeyed: []
+>>>>>>> after updating
 
 tracker:
   # `components` are the `area:` labels, one per plugin plus `ci`; every issue carries at least one. `board` maps the
