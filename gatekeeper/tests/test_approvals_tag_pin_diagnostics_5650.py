@@ -610,3 +610,15 @@ def test_a_vendored_change_with_another_blob_is_named(
         {"filename": "apm.lock.yaml", "status": "modified"},
     )
     assert f"file hash mismatch: {path} is not tag {TAG}'s" in refused(found, capsys)
+
+
+def test_keys_that_are_no_string_are_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    found = bump(monkeypatch)
+    files_at(monkeypatch, "apm.lock.yaml", lambda text: text + "1: x\nsurprise: y\n")
+    assert "mismatched top-level key(s): 1, surprise" in refused(found, capsys)
+    approvals.PIN_WHY.clear()
+    head = locked(dep()) + "2: x\nz: y\n"
+    why = said(approvals._lock_only_bumps_pack(None, head, TAGGED, TAG, TAG, {}))
+    assert "disallowed top-level key(s) with no base lock: 2, z" in why

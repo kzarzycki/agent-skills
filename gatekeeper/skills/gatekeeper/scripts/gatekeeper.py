@@ -5115,16 +5115,16 @@ def say_no_pin(number: int, why: str) -> None:
         print(line, file=sys.stderr)
 
 
-def some_of(found: Iterable[str]) -> str:
-    """The first three of `found`, sorted, for a diagnostic line."""
-    every = sorted(found)
+def some_of(found: Iterable[Any]) -> str:
+    """The first three of `found`, sorted, for a diagnostic line. A PR's YAML may hold keys that are no string."""
+    every = sorted(map(str, found))
     return ", ".join(every[:3]) + (f" and {len(every) - 3} more" if len(every) > 3 else "")
 
 
 def differing(base: dict[Any, Any], head: dict[Any, Any]) -> str:
     """The keys two mappings don't hold type-strictly alike, for a diagnostic line."""
     return some_of(
-        str(k)
+        k
         for k in base.keys() | head.keys()
         if k not in base or k not in head or not _strict_equal(base[k], head[k])
     )
