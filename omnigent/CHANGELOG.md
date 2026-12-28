@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.221 - 2026-12-28
+
+- **`omnigent_agent.py start` no longer adopts a session after a refused create** (#5621): an HTTP 503 capacity refusal
+  (`max_running_sessions`, `max_load`), a 4xx or a 500 fails the start at once. Only a create lost in transit (timeout,
+  connection error, 502, 504) still looks for the session and briefs it.
+
 ## 0.37.220 - 2026-12-28
 
 - No changes in this package; bumped in lockstep.
