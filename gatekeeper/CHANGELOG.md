@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.226 - 2026-12-28
+
+- **Approvals: `--reason` is recorded, and a standing instruction covers merges (#5619).** `record approval
+  spec|plan|merge --reason <line>` is written after the record's `Given:` value; it was accepted and dropped. The loop,
+  gatekeeper and chief of staff now state one rule: an approval is the owner's word, for one change or in advance for
+  many, and a standing instruction covers what its words cover, critical-risk merges included.
+
 ## 0.37.225 - 2026-12-28
 
 - An explicit `bot_lanes.<login>.waive`, `[]` included, now replaces the default waivers of a `verifier: tag-pin`
