@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.227 - 2026-12-28
+
+- A PR on a `verifier: tag-pin` lane that fails the proof now says on stderr which condition failed: the file, lock key, pin, tag commit, file hash or subset selection. Which PRs pass is unchanged (#5650).
+
 ## 0.37.226 - 2026-12-28
 
 - **Approvals: `--reason` is recorded, and a standing instruction covers merges (#5619).** `record approval
