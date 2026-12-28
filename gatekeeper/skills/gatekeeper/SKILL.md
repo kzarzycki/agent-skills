@@ -38,7 +38,7 @@ A PR carrying `needs-owner` or `loop:hold` is refused at merge, by `land` and `c
 label: `loop:hold` is a lead's hold, or another coordinator's claim, and its PR comment says who and why. So is one an
 open ask names; `needs-owner` is the GitHub ask store's label, never set by hand.
 
-When `check merge <pr>` exits `0` against `origin/<base>`'s `.gatekeeper.yml` with `merge: gates` (deterministic checks/paths and cross-family verifier risk evaluation), that machine-checked pass is the owner's standing repo policy authorization to run `land <pr>` without asking for a go; only `merge: go` or `merge: approval` (high-risk or critical paths, unless delegated) requires an approver's go on the head (`approve merge <pr> --head <sha>`).
+When `check merge <pr>` exits `0` against `origin/<base>`'s `.gatekeeper.yml` with `merge: gates` (deterministic checks/paths and cross-family verifier risk evaluation), that machine-checked pass is the owner's standing repo policy authorization to run `land <pr>` without asking for a go; only `merge: go` or `merge: approval` (high-risk or critical paths) requires an approver's go on the head (`approve merge <pr> --head <sha> --reason <line>`), given for that head or in advance by a standing instruction (references/verbs-approvals.md).
 
 The gatekeeper reads no agent bookkeeping: which agent or session built a change, who claimed its issue and which
 agent tree owns its PR decide nothing here. Those records (claims, the PR's `Owner:` and `Waiting on:`, the issue

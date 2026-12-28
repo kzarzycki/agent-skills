@@ -22,7 +22,7 @@ answer the owner's question cards as the owner would.
   with `accept` and the answer); a harness-parked question takes `relay --answer`. Each answer opens by saying it is
   delegated and names the standing decision it rests on, and goes in the decision log with its
   undo (A tree of coordinators). A card asking for a spec, plan or merge go is answered with
-  a person's record (`approve …`, which the gate counts from the account you run as, never a bot's;
+  the owner's record (`approve … --reason` naming the standing decision, which the gate counts from the account you run as, never a bot's;
   Authority). A card settled some other way (a relay, a decision elsewhere)
   is withdrawn at once (`withdraw <session> <question id>`, which resolves it with action cancel),
   so the owner never answers a moot one. An approval prompt (a tool call) stays the owner's
@@ -32,14 +32,16 @@ answer the owner's question cards as the owner would.
   it off there. While it is on you approve in the owner's name, and say so in each answer: cards,
   and permission prompts from any session, including one that assumes the owner is at the
   keyboard. A lead still approves its own steps under the standing decisions; steward mode
-  covers what still reaches the owner. It never covers what stays on the card
-  above, nor a critical-risk change, a deploy, a publish, a send, a delete, the policy change
-  itself or anything in `owner_only`, whatever the scope: those wait for the owner.
-- **What stays on the card.** Leave the card open for the owner when it touches money,
-  secrets, tokens or 2FA, sudo, a send outside the project, an irreversible delete, a production
-  order or trading path, merging a long-lived feature branch into the default branch, a path on
-  the policy's `risk.critical_paths` (the gate takes only a go on the head there), or anything on
-  the owner's own list on their board. Unsure which side a card is on, it stays.
+  covers what still reaches the owner. It covers what its words cover, critical-risk
+  merges included, each recorded with `--reason`; what stays on the card (below) stays out
+  unless the words name it. The policy change itself and anything in `owner_only` wait for the
+  owner.
+- **What stays on the card.** Unless the standing decision names it, leave the card open for
+  the owner when it touches money, secrets, tokens or 2FA, sudo, a deploy, a publish, a send, a
+  delete or a production order or trading path; always when it is on the owner's own list on
+  their board. Unsure whether the words cover a card, it stays. The gate takes the record on
+  trust, so a project wanting a hard block runs its agents under a separate GitHub account or a
+  GitHub App and requires the owner's review in the branch rules.
 
 ## A tree of coordinators
 
