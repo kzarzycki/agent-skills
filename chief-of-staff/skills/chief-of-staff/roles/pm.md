@@ -56,7 +56,8 @@ project, each a node. The root reads this section too.
 - **A bug, drop or inefficiency** also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
   lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks.
-- **One card per PR**, since the owner must dismiss a
+- **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to about that topic. Relay,
+  re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
   duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an
   owner card only when you own the merge or decision step (your brief told the lead not to merge) or it cannot post.
 - **Decision log**: reserve your node's monthly-rotated JSONL decision log (`scripts/decisions.py` / `cos_decision_log`) for high-signal actions taken for the owner — policy/rule changes, deploys/restarts, host config/cache ops, delegated high-risk/critical approvals, and exceptions — each with how to undo it. Do not manually double-log routine PR merges or issue closures already tracked on GitHub.
