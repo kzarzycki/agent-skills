@@ -7354,18 +7354,33 @@ def provenance(question_id: str | None = None) -> Provenance:
     return Provenance("Approved from a terminal.", "terminal (login unknown)")
 
 
+def given_line(given: str, reason: str | None) -> str:
+    """A record's `Given:` value: how the approval was given (provenance), then `reason`, what the recorder says it
+    rests on (the approver's words or a link to them, #5619). No check reads it. One line with no `</details>`, since
+    either would put more lines in the record than this script wrote."""
+    if reason is None:
+        return given
+    text = reason.strip()
+    if len(text.splitlines()) != 1 or "</details>" in text.lower():  # empty is no line either
+        raise Refused(
+            "--reason is one line, the approver's words or a link to them, with no `</details>`"
+        )
+    return f"{given} — {text}"
+
+
 def go(
     number: int,
     head: str,
     withdraw: bool = False,
     waive: list[str] | None = None,
     question_id: str | None = None,
+    reason: str | None = None,
 ) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
     head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
-    they waive on it (waived_angles), and `question_id` the card they gave it on (provenance). Whether the go counts is
+    they waive on it (waived_angles), `question_id` the card they gave it on (provenance) and `reason` what it rests on. Whether the go counts is
     decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
     readable_policy(pull["baseRefName"])
@@ -7391,7 +7406,8 @@ def go(
         print(f"PR #{number}: the approver's go on {head} is withdrawn")
         refresh_own(number)  # a green status from before must not outlive the go
         return 0
-    given = provenance(question_id).given
+    # before the status, so a refused reason leaves no go behind
+    given = given_line(provenance(question_id).given, reason)
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
@@ -14791,6 +14807,7 @@ def approve(
     withdraw: bool = False,
     question_id: str | None = None,
     given: Provenance | None = None,
+    reason: str | None = None,
 ) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
     format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
@@ -14799,7 +14816,7 @@ def approve(
     (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
     also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
     reads (closing) in place of a new verifier pass. The record says how the approval was given: `given`, else what
-    provenance reads, with `question_id` the card it was given on."""
+    provenance reads, with `question_id` the card it was given on, followed by `reason`, what it rests on (given_line)."""
     if closing and (point != "spec" or withdraw):
         raise Refused(
             "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
@@ -14869,10 +14886,11 @@ def approve(
     ):
         record += CHANGED[point]
     given = given or provenance(question_id)
+    basis = given_line(given.given, reason)
     comment(
         number,
         # the heading stays the comment's first line, which every reader finds it by; the sentence is the one under it
-        fold(f"Approved: {point}", given.voice, f"By: owner\n{record}Given: {given.given}\n"),
+        fold(f"Approved: {point}", given.voice, f"By: owner\n{record}Given: {basis}\n"),
     )
     for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
@@ -20659,11 +20677,11 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan, merge or breakglass. An agent never approves on its own judgment: the record is a person's word (the label is the approval). --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An approval is the owner's word, given for one change or in advance for many (a standing instruction); --reason says what it rests on. --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
-    # an agent never approves: a record is a person's word, written as `By: owner`
+    # a record is the owner's word, written as `By: owner` whoever records it
     # gone (#3181): the record is always written the same (`By: owner` stays its wire format); a script still passing it
     # is refused, naming the fix
     approving.add_argument("--by", help=argparse.SUPPRESS)
@@ -20679,8 +20697,11 @@ def main(argv: list[str]) -> int:
     approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
     approving.add_argument("--closes")
-    # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
-    approving.add_argument("--reason")
+    approving.add_argument(
+        "--reason",
+        help="what the approval rests on, in one line: the approver's words or a link to them (breakglass: why)",
+    )
+    # breakglass only: when the approval lapses (ISO 8601; default two days on)
     approving.add_argument("--expires")
     proving = commands.add_parser(
         "breakglass-proof",
@@ -21036,6 +21057,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.withdraw,
                 args.question_id,
             )
+        if args.reason is not None and args.withdraw:
+            raise Refused("--reason says what an approval rests on: not with --withdraw")
         if args.point != "merge" and args.head:
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
@@ -21047,7 +21070,14 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.withdraw, args.waive_angle, args.question_id)
+            go(
+                args.number,
+                args.head,
+                args.withdraw,
+                args.waive_angle,
+                args.question_id,
+                args.reason,
+            )
             if args.point == "merge"
             else approve(
                 args.point,
@@ -21056,6 +21086,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.closes,
                 withdraw=args.withdraw,
                 question_id=args.question_id,
+                reason=args.reason,
             )
         )
     if args.command == "write-pending":
