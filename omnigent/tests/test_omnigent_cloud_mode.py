@@ -136,6 +136,7 @@ def test_an_unsupported_mode_from_the_environment_is_not_applied_to_a_cloud_star
     err = capsys.readouterr().err
     assert "OMNIGENT_PERMISSION_MODE=plan is not applied" in err
     assert "--permission-mode plan" not in err
+    assert "pass --permission-mode auto or bypassPermissions to set its mode" in err
     assert "takes no permission mode" not in err
 
 
@@ -174,7 +175,10 @@ def test_a_skip_mode_starter_gives_its_cloud_child_bypass_not_auto(
 
 @pytest.mark.parametrize("env", [None, "bypassPermissions"])
 def test_a_bypass_starter_s_agy_cloud_child_is_created_with_no_permission_mode(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    env: str | None,
 ) -> None:
     if env:
         monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", env)
@@ -191,6 +195,8 @@ def test_a_bypass_starter_s_agy_cloud_child_is_created_with_no_permission_mode(
     omnigent_agent.start(og, "agy-cloud", "t", "do X", tmp_path / "r.md", None, 0)
     asked = og.modes["s0"]
     assert asked is None
+    # no advice to pass a flag that this start would refuse
+    assert "pass --permission-mode" not in capsys.readouterr().err
 
     # what start asked for, through the real create: the POST /v1/sessions body
     calls = base._agent_server(
