@@ -183,3 +183,15 @@
   skill: wizard
   decision: ported
   note: "template.sh re-prompts on a saved .env value it can't decode instead of letting a bare Enter wipe it"
+- upstream: a4351dd7ce7ab86cc94a183efb05abaccbae2470
+  skill: domain-modeling
+  decision: ported
+  note: "Qualify a generic noun with its owning concept when it means two things in one context; leave it bare across contexts"
+- upstream: a4351dd7ce7ab86cc94a183efb05abaccbae2470
+  skill: implement
+  decision: ported
+  note: "Build test-first with tdd before any behaviour change, not only where it fits; tdd agrees the seams, the spec's count"
+- upstream: a4351dd7ce7ab86cc94a183efb05abaccbae2470
+  skill: improve-codebase-architecture
+  decision: ported
+  note: "The HTML report's Mermaid init drops securityLevel loose"
