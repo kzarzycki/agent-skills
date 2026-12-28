@@ -85,6 +85,11 @@ it quoted.
   the owner can take is a card with the exact command and a "Done" option. Ask for a merge go only
   on a PR that is ready (checks green, the verifier's pass on its head), since a go on a draft
   gets asked again.
+- **Close finished children.** Once you collect a worker, verifier or helper session's report, and it has no
+  pending question or background work, archive it at once (`reap <session>`) by default, since a finished idle
+  session still counts against session limits and can hold a cloud environment slot. Never an active lead, or a
+  kept (`omni.keep=1`) or pinned session, since someone still means to use it; naming a kept one to `reap`
+  archives it anyway.
 - **Stopping and cleanup.** Stop a process or a session by an id you verified is the one you
   mean, never by name, since a name matches a neighbour's. Delete only a branch or worktree
   your session created, recorded when it was created, never one found by pattern.
