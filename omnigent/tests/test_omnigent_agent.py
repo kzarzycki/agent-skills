@@ -233,7 +233,9 @@ class FakeOmnigent:
         self.titles[sid] = title
         self.created[sid] = time.time()
         if "create" in self.fail:  # the server made it; the answer timed out
-            raise omnigent_agent.Fail("POST /v1/sessions: TimeoutError: timed out")
+            raise omnigent_agent.Fail("POST /v1/sessions: TimeoutError: timed out") from (
+                TimeoutError("timed out")
+            )
         return sid
 
     def siblings(self, title: str) -> list[dict]:

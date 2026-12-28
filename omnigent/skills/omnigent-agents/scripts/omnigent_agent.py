@@ -7803,6 +7803,18 @@ def timed_out(e: BaseException) -> bool:
     return False
 
 
+def ambiguous(e: Fail) -> bool:
+    """Whether a failed request may still have taken effect: the server gave no answer (timeout,
+    connection lost), or a gateway answered for it (502, 504). Any other status is the server's own
+    refusal, a 503 over capacity included (#5621)."""
+    if e.status is not None:
+        return e.status in (502, 504)
+    return any(
+        isinstance(c, (OSError, http.client.HTTPException)) and not isinstance(c, HTTPError)
+        for c in _causes(e)
+    )
+
+
 def configures_cloud(row: dict, harness: str = CLOUD_HARNESS) -> bool | None:
     """Whether a ``GET /v1/hosts`` row configures ``harness`` (default ``CLOUD_HARNESS``; its
     ``configured_harnesses``, a map or a list of names); None when the row names no harnesses,
@@ -9122,7 +9134,9 @@ def start(
                 else:
                     raise failed(f"start failed: titles {title} to {name} are taken") from e
             break
-        if error:  # a timed-out create can have made the session: brief that one
+        if error:  # a create lost in transit can have made the session: brief that one
+            if not ambiguous(error):
+                raise failed(f"start failed: {error}") from error
             found = og.find(name, began, parentless)
             # the server can still be making a claude-cloud session on another host after the
             # timeout, so look again before a rerun creates a second one (#838)
