@@ -1,4 +1,4 @@
-source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
 source_tag: null
 stable_baseline_tag: v1.2.3
 included_skills:
@@ -73,7 +73,7 @@ owned_overlays:
   sha256: 5be897ab64e5dcf20ccffaab7fb6f0cb4dc0415d88fca6bc80032531b72ec59c
   mode: '100644'
 - path: overlays/skills/domain-modeling/SKILL.md
-  sha256: 441124987fa4075d9a55959d1b9a64f3e7bc0322ad8989508f1e15aeb185c968
+  sha256: e4baaacd2b3ca8fde03bc0ac7bf38d63eac11b317b012a006061997fa8996a18
   mode: '100644'
 - path: overlays/skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -103,13 +103,13 @@ owned_overlays:
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
   mode: '100644'
 - path: overlays/skills/implement/SKILL.md
-  sha256: e9ac63d8aa9737faae9269d763560871d2d4e02f7a9d99b9e30a2da48757d3c1
+  sha256: d8df2abd4f980f2ac454cd7f6edd4afdbd4e4ca88aa21919f5df5de57e9b1427
   mode: '100644'
 - path: overlays/skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: overlays/skills/improve-codebase-architecture/SKILL.md
-  sha256: a9daf780abecd5bb2013cd34aa72fa7f6b752e7bb434157e32299270b2219fac
+  sha256: a674a84208ca3b8198acae49412711483ea3019ff2427a8794d7f3c8d1711d7d
   mode: '100644'
 - path: overlays/skills/improve-codebase-architecture/agents/openai.yaml
   sha256: c8cb20f68ebf0edb4e497bc11ae5fcaa196004e661cd189015b04f4109ced7f1
@@ -221,103 +221,103 @@ owned_overlays:
   mode: '100644'
 source_mappings:
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/ask-matt
   destination_path: skills/ask-matt
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/in-progress/claude-handoff
   destination_path: skills/claude-handoff
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/code-review
   destination_path: skills/code-review
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/codebase-design
   destination_path: skills/codebase-design
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/diagnosing-bugs
   destination_path: skills/diagnosing-bugs
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/domain-modeling
   destination_path: skills/domain-modeling
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/grill-with-docs
   destination_path: skills/grill-with-docs
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/productivity/grilling
   destination_path: skills/grilling
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/productivity/handoff
   destination_path: skills/handoff
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/implement
   destination_path: skills/implement
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/implement-spec
   destination_path: skills/implement-spec
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/improve-codebase-architecture
   destination_path: skills/improve-codebase-architecture
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/in-progress/loop-me
   destination_path: skills/loop-me
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/pr
   destination_path: skills/pr
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/prototype
   destination_path: skills/prototype
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/research
   destination_path: skills/research
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/retro
   destination_path: skills/retro
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/tdd
   destination_path: skills/tdd
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/productivity/teach
   destination_path: skills/teach
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/to-spec
   destination_path: skills/to-spec
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/to-tickets
   destination_path: skills/to-tickets
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/triage
   destination_path: skills/triage
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/productivity/wait-what
   destination_path: skills/wait-what
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/wayfinder
   destination_path: skills/wayfinder
 - source_repository: https://github.com/mattpocock/skills.git
-  source_commit: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+  source_commit: a4351dd7ce7ab86cc94a183efb05abaccbae2470
   source_path: skills/engineering/wizard
   destination_path: skills/wizard
 source_files:
@@ -370,7 +370,7 @@ source_files:
   sha256: 479bb4d9cae0ef5cca8fa23ffb5ed5b1b93b41490878315551ceb0c727146cb6
   mode: '100644'
 - path: skills/domain-modeling/SKILL.md
-  sha256: d0ad21ef16c6d77ef309b24916c4a0fa38f54fed61b9ec07d31e6f26ac967092
+  sha256: 52fa37ac49e192742ebb8b58fae5cc32d06f6a634b02ea6ea546afbd704778a3
   mode: '100644'
 - path: skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -400,13 +400,13 @@ source_files:
   sha256: fd41efb42c60c96320d6531be7e4bf15cbf5518cd652d57dff27ccffa46988e9
   mode: '100644'
 - path: skills/implement/SKILL.md
-  sha256: 8985000d99a4634448f5c82000ef67e65aee9502355a9b90d0b4bc45207b3edb
+  sha256: 0e058861263cb768724e3bbe1a768e10e414268a3a3c617911cd9a8674f6ab69
   mode: '100644'
 - path: skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: skills/improve-codebase-architecture/HTML-REPORT.md
-  sha256: deb066baae18bfb513f42895e3a805e3937720cb7966b4f41923055f69abc6b4
+  sha256: 93f587c336652b10b7b9bcfebec5aa7b41f63230ef0f4ef38cc99e119a8e1a9c
   mode: '100644'
 - path: skills/improve-codebase-architecture/SKILL.md
   sha256: 8617e4fe3fcbf5d5bcdd21999165cf72573c25b61e545779c84acdd76c8309f2
@@ -574,7 +574,7 @@ output_files:
   sha256: 5be897ab64e5dcf20ccffaab7fb6f0cb4dc0415d88fca6bc80032531b72ec59c
   mode: '100644'
 - path: skills/domain-modeling/SKILL.md
-  sha256: 441124987fa4075d9a55959d1b9a64f3e7bc0322ad8989508f1e15aeb185c968
+  sha256: e4baaacd2b3ca8fde03bc0ac7bf38d63eac11b317b012a006061997fa8996a18
   mode: '100644'
 - path: skills/domain-modeling/agents/openai.yaml
   sha256: f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b
@@ -604,13 +604,13 @@ output_files:
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
   mode: '100644'
 - path: skills/implement/SKILL.md
-  sha256: e9ac63d8aa9737faae9269d763560871d2d4e02f7a9d99b9e30a2da48757d3c1
+  sha256: d8df2abd4f980f2ac454cd7f6edd4afdbd4e4ca88aa21919f5df5de57e9b1427
   mode: '100644'
 - path: skills/implement/agents/openai.yaml
   sha256: 8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc
   mode: '100644'
 - path: skills/improve-codebase-architecture/SKILL.md
-  sha256: a9daf780abecd5bb2013cd34aa72fa7f6b752e7bb434157e32299270b2219fac
+  sha256: a674a84208ca3b8198acae49412711483ea3019ff2427a8794d7f3c8d1711d7d
   mode: '100644'
 - path: skills/improve-codebase-architecture/agents/openai.yaml
   sha256: c8cb20f68ebf0edb4e497bc11ae5fcaa196004e661cd189015b04f4109ced7f1
