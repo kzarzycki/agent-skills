@@ -1923,15 +1923,15 @@ def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
     """The body/spec requirements a matching `bot_lanes.<name>` section waives (`waive`: `issue`, `evidence`).
     Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves, or
     under `tag-pin` the verified tag proof), whatever its `verifier` asks: a `required` lane waives what it lists and
-    keeps its level's review (#4459); a verified `tag-pin` lane automatically waives `issue` and `evidence` because the
-    released tag's bytes are the proof (#5479)."""
+    keeps its level's review (#4459); a verified `tag-pin` lane that omits `waive` waives `issue` and `evidence` because
+    the released tag's bytes are the proof (#5479), and an explicit `waive`, `[]` included, replaces that default
+    (#5639)."""
     bot = laning(pull, loop)
     if bot is None:
         return set()
-    waived = set(bot.get("waive", ()))
-    if bot.get("verifier") == "tag-pin":
-        waived |= {"issue", "evidence"}
-    return waived
+    if "waive" not in bot and bot.get("verifier") == "tag-pin":
+        return {"issue", "evidence"}
+    return set(bot.get("waive", ()))
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
