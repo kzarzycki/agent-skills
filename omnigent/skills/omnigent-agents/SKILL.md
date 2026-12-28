@@ -131,8 +131,14 @@ policy.
 Never `DELETE` a session: it erases the transcript. Start every child through `start` or `run`, never a raw
 `sys_session_create` with a mode of its own, since only these pick the mode and report it.
 
-**List:** `sys_session_list`. **Close:** `sys_session_close`; where it refuses with
-`session_not_a_sub_agent`, leave the finished session idle.
+**List:** `sys_session_list`. **Close finished children.** By default, archive a worker or verifier at
+once when you collect its report, since a finished idle session counts against session limits and can hold
+a cloud environment slot. `run` and `wait` do it; else `python3 scripts/omnigent_agent.py reap <session>`,
+once it has no pending question or background work. Not an active lead, a kept (`omni.keep=1`) or pinned
+session, a `--pr` worker before its PR is merged or closed, or a verifier kept by
+`agents.verifier.session: reuse`, since each is still wanted; `reap <session>` ignores the keep label and
+knows nothing of pins or reuse, so never name one of those to it
+([references/runs.md](references/runs.md), Finished sessions).
 
 ## Topic files
 
