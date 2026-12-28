@@ -74,11 +74,11 @@ def test_a_refused_create_fails_at_once_and_briefs_nothing(
         TimeoutError("timed out"),
         URLError(TimeoutError("timed out")),
         ConnectionResetError("reset"),
-        http.client.RemoteDisconnected("closed"),
+        http.client.IncompleteRead(b""),
         http_error(502),
         http_error(504),
     ],
-    ids=["timeout", "urlerror", "reset", "disconnected", "502", "504"],
+    ids=["timeout", "urlerror", "reset", "cut-off", "502", "504"],
 )
 def test_a_create_lost_in_transit_adopts_and_briefs_the_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: Exception
@@ -86,3 +86,17 @@ def test_a_create_lost_in_transit_adopts_and_briefs_the_session(
     og = Broken(monkeypatch, raised)
     sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
     assert sid == "s0" and og.finds == 1 and og.posts == 1
+
+
+def test_a_create_that_failed_before_any_request_adopts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = Broken(monkeypatch, TimeoutError("unused"))
+
+    def no_token() -> None:
+        raise omnigent_agent.Fail("no Omnigent token for http://x")
+
+    og.post = no_token
+    with pytest.raises(omnigent_agent.Fail, match="start failed: no Omnigent token"):
+        omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    assert og.finds == 0 and og.posts == 0
