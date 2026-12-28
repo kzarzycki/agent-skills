@@ -325,6 +325,7 @@ STALE = dep(virtual_path="loop", resolved_commit="f" * 40)
         (None, "- a\n", "the head's is not a mapping"),
         (None, "dependencies: 1\n", "the head's `dependencies` is not a list"),
         (None, locked(dep(), dep()), "listed twice"),
+        (None, locked(dep(resolved_ref="v9")), "engineering's resolved_ref v9 is not"),
         (None, locked(dep(deployed_files=1)), "`deployed_files` is not a list"),
         (None, locked(dep(deployed_files=[SKILL, SKILL])), "repeats a path"),
         (None, locked(dep(deployed_files=["src/x"])), "maps to no pack file"),
