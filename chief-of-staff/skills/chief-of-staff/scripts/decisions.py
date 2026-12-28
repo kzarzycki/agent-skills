@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
 # ///
-"""The chief of staff's decision log and morning digest (references/coordinators.md, "A tree of coordinators").
+"""The chief of staff's decision log and morning digest (roles/pm.md, "A tree of coordinators").
 
 While the owner is away, high-signal decisions taken for them (policy/rule changes, deploys/restarts,
 host config/cache ops, delegated high-risk/critical approvals, and exceptions) go in the decision log

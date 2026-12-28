@@ -58,8 +58,8 @@ never worked around.
 
 ## Reverts, approvals and the spec's identity
 
-[references/verbs-approvals.md](references/verbs-approvals.md). Only people approve: an agent records a person's word,
-never its own judgment.
+[references/verbs-approvals.md](references/verbs-approvals.md). An approval is the owner's word, for one change or in
+advance for many: an agent records it with what it rests on, never on its own judgment.
 
 ## The policy block and its rules
 

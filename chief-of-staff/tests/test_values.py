@@ -426,3 +426,9 @@ def test_an_empty_removed_group_is_refused_like_its_removed_key(text, tmp_path, 
     group = text.split(":")[0]
     with pytest.raises(cv.ValuesError, match=f"{group}: removed; {re.escape(hint)}"):
         cv.load(home=tmp_path)
+
+
+@pytest.mark.parametrize("entry", ["risk-critical-paths", "production-or-trading-path"])
+def test_the_default_owner_only_reserves_no_merge_tier_or_project_path(entry):
+    """#5619: a standing instruction covers critical-risk merges, and the pack names no project's paths."""
+    assert entry not in cv.OWNER_ONLY
