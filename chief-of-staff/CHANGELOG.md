@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.226 - 2026-12-28
+
+- **One approval rule (#5619).** An approval is the owner's word, for one change or in advance for many. The agent
+  records it and says what it rests on (`--reason`); a standing instruction covers what its words cover,
+  critical-risk merges included, while deploys, publishing, sends, deletes, money and secrets stay out unless named.
+- **The coordinator reference is split.** Delegated approvals and steward mode are in `references/delegation.md`, backend
+  neutral; the tree of coordinators and its decision log are in `roles/pm.md`. The default `owner_only` list drops
+  `production-or-trading-path` and `risk-critical-paths`: a setup that wants either adds it to its values file.
+
 ## 0.37.225 - 2026-12-28
 
 - No changes in this package; bumped in lockstep.
