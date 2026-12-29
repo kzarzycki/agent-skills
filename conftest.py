@@ -457,10 +457,12 @@ def _status_follows_the_pull(
 @pytest.fixture(autouse=True)
 def _land_heads_recorded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """The local queue's land refuses a head with no pass record on origin (head_recorded, R6): its other tests have no
-    origin holding one, so every head reads recorded there. test_approvals_land_record.py runs the real read."""
+    origin holding one, so every head reads recorded there. test_approvals_land_record.py and
+    test_approvals_batch_run.py run the real read."""
     module = request.module
-    if module.__name__ != "test_approvals_land_record" and hasattr(module, "approvals"):
-        monkeypatch.setattr(module.approvals, "head_recorded", lambda _pull: True)
+    real = ("test_approvals_land_record", "test_approvals_batch_run")
+    if module.__name__ not in real and hasattr(module, "approvals"):
+        monkeypatch.setattr(module.approvals, "head_recorded", lambda *_: True)
 
 
 @pytest.fixture(autouse=True)
