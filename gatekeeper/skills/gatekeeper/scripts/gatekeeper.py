@@ -12780,15 +12780,12 @@ def batch_run(numbers: list[int]) -> int:
         )
     with policy_from(base):
         fetch_for_merge(base, [])
-        deepened(None)
         tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
-        members = []
-        for pull in pulls:
-            if not fetched(pull["headRefOid"]):
-                raise Refused(
-                    f"PR #{pull['number']}: its head {pull['headRefOid']} is not on origin"
-                )
-            members.append((pull["number"], pull["headRefOid"]))
+        members = [(pull["number"], pull["headRefOid"]) for pull in pulls]
+        deepened_for_batch(base, tip, members)
+        for number, head in members:
+            if not fetched(head):
+                raise Refused(f"PR #{number}: its head {head} is not on origin")
         recorded_prs: set[int] = set()
         reported: set[int] = set()
 
@@ -18286,11 +18283,31 @@ def deepened(pr: int | None) -> None:
         )
         return
     ref = f"{forge()}/{base}"
-    spec = f"+refs/heads/{base}:refs/remotes/{ref}"
+
+    def found() -> bool:
+        return related(ref, "HEAD")
+
+    if not deepen_until(found, base, "local-ci"):
+        print(f"local-ci: no merge base of {ref} and HEAD after deepening", file=sys.stderr)
+
+
+def related(first: str, second: str) -> bool:
+    """Whether `git merge-base first second` answers here: both commits are present and their histories meet."""
+    done = subprocess.run(["git", "merge-base", first, second], capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def deepen_until(found: Callable[[], bool], base: str, who: str, prs: Sequence[int] = ()) -> bool:
+    """In a shallow clone, fetch `base` into `refs/remotes/origin/<base>`, and each of `prs`' heads, then deepen all of
+    them until `found` (`--deepen 50` up to DEEPEN_STEPS times, then `--unshallow`); each step's outcome is a line on
+    stderr, opening with `who`. False when `found` never held."""
+    specs = [f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"]
+    specs += [f"refs/pull/{pr}/head" for pr in prs]
+    what_of = " ".join([base, *(f"#{pr}" for pr in prs)])
 
     def fetch(*flags: str) -> bool:
         done = subprocess.run(
-            ["git", "fetch", "--quiet", *flags, forge(), spec],
+            ["git", "fetch", "--quiet", *flags, forge(), *specs],
             capture_output=True,
             text=True,
             check=False,
@@ -18300,26 +18317,31 @@ def deepened(pr: int | None) -> None:
             "ok" if done.returncode == 0 else f"failed: {done.stderr.strip() or done.returncode}"
         )
         print(
-            f"local-ci: shallow clone, git fetch {what} origin {base}: {outcome}", file=sys.stderr
+            f"{who}: shallow clone, git fetch {what} origin {what_of}: {outcome}", file=sys.stderr
         )
         return done.returncode == 0
 
-    def found() -> bool:
-        return (
-            subprocess.run(
-                ["git", "merge-base", ref, "HEAD"], capture_output=True, check=False
-            ).returncode
-            == 0
-        )
-
     if fetch() and found():
-        return
+        return True
     for _ in range(DEEPEN_STEPS):
         if fetch("--deepen", str(DEEPEN_BY)) and found():
-            return
-    if fetch("--unshallow") and found():
+            return True
+    return fetch("--unshallow") and found()
+
+
+def deepened_for_batch(base: str, tip: str, members: list[tuple[int, str]]) -> None:
+    """In a shallow clone, deepen until every two of the base's `tip` and the member heads have a merge base, which
+    `combine`'s `git merge-tree` needs: the checkout's own HEAD reaching the base (deepened) says nothing about a head
+    forked further back (#5665). A full clone runs nothing."""
+    if git("rev-parse", "--is-shallow-repository").strip() != "true":
         return
-    print(f"local-ci: no merge base of {ref} and HEAD after deepening", file=sys.stderr)
+    pairs = list(itertools.combinations([tip, *(head for _, head in members)], 2))
+
+    def found() -> bool:
+        return all(related(first, second) for first, second in pairs)
+
+    if not deepen_until(found, base, "batch-run", [number for number, _ in members]):
+        print("batch-run: heads with no common history after deepening", file=sys.stderr)
 
 
 loop_events = sibling("events")
