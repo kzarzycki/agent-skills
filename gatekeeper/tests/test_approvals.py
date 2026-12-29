@@ -3704,6 +3704,7 @@ def lands(
                     "merged": pulls[number]["state"] == "MERGED",
                     "head": {"sha": pulls[number]["headRefOid"]},
                     "merge_commit_sha": state.get("squashes", {}).get(number),
+                    "created_at": "2020-01-01T00:00:00Z",
                 }
             )
         if args[:2] == ("api", "rate_limit"):  # land --wait's poll_seconds: plenty of quota
@@ -3717,8 +3718,13 @@ def lands(
         raise AssertionError(args)
 
     def comment(number: int, body: str) -> None:
-        state["comments"].append((number, approvals.machine(body)))
-        state.setdefault("raw", []).append((number, body))
+        # a landed PR's timing entry (#5659) is data beside the trail these tests count
+        kind = "timing" if body.startswith(approvals.landing_timing.MARKER) else "comments"
+        state.setdefault(kind, []).append(
+            (number, body if kind == "timing" else approvals.machine(body))
+        )
+        if kind == "comments":
+            state.setdefault("raw", []).append((number, body))
         pulls[number]["comments"]["nodes"].append(note(body))
 
     def listed() -> list[dict[str, Any]]:
@@ -4650,6 +4656,8 @@ def checkout(
     state["trees"] = {}  # a commit's tree, TREE unless named
     state["common"] = tmp_path / "common.git"
     state["loop"] = LOOP
+    # a step run's own ref (#5659) is pushed with git calls this fake does not answer
+    monkeypatch.setattr(approvals, "run_logged", lambda *_args: None)
 
     def git(*args: str) -> str:
         if args == ("rev-parse", "--path-format=absolute", "--git-common-dir"):
@@ -6636,8 +6644,10 @@ def test_a_pass_from_a_host_or_a_cloud_session_is_pushed_and_reused_by_another_c
     line = f"Tree {approvals.tree_of(head)} on {head[:12]}: true"
     message = git_in(tmp_path / "origin.git", "log", "-1", "--format=%B", branch)
     assert message.splitlines()[0] == line
-    assert git_in(tmp_path / "origin.git", "for-each-ref", "--format=%(refname)") == (
-        f"refs/heads/feature\nrefs/heads/main\n{branch}\nrefs/loop/gate/master\n"
+    # beside the records, the run's own ref for the PR's timing entry (#5659)
+    refs = git_in(tmp_path / "origin.git", "for-each-ref", "--format=%(refname)").splitlines()
+    assert [ref for ref in refs if "loop-run/" not in ref and "loop/run/" not in ref] == (
+        f"refs/heads/feature\nrefs/heads/main\n{branch}\nrefs/loop/gate/master".splitlines()
     )
     if where == "host":
         assert [s["description"] for s in hub.pop(head)] == [line]

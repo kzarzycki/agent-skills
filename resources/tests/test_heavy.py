@@ -152,6 +152,23 @@ def test_queue_slots_one_second_run_waits_for_the_first(home: Path) -> None:
     assert f"LOOP_GATE_SLOT_HELD={home}/cache/gatekeeper/gate.1.lock" in said
 
 
+def test_landing_metrics_heavy_reports_how_long_a_queued_run_waited(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(home, "queue:\n  slots: 1\n")
+    first = start(home, "a")
+    assert wait_for(home / "a.started")
+    monkeypatch.setenv("GATEKEEPER_WAIT_FILE", str(home / "waited"))
+    second = start(home, "b")
+    try:
+        time.sleep(2.0)
+    finally:
+        finish(home, "a", first)
+    assert wait_for(home / "b.started")
+    finish(home, "b", second)
+    assert int((home / "waited").read_text()) >= 1
+
+
 def test_queue_slots_two_runs_share_two_slots_and_split_the_cores(home: Path) -> None:
     configure(home, "queue:\n  slots: 2\n")
     first, second = start(home, "a"), start(home, "b")
@@ -605,3 +622,13 @@ def test_queue_memory_marker_removed_before_its_lock_is_taken_again(
     finally:
         os.close(fd)
         path.unlink()
+
+
+def test_landing_metrics_heavy_reports_its_wait_to_the_file_the_gatekeeper_names(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waited = home / "waited"
+    monkeypatch.setenv("GATEKEEPER_WAIT_FILE", str(waited))
+    done = run(sys.executable, "-c", "import os; print(os.environ.get('GATEKEEPER_WAIT_FILE'))")
+    assert done.returncode == 0 and done.stdout.strip() == "None"
+    assert waited.read_text() == "0\n"

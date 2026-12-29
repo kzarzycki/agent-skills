@@ -675,6 +675,18 @@ def admit(queue: dict[str, Any], env: dict[str, str]) -> list[int]:
     return fds
 
 
+# the gatekeeper names a file here to learn how long a run waited for this queue (its landing timing)
+WAIT_FILE = "GATEKEEPER_WAIT_FILE"
+
+
+def report_wait(path: str, seconds: float) -> None:
+    """Write the seconds this run waited to `path`; a failure to write it is no failure of the run."""
+    try:
+        Path(path).write_text(f"{round(seconds)}\n")
+    except OSError:
+        pass
+
+
 def parse_args(args: list[str]) -> tuple[bool, float | None, list[str]]:
     """heavy's own options, which come before the command: --plan, --needs-mb N and the closing `--`."""
     show, needs_mb = False, None
@@ -713,7 +725,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     queue = with_need(queue, needs_mb)
     env = dict(os.environ)
+    waited = env.pop(WAIT_FILE, None)
+    began = time.monotonic()
     fds = [] if env.get(ADMITTED) == "1" else admit(queue, env)
+    if waited:
+        report_wait(waited, time.monotonic() - began)
     for fd in fds:
         os.set_inheritable(fd, True)
     sys.stdout.flush()
