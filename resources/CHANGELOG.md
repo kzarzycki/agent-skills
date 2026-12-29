@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.230 - 2026-12-29
+
+- `heavy` writes how long a run waited for the queue to the file `GATEKEEPER_WAIT_FILE` names, so a PR's landing timing can tell waiting from running (#5659).
+
 ## 0.37.229 - 2026-12-29
 
 - No changes in this package; bumped in lockstep.
