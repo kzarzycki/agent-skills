@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.229 - 2026-12-29
+
+- `batch-run` in a shallow clone deepens until the base's tip and every member head share history, so a PR forked further back than the clone's depth no longer fails with `refusing to merge unrelated histories` (#5665).
+
 ## 0.37.228 - 2026-12-29
 
 - `batch-run <pr>...` proves several waiting PRs with one gate run on their combination: the heads are merged onto
