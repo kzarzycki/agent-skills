@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.231 - 2026-12-29
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.230 - 2026-12-29
 
 - `loop_metrics.py` says where the week's ready->merged time went (#5659): review, fixing, checks, waiting for a machine, waiting to land and unknown, step runs and minutes per PR, and how often a step ran twice; `--prs` adds a line per PR. A PR landed before this has its phases printed `unknown`.
