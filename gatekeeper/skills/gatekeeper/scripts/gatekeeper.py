@@ -41,6 +41,7 @@ import functools
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import itertools
 import json
 import math
@@ -7484,6 +7485,34 @@ def refused_carry(context: str) -> str:
     return ""
 
 
+# host names that resolve only inside a private network: a tailnet's MagicDNS, mDNS and the reserved local zones
+PRIVATE_SUFFIXES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".home.arpa")
+
+
+def private_link(name: str) -> bool:
+    """Whether a session's name is a link to a host that is not on the public internet: a loopback, RFC 1918,
+    link-local or shared (tailnet) address, a private zone's name, or a bare host with no dot. A bare id is no link."""
+    if not any(mark in name for mark in "./:"):
+        return False
+    host = (urllib.parse.urlsplit(name if "://" in name else f"//{name}").hostname or "").rstrip(
+        "."
+    )
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." not in host or host.endswith(PRIVATE_SUFFIXES)
+
+
+def public_repo() -> bool:
+    """Whether what is posted to the repository may be read by anyone: True unless the forge says it is private, since
+    a session named on a public one stays in GitHub's edit history (#5680)."""
+    try:
+        return repo_settings().get("private") is not True
+    except (subprocess.CalledProcessError, OSError, ValueError, Refused) as exc:
+        print(f"repository visibility not read, so no session is named: {exc}", file=sys.stderr)
+        return True
+
+
 class Provenance(NamedTuple):
     """How an approval was given: `voice`, the sentence a person reads atop its record, and `given`, the record's
     `Given:` value. It informs a reader and decides nothing: `By: owner` and the comment's author do."""
@@ -7496,7 +7525,8 @@ def provenance(question_id: str | None = None) -> Provenance:
     """How the approval being recorded was given, read from what this process can see (#5304): a question card, an agent
     session, else a person's terminal. A card counts as verified only when the ask store's adapter reads it
     `answered`; any other status it reads is refused, and a card nothing here can read is said to be unverified. An
-    agent session is never said to act on a delegation, which nothing here can tell from the person's own word."""
+    agent session is never said to act on a delegation, which nothing here can tell from the person's own word. A
+    session is named only on a private repository, and never by a link to a private host (#5680)."""
     if question_id is not None:
         if not QUESTION_ID.fullmatch(question_id):
             raise Refused(f"--question-id {question_id!r} is no question card's id")
@@ -7513,7 +7543,11 @@ def provenance(question_id: str | None = None) -> Provenance:
     if runner.get("agent") or any(os.environ.get(name) for name in AGENT_ENVS):
         named = [os.environ.get("LOOP_SESSION_URL", ""), str(runner.get("name") or "")]
         named += [os.environ.get(name, "") for name in AGENT_NAMES]
-        session = next((name for name in named if AGENT_NAME.fullmatch(name)), "")
+        session = next(
+            (name for name in named if AGENT_NAME.fullmatch(name) and not private_link(name)), ""
+        )
+        if session and public_repo():
+            session = ""
         return Provenance(
             "Recorded by an agent session, with no card.",
             "agent, no card" + (f" ({session})" if session else ""),

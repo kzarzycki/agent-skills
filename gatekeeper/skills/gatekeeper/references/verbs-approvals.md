@@ -39,9 +39,13 @@ nothing: what counts is `By: owner` and who wrote the comment.
 | Recorded | Sentence | `Given:` |
 |---|---|---|
 | with `--question-id <id>` | `Approved by the owner on a card.` | `card <id> (verified)` when the ask store's adapter reads the card `answered`; `card <id> (unverified)` when nothing here can read it. Any other status is refused and nothing is posted |
-| by an agent session, no card named | `Recorded by an agent session, with no card.` | `agent, no card (<session link or id>)` |
+| by an agent session, no card named | `Recorded by an agent session, with no card.` | `agent, no card (<session link or id>)` on a private repo, else `agent, no card` |
 | from a person's terminal | `Approved by <login>.` | `terminal (<login>)` |
 | from a person's own label | `Approved by <login>.` | `label (<login>)`, whoever labelled |
+
+A session is named only where the forge says the repository is private, and never by a link to a private host
+(loopback, RFC 1918, link-local or tailnet addresses, `.ts.net`, `.local`, `.internal`, `.lan`, `.home.arpa`, a host
+with no dot): a comment's edit history keeps what it once said.
 
 `verified` says the owner answered that card, not what they chose: whoever records it reads the answer. An agent
 session is told by its environment (the harness's variables, and the runner's through `ask.py session`), so one that hides it reads as a terminal. A `merge` or `breakglass`

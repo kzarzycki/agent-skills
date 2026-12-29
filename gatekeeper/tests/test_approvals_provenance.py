@@ -265,10 +265,16 @@ def test_a_withdrawal_takes_no_card(
     assert github == []
 
 
+def visibility(monkeypatch: pytest.MonkeyPatch, private: bool | None) -> None:
+    """The forge's answer on whether the repository is private."""
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": private})
+
+
 @pytest.mark.parametrize("name", approvals.AGENT_ENVS)
 def test_each_agent_mark_makes_it_an_agent_sessions_record(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    visibility(monkeypatch, True)
     monkeypatch.setenv(name, "mark1")
     named = " (mark1)" if name in approvals.AGENT_NAMES else ""
     assert approvals.provenance() == (AGENT, f"agent, no card{named}")
@@ -277,6 +283,7 @@ def test_each_agent_mark_makes_it_an_agent_sessions_record(
 def test_a_runners_session_is_an_agents_and_named_by_its_link(
     card: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    visibility(monkeypatch, True)
     link = "https://runner.example:6767/c/abc"
     card["runner"] = {"agent": True, "name": link}
     assert approvals.provenance() == (AGENT, f"agent, no card ({link})")
@@ -287,6 +294,89 @@ def test_a_runners_session_is_an_agents_and_named_by_its_link(
     assert approvals.provenance().given == "agent, no card (abc)"
     monkeypatch.setenv("LOOP_SESSION_URL", link + "d")
     assert approvals.provenance().given == f"agent, no card ({link}d)"
+
+
+@pytest.mark.parametrize("private", [False, None])
+@pytest.mark.parametrize("name", ["https://runner.example/c/abc", "abc"])
+def test_no_session_is_named_unless_the_repository_is_private(
+    card: dict[str, Any], name: str, private: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visibility(monkeypatch, private)
+    card["runner"] = {"agent": True, "name": name}
+    assert approvals.provenance() == (AGENT, "agent, no card")
+
+
+def test_an_unreadable_visibility_names_no_session(
+    card: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unread() -> dict[str, Any]:
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(approvals, "repo_settings", unread)
+    card["runner"] = {"agent": True, "name": "https://runner.example/c/abc"}
+    assert approvals.provenance().given == "agent, no card"
+    assert "visibility not read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://localhost:6767/c/abc",
+        "http://127.0.0.1:6767/c/abc",
+        "http://10.0.0.5/c/abc",
+        "http://172.16.0.5/c/abc",
+        "http://192.168.1.5/c/abc",
+        "http://169.254.0.5/c/abc",
+        "http://100.64.0.5/c/abc",
+        "https://box.tailnet.ts.net:6767/c/abc",
+        "https://BOX.Tailnet.TS.net./c/abc",
+        "http://box.local/c/abc",
+        "http://box.internal/c/abc",
+        "http://box.lan/c/abc",
+        "http://box.home.arpa/c/abc",
+        "http://box.localhost/c/abc",
+        "http://box:6767/c/abc",
+        "box.tailnet.ts.net/c/abc",
+    ],
+)
+def test_a_link_to_a_private_host_is_never_named(
+    card: dict[str, Any], link: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visibility(monkeypatch, True)
+    monkeypatch.setenv("LOOP_SESSION_URL", link)
+    card["runner"] = {"agent": True, "name": link}
+    assert approvals.provenance() == (AGENT, "agent, no card")
+
+
+@pytest.mark.parametrize(
+    "name", ["https://8.8.8.8/c/abc", "https://runner.example/c/abc", "conv_abc"]
+)
+def test_a_private_repository_names_a_public_link_or_an_id(
+    card: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visibility(monkeypatch, True)
+    card["runner"] = {"agent": True, "name": name}
+    assert approvals.provenance().given == f"agent, no card ({name})"
+
+
+@pytest.mark.parametrize("point", ["spec", "merge"])
+def test_a_public_repositorys_approval_comment_holds_no_session_link(
+    point: str,
+    card: dict[str, Any],
+    github: list[tuple[Any, ...]],
+    hub: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    visibility(monkeypatch, False)
+    card["runner"] = {"agent": True, "name": "https://box.tailnet.ts.net/c/abc"}
+    monkeypatch.setenv("LOOP_SESSION_URL", "https://runner.example/c/abc")
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: specced(1, "kind:bug"))
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pull())
+    more = [] if point == "spec" else ["--head", HEAD]
+    assert approvals.main(["approve", point, "7", *more]) == 0
+    posted = str(github) + str(hub)
+    assert "Given: agent, no card" in posted
+    assert "/c/abc" not in posted
 
 
 def test_a_runner_whose_session_this_is_not_leaves_a_terminal(card: dict[str, Any]) -> None:
