@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.232 - 2026-12-29
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.231 - 2026-12-29
 
 - `approve` no longer names the agent session in an approval comment's `Given:` line on a repository the forge does not say is private, nor by a link to a private or tailnet host on any repository (#5680): the line is `agent, no card`.
