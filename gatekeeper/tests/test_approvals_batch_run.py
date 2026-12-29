@@ -478,3 +478,52 @@ def test_batch_run_refuses_a_closed_pr_and_two_bases(batch: dict[str, Any]) -> N
     code, out = batch["command"]("batch-run", "8")
     assert code == 1 and "is closed" in out, out
     assert batch["records"]() == []
+
+
+def test_batch_run_record_is_refused_though_the_moved_member_has_a_new_record_of_its_own(
+    batch: dict[str, Any],
+) -> None:
+    batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    work = batch["work"]
+    git_in(work, "switch", "-q", "--detach", batch["pulls"][8]["headRefOid"])
+    (work / "8.txt").write_text("again\n")
+    git_in(work, "commit", "-qam", "PR 8, again")
+    head = git_in(work, "rev-parse", "HEAD").strip()
+    git_in(work, "push", "-q", "origin", f"{head}:refs/heads/pr8", f"{head}:refs/pull/8/head")
+    batch["pulls"][8].update(headRefOid=head, reviews={"nodes": [verdict_on(head)]})
+    assert batch["command"]("batch-run", "8")[0] == 0
+    code, out = batch["command"]("land", "7", "8")
+    assert (code, batch["merged"]()) == (1, ["8"]), out
+    assert "#8 (its head moved from" in out
+
+
+def test_batch_run_member_whose_head_reached_the_base_another_way_is_not_missing(
+    batch: dict[str, Any],
+) -> None:
+    """As a stacked PR leaves it: the base holds the commit, and its own PR was closed, not merged. The base's merge
+    base with the combined commit moved too, so the record is still read as keyed by the tip it was run against."""
+    first, _ = batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    origin, tip = batch["origin"], batch["main"]()
+    tree = git_in(origin, "merge-tree", "--write-tree", tip, first).split()[0]
+    merge = git_in(
+        origin,
+        *("-c", "user.name=g", "-c", "user.email=g@example.com"),
+        *("commit-tree", tree, "-p", tip, "-p", first, "-m", "Merge the stack"),
+    ).strip()
+    git_in(origin, "update-ref", "refs/heads/main", merge, tip)
+    batch["pulls"][7]["state"] = "CLOSED"
+    code, out = batch["command"]("land", "8")
+    assert (code, batch["merged"]()) == (0, ["8"]), out
+
+
+def test_batch_run_stranded_pr_is_left_out_before_it_can_block_another(
+    batch: dict[str, Any],
+) -> None:
+    batch["open_prs"](7, 8, 9, files={9: {"7.txt": "nine's\n"}})
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    assert batch["command"]("batch-run", "9")[0] == 0
+    code, out = batch["command"]("land", "7", "9")
+    assert (code, batch["merged"]()) == (1, ["9"]), out
+    assert "conflicts" not in out
