@@ -282,27 +282,91 @@ def base_only_passes(pull: dict[str, Any], number: int) -> set[int]:
     }
 
 
+def merged_after_satisfied(pull: dict[str, Any]) -> tuple[int, str] | None:
+    """When the newest pass is satisfied (with no blocker or major open) and every commit the PR adds since its commit is
+    a merge of the base branch, conflict resolutions included (#5116), return ``(pass_number, commit)``; else None."""
+    verdicts = gatekeeper.passes(pull)
+    if isinstance(verdicts, str) or not verdicts:
+        return None
+    last = max(n for _, n, _ in verdicts)
+    latest = [(commit, lines) for commit, n, lines in verdicts if n == last]
+    if not all(gatekeeper.held(lines) for _, lines in latest):
+        return None
+    since = latest[-1][0]
+    if since == pull["headRefOid"].lower():
+        return None
+    walked = gatekeeper.base_merges(pull, since)
+    if isinstance(walked, str) or not walked:
+        return None
+    return last, since
+
+
+def pass_budget_extensions(pull: dict[str, Any], number: int) -> int:
+    """How many extra passes (#5566) recorded owner `Approved: pass` comments on `pull` grant, strictly +1 per
+    recorded go (never unlimited). Only comments by an approver (`gatekeeper.approver_note`) with `By: owner` count;
+    an optional `Pass: <n>` line must be a positive integer <= `number` and is deduplicated per pass number so a
+    repeated record for the same pass cannot grant a second extra pass. An approver's `Withdrawn: pass` (`By: owner`)
+    cancels its named `Pass:` or the newest extension."""
+    unnumbered = 0
+    numbered: set[int] = set()
+    for note in gatekeeper.notes(pull):
+        if not gatekeeper.approver_note(note):
+            continue
+        body = note.get("body") or ""
+        if (found := gatekeeper.parsed_withdrawn(body, "pass")) is not None:
+            if found.get("by") != "owner":
+                continue
+            raw_pass = found.get("pass")
+            if raw_pass is None:
+                if unnumbered > 0:
+                    unnumbered -= 1
+                elif numbered:
+                    numbered.remove(max(numbered))
+            elif re.fullmatch(r"[1-9]\d*", raw_pass):
+                numbered.discard(int(raw_pass))
+            continue
+        if (found := gatekeeper.parsed(body, "pass")) is None or found.get("by") != "owner":
+            continue
+        raw_pass = found.get("pass")
+        if raw_pass is None:
+            unnumbered += 1
+        elif re.fullmatch(r"[1-9]\d*", raw_pass):
+            target = int(raw_pass)
+            if target <= number:
+                numbered.add(target)
+    return unnumbered + len(numbered)
+
+
 def over_budget(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
-    """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass, the lead stops or redirects
-    (narrow the change and file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of
-    spending another pass. Passes the family policy cannot land (unlandable_passes) and passes on a commit the head
-    no longer contains (a force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not
-    counted, nor are passes on a head that only takes the base in (base_only_passes), which still needs its verdict; the
-    numbering stays as it is."""
+    """Why pass `number` may not start: past `workflow.max_passes` plus one scoped pass (and any recorded owner
+    `Approved: pass` extensions, strictly +1 pass per recorded go), the lead stops or redirects (narrow the change and
+    file the rest as a follow-up issue, escalate for a go, or park or close the PR) instead of spending another pass.
+    Passes the family policy cannot land (unlandable_passes) and passes on a commit the head no longer contains (a
+    force-push, as Renovate does onto a reused PR, replaced the change they reviewed) are not counted, nor are passes
+    on a head that only takes the base in (base_only_passes) or a re-check after a satisfied pass when every added
+    commit is a merge of the base (merged_after_satisfied), which still need their verdict; the numbering stays as it
+    is."""
     budget = max_passes()
-    if number <= budget + 1:
+    if number <= budget + 1 or merged_after_satisfied(pull) is not None:
         return None
     every, kept = contained_passes(pull)
     free = base_only_passes(pull, number)
+    extensions = pass_budget_extensions(pull, number)
     if (
         number - len((every - kept) | free) - unlandable_passes(pull, loop, kept - free)
-        <= budget + 1
+        <= budget + 1 + extensions
     ):
         return None
+    extra = (
+        f" and {extensions} recorded owner extension{'s' if extensions != 1 else ''}"
+        if extensions
+        else ""
+    )
     return (
-        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass: stop or redirect"
-        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate for a go,"
-        " or park or close the PR"
+        f"pass {number} is past `workflow.max_passes` ({budget}) plus its one scoped pass{extra}: stop or redirect"
+        " (SKILL.md, The pass budget): narrow the change and file the rest as a follow-up issue, escalate to the"
+        " owner to record `Approved: pass` (`By: owner`) on this PR for one more pass, or park or close the PR"
+        " (never open a replacement PR to reset the pass budget)"
     )
 
 
@@ -1550,6 +1614,98 @@ def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
     return mapped if root is not None or mapped.is_file() else path
 
 
+def _is_git_commit(top: Path, rev: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "-C", str(top), "cat-file", "-e", f"{rev}^{{commit}}"],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _tracked_in_rev(top: Path, rel: Path, head: str | None, has_head: bool) -> bool:
+    if has_head and head is not None:
+        return (
+            subprocess.run(
+                ["git", "-C", str(top), "cat-file", "-e", f"{head}:{rel.as_posix()}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+    return (
+        subprocess.run(
+            ["git", "-C", str(top), "ls-files", "--error-unmatch", "--", rel.as_posix()],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _tracked_plugin_verify_skills(top: Path, head: str | None, has_head: bool) -> list[Path]:
+    if has_head and head is not None:
+        listed = subprocess.run(
+            ["git", "-C", str(top), "ls-tree", "-r", "--name-only", head, "--", ".agents/plugins"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return []
+        return sorted(
+            Path(line)
+            for line in listed.stdout.splitlines()
+            if re.fullmatch(r"\.agents/plugins/[^/]+/skills/verify/SKILL\.md", line)
+        )
+    return [
+        rel
+        for candidate in sorted(top.glob(".agents/plugins/*/skills/verify/SKILL.md"))
+        if _tracked_in_rev(top, rel := candidate.relative_to(top), None, False)
+    ]
+
+
+def verify_skill_path(top: Path, root: Path | None = None, head: str | None = None) -> Path | None:
+    """The `verify` skill's `SKILL.md` in the reviewed checkout (or `root` for a `--far` worktree): the checkout's own
+    copy at the running script's relative path, else under its `SKILL_HOMES` or `.agents/plugins/*/skills/` (when the
+    script runs from a separate pack clone against a consuming repo). For a local run (`root is None`), falls back to
+    the running script's sibling copy when the checkout has none; for `--far` (`root` given), only paths tracked at
+    `head` (or in `top`'s index when `head` is not a local commit) are mapped into `root`, returning `None` otherwise so
+    the brief never names a file absent from the verifier's worktree (#5259)."""
+    sibling = Path(__file__).resolve().parents[2] / "verify" / "SKILL.md"
+    if root is not None:
+        has_head = head is not None and _is_git_commit(top, head)
+        mapped_in_top = reviewed_path(sibling, top, top)
+        rel: Path | None = None
+        if mapped_in_top.is_relative_to(top):
+            rel = mapped_in_top.relative_to(top)
+        elif mapped_in_top.resolve().is_relative_to(top.resolve()):
+            rel = mapped_in_top.resolve().relative_to(top.resolve())
+        if rel is not None and _tracked_in_rev(top, rel, head, has_head):
+            return root / rel
+        for candidate_rel in (
+            *(Path(home) / "verify" / "SKILL.md" for home in SKILL_HOMES),
+            *_tracked_plugin_verify_skills(top, head, has_head),
+        ):
+            if _tracked_in_rev(top, candidate_rel, head, has_head):
+                return root / candidate_rel
+        return None
+    in_top = reviewed_path(sibling, top)
+    if in_top.is_file() and (
+        in_top.is_relative_to(top) or in_top.resolve().is_relative_to(top.resolve())
+    ):
+        return in_top
+    for candidate in (
+        *(top / home / "verify" / "SKILL.md" for home in SKILL_HOMES),
+        *sorted(top.glob(".agents/plugins/*/skills/verify/SKILL.md")),
+    ):
+        if candidate.is_file():
+            return candidate
+    return sibling
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -1642,13 +1798,26 @@ def brief(
         if not far.is_absolute():
             raise gatekeeper.Refused(f"--far {far}: an absolute path on the verifier's host")
         role = reviewed_path(role, top, tree)  # the worktree's own copy
+        protocol = verify_skill_path(top, tree, head)
         runner = reviewed_path(runner, top, tree)
     else:
         role = reviewed_path(role, top)
+        protocol = verify_skill_path(top)
         runner = reviewed_path(runner, top)
+    protocol_line = (
+        f"- Protocol: the `verify` skill — read `{os.path.relpath(protocol) if not far else protocol}`"
+        " as a file, not through the Skill tool (it sets `disable-model-invocation: true`);"
+        " the parameters below are its run parameters"
+        if protocol is not None
+        else "- Protocol: the `verify` skill — read your installed `verify/SKILL.md` as a file"
+        " (for example under `~/.agents/skills/verify/SKILL.md`, `~/.claude/skills/verify/SKILL.md`,"
+        " or your pack clone's `loop/skills/verify/SKILL.md`; with no copy, as in a fresh cloud VM, first run"
+        ' `git clone -q --depth 1 https://github.com/kzarzycki/agent-skills "$HOME/pack"`), not through the Skill tool'
+        " (it sets `disable-model-invocation: true`); the parameters below are its run parameters"
+    )
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
-        "- Protocol: the `verify` skill; the parameters below are its run parameters",
+        protocol_line,
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
@@ -1698,6 +1867,12 @@ def brief(
             )
             + " and rerun its repros"
         )
+        if not angle and (merged := merged_after_satisfied(seen)):
+            done_pass, since = merged
+            lines.append(
+                f"- Merge re-check: every commit since pass {done_pass} ({since[:7]}) is a merge of"
+                f" {pull['baseRefName']}; scope this pass to the merge and its conflict resolution"
+            )
         # the findings themselves, since the previous report stays on the lead's host and a cloud verifier can't read it
         if prior := gatekeeper.previous_findings(seen, number - 1):
             repeats = repeat_counts(seen, number - 1)
