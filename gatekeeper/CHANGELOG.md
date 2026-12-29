@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.228 - 2026-12-29
+
+- `batch-run <pr>...` proves several waiting PRs with one gate run on their combination: the heads are merged onto
+  the base's tip (a conflicting one left out by name), steps and affected tests run once, and `land` takes that record
+  only when every PR in it lands together or is already on the base. A red run records nothing and runs the two halves
+  separately (#5658).
+
 ## 0.37.227 - 2026-12-28
 
 - A PR on a `verifier: tag-pin` lane that fails the proof now says on stderr which condition failed: the file, lock key, pin, tag commit, file hash or subset selection. Which PRs pass is unchanged (#5650).
