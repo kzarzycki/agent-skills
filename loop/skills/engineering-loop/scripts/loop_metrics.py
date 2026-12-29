@@ -34,7 +34,7 @@ gatekeeper's landing_timing.py): the mean per merged PR of `review`, `fixing`, `
 `waiting to land` and `unknown`, which add up to the mean ready->merged time; the step runs and minutes per PR with an
 entry; and how often a step ran more than once for one PR. At each moment the first of these that applies is counted:
 a step was running (checks, or waiting for a machine during its queue wait); a red verdict or failed run had no new
-commit yet (fixing); the last proof had arrived (waiting to land); a verdict was still to come (review); else unknown.
+commit and no run on another head yet (fixing); the last proof had arrived (waiting to land); a verdict was still to come (review); else unknown.
 A phase no entry can tell is printed `unknown`, never 0; its time is in `unknown`. A PR landed before `land` kept
 entries is all `unknown`. `--prs` adds one such line per merged PR.
 
@@ -228,10 +228,20 @@ def phases(
         ran = start + dt.timedelta(seconds=min(wait, run["seconds"]))
         spans.append((0, "waiting for a machine", start, ran))
         spans.append((0, "checks", ran, end))
-    reds = [parse_time(run["at"]) for run in runs if run["result"] == "failed"]
-    reds += [parse_time(v["at"]) for v in verdicts or [] if not v["satisfied"] and v["at"]]
-    for red in reds:
-        fixed = next((at for at in commits if at > red), None)
+    reds = [(parse_time(r["at"]), r.get("head")) for r in runs if r["result"] == "failed"]
+    reds += [
+        (parse_time(v["at"]), v.get("head"))
+        for v in verdicts or []
+        if not v["satisfied"] and v["at"]
+    ]
+    starts = [
+        (parse_time(r["at"]) - dt.timedelta(seconds=r["seconds"]), r.get("head")) for r in runs
+    ]
+    for red, head in reds:
+        # a rebase rewrites the commits' dates, so the first run on another head bounds the fix too
+        ends = [at for at in commits if at > red]
+        ends += [at for at, other in starts if at > red and head and other and other != head]
+        fixed = min(ends, default=None)
         if fixed is not None:
             spans.append((1, "fixing", red, fixed))
     proof = parse_time(entry["proof"]) if entry.get("proof") else None
@@ -251,7 +261,7 @@ def phases(
         found[phase] += (b - a).total_seconds()
     known = {
         "review": bool(verdicts),
-        "fixing": bool(runs) and verdicts is not None,
+        "fixing": bool(runs) and verdicts is not None and bool(commits),
         "checks": bool(runs) and waits_known,
         "waiting for a machine": waits_known,
         "waiting to land": proof is not None,

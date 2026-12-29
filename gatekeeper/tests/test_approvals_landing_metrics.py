@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import socket
+import time
 from typing import Any
 
+import pytest
 from approvals_harness import (
     approvals,
     git_in,
@@ -40,6 +42,7 @@ def test_landing_metrics_entry_survives_the_records_and_holds_a_failed_run_and_i
     assert approvals.main(["local-ci", "--record"]) != 0
     assert approvals.main(["local-ci", "--record"]) == 0
     assert len(run_refs(lands)) == 3
+    lands["pulls"][7]["baseRefOid"] = git_in(lands["origin"], "rev-parse", "main").strip()
     code, lines = lands["land"]("7")
     assert code == 0, lines
     assert git_in(lands["origin"], "for-each-ref", "refs/loop/gate", "refs/heads/loop-gate") == ""
@@ -51,6 +54,9 @@ def test_landing_metrics_entry_survives_the_records_and_holds_a_failed_run_and_i
     assert sorted(run["result"] for run in found["runs"]) == ["failed", "failed", "passed"]
     assert all(run["slot_wait"] == 0 and run["runner"] for run in found["runs"])
     assert found["opened"] <= found["proof"] <= found["merged"]
+    assert [(v["head"], v["satisfied"]) for v in found["verdicts"]] == [(head, True)]
+    assert len(found["commits"]) == 1
+    assert {run["head"] for run in found["runs"]} == {head}
     assert approvals.keep_timing(lands["pulls"][7]) == []
     entry_of(lands, 7)  # a second land of it posts no second entry
 
@@ -110,3 +116,70 @@ def test_landing_metrics_a_combined_run_counts_for_each_member_and_outlives_the_
     for number in (7, 8):
         approvals.drop_runs(approvals.keep_timing(lands["pulls"][number]))
         assert [run["step"] for run in entry_of(lands, number)["runs"]] == ["test"]
+
+
+def test_landing_metrics_commits_of_a_base_not_yet_fetched_are_read(
+    queue: dict[str, Any], tmp_path
+) -> None:
+    queue["opened"](6)
+    other = tmp_path / "other"
+    git_in(tmp_path, "clone", "-q", str(queue["origin"]), str(other))
+    who = ("-c", "user.name=x", "-c", "user.email=x@x")
+    git_in(other, *who, "commit", "-q", "--allow-empty", "-m", "moved")
+    git_in(other, "push", "-q", "origin", "HEAD:refs/heads/main")
+    queue["queue_merge"](6)
+    queue["pulls"][6]["baseRefOid"] = git_in(other, "rev-parse", "HEAD").strip()
+    code, lines = queue["land"]("6")
+    assert code == 0, lines
+    assert entry_of(queue, 6)["commits"]
+
+
+def test_landing_metrics_unreadable_commits_are_null(lands: dict[str, Any]) -> None:
+    lands["open"](7, {"7.txt": "7\n"})
+    lands["pulls"][7]["baseRefOid"] = "f" * 40
+    approvals.keep_timing(lands["pulls"][7])
+    assert entry_of(lands, 7)["commits"] is None
+
+
+def test_landing_metrics_a_machine_fault_is_not_a_failed_run(
+    lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = lands["open"](7, {"7.txt": "7\n"})
+    monkeypatch.setattr(approvals, "settings", lambda _loop: {"machine_exit": 78})
+    monkeypatch.setattr(approvals, "project", lambda: (None, None))
+    pushed: list[str] = []
+    monkeypatch.setattr(timing, "push_run", lambda _g, _r, run, *_a: pushed.append(run["result"]))
+    for code in (78, 1, 0):
+        approvals.run_logged(head, "t", {"name": "test"}, code, 1, 0, "")
+    assert pushed == ["machine", "failed", "passed"]
+
+
+def test_landing_metrics_a_run_goes_to_a_branch_where_the_ref_is_refused(
+    lands: dict[str, Any],
+) -> None:
+    hook = lands["origin"] / "hooks" / "pre-receive"
+    hook.write_text(
+        '#!/bin/sh\nwhile read o n r; do case "$r" in refs/loop/*) exit 1;; esac; done\n'
+    )
+    head = lands["open"](7, {"7.txt": "7\n"})
+    approvals.run_logged(head, "a" * 40, {"name": "test"}, 0, 1, 0, "")
+    listed = git_in(lands["origin"], "for-each-ref", "--format=%(refname)", "refs/heads/loop-run")
+    assert len(listed.split()) == 1
+    assert [run["step"] for _, _, run in timing.read_runs(approvals.git, "origin")] == ["test"]
+
+
+def test_landing_metrics_only_old_runs_are_swept_and_an_entry_keeps_the_newest() -> None:
+    old, new = time.time() - timing.RUN_AGE - 60, time.time()
+    assert timing.aged([("old", int(old), {}), ("new", int(new), {})]) == ["old"]
+    runs = [{"at": f"{n:04d}", "result": "failed"} for n in range(timing.MAX_RUNS + 1)]
+    kept = timing.entry("a", "b", [], [], runs)["runs"]
+    assert len(kept) == timing.MAX_RUNS and kept[0]["at"] == "0001"
+
+
+def test_landing_metrics_land_sweeps_an_old_run_of_no_pr(lands: dict[str, Any]) -> None:
+    (lands["origin"] / "hooks" / "pre-receive").unlink()
+    when = {"GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z"}
+    timing.push_run(approvals.git, "origin", {"step": "old"}, "b" * 40, approvals.RECORDER | when)
+    assert len(run_refs(lands)) == 1
+    approvals.drop_runs([])
+    assert run_refs(lands) == []

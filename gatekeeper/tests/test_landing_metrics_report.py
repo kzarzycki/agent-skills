@@ -61,3 +61,26 @@ def test_landing_metrics_a_pr_landed_before_prints_unknown() -> None:
     for phase in ("review", "fixing", "checks", "waiting for a machine", "waiting to land"):
         assert f"{phase} unknown" in text
     assert "unknown 2h00m" in text
+
+
+def stamp(clock: str) -> str:
+    return f"2026-11-18T{clock}:00Z"
+
+
+def red_entry(**over) -> dict:
+    run = {"step": "test", "head": "a", "seconds": 60, "slot_wait": 0, "result": "failed"}
+    fixed = {"step": "test", "head": "b", "seconds": 60, "slot_wait": 0, "result": "passed"}
+    return {
+        "verdicts": [],
+        "commits": [stamp("11:30")],
+        "runs": [run | {"at": stamp("10:10")}, fixed | {"at": stamp("10:31")}],
+    } | over
+
+
+def test_landing_metrics_fixing_ends_at_the_first_run_on_a_new_head_after_a_rebase() -> None:
+    assert metrics.phases(red_entry(), READY, MERGED)["fixing"] == 20 * 60
+
+
+def test_landing_metrics_fixing_is_unknown_without_commits_runs_or_verdicts() -> None:
+    for over in ({"commits": None}, {"commits": []}, {"runs": []}, {"verdicts": None}):
+        assert metrics.phases(red_entry(**over), READY, MERGED)["fixing"] is None, over

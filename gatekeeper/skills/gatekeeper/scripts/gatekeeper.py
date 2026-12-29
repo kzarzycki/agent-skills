@@ -17765,9 +17765,14 @@ def keep_timing(pull: dict[str, Any]) -> list[str]:
         opened, merged_at = pull_times(number)
         merged = merged_at or now()  # a signed squash GitHub has not marked merged yet
         head = pull["headRefOid"]
-        heads, trees, commits = [head], [tree_of(head) or ""], []
+        heads, trees = [head], [tree_of(head) or ""]
+        commits: list[str] | None = None  # None: unreadable, so `fixing` can't be told
+        tree_of(
+            pull["baseRefOid"]
+        )  # fetches a base this clone lacks: a queue merged since its last fetch
         with contextlib.suppress(subprocess.CalledProcessError):
             listed = git("log", "--format=%H %T %ct", f"{pull['baseRefOid']}..{head}")
+            commits = []
             for line in listed.splitlines():
                 commit, tree, when = line.split()
                 heads.append(commit)
@@ -17779,11 +17784,12 @@ def keep_timing(pull: dict[str, Any]) -> list[str]:
             if isinstance(verdicts, str)
             else [
                 {
+                    "head": commit,
                     "at": lines["At"],
                     "pass": pass_number,
                     "satisfied": lines.get("SATISFIED", "").lower().startswith("yes"),
                 }
-                for _, pass_number, lines in verdicts
+                for commit, pass_number, lines in verdicts
             ]
         )
         mine: list[tuple[str, int, dict[str, Any]]] = []

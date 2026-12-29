@@ -132,7 +132,7 @@ def entry(
     opened: str,
     merged: str,
     verdicts: list[dict[str, Any]] | None,
-    commits: list[str],
+    commits: list[str] | None,
     runs: Iterable[dict[str, Any]],
     proofs: Iterable[str] = (),
 ) -> dict[str, Any]:
@@ -142,7 +142,16 @@ def entry(
         (
             {
                 key: run.get(key)
-                for key in ("step", "runner", "host", "seconds", "slot_wait", "result", "at")
+                for key in (
+                    "step",
+                    "head",
+                    "runner",
+                    "host",
+                    "seconds",
+                    "slot_wait",
+                    "result",
+                    "at",
+                )
             }
             for run in runs
         ),
@@ -157,7 +166,7 @@ def entry(
         "merged": merged,
         "proof": max((at for at in proved if at and at <= merged), default=None),
         "verdicts": verdicts,
-        "commits": sorted(commits),
+        "commits": None if commits is None else sorted(commits),
         "runs": kept,
     }
 
