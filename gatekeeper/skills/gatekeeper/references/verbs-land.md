@@ -60,6 +60,8 @@ commit is built the same way and its recorded passes are reused. `land` takes a 
 member lands in the same `land` at the recorded head, or is on the base already, and names the missing or moved PR
 otherwise; a PR dropped from the batch (a refused proof, `pre_land`, a conflict) drops those that relied on it. A moved
 base is treated as for a head's own record. It runs no acceptance test, verdict or `land.head_proof`, which stay per PR.
+In a shallow clone, `batch-run` first deepens (as `local-ci` does, verbs-records.md) until the base's tip and every member
+head have a merge base with each other, so a PR forked further back than the clone's depth still merges.
 
 A named PR that is no candidate (or is closed, or targets another base than the first's) is left out and says why, and the rest still land: a missing proof exits 1,
 a wait for the owner or a pending required check 3, a red required check 1; with several PRs named the exit is the worst of them, 1 over 3 over 0.

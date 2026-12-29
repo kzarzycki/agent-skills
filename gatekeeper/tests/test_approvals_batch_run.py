@@ -538,3 +538,40 @@ def test_batch_run_member_merged_into_another_branch_is_still_missing(
     code, out = batch["command"]("land", "8")
     assert (code, batch["merged"]()) == (1, []), out
     assert "missing #7" in out
+
+
+def test_batch_run_in_a_shallow_clone_deepens_to_a_member_forked_far_behind_the_base(
+    batch: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`HEAD` reaching the base says nothing about a member head forked before the clone's depth (#5665)."""
+    batch["open_prs"](7)
+    origin, tip = batch["origin"], batch["main"]()
+    for number in range(60):
+        tip = git_in(
+            origin,
+            *("-c", "user.name=g", "-c", "user.email=g@example.com"),
+            *("commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", f"base {number}"),
+        ).strip()
+    git_in(origin, "update-ref", "refs/heads/main", tip)
+    git_in(batch["work"], "fetch", "-q", "origin")
+    batch["open_prs"](8)
+    clone = tmp_path / "shallow"
+    git_in(
+        tmp_path, "clone", "-q", "--depth=1", "--no-single-branch", f"file://{origin}", str(clone)
+    )
+    monkeypatch.chdir(clone)
+    code, out = batch["command"]("batch-run", "7", "8")
+    assert code == 0, out
+    assert "--deepen" in out and "unrelated histories" not in out
+    assert "recorded #7, #8" in out
+    assert batch["ran"]() == expected(batch, 7, 8)
+    monkeypatch.chdir(batch["work"])
+    code, out = batch["command"]("land", "7", "8")
+    assert (code, batch["merged"]()) == (0, ["7", "8"]), out
+
+
+def test_batch_run_in_a_full_clone_deepens_nothing(batch: dict[str, Any]) -> None:
+    batch["open_prs"](7, 8)
+    code, out = batch["command"]("batch-run", "7", "8")
+    assert code == 0, out
+    assert "shallow clone" not in out
