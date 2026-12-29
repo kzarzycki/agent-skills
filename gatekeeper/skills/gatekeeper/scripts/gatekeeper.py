@@ -12385,11 +12385,17 @@ def local_queue(
     the proof, beside the checks the base requires green on it (landable), so nothing reruns at land (#1872). With no
     queue run to test the merge, a candidate whose head has no pass record (head_recorded) is refused (R6)."""
     candidates, waits, issues = candidates_of(named, base, tracker, loop, required, only)
-    recorded = [pull for pull in candidates if head_recorded(pull)]
-    for pull in candidates:
-        if pull not in recorded:
-            mark(pull, "refused", "proof")
-    candidates = recorded
+    # each PR proved only by a combined run, and the runs that hold it
+    batched: dict[int, list[dict[str, Any]]] = {}
+
+    def proved_pulls(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        found = [pull for pull in pulls if head_recorded(pull, batched)]
+        for pull in pulls:
+            if pull not in found:
+                mark(pull, "refused", "proof")
+        return found
+
+    candidates = proved_pulls(candidates)
     waited = ""
     if (
         candidates
@@ -12397,7 +12403,11 @@ def local_queue(
         and (seconds := settings(loop).get("land", {}).get("batch_wait_seconds", 0))
     ):
         pulls = {pull["number"]: pull for pull in named}
+        before = list(candidates)
         waited = batch_wait(seconds, pulls, issues, candidates, waits, tracker, loop, required)
+        joined = [pull for pull in candidates if pull not in before]
+        candidates = sorted(before + proved_pulls(joined), key=lambda pull: pull["number"])
+    candidates = landing_together(candidates, batched, base)
     failed: set[int] = set()
     # each PR to land, and the tree it lands
     landed: list[tuple[dict[str, Any], str]] = []
@@ -12409,7 +12419,9 @@ def local_queue(
                 " land where the files are checked out"
             )
         tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
-        landed = merged_trees(candidates, base, tip, failed)
+        landed = merged_together(
+            candidates, lambda group: merged_trees(group, base, tip, failed), batched, base
+        )
         # []: a lock the heartbeat lost, which repointed() refuses; None: no lock
         if landed and held is not None:
             repointed(base, held, landed[-1][0]["number"])
@@ -12419,7 +12431,12 @@ def local_queue(
         with batch_tree(base) as work:
             tip = run_in(work, "rev-parse", "HEAD")
             candidates = [pull for pull in candidates if pre_landed(pull, base, work, loop, failed)]
-            landed = merge_batch(candidates, base, work, failed)
+
+            def merge(group: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+                reset(work, tip)
+                return merge_batch(group, base, work, failed)
+
+            landed = merged_together(candidates, merge, batched, base)
             # []: a lock the heartbeat lost, which repointed() refuses; None: no lock
             if landed and held is not None:
                 repointed(base, held, landed[-1][0]["number"])
@@ -12513,14 +12530,316 @@ def ci_judged_by_pr(point: str, head: str) -> list[str]:
     return [f for f in files if f in words or any(fnmatch.fnmatch(f, glob) for glob in globs)]
 
 
-def head_recorded(pull: dict[str, Any]) -> bool:
+# the refs that name, per member head, the combined commit a `batch-run` passed on (and the branch form a cloud
+# session's push falls back to), each `<head>-<combined commit's first 12>`
+BATCH_REF = "refs/loop/batch/{}"
+BATCH_BRANCH = "refs/heads/loop-batch/{}"
+# the subject of each merge commit a combined commit is made of, on its first-parent chain down to the base's tip
+COMBINED = re.compile(r"Combined run: merge PR #(\d+)")
+
+
+def is_ancestor(commit: str, of: str) -> bool:
+    ran = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, of], capture_output=True, check=False
+    )
+    return ran.returncode == 0
+
+
+def combine(
+    members: list[tuple[int, str]], tip: str
+) -> tuple[str, list[tuple[int, str]], dict[int, list[str]]]:
+    """`tip` with each member head merged onto it in order, in objects alone, so no branch or checkout changes: the
+    combined commit, the members it holds and, for each one left out, the files it conflicts in. The commits' author,
+    committer and dates are fixed, so the same heads on the same tip make the same commit on every host."""
+    dated = git("log", "-1", "--format=%cI", tip).strip()
+    env = os.environ | RECORDER | {"GIT_AUTHOR_DATE": dated, "GIT_COMMITTER_DATE": dated}
+    commit, held, conflicting = tip, [], {}
+    for number, head in members:
+        if files := merge_conflicts(commit, head, f"PR #{number}"):
+            conflicting[number] = files
+            continue
+        tree = git("merge-tree", "--write-tree", "--no-messages", commit, head).split()[0]
+        commit = subprocess.run(
+            [
+                "git",
+                *SIGNING,
+                "commit-tree",
+                tree,
+                "-p",
+                commit,
+                "-p",
+                head,
+                "-m",
+                f"Combined run: merge PR #{number}",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        ).stdout.strip()
+        held.append((number, head))
+    return commit, held, conflicting
+
+
+def combination(commit: str, base: str) -> tuple[str, list[tuple[int, str]]] | None:
+    """What a combined commit holds, read off the commit itself: the base tip it was built on and the ordered
+    (PR number, head) members; None unless its first-parent chain is clean merges of named PRs (each commit's tree
+    the one git makes of its two parents) down to a commit origin's `base` holds."""
+    members: list[tuple[int, str]] = []
+    on_base = f"{forge()}/{base}"
+    while not is_ancestor(commit, on_base):
+        try:
+            tree, parents, subject = git("log", "-1", "--format=%T%n%P%n%s", commit).split("\n")[:3]
+        except (subprocess.CalledProcessError, ValueError):
+            return None
+        named = COMBINED.fullmatch(subject)
+        if not named or len(parents.split()) != 2:
+            return None
+        first, head = parents.split()
+        made = merged(first, head)
+        if isinstance(made, str) or made[0] != tree:
+            return None
+        members.insert(0, (int(named[1]), head))
+        commit = first
+    return (commit, members) if members else None
+
+
+def combinations(head: str, base: str) -> list[dict[str, Any]]:
+    """The combined runs origin names for `head` (BATCH_REF, BATCH_BRANCH) whose pass records hold: each `commit`,
+    `tip` and `members`. Its records are read as any head's are (gate_record), on the combined commit's tree, a
+    narrowed one keyed by the tip it was selected against. Origin unreachable: none."""
+    patterns = [form.format(f"{head}-*") for form in (BATCH_REF, BATCH_BRANCH)]
+    try:
+        listed = git("ls-remote", forge(), *patterns).split()
+    except (subprocess.CalledProcessError, OSError):
+        return []
+    found = []
+    for commit, ref in dict(zip(listed[0::2], listed[1::2])).items():
+        if not _has_local_commit(commit):
+            try:
+                git("fetch", "-q", "--no-tags", forge(), ref)
+            except subprocess.CalledProcessError:
+                continue
+        held = combination(commit, base)
+        if held is None or head not in [sha for _, sha in held[1]]:
+            continue
+        tip, members = held
+        words: list[str] = []
+        if narrowing() is not None and (narrowed := tests_record_words(tip, commit)) is not None:
+            words = narrowed
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = gate_record(commit, words)
+        if code == 0:
+            found.append({"commit": commit, "tip": tip, "members": members})
+    return found
+
+
+def left_behind(combined: dict[str, Any], batch: dict[int, str], base: str) -> list[str]:
+    """The members of a combined run that neither land in this batch at the recorded head nor are on the base already
+    (an ancestor of it, or a PR merged into it at that head, as a squash leaves it), each named with why."""
+    missing = []
+    for number, head in combined["members"]:
+        if batch.get(number) == head or is_ancestor(head, f"{forge()}/{base}"):
+            continue
+        pull = pull_request(number)
+        now = pull["headRefOid"]
+        if now != head:
+            missing.append(
+                f"#{number} (its head moved from {head[:12]} to {now[:12]} after the run)"
+            )
+        elif not (pull["state"] == "MERGED" and pull["baseRefName"] == base):
+            missing.append(f"#{number}")
+    return missing
+
+
+def landing_together(
+    pulls: list[dict[str, Any]], batched: dict[int, list[dict[str, Any]]], base: str
+) -> list[dict[str, Any]]:
+    """`pulls` without each one whose only record is a combined run's (`batched`) with a member left behind
+    (left_behind), so the tree that lands is the tree that was tested. Leaving one out can strand another, so it
+    repeats until none does."""
+    kept = list(pulls)
+    while True:
+        batch = {pull["number"]: pull["headRefOid"] for pull in kept}
+        dropped = []
+        for pull in kept:
+            if not (runs := batched.get(pull["number"])):
+                continue
+            missing = [left_behind(run, batch, base) for run in runs]
+            if all(missing):
+                print(
+                    f"PR #{pull['number']}: not landed: its pass record is a combined run's, which counts only when"
+                    f" every PR in it lands together: missing {', '.join(min(missing, key=len))}; land them in one"
+                    " `land`, or run `batch-run` again on the PRs that will land"
+                )
+                dropped.append(pull)
+        if not dropped:
+            return kept
+        for pull in dropped:
+            mark(pull, "refused", "proof")
+            kept.remove(pull)
+
+
+def merged_together(
+    candidates: list[dict[str, Any]],
+    merge: Callable[[list[dict[str, Any]]], list[tuple[dict[str, Any], str]]],
+    batched: dict[int, list[dict[str, Any]]],
+    base: str,
+) -> list[tuple[dict[str, Any], str]]:
+    """`merge` the candidates, again without any whose combined run lost a member to a conflict there
+    (landing_together)."""
+    while True:
+        landed = merge(candidates)
+        candidates = landing_together([pull for pull, _ in landed], batched, base)
+        if len(candidates) == len(landed):
+            return landed
+
+
+def publish_members(commit: str, members: list[tuple[int, str]]) -> None:
+    """Name the combined `commit` on origin once per member head, which is how `land` finds the run from a head."""
+    for _, head in members:
+        name = f"{head}-{commit[:12]}"
+        try:
+            git("push", "-q", "--no-verify", forge(), f"{commit}:{BATCH_REF.format(name)}")
+        except subprocess.CalledProcessError:  # a cloud session's proxy takes branches only (#2821)
+            try:
+                git("push", "-q", "--no-verify", forge(), f"{commit}:{BATCH_BRANCH.format(name)}")
+            except subprocess.CalledProcessError as exc:
+                raise Refused(
+                    f"the combined run's members were not pushed to origin, so `land` can't use it:"
+                    f" {' '.join(exc.stderr.split())}"
+                ) from None
+
+
+def drop_members(heads: list[str]) -> None:
+    """Delete from origin the member refs of landed heads; a refused delete (a cloud session's) leaves them, which
+    only costs a listing."""
+    patterns = [form.format(f"{head}-*") for head in heads for form in (BATCH_REF, BATCH_BRANCH)]
+    try:
+        refs = git("ls-remote", forge(), *patterns).split()[1::2]
+        if refs:
+            git("push", "-q", "--no-verify", forge(), "--delete", *refs)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+
+
+def run_combined(commit: str, base: str, tip: str, members: list[tuple[int, str]]) -> bool | None:
+    """Run the gate's steps once on the combined `commit`, in a throwaway worktree: the `checks.changed` run against
+    `tip` where `land` reads that one (head_recorded), else the gate's steps. Green: the records are pushed and the
+    members named (publish_members); True. Red: nothing is pushed; False. None: a step was left for another place
+    (`where`), so the passes are pushed and the run is incomplete."""
+    caller = Path.cwd()
+    with batch_tree(base) as work:
+        ensure_batch_packs(work)
+        run_in(work, "checkout", "-q", "--detach", commit)
+        os.chdir(work)
+        try:
+            before = checkout_state()
+            tree = git("rev-parse", "HEAD^{tree}").strip()
+
+            def changes() -> str:
+                now = checkout_state()
+                return head_moved(
+                    commit, tree, now[0], git("rev-parse", "HEAD^{tree}").strip()
+                ) or ("" if now == before else now[1])
+
+            narrowed = narrowing() is not None and not unnarrowed_steps(project()[1])
+            with narrowed_to(tip if narrowed else None):
+                done = run_steps(commit, tree, changes, cwd=work)
+            if step := done["step"]:
+                if done["code"] and done["code"] == settings(project()[1]).get("machine_exit"):
+                    raise Refused(
+                        f"{step['command']} hit a machine fault (exit {done['code']}, .gatekeeper.yml's"
+                        " `checks.not_ready_exit`): fix the machine, then run `batch-run` again"
+                    )
+                why = f"exited {done['code']}" if done["code"] else "changed the checkout"
+                print(f"batch-run: red: `{step['command']}` {why}: no record for this combination")
+                return False
+            records = [one for one in done["records"] if not one.get("published")]
+            publish(commit, {"steps": records}, show=False)
+            publish_members(commit, members)
+            if done["left"]:
+                print(
+                    f"batch-run: incomplete: {runs_only(done['left'])}; run `batch-run` with the same PRs there, which"
+                    " reuses the passes recorded here"
+                )
+                return None
+            return True
+        finally:
+            os.chdir(caller)
+
+
+def batch_run(numbers: list[int]) -> int:
+    """`batch-run <pr>...`: one run that proves several waiting PRs which then land together. It merges their heads
+    onto the base's tip in number order, the order `land` merges in (combine), leaving out by name one that conflicts,
+    selects and runs the gate once on that commit (run_combined), and on a red run splits the PRs in two halves and
+    runs each, down to single PRs. Exit 0 when every named PR is recorded, else 1."""
+    pulls = [pull_request(number) for number in sorted(set(numbers))]
+    for pull in pulls:
+        if pull["state"] != "OPEN":
+            raise Refused(f"PR #{pull['number']} is {pull['state'].lower()}: nothing to run")
+    base = pulls[0]["baseRefName"]
+    if other := [p["number"] for p in pulls if p["baseRefName"] != base]:
+        raise Refused(
+            f"PR #{other[0]} does not target {base} like #{pulls[0]['number']}: one base at a time"
+        )
+    with policy_from(base):
+        fetch_for_merge(base, [])
+        deepened(None)
+        tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
+        members = []
+        for pull in pulls:
+            if not fetched(pull["headRefOid"]):
+                raise Refused(
+                    f"PR #{pull['number']}: its head {pull['headRefOid']} is not on origin"
+                )
+            members.append((pull["number"], pull["headRefOid"]))
+        recorded_prs: set[int] = set()
+        reported: set[int] = set()
+
+        def prove(group: list[tuple[int, str]]) -> None:
+            commit, held, conflicting = combine(group, tip)
+            for number, files in conflicting.items():
+                if number not in reported:
+                    reported.add(number)
+                    print(
+                        f"batch-run: PR #{number} conflicts with {base} or a PR merged before it, in"
+                        f" {', '.join(files)}: left out"
+                    )
+            if not held:
+                return
+            said = ", ".join(f"#{number}" for number, _ in held)
+            print(f"batch-run: running {said} on {base} {tip[:12]} as {commit[:12]}")
+            green = run_combined(commit, base, tip, held)
+            if green:
+                recorded_prs.update(number for number, _ in held)
+                print(
+                    f"batch-run: recorded {said}: land them together (`land {said.replace('#', '').replace(',', '')}`)"
+                )
+            elif green is False:
+                if len(held) == 1:
+                    print(f"batch-run: PR #{held[0][0]} is red on {base}: not recorded")
+                    return
+                half = (len(held) + 1) // 2
+                prove(held[:half])
+                prove(held[half:])
+
+        prove(members)
+    return 0 if recorded_prs == {number for number, _ in members} else 1
+
+
+def head_recorded(
+    pull: dict[str, Any], batched: dict[int, list[dict[str, Any]]] | None = None
+) -> bool:
     """Whether origin holds the record of a run of the PR's tests on its head (gate_record): the local queue runs no
     test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
     lands nothing. A project with no narrowed run (no `checks.changed`, unnarrowed_steps) has no such
     record, and its gate is the run that tests the PR, so there the gate's record (`local-ci --record`) is read, as
-    before. A break-glass PR never gets here: landable holds it for the owner's own merge."""
+    before. A break-glass PR never gets here: landable holds it for the owner's own merge. With `batched` (land's
+    batch), a head with no record of its own counts by a combined run that holds it (combinations), noted there for
+    landing_together to judge once the batch is known."""
     head = pull["headRefOid"]
     where = f"PR #{pull['number']}: not landed: no pass record on its head {head[:12]}"
     words, writer = [], "local-ci --record"
@@ -12536,6 +12855,9 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     with contextlib.redirect_stdout(said):
         code = gate_record(head, words)
     if code == 0:
+        return True
+    if batched is not None and (runs := combinations(head, pull["baseRefName"])):
+        batched[pull["number"]] = runs
         return True
     ci = ""
     if writer == "affected-tests --record":
@@ -14932,6 +15254,7 @@ def merges(
     ):  # before drop_records deletes the record, the status that outlives it names it (#2310)
         unwritten(pull["headRefOid"], LAND, landed_record(pull["headRefOid"]))
     drop_records([pull["headRefOid"] for pull, _ in done])
+    drop_members([pull["headRefOid"] for pull, _ in done])
     numbers = ", ".join(f"#{pull['number']}" for pull, _ in done)
     for pull, tree in done:
         posted = comment(
@@ -20966,6 +21289,12 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="evaluate gates and print what would merge without merging",
     )
+    combining = commands.add_parser(
+        "batch-run",
+        help="Prove several waiting PRs with one run on their combination, so they land together.",
+        description="Merge the named PRs' heads onto the base's tip (one that conflicts is left out by name), run the gate's steps and affected tests once on that commit, and record the pass with the heads it holds; `land` takes it only when all of them land together or are on the base. A red run records nothing and runs the two halves separately. Exit 0 when every named PR is recorded, else 1.",
+    )
+    combining.add_argument("pr", type=int, nargs="+")
     overlapping = commands.add_parser(
         "overlap",
         help="List other open PRs that change the same files, and whether the heads merge.",
@@ -21324,6 +21653,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return land(args.pr or None, args.wait, only, args.json)
     if args.command == "auto-land":
         return auto_land(args.pr, args.dry_run)
+    if args.command == "batch-run":
+        return batch_run(args.pr)
     if args.command == "overlap":
         if (args.pr is None) == (args.files is None):
             raise Refused("overlap takes a PR number, or --files <path>... for a story with no PR")
