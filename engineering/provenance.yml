@@ -151,7 +151,7 @@ owned_overlays:
   sha256: 32dae3052f331ee34d628ef535709b301259a45df7c7522c4d35dcf49873f00b
   mode: '100644'
 - path: overlays/skills/prototype/scripts/check_board.py
-  sha256: 6bc979d25bce9ab93991b5f3a0ad0a2af846b82eb7d0b001a1dbee48c1f50494
+  sha256: 0221a95f21c2c34da517bc2a19cd8ea1de29a59faa646ade60ad0810bccbd393
   mode: '100755'
 - path: overlays/skills/research/SKILL.md
   sha256: 59fccc2f9c8547c2eed14d1492098090c54e6479c118a6e4443842550dab1081
@@ -664,7 +664,7 @@ output_files:
   sha256: 32dae3052f331ee34d628ef535709b301259a45df7c7522c4d35dcf49873f00b
   mode: '100644'
 - path: skills/prototype/scripts/check_board.py
-  sha256: 6bc979d25bce9ab93991b5f3a0ad0a2af846b82eb7d0b001a1dbee48c1f50494
+  sha256: 0221a95f21c2c34da517bc2a19cd8ea1de29a59faa646ade60ad0810bccbd393
   mode: '100755'
 - path: skills/research/SKILL.md
   sha256: 59fccc2f9c8547c2eed14d1492098090c54e6479c118a6e4443842550dab1081

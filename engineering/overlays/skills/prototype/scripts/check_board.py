@@ -138,9 +138,9 @@ class Board:
             self.page.mouse.move(x + dx, y, steps=6)
             self.page.mouse.up()
             return
-        # The finger rests before it lifts: Chrome swallows the tap that follows a fling.
+        # Timed a tenth of a second apart: Chrome takes an instant swipe for a fling and swallows the next tap.
         path = [("touchStart", 0)] + [("touchMove", dx * part / 6) for part in range(1, 7)]
-        path += [("touchMove", dx + rest) for rest in (1, 0)] + [("touchEnd", None)]
+        path += [("touchEnd", None)]
         cdp = self.page.context.new_cdp_session(self.page)
         for at, (kind, moved) in enumerate(path, start=-len(path)):
             points = [] if moved is None else [{"x": x + moved, "y": y}]
