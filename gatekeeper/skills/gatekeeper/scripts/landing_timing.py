@@ -5,11 +5,14 @@ Each gate step run, passing or not, is pushed as its own small ref (`push_run`):
 message is `[skip ci]` (the branch must start no workflow) and then the run as JSON. When the PR lands, `land` gathers the PR's runs into one timing entry and posts it as a
 PR comment (`comment_body`) before it deletes the PR's records; `loop_metrics.py` reads that comment.
 
-An entry names no host: `runner` is the record's `cloud/linux` or `host/non-linux`, since a PR comment may be public.
+An entry names no machine, since a PR comment may be public: `runner` is the record's `cloud/linux` or
+`host/non-linux`, and `host` is a short hash of the machine's name (`host_id`), which tells machines apart. It hides
+the name from a reader, not from one who guesses it, and machines with one name (cloud VMs may) share an id.
 Stdlib only."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -27,6 +30,11 @@ WAIT_FILE = "GATEKEEPER_WAIT_FILE"
 RUN_AGE = 30 * 24 * 60 * 60  # a run of a PR that never landed is deleted after this long
 MAX_RUNS = 200  # the newest runs an entry keeps, so its comment stays within GitHub's limit
 Git = Callable[..., str]
+
+
+def host_id(name: str) -> str:
+    """A short, stable id of the machine called `name`, which is not itself posted."""
+    return hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
 def read_wait(path: Path, prefixed: bool) -> int | None:
@@ -134,7 +142,7 @@ def entry(
         (
             {
                 key: run.get(key)
-                for key in ("step", "runner", "seconds", "slot_wait", "result", "at")
+                for key in ("step", "runner", "host", "seconds", "slot_wait", "result", "at")
             }
             for run in runs
         ),

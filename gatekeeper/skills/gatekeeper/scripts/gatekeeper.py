@@ -17734,6 +17734,7 @@ def run_logged(
         "branch": gate_branch(),
         "step": step["name"],
         "runner": current_runner(),
+        "host": landing_timing.host_id(socket.gethostname()),
         "seconds": seconds,
         "slot_wait": slot_wait,
         "result": "machine"

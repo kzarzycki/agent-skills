@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from typing import Any
 
 from approvals_harness import (
@@ -44,6 +45,9 @@ def test_landing_metrics_entry_survives_the_records_and_holds_a_failed_run_and_i
     assert git_in(lands["origin"], "for-each-ref", "refs/loop/gate", "refs/heads/loop-gate") == ""
     assert run_refs(lands) == [], chr(10).join(lines + [str(c) for c in lands["comments"]])
     found = entry_of(lands, 7)
+    ids = {run["host"] for run in found["runs"]}
+    assert ids == {timing.host_id(socket.gethostname())}
+    assert socket.gethostname() not in ids and all(len(each) == 8 for each in ids)
     assert sorted(run["result"] for run in found["runs"]) == ["failed", "failed", "passed"]
     assert all(run["slot_wait"] == 0 and run["runner"] for run in found["runs"])
     assert found["opened"] <= found["proof"] <= found["merged"]
