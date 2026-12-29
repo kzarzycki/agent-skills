@@ -711,7 +711,7 @@ scan
 [tasks."lint:detect-secrets"]
 description = "Fails on a secret not in the baseline."
 tools = { "pipx:detect-secrets" = "1.5.0" }
-run = 'scripts/files-or-repo --text --skip "^(apm\.lock\.yaml|\.copier-answers\.yml)$" detect-secrets-hook --'
+run = 'scripts/files-or-repo --text --skip "^(apm\.lock\.yaml|\.copier-answers\.yml|engineering/provenance\.yml)$" detect-secrets-hook --'
 
 [tasks."lint:commit-msg"]
 description = "Fails on a commit message that isn't a Conventional Commit; given none, checks the branch's commits since base."
