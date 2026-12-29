@@ -540,8 +540,10 @@ def test_batch_run_member_merged_into_another_branch_is_still_missing(
     assert "missing #7" in out
 
 
+# a `--depth 1` clone holding the base alone, or one that holds every member head too, each cut at its tip
+@pytest.mark.parametrize("branches", ["--single-branch", "--no-single-branch"])
 def test_batch_run_in_a_shallow_clone_deepens_to_a_member_forked_far_behind_the_base(
-    batch: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    batch: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branches: str
 ) -> None:
     """`HEAD` reaching the base says nothing about a member head forked before the clone's depth (#5665)."""
     batch["open_prs"](7)
@@ -556,9 +558,7 @@ def test_batch_run_in_a_shallow_clone_deepens_to_a_member_forked_far_behind_the_
     git_in(batch["work"], "fetch", "-q", "origin")
     batch["open_prs"](8)
     clone = tmp_path / "shallow"
-    git_in(
-        tmp_path, "clone", "-q", "--depth=1", "--no-single-branch", f"file://{origin}", str(clone)
-    )
+    git_in(tmp_path, "clone", "-q", "--depth=1", branches, f"file://{origin}", str(clone))
     monkeypatch.chdir(clone)
     code, out = batch["command"]("batch-run", "7", "8")
     assert code == 0, out
@@ -575,3 +575,34 @@ def test_batch_run_in_a_full_clone_deepens_nothing(batch: dict[str, Any]) -> Non
     code, out = batch["command"]("batch-run", "7", "8")
     assert code == 0, out
     assert "shallow clone" not in out
+
+
+def test_batch_run_deepens_until_the_member_heads_meet_each_other(
+    batch: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each head can reach the base's tip, through one parent of a merge, while the two still share nothing here."""
+    origin = batch["origin"]
+
+    def commit(name: str, *parents: str) -> str:
+        said = [arg for parent in parents for arg in ("-p", parent)]
+        return git_in(
+            origin,
+            *("-c", "user.name=g", "-c", "user.email=g@example.com"),
+            *("commit-tree", f"{batch['main']()}^{{tree}}", *said, "-m", name),
+        ).strip()
+
+    root = commit("root", batch["main"]())
+    sides = [commit(side, root) for side in ("left", "right")]
+    heads = [commit(f"head {number}", side) for number, side in enumerate(sides)]
+    git_in(origin, "update-ref", "refs/heads/main", commit("merge", *sides))
+    for number, head in enumerate(heads, 1):
+        git_in(origin, "update-ref", f"refs/heads/pr{number}", head)
+        git_in(origin, "update-ref", f"refs/pull/{number}/head", head)
+    clone = tmp_path / "shallow"
+    git_in(
+        tmp_path, "clone", "-q", "--depth=2", "--no-single-branch", f"file://{origin}", str(clone)
+    )
+    monkeypatch.chdir(clone)
+    assert not approvals.related(*heads)
+    approvals.deepened_for_batch("main", batch["main"](), list(enumerate(heads, 1)))
+    assert approvals.related(*heads)
