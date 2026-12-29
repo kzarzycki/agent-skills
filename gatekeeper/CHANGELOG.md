@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.230 - 2026-12-29
+
+- `land` posts one timing entry on each PR it lands, before it deletes the PR's records (#5659): when the PR was opened and merged, each verdict, each gate step run (runner, anonymous host id, seconds, queue wait and result, failed runs and reruns included) and when the last proof arrived. Each run is pushed as its own `refs/loop/run/` ref (a `loop-run/` branch where only branches can be pushed), which needs no collector; a landed PR's run refs are deleted, and others after 30 days.
+
 ## 0.37.229 - 2026-12-29
 
 - `batch-run` in a shallow clone deepens until the base's tip and every member head share history, so a PR forked further back than the clone's depth no longer fails with `refusing to merge unrelated histories` (#5665).
