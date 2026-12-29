@@ -277,6 +277,7 @@ sys.exit(job.main(sys.argv[4:]))
 @pytest.mark.parametrize("leader", ["waits", "has ended"])
 def test_a_nested_guardian_stops_its_group_on_term_and_not_before(tmp_path: Path, leader) -> None:
     pid_file, record, polls = tmp_path / "member", tmp_path / "job.json", tmp_path / "polls"
+    polls.touch()  # read below, maybe before the guardian's first poll writes it
     end = "wait" if leader == "waits" else "exit 0"
     # the member ignores TERM and, once the leader ends, only the group ties it to the job
     script = f"(trap '' TERM; exec sleep 60) & echo $! > {pid_file}; {end}"

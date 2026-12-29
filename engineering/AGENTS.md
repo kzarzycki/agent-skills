@@ -11,7 +11,7 @@ names and documentation usable by future coding-agent adapters.
 - Owned skills, edited in place: `skills/audit-third-party-software/`, `skills/browsing/`,
   `skills/context-extractor/`, `skills/demo/`, `skills/orchestrating-agents/`, `skills/property-testing/`,
   `skills/security-review/`, `skills/spec-challenger/`,
-  `skills/ux-review/`. The loop, the
+  `skills/ux-design/`, `skills/ux-review/`. The loop, the
   gatekeeper, the GitHub tracker, the chief of staff and the Omnigent skills are their own
   packages (`../loop`, `../gatekeeper`, `../github`, `../chief-of-staff`, `../omnigent`). This
   package depends on them for one release line, all but `../chief-of-staff`, which a project declares itself.

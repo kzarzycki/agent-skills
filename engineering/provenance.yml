@@ -31,7 +31,7 @@ excluded_skills:
 - setup-matt-pocock-skills
 owned_overlays:
 - path: overlays/skills/ask-matt/SKILL.md
-  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
+  sha256: 3bf96df7c6d1883ff894055cd16226176095b83dd050952b14e2159fc7c38dfd
   mode: '100644'
 - path: overlays/skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -129,18 +129,30 @@ owned_overlays:
 - path: overlays/skills/pr/agents/openai.yaml
   sha256: 2295b586624db4ef546f3fd4695492f039d941a46d8a1593a702ce3ca511b8ad
   mode: '100644'
+- path: overlays/skills/prototype/BOARD.md
+  sha256: d1095676cf970ba3b252550a843ddcfe7ac7f9b1288d8803f2b720a7d7e7cd85
+  mode: '100644'
 - path: overlays/skills/prototype/LOGIC.md
   sha256: 74913de90cd82f678cb8fcd8a8bdb69e33e161395af9c223febe4cba5023015f
   mode: '100644'
 - path: overlays/skills/prototype/SKILL.md
-  sha256: f834130feed250b90256d9d7e128233830e9190850b95f77cb7c27c0d91d087f
+  sha256: 7008e32e888542c3c4f63f2193d285c1120fd60b2b0b4085601180ec45a5fb00
   mode: '100644'
 - path: overlays/skills/prototype/UI.md
-  sha256: 4f49367cc843ff3b5cf73f0515e15e455ca8c028b9da5e86a7dbbf1aaadea28c
+  sha256: 977c00fc3710644f2b3c7a1b716acc8264dc24113b7d0102b9ab36938e847890
   mode: '100644'
 - path: overlays/skills/prototype/agents/openai.yaml
   sha256: 5af65e43ab41a350436697b81e27b7f848d36782043b73c322bb2c9fa9cc55dc
   mode: '100644'
+- path: overlays/skills/prototype/assets/board.html
+  sha256: 15bfc1fd5ceb104bf322b27f6992b7fd13759c1b1dd3ef88d565dc83ef411c27
+  mode: '100644'
+- path: overlays/skills/prototype/scripts/.gitignore
+  sha256: 32dae3052f331ee34d628ef535709b301259a45df7c7522c4d35dcf49873f00b
+  mode: '100644'
+- path: overlays/skills/prototype/scripts/check_board.py
+  sha256: 0221a95f21c2c34da517bc2a19cd8ea1de29a59faa646ade60ad0810bccbd393
+  mode: '100755'
 - path: overlays/skills/research/SKILL.md
   sha256: 59fccc2f9c8547c2eed14d1492098090c54e6479c118a6e4443842550dab1081
   mode: '100644'
@@ -532,7 +544,7 @@ license_files:
   mode: '100644'
 output_files:
 - path: skills/ask-matt/SKILL.md
-  sha256: 439fd9faaad5907fe241acef0cf90b2a629f740b1d50cb217615b45aaa88dc4a
+  sha256: 3bf96df7c6d1883ff894055cd16226176095b83dd050952b14e2159fc7c38dfd
   mode: '100644'
 - path: skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -630,18 +642,30 @@ output_files:
 - path: skills/pr/agents/openai.yaml
   sha256: 2295b586624db4ef546f3fd4695492f039d941a46d8a1593a702ce3ca511b8ad
   mode: '100644'
+- path: skills/prototype/BOARD.md
+  sha256: d1095676cf970ba3b252550a843ddcfe7ac7f9b1288d8803f2b720a7d7e7cd85
+  mode: '100644'
 - path: skills/prototype/LOGIC.md
   sha256: 74913de90cd82f678cb8fcd8a8bdb69e33e161395af9c223febe4cba5023015f
   mode: '100644'
 - path: skills/prototype/SKILL.md
-  sha256: f834130feed250b90256d9d7e128233830e9190850b95f77cb7c27c0d91d087f
+  sha256: 7008e32e888542c3c4f63f2193d285c1120fd60b2b0b4085601180ec45a5fb00
   mode: '100644'
 - path: skills/prototype/UI.md
-  sha256: 4f49367cc843ff3b5cf73f0515e15e455ca8c028b9da5e86a7dbbf1aaadea28c
+  sha256: 977c00fc3710644f2b3c7a1b716acc8264dc24113b7d0102b9ab36938e847890
   mode: '100644'
 - path: skills/prototype/agents/openai.yaml
   sha256: 5af65e43ab41a350436697b81e27b7f848d36782043b73c322bb2c9fa9cc55dc
   mode: '100644'
+- path: skills/prototype/assets/board.html
+  sha256: 15bfc1fd5ceb104bf322b27f6992b7fd13759c1b1dd3ef88d565dc83ef411c27
+  mode: '100644'
+- path: skills/prototype/scripts/.gitignore
+  sha256: 32dae3052f331ee34d628ef535709b301259a45df7c7522c4d35dcf49873f00b
+  mode: '100644'
+- path: skills/prototype/scripts/check_board.py
+  sha256: 0221a95f21c2c34da517bc2a19cd8ea1de29a59faa646ade60ad0810bccbd393
+  mode: '100755'
 - path: skills/research/SKILL.md
   sha256: 59fccc2f9c8547c2eed14d1492098090c54e6479c118a6e4443842550dab1081
   mode: '100644'
