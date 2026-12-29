@@ -349,7 +349,13 @@ def test_a_link_to_a_private_host_is_never_named(
 
 
 @pytest.mark.parametrize(
-    "name", ["https://8.8.8.8/c/abc", "https://runner.example/c/abc", "conv_abc"]
+    "name",
+    [
+        "https://8.8.8.8/c/abc",
+        "https://runner.example/c/abc",
+        "runner.example:6767/c/abc",
+        "conv_abc",
+    ],
 )
 def test_a_private_repository_names_a_public_link_or_an_id(
     card: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
