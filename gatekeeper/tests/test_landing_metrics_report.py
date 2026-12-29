@@ -84,3 +84,28 @@ def test_landing_metrics_fixing_ends_at_the_first_run_on_a_new_head_after_a_reba
 def test_landing_metrics_fixing_is_unknown_without_commits_runs_or_verdicts() -> None:
     for over in ({"commits": None}, {"commits": []}, {"runs": []}, {"verdicts": None}):
         assert metrics.phases(red_entry(**over), READY, MERGED)["fixing"] is None, over
+
+
+def timed(head: str, end: str, result: str, **over) -> dict:
+    run = {"step": "test", "head": head, "seconds": 60, "slot_wait": 0, "result": result}
+    return run | {"at": stamp(end)} | over
+
+
+def fixing(runs: list[dict], verdicts: list[dict] | None = None) -> float | None:
+    entry = {"verdicts": verdicts or [], "commits": [stamp("09:00")], "runs": runs}
+    return metrics.phases(entry, READY, MERGED)["fixing"]
+
+
+def test_landing_metrics_a_combined_run_after_a_flaky_red_is_no_fix() -> None:
+    runs = [timed("a", "10:10", "failed"), timed("a", "10:20", "passed")]
+    assert fixing([*runs, timed("z", "11:50", "passed", combined=True)]) == 0
+
+
+def test_landing_metrics_a_rerun_on_the_same_head_is_no_fix() -> None:
+    assert fixing([timed("a", "10:10", "failed"), timed("a", "10:31", "passed")]) == 0
+
+
+def test_landing_metrics_a_red_verdicts_fix_ends_at_the_first_run_on_a_new_head() -> None:
+    red = {"head": "a", "at": stamp("10:10"), "satisfied": False}
+    assert fixing([timed("b", "10:31", "passed")], [red]) == 20 * 60
+    assert fixing([timed("a", "10:31", "passed")], [red]) == 0

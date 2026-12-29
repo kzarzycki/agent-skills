@@ -138,21 +138,12 @@ def entry(
 ) -> dict[str, Any]:
     """A landed PR's timing entry. `proof` is when its last proof arrived: the newest of `proofs` (its records), a
     passing run and a satisfied verdict; None when it has none."""
+    fields = ("step", "head", "runner", "host", "seconds", "slot_wait", "result", "at")
     kept = sorted(
         (
-            {
-                key: run.get(key)
-                for key in (
-                    "step",
-                    "head",
-                    "runner",
-                    "host",
-                    "seconds",
-                    "slot_wait",
-                    "result",
-                    "at",
-                )
-            }
+            {key: run.get(key) for key in fields}
+            # a `batch-run` run is on the combined commit, which is no new head of this PR
+            | ({"combined": True} if run.get("pulls") else {})
             for run in runs
         ),
         key=lambda run: str(run["at"]),

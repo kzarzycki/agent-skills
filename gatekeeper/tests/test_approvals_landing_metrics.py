@@ -115,7 +115,8 @@ def test_landing_metrics_a_combined_run_counts_for_each_member_and_outlives_the_
         approvals.BATCH_PULLS.reset(batched)
     for number in (7, 8):
         approvals.drop_runs(approvals.keep_timing(lands["pulls"][number]))
-        assert [run["step"] for run in entry_of(lands, number)["runs"]] == ["test"]
+        [run] = entry_of(lands, number)["runs"]
+        assert run["step"] == "test" and run["combined"] is True
 
 
 def test_landing_metrics_commits_of_a_base_not_yet_fetched_are_read(

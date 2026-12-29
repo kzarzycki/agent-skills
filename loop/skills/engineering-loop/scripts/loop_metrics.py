@@ -235,7 +235,9 @@ def phases(
         if not v["satisfied"] and v["at"]
     ]
     starts = [
-        (parse_time(r["at"]) - dt.timedelta(seconds=r["seconds"]), r.get("head")) for r in runs
+        (parse_time(r["at"]) - dt.timedelta(seconds=r["seconds"]), r.get("head"))
+        for r in runs
+        if not r.get("combined")  # on the combined commit, so its head says nothing of a fix
     ]
     for red, head in reds:
         # a rebase rewrites the commits' dates, so the first run on another head bounds the fix too
