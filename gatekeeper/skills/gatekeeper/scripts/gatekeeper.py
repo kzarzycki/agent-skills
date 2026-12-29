@@ -8568,6 +8568,10 @@ folding = sibling("folding")
 denylist = sibling("denylist")
 verdict_otel = sibling("verdict_otel")
 landing_timing = sibling("landing_timing")
+# the PRs of the combined run going on (run_combined), whose step runs each of their timing entries counts (#5659)
+BATCH_PULLS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "BATCH_PULLS", default=()
+)
 gatekeeper_otel = sibling("gatekeeper_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
@@ -12742,8 +12746,12 @@ def run_combined(commit: str, base: str, tip: str, members: list[tuple[int, str]
                 ) or ("" if now == before else now[1])
 
             narrowed = narrowing() is not None and not unnarrowed_steps(project()[1])
-            with narrowed_to(tip if narrowed else None):
-                done = run_steps(commit, tree, changes, cwd=work)
+            batched = BATCH_PULLS.set(tuple(number for number, _ in members))
+            try:
+                with narrowed_to(tip if narrowed else None):
+                    done = run_steps(commit, tree, changes, cwd=work)
+            finally:
+                BATCH_PULLS.reset(batched)
             if step := done["step"]:
                 if done["code"] and done["code"] == settings(project()[1]).get("machine_exit"):
                     raise Refused(
@@ -17737,6 +17745,8 @@ def run_logged(
         else "passed",
         "at": now(),
     }
+    if pulls := BATCH_PULLS.get():
+        run["pulls"] = list(pulls)
     try:
         landing_timing.push_run(git, forge(), run, tree, RECORDER)
     except (subprocess.CalledProcessError, OSError, Refused) as exc:
@@ -17783,6 +17793,7 @@ def keep_timing(pull: dict[str, Any]) -> list[str]:
                 trees,
                 pull.get("headRefName") or "",
                 opened,
+                number,
             )
         except (subprocess.CalledProcessError, OSError) as exc:
             print(f"PR #{number}: its step runs could not be read: {exc}")
@@ -17797,7 +17808,7 @@ def keep_timing(pull: dict[str, Any]) -> list[str]:
             opened, merged, read, commits, [run for _, _, run in mine], proofs
         )
         comment(number, landing_timing.comment_body(kept))
-        return [ref for ref, _, _ in mine]
+        return [ref for ref, _, run in mine if not run.get("pulls")]
     except Exception as exc:  # noqa: BLE001 - a measurement must never fail or mask a land
         print(f"PR #{number}: land could not write its timing entry: {' '.join(str(exc).split())}")
         return []

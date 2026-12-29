@@ -65,9 +65,10 @@ def test_landing_metrics_runs_of_a_pull_are_its_heads_trees_and_branch() -> None
         ("b", 0, {"head": "z", "tree": "t1", "branch": "other", "at": "2026-01-01T00:00:00Z"}),
         ("c", 0, {"head": "z", "tree": "x", "branch": "pr7", "at": "2026-01-02T00:00:00Z"}),
         ("d", 0, {"head": "z", "tree": "x", "branch": "pr7", "at": "2025-01-01T00:00:00Z"}),
+        ("e", 0, {"head": "z", "tree": "x", "branch": None, "pulls": [6, 7]}),
     ]
-    found = timing.of_pull(runs, ["h1"], ["t1"], "pr7", "2026-01-01T00:00:00Z")
-    assert [ref for ref, _, _ in found] == ["a", "b", "c"]
+    found = timing.of_pull(runs, ["h1"], ["t1"], "pr7", "2026-01-01T00:00:00Z", 7)
+    assert [ref for ref, _, _ in found] == ["a", "b", "c", "e"]
 
 
 def test_landing_metrics_a_queue_merged_pr_gets_its_entry(queue: dict[str, Any]) -> None:
@@ -84,3 +85,24 @@ def test_landing_metrics_the_last_proof_is_one_from_before_the_merge() -> None:
     later = "2026-01-03T00:00:00Z"
     assert timing.entry(opened, merged, [], [], [], [later])["proof"] is None
     assert timing.entry(opened, merged, [], [], [], [opened, later])["proof"] == opened
+
+
+def test_landing_metrics_a_combined_run_counts_for_each_member_and_outlives_the_first(
+    lands: dict[str, Any],
+) -> None:
+    (lands["origin"] / "hooks" / "pre-receive").unlink()
+    lands["open"](7, {"7.txt": "7\n"})
+    lands["open"](8, {"8.txt": "8\n"})
+    work = lands["work"]
+    git_in(work, "switch", "-q", "--detach", "origin/main")
+    (work / ".git" / "info" / "exclude").write_text("*\n")
+    combined = git_in(work, "rev-parse", "HEAD").strip()
+    batched = approvals.BATCH_PULLS.set((7, 8))
+    try:
+        step = {"name": "test"}
+        approvals.run_logged(combined, "f" * 40, step, 0, 5, 0, "")
+    finally:
+        approvals.BATCH_PULLS.reset(batched)
+    for number in (7, 8):
+        approvals.drop_runs(approvals.keep_timing(lands["pulls"][number]))
+        assert [run["step"] for run in entry_of(lands, number)["runs"]] == ["test"]

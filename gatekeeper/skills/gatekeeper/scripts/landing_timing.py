@@ -105,9 +105,10 @@ def of_pull(
     trees: Iterable[str],
     branch: str,
     opened: str,
+    number: int,
 ) -> list[tuple[str, int, dict[str, Any]]]:
-    """The runs of one PR: on one of its commits or their trees, or on its branch since it was opened (a head since
-    force-pushed away)."""
+    """The runs of one PR: on one of its commits or their trees, on its branch since it was opened (a head since
+    force-pushed away), or a combined run that held it."""
     heads, trees = set(heads), set(trees)
     return [
         one
@@ -115,6 +116,7 @@ def of_pull(
         if one[2].get("head") in heads
         or one[2].get("tree") in trees
         or (one[2].get("branch") == branch and str(one[2].get("at", "")) >= opened)
+        or number in (one[2].get("pulls") or ())
     ]
 
 
