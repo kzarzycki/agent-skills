@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -140,6 +141,7 @@ RECORDED: dict[str, Any] = {
     },
     "repos/acme/widgets/commits/head7/status": {"statuses": []},
     "repos/acme/widgets/commits/head10/status": {"statuses": [land("Landed: record T10-k")]},
+    **{f"repos/acme/widgets/issues/{n}/comments": [] for n in (1, 2, 3, 4, 6, 7, 10)},
     "runs": [
         run(11, "aaa", "2026-11-18T10:00:00Z"),
         run(12, "bbb", "2026-11-19T10:00:00Z", (2,)),
@@ -331,3 +333,64 @@ def test_a_server_error_or_cut_output_is_retried_and_a_client_error_is_not(monke
     except RuntimeError as error:
         assert "404" in str(error)
     assert calls == ["y"]
+
+
+def at(clock: str) -> str:
+    return f"2026-11-18T{clock}:00Z"
+
+
+def timing_run(
+    step: str, end: str, seconds: int, result: str, wait: int | None = 0
+) -> dict[str, Any]:
+    return {"step": step, "at": at(end), "seconds": seconds, "slot_wait": wait, "result": result}
+
+
+ENTRY = {
+    "verdicts": [
+        {"at": at("10:20"), "satisfied": False},
+        {"at": at("11:00"), "satisfied": True},
+    ],
+    "commits": [at("09:00"), at("10:30")],
+    "runs": [
+        timing_run("test", "10:10", 600, "failed", 120),
+        timing_run("test", "10:40", 300, "passed"),
+    ],
+    "proof": at("11:00"),
+}
+
+
+def note(entry: dict[str, Any], who: str = "OWNER") -> dict[str, Any]:
+    body = f"<!-- loop-timing -->\n```json\n{json.dumps(entry)}\n```\n"
+    return {"body": body, "author_association": who}
+
+
+def test_landing_metrics_phases_add_up_with_an_unknown_part() -> None:
+    ready, merged = loop_metrics.parse_time(at("10:00")), loop_metrics.parse_time(at("12:00"))
+    found = loop_metrics.phases(ENTRY, ready, merged)
+    assert found == {
+        "review": 1500.0,  # 10:20-10:30 is fixing, 10:35-11:00 and 10:10-10:20 review
+        "fixing": 1200.0,
+        "checks": 780.0,
+        "waiting for a machine": 120.0,
+        "waiting to land": 3600.0,
+        "unknown": 0.0,
+    }
+    assert sum(value for value in found.values() if value is not None) == 7200
+
+
+def test_landing_metrics_a_pr_with_no_entry_is_unknown_never_zero() -> None:
+    gh = FakeGh(RECORDED)
+    text = loop_metrics.line(gh, REPO, SINCE, each=True)
+    assert "review unknown, fixing unknown, checks unknown, waiting for a machine unknown" in text
+    assert "step runs/PR unknown" in text
+    assert f"{REPO}#2: mean time per PR 1h00m = review unknown" in text
+    assert "unknown 1h00m" in text
+
+
+def test_landing_metrics_report_reads_a_writers_entry_and_counts_reruns() -> None:
+    recorded = RECORDED | {
+        "repos/acme/widgets/issues/1/comments": [note(ENTRY), note({}, "NONE")],
+    }
+    text = loop_metrics.line(FakeGh(recorded), REPO, SINCE, each=True)
+    assert "step runs/PR 2.0, step minutes/PR 15.0, steps run more than once 1 of 1" in text
+    assert "review" in text and "(known for 1 of 6)" in text

@@ -103,6 +103,7 @@ class Memory:
             "flaky_issue_ids": lambda: set(),
             "commit_tree": lambda sha: sha,
             "repo_tags": lambda repo: {},
+            "pull_times": lambda number: ("2020-01-01T00:00:00Z", None),
             "tag_tree": lambda repo, tag: None,
             "file_at": lambda ref, path, repo=None: None,
             "pusher": lambda ref: None,

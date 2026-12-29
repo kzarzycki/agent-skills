@@ -8532,6 +8532,7 @@ PORTS = {
         "flaky_issue_ids",  # () -> the test ids of the open issues titled `Flaky: <test id>`
         "commit_tree",  # (sha) -> the commit's tree SHA
         "repo_tags",  # (repo) -> {name: commit} of every tag of `repo`
+        "pull_times",  # (number) -> (opened, merged or None), the times a landed PR's timing entry holds
         "tag_tree",  # (repo, tag) -> (commit, {path: (mode, blob)}) of tag `tag` of `repo`, or None when it has none
         "file_at",  # (ref, path, repo=None) -> the file's text at ref, of `repo` or this one, or None when absent
         "pusher",  # (ref) -> {after, login, app} of the newest push to the branch `ref`, `app` true for an app's account, or None
@@ -8566,6 +8567,7 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 verdict_otel = sibling("verdict_otel")
+landing_timing = sibling("landing_timing")
 gatekeeper_otel = sibling("gatekeeper_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
@@ -8640,6 +8642,7 @@ pull_status = through("forge", "pull_status")
 pr_changes, merged_pull = through("forge", "pr_changes"), through("forge", "merged_pull")
 tag_tree, file_at = through("forge", "tag_tree"), through("forge", "file_at")
 repo_tags = through("forge", "repo_tags")
+pull_times = through("forge", "pull_times")
 merge_base, diff_lines = through("forge", "merge_base"), through("forge", "diff_lines")
 tree, head_pushed = through("forge", "tree"), through("forge", "head_pushed")
 required_checks = through("forge", "required_checks")
@@ -15055,6 +15058,8 @@ def queue_landed(pull: dict[str, Any]) -> str:
     if pull["state"] == "MERGED":
         breakglass_landed(pull)
     link = ""
+    if pull["state"] == "MERGED" and (merged or queued):
+        drop_runs(keep_timing(pull))
     if not any(note["body"].startswith(f"{LANDED}\n") for note in notes(pull)):
         if merged:
             link = landed_comment(pull, merged[-1])
@@ -15248,6 +15253,8 @@ def merges(
         done
     ):  # before drop_records deletes the record, the status that outlives it names it (#2310)
         unwritten(pull["headRefOid"], LAND, landed_record(pull["headRefOid"]))
+    timed = [ref for pull, _ in done for ref in keep_timing(pull)]
+    drop_runs(timed)
     drop_records([pull["headRefOid"] for pull, _ in done])
     drop_members([pull["headRefOid"] for pull, _ in done])
     numbers = ", ".join(f"#{pull['number']}" for pull, _ in done)
@@ -17679,16 +17686,136 @@ def ran_step(
     where = {"cwd": cwd, "stdout": out, "stderr": subprocess.STDOUT} if cwd else {}
     if load is not None:
         load.update(host_load())
-    began = time.monotonic()
+    env = gate_env(step)
+    with tempfile.TemporaryDirectory() as scratch:
+        waited = Path(scratch) / "waited"
+        env[landing_timing.WAIT_FILE] = str(waited)
+        began = time.monotonic()
+        try:
+            with repeating(beat) if beat else contextlib.nullcontext():
+                if beat:
+                    beat()
+                code = traced_check(step["name"], step["words"], env=env, **where)[0]
+        except OSError as exc:
+            what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
+            raise Refused(
+                f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}"
+            ) from None
+        seconds = round(time.monotonic() - began)
+        if load is not None:
+            load["slot_wait"] = landing_timing.read_wait(waited, bool(run_prefix()))
+    return code, seconds
+
+
+def run_logged(
+    commit: str,
+    tree: str,
+    step: dict[str, Any],
+    code: int,
+    seconds: int,
+    slot_wait: int | None,
+    changed: str,
+) -> None:
+    """Keep this run of `step`, passed or not, on origin (landing_timing.push_run) for the PR's timing entry. It is
+    no proof and reads as none, so a failure to push it is said and changes nothing."""
+    if KEEP.get():
+        return
+    machine = code and code == settings(project()[1]).get("machine_exit")
+    run = {
+        "head": commit,
+        "branch": gate_branch(),
+        "step": step["name"],
+        "runner": current_runner(),
+        "seconds": seconds,
+        "slot_wait": slot_wait,
+        "result": "machine"
+        if machine
+        else "failed"
+        if code
+        else "changed"
+        if changed
+        else "passed",
+        "at": now(),
+    }
     try:
-        with repeating(beat) if beat else contextlib.nullcontext():
-            if beat:
-                beat()
-            code = traced_check(step["name"], step["words"], env=gate_env(step), **where)[0]
-    except OSError as exc:
-        what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
-        raise Refused(f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}") from None
-    return code, round(time.monotonic() - began)
+        landing_timing.push_run(git, forge(), run, tree, RECORDER)
+    except (subprocess.CalledProcessError, OSError, Refused) as exc:
+        why = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+        print(f"warning: this run is not in the PR's landing timing: {why}", file=sys.stderr)
+
+
+def keep_timing(pull: dict[str, Any]) -> list[str]:
+    """Post the landed PR's timing entry (landing_timing.entry) as a comment, once, before its records are deleted;
+    the run refs the entry now holds, which may be deleted. It never fails a land."""
+    number = pull["number"]
+    try:
+        if any(note["body"].startswith(landing_timing.MARKER) for note in notes(pull)):
+            return []
+        opened, merged_at = pull_times(number)
+        merged = merged_at or now()  # a signed squash GitHub has not marked merged yet
+        head = pull["headRefOid"]
+        heads, trees, commits = [head], [tree_of(head) or ""], []
+        with contextlib.suppress(subprocess.CalledProcessError):
+            listed = git("log", "--format=%H %T %ct", f"{pull['baseRefOid']}..{head}")
+            for line in listed.splitlines():
+                commit, tree, when = line.split()
+                heads.append(commit)
+                trees.append(tree)
+                commits.append(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(when))))
+        verdicts = passes(pull)
+        read = (
+            None
+            if isinstance(verdicts, str)
+            else [
+                {
+                    "at": lines["At"],
+                    "pass": pass_number,
+                    "satisfied": lines.get("SATISFIED", "").lower().startswith("yes"),
+                }
+                for _, pass_number, lines in verdicts
+            ]
+        )
+        mine: list[tuple[str, int, dict[str, Any]]] = []
+        try:
+            mine = landing_timing.of_pull(
+                landing_timing.read_runs(git, forge()),
+                heads,
+                trees,
+                pull.get("headRefName") or "",
+                opened,
+            )
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(f"PR #{number}: its step runs could not be read: {exc}")
+        proofs: list[str] = []
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            listed_records = record_listing(f"{trees[0]}-*") if trees[0] else []
+            _fetch_missing_records(listed_records)
+            for commit, _ in listed_records:
+                when = int(git("log", "-1", "--format=%ct", commit))
+                proofs.append(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)))
+        kept = landing_timing.entry(
+            opened, merged, read, commits, [run for _, _, run in mine], proofs
+        )
+        comment(number, landing_timing.comment_body(kept))
+        return [ref for ref, _, _ in mine]
+    except Exception as exc:  # noqa: BLE001 - a measurement must never fail or mask a land
+        print(f"PR #{number}: land could not write its timing entry: {' '.join(str(exc).split())}")
+        return []
+
+
+def drop_runs(refs: list[str]) -> None:
+    """Delete from origin the run refs `refs` (now in a timing entry) and the ones too old to land (landing_timing.aged).
+    A session that may not delete leaves them for a later land."""
+    try:
+        remote = forge()
+        refs = list(
+            dict.fromkeys([*refs, *landing_timing.aged(landing_timing.read_runs(git, remote))])
+        )
+        for start in range(0, len(refs), DELETE_BATCH_SIZE):
+            chunk = refs[start : start + DELETE_BATCH_SIZE]
+            git("push", "-q", "--no-verify", remote, *(f":{ref}" for ref in chunk))
+    except (subprocess.CalledProcessError, OSError, Refused):
+        return
 
 
 def host_load() -> dict[str, Any]:
@@ -18699,7 +18826,9 @@ def run_steps(
         load: dict[str, Any] = {}
         code, seconds = ran_step(step, cwd, out, load, **({"beat": beat} if beat else {}))
         done["ran"].append(step["name"])
-        if code or (changed := changes()):
+        changed = "" if code else changes()
+        run_logged(commit, tree, step, code, seconds, load.pop("slot_wait", None), changed)
+        if code or changed:
             return done | {"code": code, "step": step, "changed": "" if code else changed}
         record = (
             {

@@ -605,3 +605,13 @@ def test_queue_memory_marker_removed_before_its_lock_is_taken_again(
     finally:
         os.close(fd)
         path.unlink()
+
+
+def test_landing_metrics_heavy_reports_its_wait_to_the_file_the_gatekeeper_names(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waited = home / "waited"
+    monkeypatch.setenv("GATEKEEPER_WAIT_FILE", str(waited))
+    done = run(sys.executable, "-c", "import os; print(os.environ.get('GATEKEEPER_WAIT_FILE'))")
+    assert done.returncode == 0 and done.stdout.strip() == "None"
+    assert waited.read_text() == "0\n"
