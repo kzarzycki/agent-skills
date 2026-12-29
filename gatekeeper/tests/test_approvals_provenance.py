@@ -366,7 +366,7 @@ def test_a_private_repository_names_a_public_link_or_an_id(
 
 
 @pytest.mark.parametrize("point", ["spec", "merge"])
-def test_a_public_repositorys_approval_comment_holds_no_session_link(
+def test_a_public_repositorys_approval_comment_holds_no_link_to_its_session(
     point: str,
     card: dict[str, Any],
     github: list[tuple[Any, ...]],
