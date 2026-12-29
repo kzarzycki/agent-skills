@@ -12656,28 +12656,23 @@ def landing_together(
     pulls: list[dict[str, Any]], batched: dict[int, list[dict[str, Any]]], base: str
 ) -> list[dict[str, Any]]:
     """`pulls` without each one whose only record is a combined run's (`batched`) with a member left behind
-    (left_behind), so the tree that lands is the tree that was tested. Leaving one out can strand another, so it
-    repeats until none does."""
-    kept = list(pulls)
-    while True:
-        batch = {pull["number"]: pull["headRefOid"] for pull in kept}
-        dropped = []
-        for pull in kept:
-            if not (runs := batched.get(pull["number"])):
-                continue
-            missing = [left_behind(run, batch, base) for run in runs]
-            if all(missing):
-                print(
-                    f"PR #{pull['number']}: not landed: its pass record is a combined run's, which counts only when"
-                    f" every PR in it lands together: missing {', '.join(min(missing, key=len))}; land them in one"
-                    " `land`, or run `batch-run` again on the PRs that will land"
-                )
-                dropped.append(pull)
-        if not dropped:
-            return kept
-        for pull in dropped:
+    (left_behind), so the tree that lands is the tree that was tested. One pass is enough: a PR left out is a member
+    of no run that is complete, since that run would have counted for it too."""
+    batch = {pull["number"]: pull["headRefOid"] for pull in pulls}
+    kept = []
+    for pull in pulls:
+        runs = batched.get(pull["number"])
+        missing = [left_behind(run, batch, base) for run in runs or []]
+        if runs and all(missing):
+            print(
+                f"PR #{pull['number']}: not landed: its pass record is a combined run's, which counts only when"
+                f" every PR in it lands together: missing {', '.join(min(missing, key=len))}; land them in one"
+                " `land`, or run `batch-run` again on the PRs that will land"
+            )
             mark(pull, "refused", "proof")
-            kept.remove(pull)
+        else:
+            kept.append(pull)
+    return kept
 
 
 def merged_together(

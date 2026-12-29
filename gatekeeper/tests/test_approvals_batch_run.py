@@ -11,6 +11,7 @@ from approvals_harness import (  # noqa: F401
     GITHUB_RULE,
     add,
     approvals,
+    landed_note,
     lands,
     put_policy,
     verdict_on,
@@ -201,7 +202,8 @@ def test_batch_run_leaves_out_a_conflicting_pr_by_name_and_records_the_rest(
     batch: dict[str, Any],
 ) -> None:
     batch["open_prs"](7, 8, 9, files={8: {"7.txt": "other\n"}})
-    code, out = batch["command"]("batch-run", "7", "8", "9")
+    # named highest first: still merged in number order, `land`'s, so #8 is the one left out
+    code, out = batch["command"]("batch-run", "9", "8", "7", "7")
     assert code == 1, out
     assert "PR #8 conflicts with main" in out and "7.txt" in out
     assert batch["ran"]() == expected(batch, 7, 9)
@@ -295,9 +297,11 @@ def test_batch_run_member_refused_by_pre_land_strands_the_others(
     assert batch["command"]("batch-run", "7", "8")[0] == 0
     assert batch["command"]("batch-run", "9")[0] == 0
     code, out = batch["command"]("land", "7", "8", "9")
-    # the PR with its own run still lands
+    # the PR with its own run still lands, on a tree merged again without the stranded one
     assert (code, batch["merged"]()) == (1, ["9"]), out
     assert "missing #8" in out
+    note = landed_note(batch, 9)
+    assert (note["Batch"], note["Tree"]) == ("#9", batch["main"]("^{tree}"))
 
 
 def test_batch_run_again_completes_a_run_that_stopped_before_naming_its_members(
@@ -384,6 +388,9 @@ def test_batch_run_members_are_read_only_off_clean_merges_onto_the_base(
     git_in(work, "fetch", "-q", "origin")
     tip = batch["main"]()
     good, held, _ = approvals.combine([(7, first), (8, second)], tip)
+    # the tip's dates, so the same heads make the same commit on any host at any time
+    dated = git_in(work, "log", "-1", "--format=%aI %cI", tip)
+    assert git_in(work, "log", "-1", "--format=%aI %cI", good) == dated
     assert approvals.combination(good, "main") == (tip, [(7, first), (8, second)]) and held
     forged = git_in(
         work,
@@ -398,6 +405,68 @@ def test_batch_run_members_are_read_only_off_clean_merges_onto_the_base(
         None,
         None,
     ]
+
+
+def test_batch_run_record_counts_for_no_land_of_one_pr_alone(batch: dict[str, Any]) -> None:
+    """`auto-land` reads a head with no batch, so a combined run never counts there."""
+    batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    assert not approvals.head_recorded(batch["pulls"][7])
+
+
+def test_batch_run_member_ref_of_a_head_the_commit_does_not_hold_counts_for_nothing(
+    batch: dict[str, Any],
+) -> None:
+    batch["open_prs"](7, 8, 9)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    named = next(ref for ref in batch["records"]() if ref.startswith("refs/loop/batch/"))
+    head = batch["pulls"][9]["headRefOid"]
+    git_in(batch["origin"], "update-ref", f"refs/loop/batch/{head}-{named[-12:]}", named)
+    assert approvals.combinations(head, "main") == []
+
+
+def test_batch_run_judges_a_pr_that_joins_during_the_wait(
+    batch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7")[0] == 0
+    work = batch["work"]
+    git_in(work, "switch", "-q", "--detach", "origin/main")
+    policy_file = work / ".gatekeeper.yml"
+    policy_file.write_text(add(policy_file.read_text(), "land", "batch_wait_seconds: 1\n"))
+    git_in(work, "commit", "-qam", "wait")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    joining = batch["pulls"][8]
+    joining["state"] = "CLOSED"  # not a candidate until the wait
+
+    def wait(_seconds: int, _pulls: Any, _issues: Any, candidates: list[Any], *_rest: Any) -> str:
+        joining["state"] = "OPEN"
+        candidates.append(joining)
+        return ""
+
+    monkeypatch.setattr(approvals, "batch_wait", wait)
+    _, out = batch["command"]("land")
+    assert batch["merged"]() == ["7"], out
+    assert "PR #8: not landed: no pass record" in out
+
+
+def test_batch_run_installs_the_pinned_packs_and_takes_the_base_origin_has(
+    batch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch["open_prs"](7)
+    installed: list[Path] = []
+    monkeypatch.setattr(approvals, "ensure_batch_packs", installed.append)
+    origin = batch["origin"]
+    tip = batch["main"]()
+    moved = git_in(
+        origin,
+        *("-c", "user.name=g", "-c", "user.email=g@example.com"),
+        *("commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "moved elsewhere"),
+    ).strip()
+    git_in(origin, "update-ref", "refs/heads/main", moved, tip)
+    code, out = batch["command"]("batch-run", "7")
+    assert code == 0, out
+    assert f"on main {moved[:12]}" in out and len(installed) == 1
 
 
 def test_batch_run_refuses_a_closed_pr_and_two_bases(batch: dict[str, Any]) -> None:
