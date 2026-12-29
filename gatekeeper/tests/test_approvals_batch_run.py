@@ -527,3 +527,14 @@ def test_batch_run_stranded_pr_is_left_out_before_it_can_block_another(
     code, out = batch["command"]("land", "7", "9")
     assert (code, batch["merged"]()) == (1, ["9"]), out
     assert "conflicts" not in out
+
+
+def test_batch_run_member_merged_into_another_branch_is_still_missing(
+    batch: dict[str, Any],
+) -> None:
+    batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    batch["pulls"][7].update(state="MERGED", baseRefName="release")
+    code, out = batch["command"]("land", "8")
+    assert (code, batch["merged"]()) == (1, []), out
+    assert "missing #7" in out
