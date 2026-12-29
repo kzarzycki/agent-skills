@@ -46,6 +46,16 @@ def test_landing_metrics_report_phases_add_up_with_an_explicit_unknown() -> None
     assert sum(value for value in found.values() if value is not None) == 7200
 
 
+def test_landing_metrics_one_unknown_wait_moves_the_known_runs_time_into_unknown() -> None:
+    def run(end: str, wait: int | None) -> dict:
+        at = f"2026-11-18T{end}:00Z"
+        return {"step": "test", "at": at, "seconds": 600, "slot_wait": wait, "result": "passed"}
+
+    entry = {"verdicts": [], "runs": [run("10:30", None), run("11:30", 0)]}
+    found = metrics.phases(entry, READY, MERGED)
+    assert found["checks"] is None and found["unknown"] == 7200
+
+
 def test_landing_metrics_a_pr_landed_before_prints_unknown() -> None:
     text = metrics.phase_text([row(metrics.phases(None, READY, MERGED))])
     for phase in ("review", "fixing", "checks", "waiting for a machine", "waiting to land"):

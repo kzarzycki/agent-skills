@@ -10,6 +10,7 @@ from approvals_harness import (
     git_in,
     lands,  # noqa: F401
 )
+from test_approvals_github_queue import queue  # noqa: F401
 
 timing = approvals.landing_timing
 
@@ -46,6 +47,8 @@ def test_landing_metrics_entry_survives_the_records_and_holds_a_failed_run_and_i
     assert sorted(run["result"] for run in found["runs"]) == ["failed", "failed", "passed"]
     assert all(run["slot_wait"] == 0 and run["runner"] for run in found["runs"])
     assert found["opened"] <= found["proof"] <= found["merged"]
+    assert approvals.keep_timing(lands["pulls"][7]) == []
+    entry_of(lands, 7)  # a second land of it posts no second entry
 
 
 def test_landing_metrics_wait_is_what_the_prefix_reports_else_unknown(tmp_path) -> None:
@@ -65,3 +68,19 @@ def test_landing_metrics_runs_of_a_pull_are_its_heads_trees_and_branch() -> None
     ]
     found = timing.of_pull(runs, ["h1"], ["t1"], "pr7", "2026-01-01T00:00:00Z")
     assert [ref for ref, _, _ in found] == ["a", "b", "c"]
+
+
+def test_landing_metrics_a_queue_merged_pr_gets_its_entry(queue: dict[str, Any]) -> None:
+    queue["opened"](6)
+    queue["queue_merge"](6)
+    code, lines = queue["land"]()
+    assert code == 0, lines
+    assert entry_of(queue, 6)["merged"]
+
+
+def test_landing_metrics_the_last_proof_is_one_from_before_the_merge() -> None:
+    opened, merged = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+    assert timing.entry(opened, merged, [], [], [])["proof"] is None
+    later = "2026-01-03T00:00:00Z"
+    assert timing.entry(opened, merged, [], [], [], [later])["proof"] is None
+    assert timing.entry(opened, merged, [], [], [], [opened, later])["proof"] == opened
