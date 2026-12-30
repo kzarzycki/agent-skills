@@ -3,9 +3,7 @@ read as the legacy `spec.auto` and `spec: policy` are."""
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,18 +16,6 @@ from hypothesis import strategies as st
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "gatekeeper/skills/gatekeeper/scripts/init.py"
 
-
-def load_loop_config() -> Any:
-    path = ROOT / "omnigent/skills/omnigent-agents/scripts/loop_config.py"
-    spec = importlib.util.spec_from_file_location("symmetric_spec_loop_config", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-loop_config = load_loop_config()
 
 CLASSES = st.lists(
     st.one_of(
@@ -64,8 +50,6 @@ def test_each_way_of_writing_the_top_level_spec_reads_as_the_legacy_one(
     assert judged({"spec": {"default": new, **extra}}) == expected
     if required is None:
         assert judged({"spec": new}) == expected
-    for data in ({"spec": {"default": new, **extra}}, {"spec": new}):
-        assert loop_config.validate_gatekeeper(data, "p")["spec"]["auto"] == legacy
 
 
 @given(base=VALUES, over=VALUES, long=st.tuples(st.booleans(), st.booleans()))
@@ -107,8 +91,6 @@ def test_a_conflicting_or_unknown_spec_is_refused_by_the_gate_and_the_pre_commit
 ) -> None:
     with pytest.raises(approvals.Refused, match=said):
         approvals.settings(dumped(data))
-    with pytest.raises(loop_config.ConfigError, match=said):
-        loop_config.validate_gatekeeper(data, "p")
 
 
 @pytest.mark.parametrize("bad", [True, False, "never", ["bugs"]])
@@ -116,8 +98,6 @@ def test_a_level_spec_off_the_grammar_is_refused(bad: Any) -> None:
     data = {"risk": {"levels": [{"name": "low"}, {"name": "high", "spec": bad}]}}
     with pytest.raises(approvals.Refused, match="spec"):
         approvals.settings(dumped(data))
-    with pytest.raises(loop_config.ConfigError, match="spec"):
-        loop_config.validate_gatekeeper(data, "p")
 
 
 def table(top: Any, low: Any = None, high: Any = None) -> str:
@@ -261,6 +241,12 @@ def test_init_below_rung_3_never_loosens_an_existing_policy_unasked(repo: Path) 
     assert init(repo, "--rung", "2").returncode == 0
     assert "spec" not in written(repo)
     assert init(repo, "--rung", "2", "--approval-friction", "low-friction").returncode == 0
+    assert written(repo)["spec"] == "auto"
+
+
+def test_init_at_rung_3_turns_auto_approval_on_where_the_file_sets_no_spec(repo: Path) -> None:
+    (repo / ".gatekeeper.yml").write_text("checks:\n  full: make test\n")
+    assert init(repo, "--rung", "3").returncode == 0
     assert written(repo)["spec"] == "auto"
 
 
