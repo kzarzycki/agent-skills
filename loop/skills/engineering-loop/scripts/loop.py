@@ -595,7 +595,9 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
             continue
         if record is None:
             by = "By: claim\nPreassigned: yes" if owners else "By: loop"
-            details = f"{by}\nPR: #{pull['number']}" + (f"\nSession: {posted_link(link)}" if link else "")
+            details = f"{by}\nPR: #{pull['number']}" + (
+                f"\nSession: {posted_link(link)}" if link else ""
+            )
             try:
                 gatekeeper.comment(number, gatekeeper.fold(f"{ASSIGNED}{login}", details=details))
             except subprocess.CalledProcessError as exc:
@@ -838,7 +840,8 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         gatekeeper.comment(
             number,
             gatekeeper.fold(
-                f"{HANDOVER}{login}", details=f"{details}\nFrom: {posted_link(holder[1])}\nSession: {posted_link(link)}"
+                f"{HANDOVER}{login}",
+                details=f"{details}\nFrom: {posted_link(holder[1])}\nSession: {posted_link(link)}",
             ),
         )
         print(f"#{number}: taken over from session {holder[1]}")
@@ -846,7 +849,8 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         # an issue already assigned is a person's, whoever wrote the record: release never undoes it (claim() says the same)
         by = f"{details}\nPreassigned: yes" if owners else details
         gatekeeper.comment(
-            number, gatekeeper.fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {posted_link(link)}")
+            number,
+            gatekeeper.fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {posted_link(link)}"),
         )
         print(f"#{number}: claimed")
     if said := session_field(number, link):  # claim and claim --pr alone write the field (#4287)
