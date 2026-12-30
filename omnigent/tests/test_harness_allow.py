@@ -4,6 +4,7 @@ loop.local.yml, ~/.agents/loop.local.yml, ~/.agents/loop.yml that sets it), else
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -779,6 +780,13 @@ ROLE_FILES = omnigent_agent.role_files()
 PARSER = omnigent_agent.parser()
 
 
+@pytest.fixture(scope="module")
+def examples(tmp_path_factory) -> Path:
+    """The folder the property's examples make their checkouts in: `mktemp` per example lists the run's whole temp
+    root each time, which late in a long serial run holds thousands of other tests' folders (#5697)."""
+    return tmp_path_factory.mktemp("examples")
+
+
 @given(
     allowed=st.none() | st.lists(st.sampled_from(NAMES), min_size=1, unique=True),
     invoker=st.sampled_from(["", "claude", "codex"]),
@@ -787,11 +795,14 @@ PARSER = omnigent_agent.parser()
     blank=st.sets(st.sampled_from(["claude", "codex"])),
 )
 def test_no_session_is_created_outside_the_resolved_list(
-    tmp_path_factory, allowed, invoker, agent, verifies, blank
+    examples, allowed, invoker, agent, verifies, blank
 ) -> None:
-    cwd = tmp_path_factory.mktemp("p")
+    cwd = Path(tempfile.mkdtemp(dir=examples))
     with pytest.MonkeyPatch.context() as mp:
         og = fake_server(mp, cwd)
+        # conftest's fresh caches are per test, not per example: kept, the configs pile up and each start reads all
+        mp.setattr(omnigent_agent, "_CONFIGS", {})
+        mp.setattr(omnigent_agent, "DRY", {})
         # the list is what is under test: the checkout is found by a stub, and every process it would spawn fails
         mp.setattr(omnigent_agent, "checkout_root", lambda workspace: str(cwd))
         mp.setattr(omnigent_agent.subprocess, "run", no_process)
