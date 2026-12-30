@@ -72,7 +72,7 @@ NEXT_STEPS = {
             " with one, lower `verifier.cross_family` or drop it."
         ),
         (
-            "Specs pass by policy (`spec: auto`) and a green merge needs no go; rate paths and labels into the"
+            "`spec` says which specs pass by policy, and a green merge needs no go; rate paths and labels into the"
             " `high` level (`risk.levels[].when`) to decide which specs wait for an approval."
         ),
     ],

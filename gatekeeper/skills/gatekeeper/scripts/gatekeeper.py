@@ -4069,7 +4069,8 @@ def holds(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) 
             why = spec_hold(pull, issue, loop)
         else:
             said = ", though `spec.auto` names its kind"
-            why = spec_owned(pull, issue, loop)
+            held = spec_hold if any(grant is True for grant in grants) else spec_owned
+            why = held(pull, issue, loop)
             why = why if why and spec_listed(issue, grants) else None
         if why:
             lines.append(

@@ -169,6 +169,27 @@ def test_a_change_two_levels_rate_needs_both_to_approve_its_spec(
     assert covered(dumped({"spec": "approval", "risk": {"levels": levels}}), *labels) is expected
 
 
+def test_a_mixed_auto_and_list_spec_from_a_non_writer_says_why_it_is_held(
+    writers: list[str],
+) -> None:
+    levels = [{"name": "low"}] + [
+        {"name": name, "when": {"always": True}, "spec": spec}
+        for name, spec in (("high", ["bug"]), ("critical", "auto"))
+    ]
+    policy = dumped({"risk": {"levels": levels}})
+    issue = {**specced(1, "kind:bug"), "author": {"login": "stranger"}}
+    (line,) = approvals.holds(pull(files=("app.py",)), [issue], policy)
+    assert "can't write to the repo" in line
+
+
+@pytest.mark.parametrize("friction", ["bugs-only", "manual"])
+def test_init_at_rung_3_does_not_say_specs_are_auto_under_another_preset(
+    repo: Path, friction: str
+) -> None:
+    done = init(repo, "--rung", "3", "--approval-friction", friction)
+    assert done.returncode == 0 and "spec: auto" not in done.stdout, done.stdout
+
+
 @pytest.mark.parametrize(
     ("spec", "asked"),
     [("auto", "gates"), ("policy", "gates"), ("approval", "go"), (["bug"], "go")],
