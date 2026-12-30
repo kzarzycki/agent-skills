@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.237 - 2026-12-30
+
+- A cloud session reports its `gh_quota.py counts` tally only in its final session message or local report file, never in a GitHub PR comment, review body or issue comment, since the tally names the VM, command lines and sessions (#5733).
+
 ## 0.37.236 - 2026-12-30
 
 - `loop_config.py check` accepts the one `spec` grammar `.gatekeeper.yml` takes, and refuses `spec.auto` with `spec.default` (#5711).

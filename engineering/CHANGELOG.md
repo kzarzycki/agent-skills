@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.237 - 2026-12-30
+
+- agent-hygiene no longer keeps a merged worktree, or asks about it, for disposable files (such as `__pycache__/*.pyc`) inside a directory `apm install` deploys to.
+
 ## 0.37.236 - 2026-12-30
 
 - No changes in this package; bumped in lockstep.
