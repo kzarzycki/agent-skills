@@ -138,3 +138,16 @@ def test_landing_a_batch_judges_the_combined_commit_once_for_all_its_members(
     assert (code, batch["merged"]()) == (0, ["7", "8"]), out
     # both heads' own records, and the one combined commit they share
     assert len(judged) == len(set(judged)) == 3
+
+
+def test_a_later_round_of_one_land_does_not_judge_a_head_again(
+    batch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `--wait` reads each PR's head again every round."""
+    batch["open_prs"](7)
+    asked: list[str] = []
+    monkeypatch.setattr(approvals, "gate_record", lambda head, _words: asked.append(head) or 0)
+    with approvals.policy_from("main"), approvals.gate_record_scope():
+        assert approvals.head_recorded(batch["pulls"][7])
+        assert approvals.head_recorded(batch["pulls"][7])
+    assert asked == [batch["pulls"][7]["headRefOid"]]
