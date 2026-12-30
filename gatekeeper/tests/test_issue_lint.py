@@ -183,6 +183,45 @@ def test_int_001_needs_a_title_of_ten_characters() -> None:
     assert "INT-001" not in rules(run(spec(), title="Fix the importer"))
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Add push notifications",
+        "android: stop the socket staying open",
+        "ci: Fix the nightly shard hang",
+        "E07-03 · Stop duplicate connections",
+        "E18 — Support offline mode",
+        "E07-03 · web: Re-run the failed step",
+        "Flaky: tests/test_a.py::test_b",
+        "Nightly red on main",
+    ],
+)
+def test_int_003_accepts_an_imperative_title_and_the_loops_own(title: str) -> None:
+    for body, labels in ((spec(), LABELS), ("The importer drops rows.", ())):
+        assert "INT-003" not in rules(run(body, labels=labels, title=title))
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Client keeps up to 8 hidden terminals attached",
+        "A passed check is not run again",
+        "android: notifications arrive twice",
+        "E07-03 · Duplicate connections on reconnect",
+        "Fixes for the importer",
+        "`lint.py` crashes on an empty file",
+    ],
+)
+def test_int_003_warns_on_a_declarative_title_without_failing(title: str) -> None:
+    result = run(spec(), title=title)
+    assert [v.severity for v in result.violations if v.rule == "INT-003"] == ["warning"]
+    assert result.ok
+
+
+def test_int_003_leaves_an_empty_title_to_int_001() -> None:
+    assert rules(run("The importer drops rows.", labels=(), title="")) == ["INT-001"]
+
+
 def test_int_002_needs_a_body_beyond_a_banner_and_comments() -> None:
     assert "INT-002" in rules(run("> 🤖 AI\n\n<!-- template -->\n", labels=()))
     assert "INT-002" not in rules(run("The importer drops rows.", labels=()))
