@@ -747,7 +747,7 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
             "plan:\n  alway: true\n",
             ".gatekeeper.yml has an unknown setting `plan.alway`: did you mean `always`?",
         ),
-        ("spec: auto\n", ".gatekeeper.yml has a setting `spec` outside a section"),
+        ("spec: true\n", ".gatekeeper.yml has a setting `spec` outside a section"),
         (
             "bot_lanes:\n  paths:\n    - uv.lock\n",
             ".gatekeeper.yml's `bot_lanes.paths` must be a section holding `paths`",
@@ -4882,8 +4882,11 @@ def test_spec_policy_covers_only_the_kinds_auto_names(writers: list[str]) -> Non
         assert [approvals.spec_policy(spec, {kind}) for spec in (bug, follow_up, child)] == [
             spec is covered for spec in (bug, follow_up, child)
         ]
-    assert approvals.spec_kinds(loop_md("spec:\n  auto:\n    - bug\n")) == {"bug"}
-    assert approvals.spec_kinds(AUTO) == approvals.spec_kinds(BARE) == set()
+    grant = approvals.level_spec(loop_md("spec:\n  auto:\n    - bug\n"), "low")
+    assert approvals.spec_kinds(grant) == {"bug"}
+    assert [approvals.spec_kinds(approvals.level_spec(p, "low")) for p in (AUTO, BARE)] == [
+        set()
+    ] * 2
 
 
 def test_a_spec_policy_covers_needs_no_record_or_label_and_one_it_does_not_needs_the_owner(
@@ -4998,10 +5001,9 @@ def test_the_branch_files_check_build_reads_are_its_real_names(
 
 
 def test_spec_auto_is_its_own_policy() -> None:
-    assert approvals.spec_auto(AUTO) and not approvals.spec_auto(POLICY)
-    assert not approvals.spec_auto(loop_md("spec:\n  auto: false\n")) and not approvals.spec_auto(
-        BARE
-    )
+    assert approvals.level_spec(AUTO, "low") is True and approvals.spec_policed(AUTO)
+    for policy in (POLICY, loop_md("spec:\n  auto: false\n"), BARE):
+        assert approvals.level_spec(policy, "low") is not True
 
 
 def test_spec_auto_approves_every_spec_a_writer_opened_but_one_a_risk_rule_holds(

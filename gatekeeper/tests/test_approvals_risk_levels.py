@@ -210,7 +210,7 @@ def test_a_critical_path_waits_for_an_approvers_go(
     ("row", "said"),
     [
         ("merge: auto", "merge' must be one of gates, go, approval, not 'auto'"),
-        ("spec: auto", "spec' must be one of policy, approval, not 'auto'"),
+        ("spec: gates", "spec' must be `auto`, `approval` or a list"),
     ],
     ids=["merge", "spec"],
 )

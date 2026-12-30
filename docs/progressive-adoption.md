@@ -74,9 +74,9 @@ uv run <gatekeeper skill>/scripts/init.py --rung <1|2|3|gatekeeper|solo|team> [-
 uv run <engineering-loop skill>/scripts/init_loop.py --rung <2|3|solo|team> [--repo DIR] [--dry-run] [--check] [--allow-downgrade]
 ```
 
-- **Rung 1**: `init.py` writes `.gatekeeper.yml` (`checks.full`, default `mise run check`, and `risk.levels` with `reviewed_by: person`) and prints the git `pre-push` wiring of the guards.
+- **Rung 1**: `init.py` writes `.gatekeeper.yml` (`checks.full`, default `mise run check`, and `risk.levels` with `reviewed_by: person`) and prints the git `pre-push` wiring of the guards. A new file also gets `spec: auto` and a `high` level whose spec waits for an approval (`--approval-friction bugs-only` or `manual` to ask more).
 - **Rung 2**: `init.py --rung 2` writes the same policy with `reviewed_by: either`; `init_loop.py --rung 2` adds `.agents/loop.yml` (`workflow.max_passes`) and a starter `.agents/loop.md` where none exists.
-- **Rung 3**: `init.py --rung 3` adds `verifier.cross_family: required`, `spec.auto: true`, a `low` level (`spec: policy`, `merge: gates`) and a `high` level (`risk:high`, `spec: approval`, `merge: gates`); `init_loop.py --rung 3` adds `backend: native` where `backend` is unset.
+- **Rung 3**: `init.py --rung 3` adds `verifier.cross_family: required`, `spec: auto` where the file sets no `spec` (`--approval-friction` picks another), a `low` level (`merge: gates`) and a `high` level (`risk:high`, `spec: approval`, `merge: gates`); `init_loop.py --rung 3` adds `backend: native` where `backend` is unset.
 
 The two are separate because the gatekeeper (`enforcement` plane) reads and names no loop file, and rung 1 needs no loop. `--check` runs `gatekeeper.py check setup`, and the agent runner's `loop_config.py check` for the loop's files.
 
