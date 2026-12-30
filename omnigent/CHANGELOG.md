@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.236 - 2026-12-30
+
+- `loop_config.py check` accepts the one `spec` grammar `.gatekeeper.yml` takes, and refuses `spec.auto` with `spec.default` (#5711).
+
 ## 0.37.235 - 2026-12-30
 
 - No changes in this package; bumped in lockstep.
