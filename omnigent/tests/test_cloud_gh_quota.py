@@ -1,5 +1,6 @@
-"""Every cloud session logs its own gh calls with gh-quota's shim and posts the tally, since its log stays in the VM
-where no host reads it; a host session's brief carries no such line."""
+"""Every cloud session logs its own gh calls with gh-quota's shim and reports the tally in its final message or
+report file, since its log stays in the VM where no host reads it, and never on GitHub, since the tally names the VM,
+command lines and sessions; a host session's brief carries no such line."""
 
 import re
 from pathlib import Path
@@ -9,7 +10,7 @@ from test_omnigent_agent import omnigent_agent as oa
 REPO = Path(__file__).resolve().parents[2]
 
 
-def test_a_cloud_brief_installs_the_shim_and_posts_its_counts() -> None:
+def test_a_cloud_brief_installs_the_shim_and_reports_its_counts() -> None:
     text = oa.first_message(True, False, 9, "/tmp/r.md", None, "Fix the bug.")
     found = re.search(r'"\$HOME/pack/(github/skills/gh-quota/scripts/gh_quota\.py)" install', text)
     assert found, text
@@ -17,6 +18,16 @@ def test_a_cloud_brief_installs_the_shim_and_posts_its_counts() -> None:
     assert "gh_quota.py counts --minutes" in text and "`curl` calls" in text
     assert "`gh-quota: not installed`" in text  # an empty tally is never read as no calls
     assert text.index(oa.CLOUD_GH_QUOTA.strip()) < text.index("The pack's scripts")
+
+
+def test_the_quota_tally_stays_off_github() -> None:
+    line = oa.CLOUD_GH_QUOTA
+    assert (
+        "final session message or local report file then ends with the output of `gh_quota.py counts"
+        in line
+    )
+    assert "Never put that tally in a GitHub PR comment, review body or issue comment" in line
+    assert "a report that anyone will post on GitHub leaves it out" in line
 
 
 def test_a_host_brief_names_no_shim() -> None:
