@@ -1025,6 +1025,23 @@ def test_wip_asks_the_setups_server_for_its_own_sessions_only(home, tmp_path, se
     assert rep["not reached"] == ["session err (HTTP 500: boom)"]
 
 
+def test_wip_a_hostless_claim_is_dead_only_where_the_server_knows_it(home, tmp_path, server):
+    url, routes = server
+    hosts(home)
+    routes["/v1/sessions/arch"] = (200, {"archived": True, "status": "idle"})
+    issues = [
+        claimed("Assigned: @dev\nSession: /c/arch", number=1),
+        claimed("Assigned: @dev\nSession: /c/gone", number=2),
+    ]
+    pack, co = _setup_wip_repo(home, tmp_path, "org/app")
+    values(home, f"server: {url}\nhygiene:\n  repos: [org/app]\n")
+    f = tmp_path / "wip.json"
+    f.write_text(json.dumps({"org/app": {"issues": issues}}))
+    rep = scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(f))[1]
+    (line,) = rep["wip"]
+    assert "issue #1 (dead-session claim: session arch archived" in line
+
+
 # watchdog (#5035) ------------------------------------------------------------------------------
 
 NOW = ("--now", "2026-11-25T12:00:00+00:00")

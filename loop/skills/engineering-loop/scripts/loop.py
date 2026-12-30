@@ -105,14 +105,35 @@ def session_link() -> str | None:
     return next(iter(session_links()), None)
 
 
+def hostless(link: str) -> str:
+    """`link` as `/c/<session id>`, which still names the session to every reader of a record and names no server."""
+    return f"/c/{link.rstrip('/').rpartition('/c/')[2]}"
+
+
+def spellings(links: list[str]) -> set[str]:
+    """Each way a record may name one of `links`' sessions: the link itself, or hostless (posted_link)."""
+    return {*links, *map(hostless, links)}
+
+
+def posted_link(link: str) -> str:
+    """`link` as a record or the `Session` field may say it: hostless where its host is private
+    (gatekeeper.private_link) and the forge does not say the repository is private, since what a public one shows
+    stays in its edit history (#5739)."""
+    if gatekeeper.private_link(link) and gatekeeper.public_repo():
+        return hostless(link)
+    return link
+
+
 def own_link(issues: list[dict[str, Any]]) -> str | None:
     """The link this run claims under: whichever of its links already holds a claim on one of `issues`, else
     session_link(). A runner's own `OMNIGENT_SESSION_URL` wins over the `OMNIGENT_SESSION_LINK` a lead sets, so the
     first link alone would refuse the claiming session as another one (#5118)."""
     links = session_links()
     for issue in issues:
-        if (holder := claim_holder(issue)) and holder[1] in links:
-            return holder[1]
+        if holder := claim_holder(issue):
+            for link in links:
+                if holder[1] in spellings([link]):
+                    return link
     return session_link()
 
 
@@ -430,6 +451,7 @@ def session_field(number: int, link: str) -> str | None:
     field the account lacks, or one no lookup can read, is said once a run and asked no more (unfielded), so an account
     without the field pays one lookup."""
     global unfielded
+    link = posted_link(link)  # the field shows wherever the issue does
     if unfielded is not None or gatekeeper.port("tracker") is not gatekeeper.github.tracker:
         return None
     missing = f"the account has no `{SESSION_FIELD}` issue field"
@@ -560,7 +582,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
     for issue in issues:
         number, owners = issue["number"], gatekeeper.assignees(issue)
         record = claim_record(issue)
-        if record is not None and link and record[1] not in ("", *links):
+        if record is not None and link and record[1] not in {"", *spellings(links)}:
             held |= owners  # another session's claim: held_claims refuses it, and claim() leaves it alone
             continue
         login = (
@@ -573,7 +595,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
             continue
         if record is None:
             by = "By: claim\nPreassigned: yes" if owners else "By: loop"
-            details = f"{by}\nPR: #{pull['number']}" + (f"\nSession: {link}" if link else "")
+            details = f"{by}\nPR: #{pull['number']}" + (f"\nSession: {posted_link(link)}" if link else "")
             try:
                 gatekeeper.comment(number, gatekeeper.fold(f"{ASSIGNED}{login}", details=details))
             except subprocess.CalledProcessError as exc:
@@ -590,7 +612,7 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
                 # an early claim wrote its record with no assignee: the assignment made now is the loop's, and says so
                 # (a person who assigned themselves in between is not, and release must keep them)
                 details = f"By: loop\nPR: #{pull['number']}" + (
-                    f"\nSession: {link}" if link else ""
+                    f"\nSession: {posted_link(link)}" if link else ""
                 )
                 try:
                     gatekeeper.comment(
@@ -641,7 +663,7 @@ def owner_record(pull: dict[str, Any]) -> list[str]:
     link = own_link(gatekeeper.closing_issues(pull))
     if not link:
         return []
-    body = f"{OWNER}{link}\n"
+    body = f"{OWNER}{posted_link(link)}\n"
     kept = [n for n in gatekeeper.notes(pull) if n["body"].startswith(OWNER)]
     if kept and kept[-1]["body"].strip() == body.strip():
         return []
@@ -756,7 +778,7 @@ def held_claims(issues: list[dict[str, Any]]) -> list[str]:
         return []
     found = []
     for issue in issues:
-        if (holder := claim_holder(issue)) and holder[1] not in links:
+        if (holder := claim_holder(issue)) and holder[1] not in spellings(links):
             found.append(
                 f"#{issue['number']}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
                 "ask them to `claim --release`, or take it over with `claim --takeover`"
@@ -790,7 +812,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
     details = "By: claim"
     owners = gatekeeper.assignees(issue)
-    mine = holder is not None and holder[1] == link
+    mine = holder is not None and holder[1] in spellings([link])
     if release:
         if holder is None:
             print(f"#{number}: no claim to release")
@@ -816,7 +838,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         gatekeeper.comment(
             number,
             gatekeeper.fold(
-                f"{HANDOVER}{login}", details=f"{details}\nFrom: {holder[1]}\nSession: {link}"
+                f"{HANDOVER}{login}", details=f"{details}\nFrom: {posted_link(holder[1])}\nSession: {posted_link(link)}"
             ),
         )
         print(f"#{number}: taken over from session {holder[1]}")
@@ -824,7 +846,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         # an issue already assigned is a person's, whoever wrote the record: release never undoes it (claim() says the same)
         by = f"{details}\nPreassigned: yes" if owners else details
         gatekeeper.comment(
-            number, gatekeeper.fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {link}")
+            number, gatekeeper.fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {posted_link(link)}")
         )
         print(f"#{number}: claimed")
     if said := session_field(number, link):  # claim and claim --pr alone write the field (#4287)

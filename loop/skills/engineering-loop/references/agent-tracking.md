@@ -26,6 +26,10 @@ A claim is this run's when **any** of the three holds the claim's link, a traili
 run then writes that link (#5118): a runner's own `OMNIGENT_SESSION_URL` would otherwise win over the
 `OMNIGENT_SESSION_LINK` a lead sets, and refuse the lead its own claim.
 
+On a repository the forge does not say is private, a link to a private host (loopback, RFC 1918 or tailnet address,
+a private zone such as `.ts.net`, `.local` or `.internal`, a bare host name) is posted as `/c/<id>`, with no server:
+in `Session:`, `From:`, `Owner:` and the `Session` field (#5739). That form is the same session to every check here.
+
 ## Claims
 
 `claim <issue>` is the early claim, before any PR exists (lead.md step 1): an `Assigned: @<login>` record on the issue
