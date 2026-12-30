@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.235 - 2026-12-30
+
+- The board templates require imperative issue titles and ban bare declarative ones (#5709).
+
 ## 0.37.234 - 2026-12-30
 
 - No changes in this package; bumped in lockstep.

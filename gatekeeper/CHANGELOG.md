@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.235 - 2026-12-30
+
+- `lint-issue` warns (`INT-003`) on an issue title that opens with no imperative verb; `Flaky:` and `Nightly red` titles are exempt (#5709).
+
 ## 0.37.234 - 2026-12-30
 
 - `init.py --rung 3` now scaffolds `spec.auto: true`, and a `high` level that asks the spec an approval and the merge its gates (`spec: approval`, `merge: gates`, was `merge: go`), with `low` at `spec: policy`. Keys a repo already sets are unchanged; rerunning it on a repo that sets no `spec.auto` turns it on (#5708).
