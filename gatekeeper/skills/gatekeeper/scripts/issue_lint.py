@@ -197,7 +197,7 @@ IMPERATIVES = frozenset(
     stamp standardize start stop store stream streamline strip stub submit support suppress surface swap switch
     sync tag take teach tell terminate test throttle tidy tighten time track treat trigger trim trust try tune
     turn unblock uncap unify uninstall unpin update upgrade upload use validate vendor verify wait wake warn
-    watch wire wrap write""".split()
+    watch wire wrap write""".split()  # noqa: SIM905  # one word per element would be 250 lines
 )
 
 
