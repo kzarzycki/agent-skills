@@ -2103,14 +2103,17 @@ CLOUD_NO_GITHUB = (
     " not post, for whoever started this session to post.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
-# cloud session logs its own gh calls with gh-quota's shim and posts the tally, which no host can read in the VM.
+# cloud session logs its own gh calls with gh-quota's shim and reports the tally, which no host can read in the VM.
+# Never on GitHub: the tally names the VM, parent command lines and session ids, and a post can't be taken back (#5733).
 CLOUD_GH_QUOTA = (
     "Before your first `gh` call, put gh-quota's logging shim ahead of the VM's gh: `python3"
     ' "$HOME/pack/github/skills/gh-quota/scripts/gh_quota.py" install` (from the pack clone named below; in a'
-    " checkout of the pack's own repo, from the checkout). Your report then ends with the output of `gh_quota.py"
-    " counts --minutes <the minutes this session ran>`, or `gh-quota: not installed` when the file is missing or"
-    " the install failed, and one line counting the `curl` calls you made to `api.github.com`, which the shim does"
-    " not see.\n"
+    " checkout of the pack's own repo, from the checkout). Your final session message or local report file then ends"
+    " with the output of `gh_quota.py counts --minutes <the minutes this session ran>`, or `gh-quota: not installed`"
+    " when the file is missing or the install failed, and one line counting the `curl` calls you made to"
+    " `api.github.com`, which the shim does not see. Never put that tally in a GitHub PR comment, review body or issue"
+    " comment, since it names the VM, command lines and sessions: a report that anyone will post on GitHub leaves it"
+    " out.\n"
 )
 # Every acp:claude-cloud session's first prompt (#1485): a cloud session pushes only to the branch it
 # started on unless its first user message grants more, and a later relayed grant is refused, so a
