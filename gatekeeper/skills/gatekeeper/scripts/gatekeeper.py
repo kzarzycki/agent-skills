@@ -465,14 +465,19 @@ OLD_RISK_KEYS = {
 }
 # a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
 RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
-# what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
-SPEC_ACTIONS = ("policy", "approval")
+# what a level asks of the spec, or a list of spec classes as `spec.auto` takes: `auto`, the policy approves it;
+# `approval`, an explicit approval: the record and `approved:spec`; omitted (legacy `policy`), the top level decides
+SPEC_ACTIONS = ("policy", "approval", "auto")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
 # the types the last release that read the old risk keys held them to (risk_rows)
 OLD_RISK_TYPES = {key: bool if key in ("always", "verifier") else list for key in OLD_RISK_KEYS}
-OLD_LEVEL_TYPES = {"spec": Choice(SPEC_ACTIONS), "merge": Choice(MERGE_ACTIONS), "rerun": bool}
+OLD_LEVEL_TYPES = {
+    "spec": Choice(("policy", "approval")),
+    "merge": Choice(MERGE_ACTIONS),
+    "rerun": bool,
+}
 # what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
 # the head (person_approval), either one, or no review proof at all
 REVIEWERS = ("verifier", "person", "either", "none")
@@ -545,7 +550,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
             name=str,
             label=str,
             when=RULE_TERMS,
-            spec=Choice(SPEC_ACTIONS),
+            spec=either(
+                f"`auto`, `approval` or a list of {', '.join(SPEC_KINDS)} and `paths` terms",
+                Choice(SPEC_ACTIONS),
+                SPEC_KINDS,
+            ),
             merge=Choice(MERGE_ACTIONS),
             rerun=bool,
             reviewed_by=Choice(REVIEWERS),
@@ -822,6 +831,37 @@ def base_said(text: str) -> None:
         print(f"ignored: {text}", file=sys.stderr)
 
 
+def spec_value(value: Any, where: str) -> bool | list[Any]:
+    """A `spec` value of the one grammar (`auto`, `approval` or a list) as `spec.auto` holds it."""
+    if isinstance(value, list):
+        return value
+    if value in ("auto", "approval"):
+        return value == "auto"
+    raise Refused(
+        f"{where} must be `auto`, `approval` or a list of {', '.join(SPEC_KINDS)} and `paths` terms, not {value!r}"
+    )
+
+
+def current_spec(data: dict[str, Any], file: str) -> dict[str, Any]:
+    """`data`, a parsed policy, with its `spec`, and each `branches:` entry's, in the one shape the rest reads,
+    {auto, required}: the shorthand `spec: <value>` and the mapping's `default` (#5711) become `auto`, so a
+    `branches:` entry merges over the top level whichever way each is written. A section setting both `auto` and
+    `default` is refused, since either choice could drop a rule."""
+    value = data.get("spec")
+    if isinstance(value, (str, list)):
+        data["spec"] = {"auto": spec_value(value, f"{file}'s `spec`")}
+    elif isinstance(value, dict) and "default" in value:
+        if "auto" in value:
+            raise Refused(f"{file} sets both `spec.auto` and `spec.default`: keep `spec.default`")
+        data["spec"] = {k: v for k, v in value.items() if k != "default"}
+        data["spec"]["auto"] = spec_value(value["default"], f"{file}'s `spec.default`")
+    branches = data.get("branches")
+    for pattern, entry in branches.items() if isinstance(branches, dict) else ():
+        if isinstance(entry, dict):
+            current_spec(entry, f"{file}'s `branches.{pattern}`")
+    return data
+
+
 def policy_scopes(parsed: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
     """The top level, as (None, it), then each `branches.<pattern>` entry, as (pattern, it)."""
     branches = parsed.get("branches")
@@ -856,6 +896,7 @@ def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
             raise Refused(f"{file}'s `{name}` must be a section")
         return value
 
+    scope = current_spec(dict(scope), file)
     # before risk.levels (#4754), only a verifier pass counted as review on every level, never a person's approval
     rows = {row["name"]: {**row, "reviewed_by": "verifier"} for row in DEFAULT_LEVELS}
     _, high, critical = rows
@@ -925,7 +966,7 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     """`parsed`, the base's policy, with each old key old_spelling refuses read under its current name (RENAMED), or
     dropped where it is no merge rule (TO_WORKFLOW, the pass budget), one `ignored:` line each. A key set under both its
     names is refused, since either choice could drop a rule."""
-    data = dict(parsed)
+    data = current_spec(dict(parsed), file)
 
     def said(text: str) -> None:
         base_said(f"{file}'s {text}")
@@ -1001,7 +1042,7 @@ def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     parsed.pop(MIN_PACK, None)  # the one top-level key that is no section
     if said := old_spelling(parsed, file):
         raise Refused(said)
-    return parsed
+    return current_spec(parsed, file)
 
 
 def once(node: Any, file: str, path: str = "") -> None:
@@ -1754,23 +1795,50 @@ def is_approver(actor: dict[str, Any] | None, label: bool = False) -> bool:
     return label or login == viewer() or writer(login)
 
 
-def spec_auto(loop: str | None) -> bool:
-    """Whether .gatekeeper.yml's `spec.auto` is true, under which a risk rule holds the spec instead of the merge."""
-    return settings(loop).get("spec", {}).get("auto") is True
+def spec_policed(loop: str | None) -> bool:
+    """Whether the policy approves any spec: `spec.auto`, or a level's own `auto` or list."""
+    return bool(settings(loop).get("spec", {}).get("auto")) or any(
+        level["spec"] == "auto" or isinstance(level["spec"], list)
+        for level in levels(loop).values()
+    )
 
 
-def spec_kinds(loop: str | None) -> set[str]:
-    """The kinds of spec .gatekeeper.yml's `spec.auto` list names (SPEC_KINDS), which the policy approves; empty when it
-    is no list."""
-    auto = settings(loop).get("spec", {}).get("auto")
-    return {kind for kind in auto if isinstance(kind, str)} if isinstance(auto, list) else set()
+def level_spec(loop: str | None, name: str) -> bool | list[Any]:
+    """What approves a spec by policy at level `name`, as `spec.auto` holds it: the level's own `auto` or list, else the
+    top level's. A level asking `approval` reads the top level's here too, since spec_owned() holds its specs."""
+    own = levels(loop)[name]["spec"]
+    if own == "auto":
+        return True
+    return own if isinstance(own, list) else settings(loop).get("spec", {}).get("auto", False)
+
+
+def spec_grants(
+    pull: dict[str, Any], issue: dict[str, Any], loop: str | None
+) -> list[bool | list[Any]]:
+    """level_spec() of each level that rates the issue's spec before the build: every level a risk rule raises it to,
+    else the lowest. The policy approves the spec only where every one of them does, so a level's `auto` never
+    loosens what another level on the same change asks."""
+    raised = [name for name, _ in rule_terms(names(issue) | names(pull), touched(pull), loop)]
+    return [level_spec(loop, name) for name in raised or [lowest(loop)]]
+
+
+def spec_kinds(grant: bool | list[Any]) -> set[str]:
+    """The kinds of spec a grant's list names (SPEC_KINDS); empty when it is no list."""
+    return {kind for kind in grant if isinstance(kind, str)} if isinstance(grant, list) else set()
+
+
+def spec_listed(issue: dict[str, Any], grants: list[bool | list[Any]]) -> bool:
+    """Whether the lists among `grants` approve the issue: at least one list, and every grant `true` or a list naming a
+    kind the issue is (spec_policy)."""
+    lists = [grant for grant in grants if grant is not True]
+    return bool(lists) and all(spec_policy(issue, spec_kinds(grant)) for grant in lists)
 
 
 def spec_paths(loop: str | None) -> list[str]:
-    """The globs of .gatekeeper.yml's `spec.auto` `paths` terms, inside which a spec carrying SCOPED is approved by policy
-    (scoped); empty without one."""
-    auto = settings(loop).get("spec", {}).get("auto")
-    terms = [term for term in auto if isinstance(term, dict)] if isinstance(auto, list) else []
+    """The globs of the `paths` terms of the lowest level's grant (level_spec), inside which a spec carrying SCOPED is
+    approved by policy (scoped); empty without one. A raised change is never approved by path."""
+    grant = level_spec(loop, lowest(loop))
+    terms = [term for term in grant if isinstance(term, dict)] if isinstance(grant, list) else []
     return [glob for term in terms for glob in term["paths"]]
 
 
@@ -2298,6 +2366,12 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     if again := sorted({label for label in labels if labels.count(label) > 1}):
         raise Refused(f"{file}'s `risk.levels` gives `{again[0]}` to more than one level")
     for row in rows:
+        if isinstance(
+            row.get("spec"), bool
+        ):  # the list alternative would take a bool, `spec.auto`'s old spelling
+            raise Refused(
+                f"{file}'s `risk.levels` level `{row['name']}` sets `spec` to true or false: write `auto` or `approval`"
+            )
         for angle in row.get("angles") or []:
             if not ANGLE.fullmatch(angle) or angle == FUNCTIONAL:
                 raise Refused(
@@ -2389,10 +2463,11 @@ def terms(
 
 def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
     """What a term at `level` asks of the merge (levels' `table`): the level's `merge`, but `go` for a term read only
-    after the spec was approved (`after`) where the level's `spec` is `approval` and its `merge` is `gates`, since the
-    owner's spec approval, which stood in for the go, never saw that rating."""
+    after the spec was approved (`after`) where the level's `spec` is `approval` or a list and its `merge` is `gates`,
+    since the spec approval, which stood in for the go, never saw that rating."""
     merge = table[level]["merge"]
-    if after and merge == "gates" and table[level]["spec"] == "approval":
+    spec = table[level]["spec"]
+    if after and merge == "gates" and (spec == "approval" or isinstance(spec, list)):
         return "go"
     return merge
 
@@ -3853,14 +3928,15 @@ def row_gap(
 
 
 def policy_covers(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> bool:
-    """Whether `spec.auto` approves the issue's spec: `true` where spec_hold() finds nothing that leaves it to the
-    owner, or a kind it names (spec_policy) where the rating doesn't (spec_owned)."""
-    return bool(
-        spec_auto(loop)
-        and spec_hold(pull, issue, loop) is None
-        or spec_policy(issue, spec_kinds(loop))
-        and spec_owned(pull, issue, loop) is None
-    )
+    """Whether the policy approves the issue's spec (spec_grants): `auto` where spec_hold() finds nothing that leaves it
+    to the owner, or a kind a list names (spec_listed) where the rating doesn't (spec_owned)."""
+    if not spec_policed(loop):
+        return False
+    grants = spec_grants(pull, issue, loop)
+    if all(grant is True for grant in grants):
+        return spec_hold(pull, issue, loop) is None
+    held = spec_hold if any(grant is True for grant in grants) else spec_owned
+    return spec_listed(issue, grants) and held(pull, issue, loop) is None
 
 
 ROW_COVERED = ": covered by #"
@@ -3979,25 +4055,28 @@ def holds(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) 
     if spec_exempt(loop):  # no spec is anyone's to approve (proofs)
         return []
     credited = credits(pull, issues, loop)
-    issues = [issue for issue in issues if issue["number"] not in credited]
-    if not spec_auto(loop):
-        kinds = spec_kinds(loop)
-        return list(credited.values()) + [
-            f"#{issue['number']}: its spec is the owner's to approve, though `spec.auto` names its kind, since {why}"
-            + spec_state(pull, issue, loop)
-            for issue in issues
-            if kinds
-            and not any(label.startswith("wayfinder:") for label in names(issue))
-            and (why := spec_owned(pull, issue, loop))
-            and spec_policy(issue, kinds)
-        ]
-    return list(credited.values()) + [
-        f"#{issue['number']}: its spec is the owner's to approve under `spec.auto: true`, since {why}"
-        + spec_state(pull, issue, loop)
-        for issue in issues
-        if not any(label.startswith("wayfinder:") for label in names(issue))
-        and (why := spec_hold(pull, issue, loop))
-    ]
+    lines = list(credited.values())
+    if not spec_policed(loop):
+        return lines
+    for issue in issues:
+        if issue["number"] in credited or any(
+            label.startswith("wayfinder:") for label in names(issue)
+        ):
+            continue
+        grants = spec_grants(pull, issue, loop)
+        if all(grant is True for grant in grants):
+            said = " under `spec.auto: true`"
+            why = spec_hold(pull, issue, loop)
+        else:
+            said = ", though `spec.auto` names its kind"
+            why = spec_owned(pull, issue, loop)
+            why = why if why and spec_listed(issue, grants) else None
+        if why:
+            lines.append(
+                f"#{issue['number']}: its spec is the owner's to approve{said}, since {why}"
+                + spec_state(pull, issue, loop)
+            )
+    return lines
 
 
 def missing_holds(lines: list[str]) -> list[str]:
