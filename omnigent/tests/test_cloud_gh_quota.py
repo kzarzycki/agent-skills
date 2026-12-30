@@ -22,7 +22,10 @@ def test_a_cloud_brief_installs_the_shim_and_reports_its_counts() -> None:
 
 def test_the_quota_tally_stays_off_github() -> None:
     line = oa.CLOUD_GH_QUOTA
-    assert "final session message or local report file then ends with the output of `gh_quota.py counts" in line
+    assert (
+        "final session message or local report file then ends with the output of `gh_quota.py counts"
+        in line
+    )
     assert "Never put that tally in a GitHub PR comment, review body or issue comment" in line
     assert "a report that anyone will post on GitHub leaves it out" in line
 
