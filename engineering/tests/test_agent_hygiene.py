@@ -719,7 +719,7 @@ def test_a_worktree_holding_only_bytecode_in_an_apm_deployed_dir_is_removed(tmp_
     (hooks / "__pycache__").mkdir(parents=True)
     (hooks / "h.py").write_text("x")
     (hooks / "__pycache__/h.cpython-312.pyc").write_text("x")
-    for root in (repo, path):  # a copy of the main checkout's file goes too: not_payload() is told main
+    for root in (repo, path):  # a copy of the main checkout's file goes too
         (root / ".claude/hooks/a").mkdir(parents=True, exist_ok=True)
         (root / ".claude/hooks/a/copied.json").write_text("{}")
     out = run()
