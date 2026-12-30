@@ -94,6 +94,7 @@ def ignored(paths):
         ["git", "check-ignore", "-z", "--stdin"],
         input="".join(f"{path}\0" for path in paths).encode(),
         capture_output=True,
+        check=False,
     )
     return set(found.stdout.decode().split("\0")) - {""}
 
@@ -229,7 +230,10 @@ def release():
     try:
         shutil.copy("apm.lock.yaml", pristine)
         install = subprocess.run(
-            ["apm", "install", "--frozen", "--root", str(pristine)], capture_output=True, text=True
+            ["apm", "install", "--frozen", "--root", str(pristine)],
+            capture_output=True,
+            text=True,
+            check=False,
         )
         if install.returncode != 0:
             fail(
@@ -259,6 +263,7 @@ def write_patches(paths):
                         str(new) if new.is_file() else "/dev/null",
                     ],
                     capture_output=True,
+                    check=False,
                 )
                 if diff.returncode not in (0, 1):
                     fail(f"diff of {path} failed:\n{diff.stderr.decode()}")
@@ -357,7 +362,7 @@ if mode == "refresh":
     # this, reverting the bump makes the stamp match again and agent:sync keeps the new release's cache.
     Path("apm_modules/.installed-lock").unlink(missing_ok=True)
     try:
-        updated = subprocess.run(["apm", "update", "--yes"]).returncode == 0
+        updated = subprocess.run(["apm", "update", "--yes"], check=False).returncode == 0
     except KeyboardInterrupt:
         updated = False
     entries = saved()
