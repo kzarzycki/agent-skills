@@ -76,7 +76,7 @@ uv run <engineering-loop skill>/scripts/init_loop.py --rung <2|3|solo|team> [--r
 
 - **Rung 1**: `init.py` writes `.gatekeeper.yml` (`checks.full`, default `mise run check`, and `risk.levels` with `reviewed_by: person`) and prints the git `pre-push` wiring of the guards.
 - **Rung 2**: `init.py --rung 2` writes the same policy with `reviewed_by: either`; `init_loop.py --rung 2` adds `.agents/loop.yml` (`workflow.max_passes`) and a starter `.agents/loop.md` where none exists.
-- **Rung 3**: `init.py --rung 3` adds `verifier.cross_family: required`, a `low` level (`merge: gates`) and a `high` level (`risk:high`, `merge: go`); `init_loop.py --rung 3` adds `backend: native` where `backend` is unset.
+- **Rung 3**: `init.py --rung 3` adds `verifier.cross_family: required`, `spec.auto: true`, a `low` level (`spec: policy`, `merge: gates`) and a `high` level (`risk:high`, `spec: approval`, `merge: gates`); `init_loop.py --rung 3` adds `backend: native` where `backend` is unset.
 
 The two are separate because the gatekeeper (`enforcement` plane) reads and names no loop file, and rung 1 needs no loop. `--check` runs `gatekeeper.py check setup`, and the agent runner's `loop_config.py check` for the loop's files.
 
