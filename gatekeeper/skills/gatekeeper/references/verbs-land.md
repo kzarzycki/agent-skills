@@ -54,7 +54,10 @@ in a throwaway worktree, leaving out by name one that conflicts; it selects step
 commit and runs each once, then pushes the pass records as usual plus, per member head, a ref
 `refs/loop/batch/<head>-<commit>` (branch `loop-batch/...` where the ref is refused) naming the combined commit, whose
 merge commits name the members. A red run pushes nothing and runs the two halves separately, down to single PRs; a
-machine fault (`checks.not_ready_exit`) ends it. It exits 0 when every named PR is recorded, else 1. A step left for
+machine fault (`checks.not_ready_exit`) ends it. A green, complete run deletes each member head's refs to earlier
+combined commits, which it replaced, where origin lets it. `land` judges the newest combined commit of a head first,
+stops at the first that holds, and judges each commit's records once per invocation, so under `--wait` a record pushed
+later for a commit already judged counts from the next `land`. It exits 0 when every named PR is recorded, else 1. A step left for
 a host leaves the run incomplete: run it there with the same PRs while the base's tip is the same, since the combined
 commit is built the same way and its recorded passes are reused. `land` takes a combined record only when every
 member lands in the same `land` at the recorded head, or is on the base already, and names the missing or moved PR

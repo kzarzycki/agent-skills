@@ -10324,14 +10324,17 @@ def land(
     only: bool = False,
     as_json: bool = False,
 ) -> int:
-    """`land_run`, then with `as_json` one JSON line per PR it judged (print_outcomes), whatever ended it."""
+    """`land_run`, then with `as_json` one JSON line per PR it judged (print_outcomes), whatever ended it. Each pass
+    record is judged once in the invocation, a `--wait`'s rounds included (gate_record_scope)."""
     if not as_json:
-        return land_run(pr, wait, only)
+        with gate_record_scope():
+            return land_run(pr, wait, only)
     WANT_JSON[0] = True
     OUTCOMES.clear()
     JUDGED.clear()
     try:
-        code = land_run(pr, wait, only)
+        with gate_record_scope():
+            code = land_run(pr, wait, only)
     except Refused as exc:  # said as main says it, before the lines
         print(exc)
         code = 1
@@ -12726,21 +12729,30 @@ def combination(commit: str, base: str) -> tuple[str, list[tuple[int, str]]] | N
 
 
 def combinations(head: str, base: str) -> list[dict[str, Any]]:
-    """The combined runs origin names for `head` (BATCH_REF, BATCH_BRANCH) whose pass records hold: each `commit`,
-    `tip` and `members`. Its records are read as any head's are (gate_record), on the combined commit's tree, a
-    narrowed one keyed by the tip it was selected against. Origin unreachable: none."""
+    """The newest combined run origin names for `head` (BATCH_REF, BATCH_BRANCH) whose pass records hold, as its
+    `commit`, `tip` and `members`, in a list; empty when none holds. Newest first by the combined commit's date (its
+    base tip's, combine), then by how much history it has, and nothing past the first that holds is judged (#5734).
+    Its records are read as any head's are (gate_record), on the combined commit's tree, a narrowed one keyed by the
+    tip it was selected against. Origin unreachable: none."""
     patterns = [form.format(f"{head}-*") for form in (BATCH_REF, BATCH_BRANCH)]
     try:
         listed = git("ls-remote", forge(), *patterns).split()
     except (subprocess.CalledProcessError, OSError):
         return []
-    found = []
+    fetched_commits = []
     for commit, ref in dict(zip(listed[0::2], listed[1::2])).items():
         if not _has_local_commit(commit):
             try:
                 git("fetch", "-q", "--no-tags", forge(), ref)
             except subprocess.CalledProcessError:
                 continue
+        fetched_commits.append(commit)
+
+    def recency(commit: str) -> tuple[int, int]:
+        dated = git("log", "-1", "--format=%ct", commit)
+        return int(dated), int(git("rev-list", "--count", commit))
+
+    for commit in sorted(fetched_commits, key=recency, reverse=True):
         held = combination(commit, base)
         if held is None or head not in [sha for _, sha in held[1]]:
             continue
@@ -12748,11 +12760,9 @@ def combinations(head: str, base: str) -> list[dict[str, Any]]:
         words: list[str] = []
         if narrowing() is not None and (narrowed := tests_record_words(tip, commit)) is not None:
             words = narrowed
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = gate_record(commit, words)
-        if code == 0:
-            found.append({"commit": commit, "tip": tip, "members": members})
-    return found
+        if gate_record_once(commit, words)[0] == 0:
+            return [{"commit": commit, "tip": tip, "members": members}]
+    return []
 
 
 def left_behind(combined: dict[str, Any], batch: dict[int, str], base: str) -> list[str]:
@@ -12827,6 +12837,20 @@ def publish_members(commit: str, members: list[tuple[int, str]]) -> None:
                 ) from None
 
 
+def prune_replaced(commit: str, members: list[tuple[int, str]]) -> None:
+    """Delete from origin each member head's refs that name a combined commit other than `commit`, which replaced it
+    (#5734); a refused delete (a cloud session's) leaves them, and `land` reads the newest first (combinations)."""
+    patterns = [
+        form.format(f"{head}-*") for _, head in members for form in (BATCH_REF, BATCH_BRANCH)
+    ]
+    try:
+        listed = git("ls-remote", forge(), *patterns).split()
+        if stale := [ref for sha, ref in zip(listed[0::2], listed[1::2]) if sha != commit]:
+            git("push", "-q", "--no-verify", forge(), "--delete", *stale)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+
+
 def drop_members(heads: list[str]) -> None:
     """Delete from origin the member refs of landed heads; a refused delete (a cloud session's) leaves them, which
     only costs a listing."""
@@ -12884,6 +12908,7 @@ def run_combined(commit: str, base: str, tip: str, members: list[tuple[int, str]
                     " reuses the passes recorded here"
                 )
                 return None
+            prune_replaced(commit, members)
             return True
         finally:
             os.chdir(caller)
@@ -12968,9 +12993,7 @@ def head_recorded(
             return False
         if (narrowed := tests_record_words(point, head)) is not None:
             words, writer = narrowed, "affected-tests --record"
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        code = gate_record(head, words)
+    code, said = gate_record_once(head, words)
     if code == 0:
         return True
     if batched is not None and (runs := combinations(head, pull["baseRefName"])):
@@ -12989,7 +13012,7 @@ def head_recorded(
         else:
             ci = f", or have CI's `{job}` job ({workflow}) pass on that exact head"
     print(
-        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one{ci},"
+        f"{where} ({' '.join(said.split())}); run `approvals.py {writer}` on that head, which records one{ci},"
         " then land again"
     )
     return False
@@ -19514,6 +19537,36 @@ def gate_record(head: str, words: list[str]) -> int:
                 f"recorded: {described(held, record['head'], command)}, as {record['ref']} at {record['time']}"
             )
     return 1 if missing else 0
+
+
+# each `(commit, words)` gate_record answered during this `land`, as (exit, what it said); None outside one
+_GATE_RECORDS: contextvars.ContextVar[dict[tuple[str, tuple[str, ...]], tuple[int, str]] | None]
+_GATE_RECORDS = contextvars.ContextVar("GATE_RECORDS", default=None)
+
+
+@contextlib.contextmanager
+def gate_record_scope() -> Iterator[None]:
+    """Judge each `(commit, words)` once until the exit (#5734). In memory alone, so no run reads another's answer."""
+    token = _GATE_RECORDS.set({})
+    try:
+        yield
+    finally:
+        _GATE_RECORDS.reset(token)
+
+
+def gate_record_once(commit: str, words: list[str]) -> tuple[int, str]:
+    """gate_record's exit and what it said, from this scope's cache where it has them. An answer whose record could not
+    be read (UNREADABLE) is asked again, since the next read may succeed."""
+    cache, key = _GATE_RECORDS.get(), (commit, tuple(words))
+    if cache is not None and key in cache:
+        return cache[key]
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = gate_record(commit, words)
+    answer = (code, said.getvalue())
+    if cache is not None and UNREADABLE not in answer[1]:
+        cache[key] = answer
+    return answer
 
 
 def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
