@@ -212,7 +212,7 @@ def test_without_the_paths_term_the_label_approves_nothing_and_the_kinds_work_as
     # `spec.auto: true` approves it as it did, label or not, and the kind list its kinds
     assert approvals.proofs("build", inside, [tooling()], AUTO) == []
     assert approvals.proofs("build", inside, [by("worker", specced(1, "kind:bug"))], SCOPED) == []
-    assert approvals.spec_kinds(SCOPED) == {"bug"}
+    assert approvals.spec_kinds(approvals.level_spec(SCOPED, "low")) == {"bug"}
     assert approvals.spec_paths(SCOPED) == ["mise.toml", "docs/agents/**"]
     assert approvals.settings(SCOPED)["spec"]["auto"] == [
         "bug",

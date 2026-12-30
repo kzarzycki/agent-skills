@@ -46,9 +46,9 @@ def test_the_rungs_write_what_each_adds(repo: Path) -> None:
     text = (repo / POLICY).read_text()
     assert "cross_family: required" in text
     policy = yaml.safe_load(text)
-    assert policy["spec"]["auto"] is True
+    assert policy["spec"] == "auto"
     low, high = policy["risk"]["levels"]
-    assert (low["spec"], low["merge"]) == ("policy", "gates")
+    assert "spec" not in low and low["merge"] == "gates"
     assert (high["label"], high["spec"], high["merge"]) == ("risk:high", "approval", "gates")
 
 
