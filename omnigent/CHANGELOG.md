@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.233 - 2026-12-30
+
+- The nightly's `harnesses:` property test makes each example's folder and config cache afresh and cheaply, so its cost
+  no longer grows with the number of examples or with the run's temp root (#5697).
+
 ## 0.37.232 - 2026-12-29
 
 - No changes in this package; bumped in lockstep.
