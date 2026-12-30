@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.233 - 2026-12-30
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.232 - 2026-12-29
 
 - **engineering:** new `ux-design` skill: the design stages before a spec, from a product kernel (`PRODUCT.md`, `GLOSSARY.md`) and ranked principles through optional independent designs to a clickable prototype refined in comment rounds, with no specs until the owner locks the design. `prototype` gains a one-file board (all screens, guided scenarios, composable variants with stable screen ids) and `check_board.py`, the Playwright and `axe` gate to run before each publish (#5677).
