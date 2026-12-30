@@ -167,6 +167,29 @@ def test_the_levels_a_change_rates_decide_who_approves_its_spec(
 
 
 @pytest.mark.parametrize(
+    ("high", "critical", "labels", "expected"),
+    [
+        (["bug"], "auto", (), False),
+        (["bug"], "auto", ("kind:bug",), True),
+        ("auto", ["bug"], (), False),
+        (["bug"], ["follow-up"], ("kind:bug",), False),
+    ],
+)
+def test_a_change_two_levels_rate_needs_both_to_approve_its_spec(
+    high: Any,
+    critical: Any,
+    labels: tuple[str, ...],
+    expected: bool,
+    writers: list[str],
+) -> None:
+    levels = [{"name": "low"}] + [
+        {"name": name, "when": {"always": True}, "spec": spec}
+        for name, spec in (("high", high), ("critical", critical))
+    ]
+    assert covered(dumped({"spec": "approval", "risk": {"levels": levels}}), *labels) is expected
+
+
+@pytest.mark.parametrize(
     ("spec", "asked"),
     [("auto", "gates"), ("policy", "gates"), ("approval", "go"), (["bug"], "go")],
 )
