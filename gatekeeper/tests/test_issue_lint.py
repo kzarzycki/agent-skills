@@ -210,6 +210,7 @@ def test_int_003_accepts_an_imperative_title_and_the_loops_own(title: str) -> No
         "E07-03 · Duplicate connections on reconnect",
         "Fixes for the importer",
         "`lint.py` crashes on an empty file",
+        "set_up crashes on an empty config",
     ],
 )
 def test_int_003_warns_on_a_declarative_title_without_failing(title: str) -> None:
