@@ -117,3 +117,23 @@ def test_the_newest_combined_run_is_judged_first_and_ends_the_search(
         )
         assert [run["commit"] for run in approvals.combinations(heads[0], "main")] == [old]
         assert judged == [new, old]
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+def test_landing_a_batch_judges_the_combined_commit_once_for_all_its_members(
+    batch: dict[str, Any], monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    batch["open_prs"](7, 8)
+    assert batch["command"]("batch-run", "7", "8")[0] == 0
+    (batch["origin"] / "hooks" / "pre-receive").unlink()
+    judged: list[tuple[str, tuple[str, ...]]] = []
+    real = approvals.gate_record
+
+    def gate_record(commit: str, words: list[str]) -> int:
+        judged.append((commit, tuple(words)))
+        return real(commit, words)
+
+    monkeypatch.setattr(approvals, "gate_record", gate_record)
+    code, out = batch["command"]("land", "7", "8", *flags)
+    assert (code, batch["merged"]()) == (0, ["7", "8"]), out
+    assert len(judged) == len(set(judged))
