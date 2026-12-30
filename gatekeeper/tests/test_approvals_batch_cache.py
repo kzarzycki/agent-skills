@@ -136,4 +136,5 @@ def test_landing_a_batch_judges_the_combined_commit_once_for_all_its_members(
     monkeypatch.setattr(approvals, "gate_record", gate_record)
     code, out = batch["command"]("land", "7", "8", *flags)
     assert (code, batch["merged"]()) == (0, ["7", "8"]), out
-    assert len(judged) == len(set(judged))
+    # both heads' own records, and the one combined commit they share
+    assert len(judged) == len(set(judged)) == 3
