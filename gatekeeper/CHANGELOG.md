@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.237 - 2026-12-30
+
+- `land` judges each commit's pass record once per invocation and reads a head's combined runs newest first, stopping
+  at the first that holds; a green `batch-run` deletes the member refs of the combined commits it replaces (#5734).
+
 ## 0.37.236 - 2026-12-30
 
 - `.gatekeeper.yml` takes one `spec` grammar (`auto`, `approval` or a list of spec classes) at the top level, under `branches:` and on each `risk.levels[]` row, where omitting it takes the top level's; a level's list also asks `go` for a rating read after the spec, as `approval` does. `spec.auto` and a level's `spec: policy` are still read; `spec.auto` with `spec.default` is refused. Releases before this one refuse the new spellings (#5711).
