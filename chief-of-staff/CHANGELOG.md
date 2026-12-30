@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.237 - 2026-12-30
+
+- `hygiene.py` asks its server about a claim recorded as `/c/<session id>` (#5739); a session it does not know stays `unknown`, since it may be another server's.
+
 ## 0.37.236 - 2026-12-30
 
 - No changes in this package; bumped in lockstep.

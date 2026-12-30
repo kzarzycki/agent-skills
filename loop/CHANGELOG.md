@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.237 - 2026-12-30
+
+- `claim` posts no private or tailnet host on a repository the forge does not say is private (#5739): `Session:`, `From:`, `Owner:` and the `Session` field hold `/c/<session id>`, which still matches the claiming session.
+
 ## 0.37.236 - 2026-12-30
 
 - No changes in this package; bumped in lockstep.
