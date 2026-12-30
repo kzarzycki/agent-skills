@@ -707,15 +707,21 @@ def test_a_worktree_holding_only_an_empty_ignored_dir_and_apm_local_is_removed(
 
 def test_a_worktree_holding_only_bytecode_in_an_apm_deployed_dir_is_removed(tmp_path, monkeypatch):
     worktree, run, _ = landing_world(tmp_path, monkeypatch)
-    path, _ = worktree("finished", "verified")
-    (tmp_path.resolve() / "dev/r/.git/info/exclude").write_text(".claude/\napm.lock.yaml\n")
-    (path / "apm.lock.yaml").write_text(
+    repo = tmp_path.resolve() / "dev/r"
+    (repo / "apm.lock.yaml").write_text(
         "dependencies:\n- repo_url: o/skills\n  deployed_files:\n  - .claude/hooks/a/h.py\n"
     )
+    subprocess.run(["git", "-C", str(repo), "add", "apm.lock.yaml"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "lock"], check=True)
+    (repo / ".git/info/exclude").write_text(".claude/\n")
+    path, _ = worktree("finished", "verified")
     hooks = path / ".claude/hooks/a"
     (hooks / "__pycache__").mkdir(parents=True)
     (hooks / "h.py").write_text("x")
     (hooks / "__pycache__/h.cpython-312.pyc").write_text("x")
+    for root in (repo, path):  # a copy of the main checkout's file goes too: not_payload() is told main
+        (root / ".claude/hooks/a").mkdir(parents=True, exist_ok=True)
+        (root / ".claude/hooks/a/copied.json").write_text("{}")
     out = run()
     assert f"would remove worktree {path} (o/r#9 closed)" in out, out
     assert "ASK:" not in out, out
