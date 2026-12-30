@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.236 - 2026-12-30
+
+- `.gatekeeper.yml` takes one `spec` grammar (`auto`, `approval` or a list of spec classes) at the top level, under `branches:` and on each `risk.levels[]` row, where omitting it takes the top level's; a level's list also asks `go` for a rating read after the spec, as `approval` does. `spec.auto` and a level's `spec: policy` are still read; `spec.auto` with `spec.default` is refused. Releases before this one refuse the new spellings (#5711).
+- `init.py --approval-friction low-friction|bugs-only|manual` picks who approves a spec; a new file gets `low-friction` (`spec: auto`, a `high` level asking an approval) (#5711).
+
 ## 0.37.235 - 2026-12-30
 
 - `lint-issue` warns (`INT-003`) on an issue title that opens with no imperative verb; `Flaky:` and `Nightly red` titles are exempt (#5709).
