@@ -7,8 +7,8 @@
     init.py --rung <1|2|3|gatekeeper|solo|team> [--repo DIR] [--gate-cmd CMD] [--dry-run] [--check] [--allow-downgrade]
 
 Writes `.gatekeeper.yml` only: rung 1 (gatekeeper) the merge check and a person's review, rung 2 (solo) the same with
-`reviewed_by: either` (an agent shares the developer's login, whose own approval the forge refuses), rung 3 (team) the
-risk levels and the cross-family verifier gate. The loop's own files are another package's to scaffold
+`reviewed_by: either` (an agent shares the developer's login, whose own approval the forge refuses), rung 3 (team)
+`spec.auto`, the risk levels and the cross-family verifier gate. The loop's own files are another package's to scaffold
 (docs/progressive-adoption.md, Scaffolding a rung), since the gatekeeper reads and names none of them.
 
 A key the repo already sets is never changed, a file's comments survive (a round-trip YAML edit), and a run at the
@@ -57,7 +57,10 @@ NEXT_STEPS = {
             "A cross-family verifier needs two model families among the loop's agents;"
             " with one, lower `verifier.cross_family` or drop it."
         ),
-        "Rate paths and labels into the risk levels (`risk.levels[].when`) to decide what needs a go.",
+        (
+            "Specs pass by policy (`spec.auto: true`) and a green merge needs no go; rate paths and labels into the"
+            " `high` level (`risk.levels[].when`) to decide which specs wait for an approval."
+        ),
     ],
 }
 
@@ -157,8 +160,9 @@ def plan(root: Path, rung: int, gate_cmd: str) -> dict[str, str]:
     ensure_level(policy, "low", {"reviewed_by": "person" if rung == 1 else "either"})
     if rung == 3:
         ensure(policy, "verifier", "cross_family", value="required")
-        ensure_level(policy, "low", {"merge": "gates"})
-        ensure_level(policy, "high", {"label": "risk:high", "merge": "go"})
+        ensure(policy, "spec", "auto", value=True)
+        ensure_level(policy, "low", {"spec": "policy", "merge": "gates"})
+        ensure_level(policy, "high", {"label": "risk:high", "spec": "approval", "merge": "gates"})
     stage(POLICY, existing, policy)
 
     return changes
