@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "gatekeeper/skills/gatekeeper/scripts/init.py"
@@ -43,7 +44,25 @@ def test_the_rungs_write_what_each_adds(repo: Path) -> None:
     assert "full: make test" in text and "reviewed_by: person" in text
     init(repo, "--rung", "3")
     text = (repo / POLICY).read_text()
-    assert "cross_family: required" in text and "merge: go" in text and "merge: gates" in text
+    assert "cross_family: required" in text
+    policy = yaml.safe_load(text)
+    assert policy["spec"]["auto"] is True
+    low, high = policy["risk"]["levels"]
+    assert (low["spec"], low["merge"]) == ("policy", "gates")
+    assert (high["label"], high["spec"], high["merge"]) == ("risk:high", "approval", "gates")
+
+
+def test_rung_3_keeps_the_spec_and_level_keys_a_repo_set(repo: Path) -> None:
+    (repo / POLICY).write_text(
+        "spec:\n  auto: [bug]\nrisk:\n  levels:\n    - name: low\n      spec: approval\n"
+        "    - name: high\n      label: needs-care\n      merge: go\n"
+    )
+    assert init(repo, "--rung", "3").returncode == 0
+    policy = yaml.safe_load((repo / POLICY).read_text())
+    assert policy["spec"]["auto"] == ["bug"]
+    low, high = policy["risk"]["levels"]
+    assert (low["spec"], low["merge"]) == ("approval", "gates")
+    assert (high["label"], high["spec"], high["merge"]) == ("needs-care", "approval", "go")
 
 
 def test_solo_takes_either_review(repo: Path) -> None:
