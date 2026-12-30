@@ -161,7 +161,7 @@ def test_the_levels_a_change_rates_decide_who_approves_its_spec(
     policy: str,
     labels: tuple[str, ...],
     expected: bool,
-    writers: list[str],  # noqa: F811
+    writers: list[str],
 ) -> None:
     assert covered(policy, *labels) is expected
 
