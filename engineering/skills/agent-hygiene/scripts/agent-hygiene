@@ -542,7 +542,7 @@ def worktrees(run, found, dev, procs, asks):
         if changes := [line for line in kept if not line.startswith('!! ')]:
             why.append(f'not clean: {", ".join(changes)}')
         # `git worktree remove` deletes ignored files: kept are those neither disposable nor APM payload
-        if ignored := [p for line in kept if line.startswith('!! ') for p in not_payload(path, line[3:], deployed)]:
+        if ignored := [p for line in kept if line.startswith('!! ') for p in not_payload(path, line[3:], deployed, root)]:
             why.append(f'ignored files that may not rebuild: {", ".join(ignored)}')
         if nested:
             why.append('another checkout is inside it')  # even under an ignored build/, which disposable() passes
@@ -717,9 +717,9 @@ def apm_deployed(checkout):
     return deployed
 
 
-def not_payload(checkout, entry, deployed):
+def not_payload(checkout, entry, deployed, main=None):
     """What under an ignored entry `apm install` does not deploy (neither listed in the lockfile nor in a
-    listed directory): the entry itself when none of it is, else those files."""
+    listed directory) and disposable() does not pass: the entry itself when none of it is, else those files."""
     top = checkout / entry
     try:
         files = [top] if not deployed or top.is_symlink() or not top.is_dir() else [
@@ -728,7 +728,7 @@ def not_payload(checkout, entry, deployed):
         return [entry]
     rels = [f.relative_to(checkout) for f in files]
     rest = [rel.as_posix() for rel in rels if not any(p.as_posix() in deployed for p in [rel, *rel.parents][:-1])
-            and not (rel.as_posix().endswith('.claude/settings.local.json') and pin_only(checkout / rel))]  # as disposable() does
+            and not disposable('!! ' + rel.as_posix(), checkout, main)]
     target = entry.rstrip('/')  # an APM target such as .claude/skills/: name each file apm doesn't own in it
     apm = any(d == target or d.startswith(target + '/') for d in deployed)
     return [entry] if rest and len(rest) == len(rels) and not apm else rest
