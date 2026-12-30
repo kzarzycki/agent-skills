@@ -741,8 +741,9 @@ class SessionLookup:
         m = SESSION_LINK_RE.search(link)
         if not m:
             return "unknown"
+        server = link[: m.start()]  # empty for the hostless `/c/<id>` a public repo's record holds
         # a session of another server would read as missing here
-        if not self.cmd and not (self.base and link[: m.start()].endswith(self.base)):
+        if not self.cmd and not (self.base and (not server or server.endswith(self.base))):
             return "unknown"
         sid = m[1]
         if sid not in self.seen:
@@ -755,6 +756,9 @@ class SessionLookup:
                 self.seen[sid] = "unknown"
                 self.errors.append(f"session {sid} ({e})")
                 self.failed_in_a_row += 1
+        # a hostless link may be another server's session, so only what this server knows of it counts
+        if not server and not self.cmd and self.seen[sid] == "missing":
+            return "unknown"
         return self.seen[sid]
 
     def _ask(self, sid: str) -> str:
