@@ -45,6 +45,7 @@ from approvals_harness import (  # noqa: F401
     assigned,
     attached,
     board_risks,
+    current_checkout,
     graphql_answers,
     green_base,
     hub,
