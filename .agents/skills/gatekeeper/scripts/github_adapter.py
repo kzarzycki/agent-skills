@@ -1139,6 +1139,12 @@ def pr_changes(number: int) -> list[dict[str, Any]]:
     return files_read[number]
 
 
+def pull_times(number: int) -> tuple[str, str | None]:
+    """When PR #number was opened and merged (None for one GitHub does not show merged)."""
+    found = json.loads(gh("api", f"repos/{{owner}}/{{repo}}/pulls/{number}"))
+    return found["created_at"], found.get("merged_at")
+
+
 def merged_pull(number: int) -> dict[str, Any] | None:
     """PR #number as GitHub's REST API returns it, when it was merged; None for an open or closed PR, or an issue."""
     try:
@@ -2185,6 +2191,7 @@ forge = Port(
     "flaky_issue_ids",
     "commit_tree",
     "repo_tags",
+    "pull_times",
     "tag_tree",
     "file_at",
     "pusher",

@@ -93,6 +93,27 @@ The loop's own renames need no line: `bug`, `enhancement`, `chore` and `document
 become their `kind:` names, and a listed component's or extra category's
 bare name becomes its label. A line stays harmless once its old name is gone.
 
+## Titles
+
+Every title is imperative: it names the change to make, so a reader knows it without the labels. Write
+`<area>: <Verb> ...`, `<Verb> ...`, or `Exx-yy · <Verb> ...` where tickets are numbered.
+
+- A bug opens with a repair verb (`Fix`, `Stop`, `Prevent`, `Avoid`, `Clear`, `Drop`) and names the symptom or its
+  trigger, not a guess at the implementation.
+- An enhancement, chore, doc or epic opens with a build or change verb (`Add`, `Support`, `Enable`, `Remove`, `Move`,
+  `Migrate`, `Document`, `Update`, `Replace`, `Require`, `Split`, `Rename`).
+- No bare declarative present-tense title: it can't be told whether it says what is broken or what should be true.
+
+| Bad | Good |
+|---|---|
+| `android: background socket stays open while hidden` | `android: stop the background socket staying open while hidden` |
+| `ci: nightly shard hangs when a test worker dies` | `ci: fix the nightly shard hang when a test worker dies` |
+| `A passed check is not run again` | `Skip a check that already passed` |
+| `android: push notifications arrive while the app is closed` | `android: add push notifications while the app is closed` |
+
+The titles the loop files itself (`Flaky: ...`, `Nightly red ...`) are exempt. `lint-issue` warns on a title that
+opens with no imperative verb (`INT-003`).
+
 ## Assignee
 
 The assignee says whose issue it is; who is working on it shows in its board column.
