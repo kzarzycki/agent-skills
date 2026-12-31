@@ -2692,9 +2692,8 @@ class CommitReader:
         try:
             self.process.stdin.write(f"{commit}^{{commit}}\n".encode())
             self.process.stdin.flush()
-            said = (
-                self.process.stdout.readline().split()
-            )  # `<oid> commit <size>`, or `<asked> missing`
+            # `<oid> commit <size>`, or `<asked> missing`
+            said = self.process.stdout.readline().split()
             if len(said) != 3 or said[1] != b"commit":
                 if not said:
                     self.close()  # git ended, so the next read starts another
