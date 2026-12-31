@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.238 - 2026-12-31
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.237 - 2026-12-30
 
 - `land` judges each commit's pass record once per invocation and reads a head's combined runs newest first, stopping
