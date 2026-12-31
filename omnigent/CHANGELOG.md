@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.239 - 2026-12-31
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.238 - 2026-12-31
 
 - A lead's `AGENT_SIGNATURE` line says `· Session: /c/<session id>` where the server's host is private and GitHub does not say the workspace's repository is private (#5741).
