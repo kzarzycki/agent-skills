@@ -143,7 +143,7 @@ def test_git_fetch_count_is_o1_across_n_records(
 def test_read_record_skips_fetch_when_commit_is_local(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`read_record()` fetches once when missing, then skips `git fetch` when `cat-file -e` finds the commit."""
+    """`read_record()` fetches once when missing, then skips `git fetch` when the commit is local."""
     _, pusher, reader = _init_origin_and_clones(tmp_path)
     command = "pytest -q"
     env: dict[str, str] = {}
@@ -158,7 +158,6 @@ def test_read_record_skips_fetch_when_commit_is_local(
     rec1, err1 = approvals.read_record(ref, commit, tree, command, env)
     assert rec1 is not None, err1
     assert len([c for c in calls if c and c[0] == "fetch"]) == 1
-    assert any(c[:2] == ("cat-file", "-e") for c in calls)
 
     # Second read: commit is already local -> 0 additional fetches.
     calls.clear()
@@ -166,7 +165,6 @@ def test_read_record_skips_fetch_when_commit_is_local(
     assert rec2 == rec1
     assert err2 == ""
     assert [c for c in calls if c and c[0] == "fetch"] == []
-    assert any(c[:2] == ("cat-file", "-e") for c in calls)
 
 
 def test_reruns_batch_fetches_missing_commits_and_skips_when_local(

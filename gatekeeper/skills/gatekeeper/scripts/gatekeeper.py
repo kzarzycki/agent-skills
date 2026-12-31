@@ -2662,25 +2662,99 @@ def risk(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
 
 FETCH_BATCH_SIZE = 100
 
-_RECORD_LISTING_CACHE: contextvars.ContextVar[
-    dict[tuple[str, tuple[str, ...]], list[tuple[str, str]]] | None
-] = contextvars.ContextVar("_RECORD_LISTING_CACHE", default=None)
+# each remote's every gate record ref as (commit, ref), listed once in a record_listing_scope (gate_refs)
+_RECORD_LISTING_CACHE: contextvars.ContextVar[dict[str, list[tuple[str, str]]] | None] = (
+    contextvars.ContextVar("_RECORD_LISTING_CACHE", default=None)
+)
+
+
+class CommitReader:
+    """Commits read from this checkout's object store through one `git cat-file --batch`, started at the first read
+    and again only where the working directory changed (`land` moves into a batch's worktree) (#5747)."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen[bytes] | None = None
+        self.cwd = ""
+
+    def read(self, commit: str) -> str | None:
+        """The commit object's text, as `git cat-file commit` prints it; None where the store lacks it or it is no
+        commit. A commit fetched after the process started is found, since git looks again before it says missing."""
+        if self.process is None or self.cwd != os.getcwd():
+            self.close()
+            self.cwd = os.getcwd()
+            self.process = subprocess.Popen(
+                ["git", *SIGNING, "cat-file", "--batch"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        assert self.process.stdin and self.process.stdout
+        try:
+            self.process.stdin.write(f"{commit}^{{commit}}\n".encode())
+            self.process.stdin.flush()
+            # `<oid> commit <size>`, or `<asked> missing`
+            said = self.process.stdout.readline().split()
+            if len(said) != 3 or said[1] != b"commit":
+                if not said:
+                    self.close()  # git ended, so the next read starts another
+                return None
+            return self.process.stdout.read(int(said[2]) + 1)[:-1].decode()
+        except BaseException:
+            self.close()  # an answer left half read would be taken for the next commit's
+            raise
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is not None:
+            with contextlib.suppress(OSError):
+                process.communicate()
+
+
+_COMMIT_READER: contextvars.ContextVar[CommitReader | None] = contextvars.ContextVar(
+    "_COMMIT_READER", default=None
+)
+
+
+@contextlib.contextmanager
+def commit_reader() -> Iterator[CommitReader]:
+    """The CommitReader of the scope around this one, else one of its own that ends with it, so a loop over records
+    (or a whole record_listing_scope) reads them all through one process."""
+    if (outer := _COMMIT_READER.get()) is not None:
+        yield outer
+        return
+    reader = CommitReader()
+    token = _COMMIT_READER.set(reader)
+    try:
+        yield reader
+    finally:
+        _COMMIT_READER.reset(token)
+        reader.close()
 
 
 @contextlib.contextmanager
 def record_listing_scope() -> Iterator[None]:
-    """Scope an in-process cache for `record_listing()` to one read-only evaluation (#5583).
-    Entering starts a fresh cache dict; exiting restores the outer scope so neither `land --wait`
-    poll rounds nor tests leak stale listings."""
+    """List origin's gate records once (gate_refs) and read them through one process (commit_reader) in one read-only
+    evaluation (#5583, #5747). Entering starts a fresh cache dict; exiting restores the outer scope so neither
+    `land --wait` poll rounds nor tests leak stale listings."""
     token = _RECORD_LISTING_CACHE.set({})
     try:
-        yield
+        with commit_reader():
+            yield
     finally:
         _RECORD_LISTING_CACHE.reset(token)
 
 
+def shared_listing_scope() -> contextlib.AbstractContextManager[None]:
+    """The record_listing_scope already open, else a new one: a gate-record on its own lists origin once too, and one
+    inside `check merge` or `land` reads that evaluation's listing (#5747)."""
+    if _RECORD_LISTING_CACHE.get() is not None:
+        return contextlib.nullcontext()
+    return record_listing_scope()
+
+
 def invalidate_record_listing_cache() -> None:
-    """Clear the active `record_listing()` cache, if any (#5583). Called on every gate-ref write, push, or delete."""
+    """Clear the active listing of origin's gate records (gate_refs), if any (#5583). Called on every gate-ref write,
+    push or delete, after a wait, and when a listed record can't be fetched, since it may have moved or been deleted."""
     cache = _RECORD_LISTING_CACHE.get()
     if cache is not None:
         cache.clear()
@@ -2689,51 +2763,80 @@ def invalidate_record_listing_cache() -> None:
 def _has_local_commit(commit: str) -> bool:
     """Whether `commit` is already a commit object in the local git object store (#5583)."""
     try:
-        git("cat-file", "-e", f"{commit}^{{commit}}")
-        return True
-    except (subprocess.CalledProcessError, OSError):
+        with commit_reader() as reader:
+            return reader.read(commit) is not None
+    except (OSError, ValueError):
         return False
 
 
-def _fetch_missing_records(listed: Sequence[tuple[str, str]]) -> None:
-    """Batch-fetch any `(commit, ref)` record commits not yet in the local git object store (#5583)."""
-    missing = [
-        (ref, ref.rsplit("/", 1)[1]) for commit, ref in listed if not _has_local_commit(commit)
-    ]
-    for start in range(0, len(missing), FETCH_BATCH_SIZE):
-        chunk = missing[start : start + FETCH_BATCH_SIZE]
+def commit_text(commit: str) -> str:
+    """`commit`'s object as `git cat-file commit` prints it, read through commit_reader's process. Raises what that
+    command raises for one the local store lacks."""
+    text = None
+    with contextlib.suppress(OSError), commit_reader() as reader:
+        text = reader.read(commit)
+    return git("cat-file", "commit", commit) if text is None else text
+
+
+def _fetch_records(refs: Sequence[str]) -> None:
+    """Fetch origin's record `refs` in one `git fetch`. A failure clears the listing they came from, so the next reader
+    lists origin again."""
+    try:
         git(
             "fetch",
             "-q",
             "--no-tags",
             forge(),
-            *(f"+{ref}:refs/loop/records/{name}" for ref, name in chunk),
+            *(f"+{ref}:refs/loop/records/{ref.rsplit('/', 1)[1]}" for ref in refs),
         )
+    except (subprocess.CalledProcessError, OSError):
+        invalidate_record_listing_cache()
+        raise
+
+
+def _fetch_missing_records(listed: Sequence[tuple[str, str]]) -> None:
+    """Batch-fetch any `(commit, ref)` record commits not yet in the local git object store (#5583)."""
+    with commit_reader():
+        missing = [ref for commit, ref in listed if not _has_local_commit(commit)]
+    for start in range(0, len(missing), FETCH_BATCH_SIZE):
+        _fetch_records(missing[start : start + FETCH_BATCH_SIZE])
+
+
+def gate_refs(*tails: str) -> list[tuple[str, str]]:
+    """Origin's refs whose name under refs/loop/gate/ or as a `loop-gate/` branch matches one of the globs `tails`, as
+    (commit, ref). In a record_listing_scope every such ref is listed at the first call and the rest read that list
+    (#5747); outside one, the matching refs alone are asked for. Raises what `ls-remote` raises, and caches no failure."""
+    remote, forms = forge(), (RECORD_REF, RECORD_BRANCH)
+    cache = _RECORD_LISTING_CACHE.get()
+    if cache is not None and remote in cache:
+        every = cache[remote]
+    else:
+        asked = tails if cache is None else ("*",)
+        out = git("ls-remote", remote, *(form.format(tail) for tail in asked for form in forms))
+        every = [(commit, ref) for ref, commit in sha_by_ref_of(out).items()]
+        if cache is None:
+            return every
+        cache[remote] = every
+    patterns = [form.format(tail) for tail in tails for form in forms]
+    return [
+        (commit, ref)
+        for commit, ref in every
+        if any(fnmatch.fnmatchcase(ref, pattern) for pattern in patterns)
+    ]
 
 
 def record_listing(*tails: str) -> list[tuple[str, str]]:
     """Origin's records whose name matches one of the globs `tails` (`<tree>-*`, `*-<key>`), under refs/loop/gate/
     and as `loop-gate/` branches, as (commit, ref); a name held under both forms is listed once, as refs/loop/gate/.
     Raises what `ls-remote` raises."""
-    remote = forge()
-    cache = _RECORD_LISTING_CACHE.get()
-    key = (remote, tails)
-    if cache is not None and key in cache:
-        return list(cache[key])
     found: dict[str, tuple[str, str]] = {}
-    patterns = [form.format(tail) for tail in tails for form in (RECORD_REF, RECORD_BRANCH)]
-    out = git("ls-remote", remote, *patterns)
-    for line in out.splitlines():
-        commit, _, ref = line.partition("\t")
+    for commit, ref in gate_refs(*tails):
         name = ref.rsplit("/", 1)[-1]
         if not RECORD_NAME.fullmatch(name):
             continue
         if name not in found or ref.startswith("refs/loop/"):
             found[name] = (commit, ref)
-    result = list(found.values())
-    if cache is not None:
-        cache[key] = list(result)
-    return result
+    return list(found.values())
 
 
 def reruns(held: str) -> list[tuple[str, str]]:
@@ -2747,8 +2850,10 @@ def reruns(held: str) -> list[tuple[str, str]]:
         if not listed:
             return []
         _fetch_missing_records(listed)
-        for commit, ref in listed:
-            header, _, message = git("cat-file", "commit", commit).partition("\n\n")
+        with commit_reader():
+            texts = [(ref, commit, commit_text(commit)) for commit, ref in listed]
+        for ref, commit, text in texts:
+            header, _, message = text.partition("\n\n")
             fields = [line.split(" ", 1) for line in header.splitlines()]
             parents = [value for key, value in fields if key == "parent"]
             lines = message.splitlines()
@@ -9929,9 +10034,36 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any], command: bool = False, *, write: bool = True) -> int:
-    """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
-    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes.
+def every_proof_holds(number: int) -> str:
+    """The line `check merge` prints for a PR it passes, where a status description needs one (checked)."""
+    return f"PR #{number}: every proof holds"
+
+
+class Aside:
+    """stderr, keeping what is written to it, so hand_over can print it again on stdout."""
+
+    def __init__(self) -> None:
+        self.said = io.StringIO()
+
+    def write(self, text: str) -> int:
+        self.said.write(text)
+        return sys.stderr.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys.stderr, name)
+
+
+def checked(
+    point: str,
+    pull: dict[str, Any],
+    command: bool = False,
+    *,
+    write: bool = True,
+    aside: Aside | None = None,
+) -> int:
+    """`check <point>` on the PR as read. `command`: its merge output is shaped for a status description (#4962), as the
+    `check` command and refresh_own ask, with what the gate did on the way on stderr, or on `aside`; `auto-land` prints
+    it as it comes, and hand_over puts the two back together.
     `write`: when False, judge read-only (no approval record, label, comment or board field)."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
@@ -9960,7 +10092,8 @@ def checked(point: str, pull: dict[str, Any], command: bool = False, *, write: b
     quoted = command and point == "merge"
     # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
     # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
-    on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
+    err: Any = aside or sys.stderr
+    on_the_way = contextlib.redirect_stdout(err) if quoted else contextlib.nullcontext()
     with on_the_way:
         if point == "merge":
             judge_with_base(pull["baseRefName"], fetch=True)
@@ -10002,13 +10135,13 @@ def checked(point: str, pull: dict[str, Any], command: bool = False, *, write: b
     if quoted:
         # flag()'s lines and a row's credit say what the gate did or read, not what holds the merge
         for line in after + [line for line in held if ROW_COVERED in line]:
-            print(line, file=sys.stderr)
+            print(line, file=err)
         held, after = [line for line in held if ROW_COVERED not in line], []
     code = 1 if found or red else WAITING if waiting else 0
     # a red base refuses the merge, so it comes before what the PR only waits for, and before any advice
     lines = held + found + red + waiting + after + used
     if quoted and not code and not lines:
-        lines = [f"PR #{pull['number']}: every proof holds"]
+        lines = [every_proof_holds(pull["number"])]
     for line in lines + advice:
         print(line)
     return code
@@ -13065,6 +13198,7 @@ def batch_wait(
     while near and time.monotonic() < deadline:
         time.sleep(min(QUEUE_POLL, max(0.0, deadline - time.monotonic())))
         github.read_afresh()  # the next read is GitHub's, not this run's memory (#2016)
+        invalidate_record_listing_cache()  # and origin's, since a PR's record may have come meanwhile
         for number in sorted(near):
             pull = pull_request(number)
             with contextlib.redirect_stdout(
@@ -14008,12 +14142,25 @@ def own_statuses(head: str) -> dict[str, dict[str, Any]]:
     return found
 
 
-def refresh_own(number: int, stale_only: bool = False) -> bool:
+class Judged(NamedTuple):
+    """`check merge`'s answer on a PR as refresh_own read it: the head and base it judged, its exit, and what it said,
+    with no pass line."""
+
+    head: str
+    base: str
+    code: int
+    said: str
+
+
+def refresh_own(
+    number: int, stale_only: bool = False, judged: Callable[[Judged], None] | None = None
+) -> bool:
     """Make the gate's own statuses on PR #number's head say what `check merge` says now, since the run of the
     project's workflow that wrote them may be from before the proof just recorded (#2163). True unless the head is
     left with a status only that workflow can refresh: GitHub refused the write, or this checkout may not judge the
     PR (judge_with_base: a PR's own code never writes its status). The proof is already recorded, so nothing here
-    raises. `stale_only`: a head whose statuses are all green is left as it is, without judging it."""
+    raises. `stale_only`: a head whose statuses are all green is left as it is, without judging it. `judged` is given
+    the answer once the PR was judged, whether or not GitHub then takes the statuses."""
     try:
         pull = pull_request(number)
         if pull["state"] != "OPEN" or pull["isDraft"]:
@@ -14029,8 +14176,16 @@ def refresh_own(number: int, stale_only: bool = False) -> bool:
                 and all(before.get(name, {}).get("state") == "success" for name in wanted)
             ):
                 return True
-            with contextlib.redirect_stdout(io.StringIO()) as said:
-                code = checked("merge", pull, command=True)
+            aside = Aside()
+            with contextlib.redirect_stdout(io.StringIO()) as said, record_listing_scope():
+                code = checked("merge", pull, command=True, aside=aside)
+            if judged is not None:
+                shown = said.getvalue().removeprefix(every_proof_holds(number) + "\n")
+                judged(
+                    Judged(
+                        pull["headRefOid"], pull["baseRefName"], code, aside.said.getvalue() + shown
+                    )
+                )
             return post_own(pull, wanted, before, code, said.getvalue())
     except (Refused, subprocess.CalledProcessError, OSError, ValueError) as exc:
         why = " ".join(str(getattr(exc, "stderr", None) or exc).split())
@@ -14116,15 +14271,23 @@ def hand_over(number: int) -> None:
     under `land.queue: mergify`, when `check merge` passes on the PR's head, the PR lands (`land --only`, so the
     hand-over is mergify_step's, and a PR already queued at its head is left alone); when something is still missing,
     print what it is (checked) and queue nothing. A draft, a closed PR and a base with another queue are left to
-    `land`, as before. The record is already written, so a refusal here changes no exit code."""
-    refresh_own(number)
+    `land`, as before. The record is already written, so a refusal here changes no exit code. The PR is judged once: the
+    answer refresh_own got is reused (#5747), unless it judged nothing or the PR's head or base moved since."""
+    answers: list[Judged] = []
+    refresh_own(number, judged=answers.append)
     pull = pull_request(number)
     if pull["state"] != "OPEN" or pull["isDraft"]:
         return
     with policy_from(pull["baseRefName"]):
         if not mergify(project()[1]):
             return
-        if checked("merge", pull):
+        if answers and answers[0][:2] == (pull["headRefOid"], pull["baseRefName"]):
+            code = answers[0].code
+            print(answers[0].said, end="")
+        else:
+            with record_listing_scope():
+                code = checked("merge", pull)
+        if code:
             print(f"PR #{number} is not queued: what is missing is above")
             return
         if landing([number], only=True)[0]:
@@ -19441,6 +19604,12 @@ def extend_unique(target: list[str] | None, lines: Sequence[str] | None) -> None
 
 
 def gate_record(head: str, words: list[str]) -> int:
+    """gate_record_lines, on one listing of origin's records (shared_listing_scope), its caller's where one is open."""
+    with shared_listing_scope():
+        return gate_record_lines(head, words)
+
+
+def gate_record_lines(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
     `checks.changed`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
@@ -19996,8 +20165,10 @@ def input_candidates(command: str, key: str, why: list[str] | None = None) -> li
         if not listed:
             return []
         _fetch_missing_records(listed)
-        for commit, ref in listed:
-            message = git("cat-file", "commit", commit).partition("\n\n")[2]
+        with commit_reader():
+            texts = [(ref, commit_text(commit)) for commit, ref in listed]
+        for ref, text in texts:
+            message = text.partition("\n\n")[2]
             tree = ref.rsplit("/", 1)[1].split("-", 1)[0]
             if f"{INPUTS}{key}" in message.splitlines()[1:] and tree not in trees:
                 trees.append(tree)
@@ -20140,11 +20311,8 @@ def record_ref(
     Of the sound ones, the newest; with `inputs`, the newest whose `Inputs:` line says it, so a newer pass of the
     command on `held` with other inputs does not hide it."""
     name = record_name(held, command)
-    patterns = [
-        form.format(tail) for tail in (name, f"{name}-*") for form in (RECORD_REF, RECORD_BRANCH)
-    ]
     try:
-        listed = git("ls-remote", forge(), *patterns).split()
+        held_refs = {ref: commit for commit, ref in gate_refs(name, f"{name}-*")}
     except (subprocess.CalledProcessError, OSError) as exc:
         if why is not None:
             cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
@@ -20152,7 +20320,6 @@ def record_ref(
                 f"origin's record branch {RECORD_REF.format(name)} could not be read: {cause}"
             )
         return None
-    held_refs = dict(zip(listed[1::2], listed[0::2]))
     # the exact names first, as before #4373, then the inputs-tailed ones; a rerun's tail is not this pass
     candidates = [form.format(name) for form in (RECORD_REF, RECORD_BRANCH)]
     candidates += sorted(
@@ -20200,8 +20367,8 @@ def read_record(
     tail = ref.rsplit("/", 1)[1]
     try:
         if not _has_local_commit(commit):
-            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{tail}")
-        body = git("cat-file", "commit", commit)
+            _fetch_records([ref])
+        body = commit_text(commit)
     except (subprocess.CalledProcessError, OSError) as exc:
         cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
         return None, f"origin's record branch {ref} could not be read: {cause}"
