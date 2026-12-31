@@ -107,7 +107,29 @@
       "automerge": false
     },
     {
+<<<<<<< before updating
       "description": "Verify: the agent packages, one draft PR a night, which an agent reviews before it lands. Kept off automerge here: this repo's tag-pin lane covers only the claude/ready-pack-bump- branch, not Renovate's.",
+=======
+      "description": "Verify: the template, one draft PR a night, which an agent reviews before it lands. Its own branch: copier refuses a tree another manager already changed.",
+      "matchManagers": ["copier"],
+      "groupName": "template",
+      "schedule": ["* 0-5 * * *"],
+      "minimumReleaseAge": null,
+      "addLabels": ["verify"],
+      "draftPR": true,
+      "automerge": false,
+      "ignoreScripts": false,
+      "postUpgradeTasks": {
+        "commands": [
+          "sh -c 'files=$(grep -rIl --exclude-dir=.git --exclude-dir=node_modules \"^<<<<<<< \" .); [ -z \"$files\" ] || { echo \"copier left conflict markers in:\" >&2; echo \"$files\" >&2; exit 1; }'",
+          "mise run agent:sync -- --refresh"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "description": "Routine: agent packages, one PR a night; Renovate automerges it once its checks and the tag-pin lane pass (where the project has no verifier gate, it only opens the PR). Its own branch: copier refuses a tree another manager already changed.",
+>>>>>>> after updating
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["apm.yml", "**/apm.yml"],
       "groupName": "agent packages",
@@ -175,12 +197,17 @@
     },
     {
       "description": "Copier records gh:owner/repo, which Renovate's git-tags lookup cannot read.",
+<<<<<<< before updating
       "matchManagers": [
         "copier"
       ],
       "matchPackageNames": [
         "/^gh:/"
       ],
+=======
+      "matchManagers": ["copier"],
+      "matchPackageNames": ["/^gh:/"],
+>>>>>>> after updating
       "overridePackageName": "https://github.com/{{{replace '^gh:' '' packageName}}}"
     }
   ]
