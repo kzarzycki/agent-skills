@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.242 - 2026-12-31
+
+- Reading an Actions job log no longer fails on a log holding terminal escape sequences under `gh` 2.108 and later: it passes `--allow-escape-sequences`, and drops it for an older `gh` that does not know it (#5768).
+
 ## 0.37.241 - 2026-12-31
 
 - The `approvals.py` tests no longer fail when `main` moves on `gatekeeper.py` while they run: the test harness reads the scripts under test as current, and the script's own staleness warning is unchanged (#5763).
