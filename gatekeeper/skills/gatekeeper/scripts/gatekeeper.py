@@ -253,6 +253,8 @@ TIMEOUTS = {"test": "60s", "run": "60m"}
 TIMED_OUT = 124
 # run_check's output for a run it stopped at its budget, so a command's own exit 124 is never read as one
 SPENT = object()
+# how long run_check waits, once a check has exited, for what it left running to end before it stops it (#5723)
+LEFTOVER_GRACE_SECONDS = 5.0
 # land --wait runs landing() (a GraphQL read of every named PR's PULL, 5 points each, and more) again only this many
 # seconds after the last run, unless it waits on something its probe watches (FULL): a merge queue or a check takes minutes to move, so
 # 30 s polls spend the account's quota, and its per-minute limit, on answers that did not change. POLL is the step
@@ -18487,7 +18489,10 @@ def run_check(
     GATEKEEPER_RUN_PREFIX (run_prefix), with `popen` as Popen's other arguments: its exit code and what communicate()
     read from its stdout (None unless piped). Tracks the process group and any `setsid`-detached descendants through
     `job.py`, so it returns only once every process of the job has exited, and on timeout (`budget`), stop or
-    exception stops the whole group and tracked descendants before returning or raising. Where the processes can't
+    exception stops the whole group and tracked descendants before returning or raising. `budget` limits the command:
+    once it has exited its exit code stands, and what it left running gets LEFTOVER_GRACE_SECONDS to end, then is named
+    on stderr and killed, since a leak can't be told from a service meant to stay (start one outside the gate). With stdout piped, a leftover
+    holding the pipe still keeps communicate() waiting. Where the processes can't
     be listed, completion means the check's group is empty, and a descendant that left the group isn't seen. The prefix's own exit is the
     check's, and one that can't be started at all (an OSError launching it) is refused, the check not run. The check's
     environment carries no GATEKEEPER_RUN_PREFIX, so a check nested in it runs behind none of its own."""
@@ -18533,6 +18538,22 @@ def run_check(
             if left:
                 raise may_run(f"after SIGKILL: pid {', '.join(str(p.pid) for p in left)}")
 
+        def name_leftovers() -> None:
+            """Say what the exited check left running; where it can't be listed, stop_step says so."""
+            with contextlib.suppress(job_helper.ListingError):
+                if left := job_helper.find_job_processes(record):
+                    # one line each, a `python -c` script's newlines included
+                    named = ", ".join(
+                        f"pid {p.pid} ({' '.join(p.command.split())[:200]})" for p in left
+                    )
+                    print(
+                        f"`{shlex.join(words)}` exited {step.returncode} and left processes running for"
+                        f" {LEFTOVER_GRACE_SECONDS:g} s, stopped now: {named}; start a service meant to outlive"
+                        " the check outside the gate",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
         try:
             try:
                 step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
@@ -18561,9 +18582,10 @@ def run_check(
                 if not reaped():
                     raise may_run(f"the check itself (pid {step.pid}) did not end") from None
                 return TIMED_OUT, SPENT
-            if not job_helper.wait_for_group_exit(record, deadline=deadline, reap=False):
+            grace = time.monotonic() + LEFTOVER_GRACE_SECONDS
+            if not job_helper.wait_for_group_exit(record, deadline=grace, reap=False):
+                name_leftovers()
                 stop_step()
-                return TIMED_OUT, SPENT
         except BaseException as failed:
             if record is not None:
                 try:
