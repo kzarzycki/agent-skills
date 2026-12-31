@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.239 - 2026-12-31
+
+- `gate-record`, `check merge`, `record verdict` and `land` list origin's gate records once per evaluation and read them
+  through one `git cat-file --batch`, in place of a listing per step and a git process per record; `record verdict` and
+  `approve merge` judge the PR once, the hand-over to Mergify reusing that answer (#5747).
+
 ## 0.37.238 - 2026-12-31
 
 - No changes in this package; bumped in lockstep.
