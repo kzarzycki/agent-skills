@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.238 - 2026-12-31
+
+- A lead's `Impl:` line and the loop's role files no longer put a private session host on a public repository (#5741): the link is `/c/<session id>` there, which `LOOP_SESSION_URL` now takes too.
+
 ## 0.37.237 - 2026-12-30
 
 - `claim` posts no private or tailnet host on a repository the forge does not say is private (#5739): `Session:`, `From:`, `Owner:` and the `Session` field hold `/c/<session id>`, which still matches the claiming session.
