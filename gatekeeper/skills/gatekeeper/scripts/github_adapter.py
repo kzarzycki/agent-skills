@@ -2052,8 +2052,15 @@ def commit_checks(ref: str) -> dict[str, dict[str, Any]]:
 
 
 def job_log(job: int) -> str:
-    """An Actions job's log, by its id, which is its check run's."""
-    return gh("api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs")
+    """An Actions job's log, by its id, which is its check run's. gh >= 2.108 prints a log holding terminal escapes only
+    with `--allow-escape-sequences`, which an older gh refuses as an unknown flag."""
+    path = f"repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs"
+    try:
+        return gh("api", path, "--allow-escape-sequences")
+    except subprocess.CalledProcessError as exc:
+        if "unknown flag: --allow-escape-sequences" not in (exc.stderr or ""):
+            raise
+        return gh("api", path)
 
 
 def flaky_issue_ids() -> set[str]:
