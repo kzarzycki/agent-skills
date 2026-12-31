@@ -38,21 +38,14 @@ def test_a_verdict_that_completes_the_proofs_is_judged_once_and_queued(
     judged: list[int],
     hub: Hub,
     tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     head = risky(reviewed, 7, reviews=())
     assert go(7, head) == 0
     assert judged == [7]
     judged.clear()
-    capsys.readouterr()
     assert approvals.main(["record", "verdict", "7", str(report(tmp_path, head))]) == 0
     assert judged == [7]
     assert land_statuses(hub, head) == [("success", f"Queued for Mergify at {head}")]
-    assert "every proof holds" not in [
-        line.split(": ", 1)[-1]
-        for line in capsys.readouterr().out.splitlines()
-        if "is success on" not in line
-    ]
 
 
 def test_a_verdict_that_leaves_a_gap_is_judged_once_and_says_the_gap(
@@ -68,6 +61,22 @@ def test_a_verdict_that_leaves_a_gap_is_judged_once_and_says_the_gap(
     assert lines[-1] == "PR #7 is not queued: what is missing is above"
     assert any("waits for an approver's go" in line for line in lines[:-1] if "`" not in line[:12])
     assert "loop:queued" not in labels_of(reviewed, 7)
+
+
+def test_a_reused_answer_prints_what_the_gate_did_and_no_pass_line(
+    reviewed: dict[str, Any],
+    judged: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    reviewed["opened"](7, {"7.txt": "7\n"})
+    monkeypatch.setattr(approvals, "flag", lambda *_a: ["a line flag returns"])
+    monkeypatch.setattr(approvals, "landing", lambda *_a, **_k: (0, False))
+    approvals.hand_over(7)
+    assert judged == [7]
+    status, *rest = capsys.readouterr().out.splitlines()
+    assert status.endswith(": PR #7: every proof holds")  # the status's own description
+    assert rest == ["a line flag returns"]
 
 
 def test_a_refused_status_still_hands_its_answer_over(
