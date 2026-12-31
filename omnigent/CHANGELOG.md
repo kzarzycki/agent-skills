@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.238 - 2026-12-31
+
+- A lead's `AGENT_SIGNATURE` line says `· Session: /c/<session id>` where the server's host is private and GitHub does not say the workspace's repository is private (#5741).
+
 ## 0.37.237 - 2026-12-30
 
 - A cloud session reports its `gh_quota.py counts` tally only in its final session message or local report file, never in a GitHub PR comment, review body or issue comment, since the tally names the VM, command lines and sessions (#5733).
