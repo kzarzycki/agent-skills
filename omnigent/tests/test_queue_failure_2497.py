@@ -222,7 +222,10 @@ def test_another_job_log_failure_is_not_retried(why: str) -> None:
 
 
 def test_the_record_reads_each_job_log_with_the_flag() -> None:
-    gh, asked = FakeGh({job: "" for _, _, job in QF.queue_comment(CASES["2449"]["comment"])["checks"]}), []
+    gh, asked = (
+        FakeGh({job: "" for _, _, job in QF.queue_comment(CASES["2449"]["comment"])["checks"]}),
+        [],
+    )
 
     def spy(*args: str, stdin: str | None = None) -> str:
         asked.append(args)
