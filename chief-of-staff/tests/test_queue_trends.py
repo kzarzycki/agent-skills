@@ -137,3 +137,32 @@ def test_the_repositories_come_from_the_values_file(hub, capsys, tmp_path, monke
     assert capsys.readouterr().out.startswith("o/r: ")
     (tmp_path / "cos.yml").write_text("queue_duty: []\n")
     assert qt.main(["--home", str(tmp_path)]) == 2
+
+
+@pytest.mark.parametrize("old_gh", [False, True])
+def test_a_job_log_is_read_with_the_escapes_flag_unless_gh_lacks_it(hub, monkeypatch, old_gh):
+    hub.entry(1, "t::a")
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if old_gh and "--allow-escape-sequences" in args:
+            raise qt.OA.Fail("unknown flag: --allow-escape-sequences")
+        return hub.gh(*args)
+
+    monkeypatch.setattr(qt.OA, "gh", gh)
+    assert qt.read("o/r", NOW)["1"]["tests"] == ["t::a"]
+    assert ["--allow-escape-sequences" in c for c in calls] == ([True, False] if old_gh else [True])
+
+
+def test_a_job_log_that_fails_otherwise_is_not_retried(hub, monkeypatch):
+    hub.entry(1, "t::a")
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        raise qt.OA.Fail("HTTP 403")
+
+    monkeypatch.setattr(qt.OA, "gh", gh)
+    assert qt.read("o/r", NOW)["1"]["tests"] == []
+    assert len(calls) == 1
