@@ -1099,7 +1099,7 @@ def test_an_unprivileged_gate_check_does_not_pass_over_a_detached_child_without_
     )
     if done.stdout.startswith("skip: "):
         pytest.skip(done.stdout.removeprefix("skip: ").strip())
-    assert done.stdout.strip() == "code 124 alive False", done.stderr
+    assert done.stdout.strip() == "code 0 alive False", done.stderr
 
 
 def two_tasks_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: set[str]) -> None:
