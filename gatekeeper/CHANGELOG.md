@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.240 - 2026-12-31
+
+- A check whose command has exited no longer waits for a process it left running until `timeouts.run`, or for ever with
+  none set: `local-ci`, `affected-tests` and `shards --record` give it 5 seconds, name it on stderr, kill it and
+  report the command's own exit code, never a timeout. A service a step starts for later
+  steps is ended too: start it outside the gate (#5723).
+
 ## 0.37.239 - 2026-12-31
 
 - `gate-record`, `check merge`, `record verdict` and `land` list origin's gate records once per evaluation and read them
