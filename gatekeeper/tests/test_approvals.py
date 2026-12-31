@@ -6886,13 +6886,12 @@ def test_a_record_branch_with_no_committer_or_unreadable_says_why_it_was_rejecte
     real = approvals.git
 
     def no_fetch(*args: str) -> str:
-        if args[:2] == ("cat-file", "-e"):
-            raise subprocess.CalledProcessError(1, "git")
         if args[0] == "fetch":
             raise subprocess.CalledProcessError(128, "git", stderr="fatal: the remote hung up\n")
         return real(*args)
 
     monkeypatch.setattr(approvals, "git", no_fetch)
+    monkeypatch.setattr(approvals, "_has_local_commit", lambda _commit: False)
     why.clear()
     assert approvals.reusable(head, why=why) is None
     assert why == [
