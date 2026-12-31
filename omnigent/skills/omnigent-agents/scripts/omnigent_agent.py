@@ -1966,7 +1966,7 @@ The owner authorized this task; do it now, without asking for a go-ahead. This i
 Your checkout is a clone of the branch checked out in the workspace this session started from, which need not be PR #{pr}'s branch; `git fetch origin pull/{pr}/head` gets the PR's.
 Read issues and PRs through REST too, since GraphQL answers 403 here: `gh api repos/{{owner}}/{{repo}}/issues/<n>` and `.../pulls/<n>`, never `gh issue view` or `gh pr view`; resolving a review thread is GraphQL only, so leave it to the lead.
 Push your commits to the `claude/…` branch this session started on, and nowhere else; your report names that branch and its head SHA, and the lead merges it into the PR.
-Your final report is one comment on PR #{pr}, posted once, when done, through REST: write it to a file, then `gh api repos/{{owner}}/{{repo}}/issues/{pr}/comments -F body=@<file> --jq .html_url` (`gh pr comment` goes through GraphQL too). Keep progress notes elsewhere, since that comment is read as your answer. It names no host or path outside a full Omnigent session link (`https://<server>/c/<id>`, which it may post), since the PR may be public.
+Your final report is one comment on PR #{pr}, posted once, when done, through REST: write it to a file, then `gh api repos/{{owner}}/{{repo}}/issues/{pr}/comments -F body=@<file> --jq .html_url` (`gh pr comment` goes through GraphQL too). Keep progress notes elsewhere, since that comment is read as your answer. It names no host or path, since the PR may be public: a session is `/c/<id>`, with its server only on a repository GitHub says is private or for a public host.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
 A file under `tmp/loop/` that your report names (a repro, a log) goes in that comment too, since your files never reach the lead's host: a line `<!-- file: tmp/loop/<name> -->`, then the file in a fenced block (a fence longer than any it holds). A comment holds at most 65,536 characters: a file that would pass that goes as its last lines that fit, marked `<!-- file: tmp/loop/<name> (last lines) -->`.
 Demo: for a user-visible change, state in the report the command you ran and its output (or a recording of it); otherwise say `Demo: none`, since a reviewer judges a visible change without checking out the branch.
@@ -1982,7 +1982,7 @@ When done, reply with only the comment's URL. If posting fails (the session's to
 HELD_POST = (
     "Your final report is one comment on PR #{pr}, which you don't post: reply with the line `{unposted}`, then the"
     " comment body verbatim, and it is checked and posted for you."
-    " It names no host or path outside a full Omnigent session link (`https://<server>/c/<id>`, which it may post), since the PR may be public."
+    " It names no host or path, since the PR may be public: a session is `/c/<id>`, with its server only on a repository GitHub says is private or for a public host."
 )
 # The report paragraph is one line, so a sentence added after it survives the swap.
 SELF_POSTED = re.compile(r"Your final report is one comment on PR #\{pr\}, posted once[^\n]*")
@@ -2557,6 +2557,30 @@ def pr_repo(
         raise Fail(
             f"--pr {pr}: no repository to read it from ({e}); name it as --pr owner/repo#{pr}"
         ) from e
+
+
+def lead_link(og: Omnigent, sid: str, workspace: str | Path | None, host_id: str | None) -> str:
+    """Session ``sid``'s link for a lead's signature line, which the lead copies into its PR body: `/c/<id>`, with no
+    server, where the server's host is private (gatekeeper.private_link) and GitHub does not say the workspace's
+    repository is private, since what a public one shows stays in its edit history (#5741). Anything unread counts as
+    private host, public repository."""
+    link = f"{og.base}/c/{sid}"
+    try:
+        if not gatekeeper_module("a lead's session link").private_link(link):
+            return link
+        _, _, local, far = pr_where(og, 0, workspace, host_id)
+        if local:
+            slug = repo_slug(Path(workspace)) if workspace else repo_slug()
+        else:
+            slug = pr_repo(0, workspace, local, far)
+        if gh("api", f"repos/{slug}", "--jq", ".private").strip() == "true":
+            return link
+    except Fail as e:
+        print(
+            f"repository visibility not read, so {sid} is named without a server: {e}",
+            file=sys.stderr,
+        )
+    return f"/c/{sid}"
 
 
 def pr_where(
@@ -9212,7 +9236,9 @@ def start(
             )
         # a lead's signature carries its session (`Impl: <signature> · Session: <link>`), so the one line it copies into
         # its PR body names the session behind the PR (#2825), a convention nothing gates on (#4679)
-        named = f" · Session: {og.base}/c/{sid}" if top_level and not pr else ""
+        named = (
+            f" · Session: {lead_link(og, sid, workspace, host_id)}" if top_level and not pr else ""
+        )
         full = f"AGENT_SIGNATURE={sig}{named}\n" + body
         text = message(full)
         if by_file:
