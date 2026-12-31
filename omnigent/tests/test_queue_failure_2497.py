@@ -183,3 +183,51 @@ def test_a_noisy_log_still_leaves_a_record_under_the_size_limit() -> None:
     assert len(body) < 65536
     assert "- and 4950 more in the failing jobs' logs" in body
     assert QF.reported([body], "9")  # the once-per-comment marker survives the cut
+
+
+FLAG = "--allow-escape-sequences"
+
+
+def job_gh(errors: dict[bool, str]):
+    """``gh`` for one job log: a call whose flags hit ``errors`` fails with that message."""
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if message := errors.get(FLAG in args):
+            raise RuntimeError(message)
+        return "the log"
+
+    return gh, calls
+
+
+def test_job_log_passes_the_flag() -> None:
+    gh, calls = job_gh({})
+    assert QF.job_log(gh, "o/r", "7") == "the log"
+    assert calls == [("api", "repos/o/r/actions/jobs/7/logs", FLAG)]
+
+
+def test_an_older_gh_is_asked_once_more_without_the_flag() -> None:
+    gh, calls = job_gh({True: f"gh api failed: unknown flag: {FLAG}"})
+    assert QF.job_log(gh, "o/r", "7") == "the log"
+    assert [FLAG in c for c in calls] == [True, False]
+
+
+@pytest.mark.parametrize("why", ["HTTP 404", "HTTP 403", "rate limit", "error connecting"])
+def test_another_job_log_failure_is_not_retried(why: str) -> None:
+    gh, calls = job_gh({True: f"gh api repos/o/r/actions/jobs/7/logs {FLAG}: {why}"})
+    with pytest.raises(RuntimeError, match=why):
+        QF.job_log(gh, "o/r", "7")
+    assert len(calls) == 1
+
+
+def test_the_record_reads_each_job_log_with_the_flag() -> None:
+    gh, asked = FakeGh({job: "" for _, _, job in QF.queue_comment(CASES["2449"]["comment"])["checks"]}), []
+
+    def spy(*args: str, stdin: str | None = None) -> str:
+        asked.append(args)
+        return gh(*args, stdin=stdin)
+
+    assert QF.write(env_of("2449"), spy, out=io.StringIO()) == 0
+    logs = [a for a in asked if a[-2].endswith("/logs")]
+    assert logs and all(a[-1] == FLAG for a in logs)
