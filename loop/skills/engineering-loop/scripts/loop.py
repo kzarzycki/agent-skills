@@ -72,6 +72,8 @@ SESSION_LINK_ENVS = ("LOOP_SESSION_URL", "OMNIGENT_SESSION_URL", "OMNIGENT_SESSI
 SESSION_LINK_FORM = re.compile(
     r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~-]+)*/c/[A-Za-z0-9_-]+"
 )
+# the form a public repository's brief and records give a private host's session (posted_link)
+HOSTLESS_FORM = re.compile(r"/c/[A-Za-z0-9_-]+")
 
 
 def valid_session_url(token: str | None) -> bool:
@@ -92,12 +94,12 @@ def valid_session_url(token: str | None) -> bool:
 
 
 def session_links() -> list[str]:
-    """Each session link this run was given, `<server>/c/<session id>` without a trailing slash, in SESSION_LINK_ENVS
-    order: every variable that holds a link of the right form. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
+    """Each session link this run was given, `<server>/c/<session id>` or the hostless `/c/<session id>` (#5741),
+    without a trailing slash, in SESSION_LINK_ENVS order: every variable that holds a link of the right form. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
     it names the root of the session tree, a manager when the lead was started under it, so a claim built on it
     would credit the manager with the lead's work (#4287)."""
     given = (os.environ.get(name, "").strip().rstrip("/") for name in SESSION_LINK_ENVS)
-    return [link for link in given if SESSION_LINK_FORM.fullmatch(link) and valid_session_url(link)]
+    return [link for link in given if HOSTLESS_FORM.fullmatch(link) or valid_session_url(link)]
 
 
 def session_link() -> str | None:
