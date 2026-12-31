@@ -117,7 +117,20 @@ AUTOUSE = (
     "green_base",
     "no_asks",
     "recorded_alone",
+    "current_checkout",
 )
+
+
+@pytest.fixture
+def current_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scripts under test read as up to date: a merge to `gatekeeper.py` while a suite runs would otherwise make
+    `main()` warn, and refuse under `pack_staleness: refuse` (#5763). pack_behind still probes every other path."""
+    real = approvals.pack_behind
+    monkeypatch.setattr(
+        approvals,
+        "pack_behind",
+        lambda script: None if str(script) in approvals.RUNNING else real(script),
+    )
 
 
 @pytest.fixture
@@ -407,6 +420,7 @@ __all__ = [
     "checkout",
     "cloud",
     "committed",
+    "current_checkout",
     "gate",
     "gate_faked",
     "gated",
