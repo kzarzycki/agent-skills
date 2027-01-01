@@ -13,6 +13,7 @@ permissions:
 concurrency:
   group: hierarchy-repair
   cancel-in-progress: false
+  queue: max
 
 jobs:
   repair:

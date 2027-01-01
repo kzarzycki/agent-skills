@@ -204,6 +204,7 @@ def test_workflow_and_pack_template_trigger_on_issue_open() -> None:
         assert data["permissions"]["issues"] == "write"
         assert data["concurrency"]["group"] == "hierarchy-repair"
         assert data["concurrency"]["cancel-in-progress"] is False
+        assert data["concurrency"]["queue"] == "max"
 
 
 def test_parse_part_of_ignores_comments_inline_code_tilde_fences_and_self_link() -> None:
@@ -386,11 +387,11 @@ def test_main_runs_through_stub_gh_on_path(
         "if args == ['api', 'repos/{owner}/{repo}/issues/20']:\n"
         "    print(json.dumps({'id': 2002, 'number': 20, 'state': 'open', 'body': 'Part of #7', 'labels': []}))\n"
         "elif args == ['api', 'repos/{owner}/{repo}/issues/20/parent']:\n"
-        "    sys.exit(1)\n"
+        "    print('gh: Not Found (HTTP 404)', file=sys.stderr); sys.exit(1)\n"
         "elif args == ['api', 'repos/{owner}/{repo}/issues/7']:\n"
         "    print(json.dumps({'id': 700, 'number': 7, 'state': 'open', 'body': '', 'labels': [{'name': 'epic'}], 'sub_issues_summary': {'total': 12, 'completed': 3}}))\n"
         "elif args == ['api', 'repos/{owner}/{repo}/issues/7/parent']:\n"
-        "    sys.exit(1)\n"
+        "    print('gh: Not Found (HTTP 404)', file=sys.stderr); sys.exit(1)\n"
         "elif 'POST' in args and 'sub_issues' in args[3]:\n"
         "    pass\n"
         "else:\n"
@@ -417,3 +418,42 @@ def test_main_runs_through_stub_gh_on_path(
         "sub_issue_id=2002",
         "--silent",
     ] in logged
+
+
+def test_part_of_dry_run_does_not_link() -> None:
+    client = FakeTracker(
+        {
+            7: _issue(7, labels=["epic"], sub_issues_total=3),
+            10: _issue(10, body="Part of #7"),
+        }
+    )
+    res = hr.repair_issue(10, client, DEFAULT_SETTINGS, dry_run=True)
+    assert res.action == "linked_part_of"
+    assert res.parent == 7
+    assert client.links == []
+
+
+def test_gh_rest_client_propagates_non_404_errors_and_handles_404() -> None:
+    import subprocess
+
+    def gh_502_issue(*args: str) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Bad Gateway (HTTP 502)")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        hr.repair_issue(10, hr.GhRestClient(gh_502_issue), DEFAULT_SETTINGS)
+
+    def gh_404_issue(*args: str) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+
+    res = hr.repair_issue(10, hr.GhRestClient(gh_404_issue), DEFAULT_SETTINGS)
+    assert res.action == "not_found"
+
+    def gh_502_parent(*args: str) -> str:
+        if args[-1].endswith("/parent"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", *args], stderr="gh: Bad Gateway (HTTP 502)"
+            )
+        return '{"id": 100, "number": 10, "state": "open", "labels": []}'
+
+    with pytest.raises(subprocess.CalledProcessError):
+        hr.GhRestClient(gh_502_parent).get_issue(10)

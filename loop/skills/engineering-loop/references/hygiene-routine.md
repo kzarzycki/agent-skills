@@ -16,10 +16,11 @@ Every creation tool works (`gh`, web form, Claude Desktop, `issue.py create [--p
 - leaves already-parented issues and roots (Goals, Standing Promises, triage-inbox containers) untouched;
 - links `Part of #<n>` natively when `#<n>` is a valid open parent under 100 total sub-issues;
 - otherwise links natively to the active **triage-inbox parent issue**, rolling over to a new inbox container before 100 total (open + closed) sub-issues.
+- **Workflow-created issues:** GitHub Actions does not trigger `issues: [opened]` for issues created with a workflow's own `GITHUB_TOKEN`, so automated workflows opening issues should pass `--parent <n>` or let the nightly report surface them.
 
 ## 3. Daily sorting from the nightly report
 
-Start each daily pass from the deterministic in-place report (`uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --issue <n>`, run nightly or on demand; never auto-closes issues or PRs):
+Start each daily pass from the deterministic in-place report (`uv run <gatekeeper>/scripts/hygiene_report.py [--issue <n>]`, scheduled nightly by `.github/workflows/hygiene-report.yml` — template `<gatekeeper>/hygiene-report.yml` — updating `hygiene.report_issue` when set and writing the job summary; never auto-closes issues or PRs):
 - **Empty the triage inbox:** move each item to the right parent Goal/Epic and set priority.
 - **Duplicates:** code may suggest candidates, never decides or refuses on creation; the sorting agent judges and merges duplicates.
 - **Parents nearing 100 total sub-issues:** warn early at ~50–60 total (open + closed); split into sub-epics well before 100.

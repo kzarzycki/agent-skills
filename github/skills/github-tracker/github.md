@@ -48,7 +48,9 @@ The rules it holds:
   moves it only when that one is wrong — an automated triage-inbox parent placed by
   `hierarchy-repair.yml` is always replaced when linking to the intended epic. To enable
   automatic repair on issue open, copy this skill's `hierarchy-repair.yml` into
-  `.github/workflows/hierarchy-repair.yml`.
+  `.github/workflows/hierarchy-repair.yml` (GitHub Actions does not trigger `issues: [opened]`
+  for issues opened with a workflow's own `GITHUB_TOKEN`; pass `--parent <n>` there or let the
+  nightly report surface them).
 - Write access, which `spec.auto`'s `sub-issue` asks of a sub-issue's author: GitHub's
   collaborator permission, `gh api 'repos/{owner}/{repo}/collaborators/<login>/permission' --jq .permission`,
   is `admin`, `maintain` or `write`. It covers access through a team, which an issue's

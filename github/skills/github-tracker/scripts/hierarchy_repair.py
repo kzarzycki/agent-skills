@@ -213,6 +213,11 @@ def _gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
 
+def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
+    text = f"{exc.stderr or ''}\n{exc.output or ''}"
+    return bool(re.search(r"\bHTTP 404\b|\b404\b|Not Found", text, re.IGNORECASE))
+
+
 class GhRestClient:
     """GitHub REST client backed by `gh api`."""
 
@@ -238,16 +243,21 @@ class GhRestClient:
     def get_issue(self, number: int) -> dict[str, Any] | None:
         try:
             raw = json.loads(self._gh("api", f"{REPO}/issues/{number}"))
-        except subprocess.CalledProcessError:
-            return None
+        except subprocess.CalledProcessError as exc:
+            if _is_not_found(exc):
+                return None
+            raise
         parent_number: int | None = None
         if "pull_request" not in raw:
             try:
                 parent_raw = json.loads(self._gh("api", f"{REPO}/issues/{number}/parent"))
                 if isinstance(parent_raw, dict) and isinstance(parent_raw.get("number"), int):
                     parent_number = parent_raw["number"]
-            except subprocess.CalledProcessError:
-                parent_number = None
+            except subprocess.CalledProcessError as exc:
+                if _is_not_found(exc):
+                    parent_number = None
+                else:
+                    raise
         return self._normalize(raw, parent_number)
 
     def list_inbox_issues(self, label: str) -> list[dict[str, Any]]:

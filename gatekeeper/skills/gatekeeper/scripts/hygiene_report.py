@@ -47,29 +47,18 @@ ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
 
 _HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+")
-_GOAL_MEASURE_HEADING_RE = re.compile(
-    r"(?i)^\s*#{1,6}\s*(?:measure|metric|success\s+metric|measured\s+by|kpi)\b"
+_BARE_FIELD_LABEL_RE = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?[A-Za-z][A-Za-z0-9 _/-]{0,30}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
 )
-_GOAL_MEASURE_FIELD_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:measure|metric|success\s+metric|measured\s+by|kpi)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
+_TABLE_SEP_RE = re.compile(r"^[\s:-]+$")
+_GOAL_MEASURE_KEYS = r"(?:measurement|measure|metrics?|success\s+metrics?|measured\s+by|kpis?)"
+_GOAL_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)"
+_PROMISE_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
+_PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turns\s+red)"
+_PROMISE_TITLE_RE = re.compile(
+    r"(?i)(?:^\s*\[?(?:standing\s+)?promise\]?(?:\s*[:\-—]|$)|\bstanding\s+promise\b)"
 )
-_GOAL_END_HEADING_RE = re.compile(
-    r"(?i)^\s*#{1,6}\s*(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)\b"
-)
-_GOAL_END_FIELD_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:end|done\s+when|closes?\s+when|target\s+date|exit\s+criteria)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
-)
-_PROMISE_LIMIT_HEADING_RE = re.compile(r"(?i)^\s*#{1,6}\s*(?:limit|slo|threshold|budget|ceiling)\b")
-_PROMISE_LIMIT_FIELD_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:limit|slo|threshold|budget|ceiling)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
-)
-_PROMISE_MEASUREMENT_HEADING_RE = re.compile(
-    r"(?i)^\s*#{1,6}\s*(?:measurement|measure|metric|measured\s+by|turns\s+red)\b"
-)
-_PROMISE_MEASUREMENT_FIELD_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:measurement|measure|metric|measured\s+by|turns\s+red)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
-)
-_PROMISE_TITLE_RE = re.compile(r"(?i)\bpromise\b")
+_STANDING_END_RE = re.compile(r"(?i)^(?:never|none|n/a|ongoing|standing|indefinite|no\s+end)\b")
 _EXEMPT_STALE_LABELS = frozenset(
     {
         "security",
@@ -95,7 +84,10 @@ _QUOTED_RE = re.compile(
     r"|`[^`\n]*`|<!--.*?-->",
     re.DOTALL | re.MULTILINE,
 )
-_CLOSING_RE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d+)\b")
+_CLOSING_RE = re.compile(
+    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+"
+    r"(?:(?:([\w.-]+/[\w.-]+))?#|https?://github\.com/([\w.-]+/[\w.-]+)/issues/)(\d+)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -238,10 +230,25 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
     return bool(_EXEMPT_STALE_TEXT_RE.search(text))
 
 
-def _has_field(body: str, heading_re: re.Pattern[str], field_re: re.Pattern[str]) -> bool:
-    """Return True when body has a non-empty inline/bold field or a heading with non-empty content."""
-    if field_re.search(body):
-        return True
+def _extract_field_value(body: str, keys_pattern: str) -> str | None:
+    """Return the first non-empty value for a field written inline, on the next line, under a heading, or in a table."""
+    inline_re = re.compile(
+        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(\S.*)$"
+    )
+    match = inline_re.search(body)
+    if match:
+        return match.group(1).strip()
+
+    table_re = re.compile(rf"(?im)^\s*\|\s*(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?\s*\|\s*([^|]+)\|")
+    for tmatch in table_re.finditer(body):
+        val = tmatch.group(1).strip()
+        if val and not _TABLE_SEP_RE.match(val):
+            return val
+
+    label_only_re = re.compile(
+        rf"(?i)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
+    )
+    heading_re = re.compile(rf"(?i)^\s*#{{1,6}}\s*{keys_pattern}\b")
     lines = body.splitlines()
     for idx, line in enumerate(lines):
         if heading_re.match(line):
@@ -249,8 +256,20 @@ def _has_field(body: str, heading_re: re.Pattern[str], field_re: re.Pattern[str]
                 if _HEADING_LINE_RE.match(nxt):
                     break
                 if nxt.strip():
-                    return True
-    return False
+                    return nxt.strip()
+        elif label_only_re.match(line):
+            for nxt in lines[idx + 1 :]:
+                if not nxt.strip():
+                    continue
+                if _HEADING_LINE_RE.match(nxt) or _BARE_FIELD_LABEL_RE.match(nxt):
+                    break
+                return nxt.strip()
+    return None
+
+
+def _has_field(body: str, keys_pattern: str) -> bool:
+    """Return True when body has a non-empty value for `keys_pattern`."""
+    return _extract_field_value(body, keys_pattern) is not None
 
 
 def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
@@ -263,9 +282,10 @@ def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
     if issue.get("number") in configured_goals:
         title = str(issue.get("title") or "")
         body = str(issue.get("body") or "")
+        end_val = _extract_field_value(body, _GOAL_END_KEYS)
+        has_finite_end = end_val is not None and not _STANDING_END_RE.match(end_val)
         if _PROMISE_TITLE_RE.search(title) or (
-            _has_field(body, _PROMISE_LIMIT_HEADING_RE, _PROMISE_LIMIT_FIELD_RE)
-            and not _has_field(body, _GOAL_END_HEADING_RE, _GOAL_END_FIELD_RE)
+            _has_field(body, _PROMISE_LIMIT_KEYS) and not has_finite_end
         ):
             return "promise"
         return "goal"
@@ -282,14 +302,14 @@ def evaluate_goal_governance(
     body = str(issue.get("body") or "")
     missing: list[str] = []
     if kind == "promise":
-        if not _has_field(body, _PROMISE_LIMIT_HEADING_RE, _PROMISE_LIMIT_FIELD_RE):
+        if not _has_field(body, _PROMISE_LIMIT_KEYS):
             missing.append("limit/SLO")
-        if not _has_field(body, _PROMISE_MEASUREMENT_HEADING_RE, _PROMISE_MEASUREMENT_FIELD_RE):
+        if not _has_field(body, _PROMISE_MEASUREMENT_KEYS):
             missing.append("measurement")
     else:
-        if not _has_field(body, _GOAL_MEASURE_HEADING_RE, _GOAL_MEASURE_FIELD_RE):
+        if not _has_field(body, _GOAL_MEASURE_KEYS):
             missing.append("measure")
-        if not _has_field(body, _GOAL_END_HEADING_RE, _GOAL_END_FIELD_RE):
+        if not _has_field(body, _GOAL_END_KEYS):
             missing.append("end")
 
     owner: str | None = issue.get("owner")
@@ -867,12 +887,25 @@ def update_report_issue(issue_number: int, markdown: str, runner: Any = _gh) -> 
     )
 
 
-def parse_closing_issue_numbers(body: str) -> list[int]:
-    """Return unique closing issue numbers referenced in a PR body outside code fences/spans/comments."""
+def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
+    text = f"{exc.stderr or ''}\n{exc.output or ''}"
+    return bool(re.search(r"\bHTTP 404\b|\b404\b|Not Found", text, re.IGNORECASE))
+
+
+def parse_closing_issue_numbers(body: str, *, repo: str | None = None) -> list[int]:
+    """Return unique closing issue numbers referenced in a PR body outside code fences/spans/comments.
+
+    Matches `#n`, `owner/repo#n`, and `https://github.com/owner/repo/issues/n`. When `repo` is given,
+    cross-repository references to a different `owner/repo` are ignored.
+    """
     cleaned = _QUOTED_RE.sub("", body or "")
+    target_repo = repo.strip().lower() if repo else None
     seen: list[int] = []
     for match in _CLOSING_RE.finditer(cleaned):
-        num = int(match.group(1))
+        ref_repo = match.group(1) or match.group(2)
+        if target_repo and ref_repo and ref_repo.lower() != target_repo:
+            continue
+        num = int(match.group(3))
         if num > 0 and num not in seen:
             seen.append(num)
     return seen
@@ -881,7 +914,11 @@ def parse_closing_issue_numbers(body: str) -> list[int]:
 def fetch_pr_closing_issues(pr_number: int, runner: Any = _gh) -> list[dict[str, Any]]:
     """Fetch a PR's closing issues and their native parent links via REST."""
     pr_raw = json.loads(runner("api", f"{REPO}/pulls/{pr_number}"))
-    numbers = parse_closing_issue_numbers(str(pr_raw.get("body") or ""))
+    base_repo = ((pr_raw.get("base") or {}).get("repo") or {}).get("full_name")
+    numbers = parse_closing_issue_numbers(
+        str(pr_raw.get("body") or ""),
+        repo=str(base_repo) if base_repo else None,
+    )
     issues: list[dict[str, Any]] = []
     for num in numbers:
         raw = json.loads(runner("api", f"{REPO}/issues/{num}"))
@@ -891,8 +928,11 @@ def fetch_pr_closing_issues(pr_number: int, runner: Any = _gh) -> list[dict[str,
                 parent_raw = json.loads(runner("api", f"{REPO}/issues/{num}/parent"))
                 if isinstance(parent_raw, dict) and isinstance(parent_raw.get("number"), int):
                     parent_number = parent_raw["number"]
-            except subprocess.CalledProcessError:
-                parent_number = None
+            except subprocess.CalledProcessError as exc:
+                if _is_not_found(exc):
+                    parent_number = None
+                else:
+                    raise
         issue_type = raw.get("type")
         issues.append(
             {

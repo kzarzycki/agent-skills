@@ -640,7 +640,7 @@ def test_f2_and_f5_fetch_snapshot_pagination_patch_body_config_issue_and_check_p
         "elif args == ['api', 'repos/{owner}/{repo}/issues/2']:\n"
         "    print(json.dumps({'number': 2, 'title': 'Orphan', 'labels': []}))\n"
         "elif args == ['api', 'repos/{owner}/{repo}/issues/2/parent']:\n"
-        "    sys.exit(1)\n"
+        "    print('gh: Not Found (HTTP 404)', file=sys.stderr); sys.exit(1)\n"
         "else:\n"
         "    sys.exit(2)\n",
         encoding="utf-8",
@@ -673,3 +673,246 @@ def test_f2_and_f5_fetch_snapshot_pagination_patch_body_config_issue_and_check_p
     assert hr.main(["--check-pr", "501", "--json"]) == 0
     check_payload = json.loads(capsys.readouterr().out)
     assert check_payload == {"pr": 501, "ok": True, "violations": []}
+
+
+def test_nightly_hygiene_report_workflow_and_template() -> None:
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel in (
+        ".github/workflows/hygiene-report.yml",
+        "gatekeeper/skills/gatekeeper/hygiene-report.yml",
+    ):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        triggers = data.get("on") or data.get(True)
+        assert triggers["schedule"]
+        assert "workflow_dispatch" in triggers
+        assert data["permissions"]["issues"] == "write"
+        assert "hygiene_report.py" in text
+
+
+def _issue(number: int, **overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "number": number,
+        "title": f"Issue {number}",
+        "body": "",
+        "state": "OPEN",
+        "updated_at": "2027-01-14T00:00:00Z",
+        "labels": [],
+        "parent_number": None,
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_size_cap_fallback_steps_individually() -> None:
+    # 1. Halving item_limit brings report under cap without shrinking titles to 80 chars
+    long_title = "T" * 100
+    many = [_issue(i, title=f"{long_title} {i}") for i in range(1, 25)]
+    rep_many = hr.analyze(many, [], approvals.HYGIENE_DEFAULTS, now=NOW)
+    full = hr.render_markdown(rep_many, max_chars=None)
+    # Pick a cap smaller than full (all 24 items) but large enough for 12 items with full 100-char titles
+    mid_cap = len(full) - 400
+    halved = hr.render_markdown(rep_many, max_chars=mid_cap, max_section_items=24)
+    assert len(halved) <= mid_cap
+    assert long_title in halved  # title_limit=80 was NOT triggered
+    assert "... and " in halved
+
+    # 2. title_limit=80 brings a 1-item-per-section report under cap without dropping to item_limit=0
+    huge_title = "X" * 240
+    one_huge = hr.analyze([_issue(1, title=huge_title)], [], approvals.HYGIENE_DEFAULTS, now=NOW)
+    at_1_full = hr.render_markdown(one_huge, max_chars=None)
+    at_1_short = hr._render_with_limit(one_huge, item_limit=1, title_limit=80)
+    cap_title = (len(at_1_full) + len(at_1_short)) // 2
+    assert len(at_1_short) <= cap_title < len(at_1_full)
+    md_title = hr.render_markdown(one_huge, max_chars=cap_title, max_section_items=1)
+    assert len(md_title) <= cap_title
+    assert "- #1 " in md_title  # item still shown, not dropped to item_limit=0
+    assert huge_title not in md_title
+
+    # 3. item_limit=0 brings report under cap without final hard-truncation notice
+    at_0 = hr._render_with_limit(one_huge, item_limit=0, title_limit=60)
+    cap_zero = (len(at_1_short) + len(at_0)) // 2
+    assert len(at_0) <= cap_zero < len(at_1_short)
+    md_zero = hr.render_markdown(one_huge, max_chars=cap_zero, max_section_items=1)
+    assert len(md_zero) <= cap_zero
+    assert "- #1 " not in md_zero
+    assert "_Report truncated to fit" not in md_zero
+
+    # 4. Final hard truncation adds notice when even item_limit=0 exceeds cap
+    md_final = hr.render_markdown(one_huge, max_chars=120, max_section_items=1)
+    assert len(md_final) <= 120
+    assert "_Report truncated to fit GitHub's issue body size limit._" in md_final
+
+
+def test_fetch_snapshot_paginates_prs() -> None:
+    def runner(*args: str) -> str:
+        query = next(a for a in args if a.startswith("query="))
+        cursor = next((a.split("=", 1)[1] for a in args if a.startswith("cursor=")), None)
+        if "issues(" in query:
+            return json.dumps(
+                {
+                    "data": {
+                        "repository": {
+                            "issues": {
+                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "nodes": [],
+                            }
+                        }
+                    }
+                }
+            )
+        if cursor is None:
+            return json.dumps(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequests": {
+                                "pageInfo": {"hasNextPage": True, "endCursor": "P1"},
+                                "nodes": [
+                                    {
+                                        "number": 10,
+                                        "title": "PR1",
+                                        "state": "OPEN",
+                                        "isDraft": False,
+                                        "updatedAt": "2027-01-14T00:00:00Z",
+                                        "mergeable": "MERGEABLE",
+                                        "reviewDecision": None,
+                                        "headRefName": "b1",
+                                        "labels": {"nodes": []},
+                                        "commits": {"nodes": []},
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                }
+            )
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {
+                                    "number": 11,
+                                    "title": "PR2",
+                                    "state": "OPEN",
+                                    "isDraft": False,
+                                    "updatedAt": "2027-01-14T00:00:00Z",
+                                    "mergeable": "MERGEABLE",
+                                    "reviewDecision": None,
+                                    "headRefName": "b2",
+                                    "labels": {"nodes": []},
+                                    "commits": {"nodes": []},
+                                }
+                            ],
+                        }
+                    }
+                }
+            }
+        )
+
+    _, prs = hr.fetch_snapshot(runner)
+    assert [p["number"] for p in prs] == [10, 11]
+
+
+def test_closing_refs_keywords_quoted_qualified_urls_and_check_pr_edge_cases() -> None:
+    import subprocess
+
+    body = (
+        "`Closes #1`\n"
+        "```\nFixes #2\n```\n"
+        "<!-- Resolves #3 -->\n"
+        "Implements #4\n"
+        "Fixes #10, fixed #11, resolve #12, resolved #13\n"
+        "Closes o/r#14 and closes https://github.com/o/r/issues/15\n"
+        "Closes other/repo#16\n"
+    )
+    assert hr.parse_closing_issue_numbers(body) == [10, 11, 12, 13, 14, 15, 16]
+    assert hr.parse_closing_issue_numbers(body, repo="o/r") == [10, 11, 12, 13, 14, 15]
+
+    # check_pr_closing_parents respects configured goals and kind:goal labels
+    def runner_roots(*args: str) -> str:
+        path = args[-1]
+        if path.endswith("pulls/7"):
+            return json.dumps({"body": "Closes o/r#50\nFixes https://github.com/o/r/issues/51"})
+        if path.endswith("issues/50"):
+            return json.dumps({"number": 50, "title": "Configured goal", "labels": []})
+        if path.endswith("issues/51"):
+            return json.dumps(
+                {"number": 51, "title": "Labeled goal", "labels": [{"name": "kind:goal"}]}
+            )
+        if path.endswith("/parent"):
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+        raise AssertionError(f"unexpected call: {args}")
+
+    cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["50"]}
+    assert hr.check_pr_closing_parents(7, cfg, runner_roots) == []
+
+    # 502 on /parent must raise instead of falsely reporting missing parent
+    def runner_502(*args: str) -> str:
+        if args[-1].endswith("pulls/8"):
+            return json.dumps({"body": "Closes #5"})
+        if args[-1].endswith("/parent"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", *args], stderr="gh: Bad Gateway (HTTP 502)"
+            )
+        return json.dumps({"number": 5, "title": "t", "labels": []})
+
+    with pytest.raises(subprocess.CalledProcessError):
+        hr.check_pr_closing_parents(8, approvals.HYGIENE_DEFAULTS, runner_502)
+
+
+def test_stale_exempt_reverse_leak_order_and_sub_issue_summary_children() -> None:
+    assert hr.is_stale_exempt(_issue(1, title="Handler leaked API token to stderr"))
+    # Parent with open children only in sub_issues_summary (not in issues list) is not stale
+    parent = _issue(
+        70,
+        labels=["epic"],
+        parent_number=1,
+        updated_at="2026-10-01T00:00:00Z",
+        sub_issues_total=3,
+        sub_issues_completed=1,
+    )
+    report = hr.analyze([parent], [], approvals.HYGIENE_DEFAULTS, now=NOW)
+    assert [i["number"] for i in report.stale_issues] == []
+
+
+def test_f18_goal_and_promise_wording_and_configured_kind_inference() -> None:
+    # Goal wording variants (Repro K)
+    for body in (
+        "## Measurement\np95\n## End\nQ2",
+        "## Success metrics\np95\n## End\nQ2",
+        "**Measure:** p95\n**End:** Q2",
+        "Measure:\n- p95\nEnd:\n- Q2",
+        "| Measure | p95 |\n| End | Q2 |",
+    ):
+        assert hr.evaluate_goal_governance(_issue(1, body=body), "goal").missing == ()
+
+    # Configured Promise/Goal disambiguation (Repro J + mutation tests)
+    cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["51"]}
+    for title, body, expected_kind, expected_missing in (
+        ("Uptime", "Limit: 99%\nMeasurement: probe", "promise", ()),
+        ("Uptime", "SLO: 99%\nMeasurement: probe\nEnd: never (standing)", "promise", ()),
+        ("Promise: uptime", "Limit: 99%\nMeasurement: probe\nEnd: never", "promise", ()),
+        ("Promise: uptime", "Measurement: probe", "promise", ("limit/SLO",)),
+        ("Ship the promise-based API", "Measure: p95\nEnd: Q2", "goal", ()),
+        ("Tighten latency", "Limit: 200ms\nMeasure: p95\nEnd: Q2", "goal", ()),
+        ("Uptime", "## Limit\n99%\n## Measurement\nprobe", "promise", ()),
+    ):
+        rep = hr.analyze(
+            [_issue(51, title=title, body=body, updated_at="2026-10-01T00:00:00Z")],
+            [],
+            cfg,
+            now=NOW,
+        )
+        assert rep.unparented_issues == []
+        assert rep.stale_issues == []
+        assert len(rep.goal_governance) == 1
+        assert rep.goal_governance[0].kind == expected_kind
+        assert rep.goal_governance[0].missing == expected_missing

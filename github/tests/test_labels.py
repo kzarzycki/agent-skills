@@ -227,3 +227,9 @@ def test_create_only_still_updates_a_listed_label_whose_colour_differs() -> None
     assert ("update", "kind:chore", colour, text) in actions
     assert not any(verb in ("rename", "fold") for verb, *_ in actions)
     assert unlisted == []
+
+
+def test_hierarchy_kind_labels_are_loop_labels() -> None:
+    for name in ("kind:goal", "kind:promise", "kind:epic"):
+        assert name in labels.LOOP_LABELS
+        assert name in labels.wanted(TRACKER)
