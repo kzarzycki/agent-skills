@@ -1633,7 +1633,7 @@ def review(
 
 # the lines a reader of the comment needs in view: the verdict, as omnigent_agent.py's verdict_outcome reads them
 VERDICT_LINES = re.compile(
-    r"^(?:Head|VERDICT|SATISFIED|Risk|Logic change|Behaviour change):.*$", re.MULTILINE
+    r"^(?:Head|VERDICT|SATISFIED|Risk|Door|Logic change|Behaviour change):.*$", re.MULTILINE
 )
 
 

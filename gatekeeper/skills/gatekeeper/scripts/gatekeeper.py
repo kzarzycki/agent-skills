@@ -57,6 +57,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -131,6 +132,11 @@ NO_BEHAVIOUR = re.compile(r"no[ \t]*\([ \t`]*([^\s`][^`]*?)[ \t`]*\)\.?", re.IGN
 # the record a fresh session it started pushed
 RERUN_VAR = "LOOP_RERUN"
 RERUN_LINE = "Rerun"
+# the verdict line by which a verifier says whether the merge can be walked back, `Door: one-way` or `Door: two-way`
+# beside its `Risk:` line (one_way, #5774): a field of its own, since a `Risk:` reason may only mention the rule
+DOOR = "Door"
+# what such a line may say: one door, and a reason after a dash, a colon, a comma or in brackets
+DOOR_SAID = re.compile(r"(one|two)-way(?:[ \t]*[—–:;,.(-].*)?", re.IGNORECASE)
 # the candidate record the launcher writes at verifier start (`<report>.harnesses`): each harness (and model) of the
 # loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
 # `verifier.cross_family: preferred` checks which other-family candidates could not run (#3132, #4038, #5171)
@@ -2450,6 +2456,77 @@ def terms(
         # spec_hold() read the paths and labels before the build; the verdict comes after it
         for name in reversed(verified):
             yield name, True, f"it matches a risk rule (verifier): {why}"
+    if why := one_way(pull):
+        yield one_way_level(loop), True, why
+
+
+# the level a one-way change rates, `critical`, whatever the policy's rules say of it (one_way_level)
+CRITICAL = DEFAULT_LEVELS[-1]["name"]
+
+
+def one_way_level(loop: str | None) -> str:
+    """The level a one-way change rates: `critical`, or the highest level of a table that names none."""
+    table = levels(loop)
+    return CRITICAL if CRITICAL in table else list(table)[-1]
+
+
+def said_door(body: str) -> str | None:
+    """The value of the last `Door:` field a verifier's posted report shows (pr_lint.doors, outside its fold), or None
+    when it has none."""
+    found: list[str] = pr_lint.doors(folding.visible(body))
+    return found[-1] if found else None
+
+
+def verifier_doors(pull: dict[str, Any]) -> list[tuple[str, str]] | str:
+    """What the newest verifier report that has a `Door:` field says there, each as where it stands and its value: a
+    PR review (passes), or an issue comment headed as one by an account whose review would count (trusted). A later
+    report without the field says nothing of the door, so it takes nothing back; a mixed PR's two verifiers share a pass
+    and both count. A string names why no report can be read."""
+    found = passes(pull)
+    if isinstance(found, str):
+        return found
+    said = [
+        (
+            lines["At"],
+            (commit, number),
+            f"the verifier's pass {number} on {commit[:7]}",
+            lines[DOOR],
+        )
+        for commit, number, lines in found
+        if DOOR in lines
+    ]
+    for note in notes(pull):
+        heading = PASS.match(note["body"] or "")
+        if heading and trusted(pull, note) and (door := said_door(note["body"])) is not None:
+            number = int(heading[2])
+            where = f"the verifier's pass {number}, in a comment,"
+            said.append((note.get("createdAt") or "", ("", number), where, door))
+    said.sort(
+        key=lambda one: one[0]
+    )  # ISO 8601 in UTC, so it orders as text; posting order within one time
+    return [(where, door) for _, key, where, door in said if key == said[-1][1]]
+
+
+def one_way(pull: dict[str, Any]) -> str | None:
+    """Why the merge of this PR can't be walked back (#5774), or None: its body's `Door:` names `one-way`
+    (pr_lint.says_one_way), or the newest verifier report with a `Door:` field says anything but `two-way`. Fail-closed:
+    a body or a report that can't be read counts as one-way. A bot's body is not asked, as pr_lint asks none of it; what a
+    verifier says of a bot's PR counts."""
+    if not is_bot(pull.get("author")):
+        if (body := pull.get("body")) is None:
+            return "its body could not be read, so neither could its `Door:`"
+        if pr_lint.says_one_way(body):
+            return "its body says `Door: one-way`"
+    found = verifier_doors(pull)
+    if isinstance(found, str):
+        return f"the gate can't read the verifier's `Door:` line: the PR {found}"
+    for where, door in found:
+        said = DOOR_SAID.fullmatch(door)
+        if said is None:
+            return f"{where} has a `Door:` line that says neither `one-way` nor `two-way`"
+        if said[1].lower() == "one":
+            return f"{where} says `Door: one-way`"
+    return None
 
 
 def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
@@ -2543,6 +2620,16 @@ def stated_parts(label: list[str], said: str | None) -> list[str]:
 
 
 def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> Rated:
+    """The change's level and what its merge needs, as its terms rate it (rated_by_terms); a one-way change (one_way)
+    rates `critical` at the least with no label, and its merge needs an approval whatever its level's `merge` says."""
+    rated = rated_by_terms(pull, issues, loop)
+    if (why := one_way(pull)) is None:
+        return rated
+    level = max((rated.level, one_way_level(loop)), key=list(levels(loop)).index)
+    return Rated(level, why, "approval", level, why)
+
+
+def rated_by_terms(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> Rated:
     """The change's level (terms) and what its merge needs (merge_for), the strictest any term asks; a change no term
     raises rates the lowest level and takes its `merge`."""
     table = levels(loop)
@@ -3107,6 +3194,12 @@ def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = Fa
     if (verdict := judged(pull, loop)) and verdict in why:
         body = f"{flagged_note(loop)}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
         failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
+    elif why == one_way(pull):
+        body = (
+            f"{flagged_note(loop)}, since {why}. It comes off once the PR's `Door:` and the newest verifier report's"
+            " no longer say `one-way`.\n"
+        )
+        failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
     else:
         body = f"`{tag}` added, since {why}.\n"
         failed = f"{where}: could not comment why `{tag}` was added ({why})"
@@ -3331,9 +3424,13 @@ def unflag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     except subprocess.CalledProcessError as exc:
         return [f"{where}: could not remove `{tag}` ({(exc.stderr or '').strip() or exc})"]
     pull["labels"] = unlabelled["labels"]
-    return [
-        f"{where}: removed the `{tag}` the gate added, since the verifier now judges the risk low"
-    ]
+    flags = [note["body"] for note in notes(pull) if note["body"].startswith(flagged_note(loop))]
+    why = (
+        f"nothing says `{DOOR}: one-way` any more"
+        if f"`{DOOR}:" in flags[-1]
+        else "the verifier now judges the risk low"
+    )
+    return [f"{where}: removed the `{tag}` the gate added, since {why}"]
 
 
 def hold_verb(number: int, release: bool = False, why: str = "") -> int:
@@ -4825,11 +4922,16 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     anyone can review a public repo, and a colleague (or their agent) verifying someone else's PR posts as themself.
     A verifier's newest review on a commit and pass replaces its earlier ones there (kin), since one that parked on a
     question rewrites its verdict in the same pass; a mixed PR's two families both stay. A string names why none can
-    be read."""
+    be read. `Door` is the last `Door:` field of the review's visible part, read by pr_lint's parser (doors)."""
     reviews = pull["reviews"]
     if (reviews.get("totalCount") or 0) > len(reviews["nodes"]):
         return f"has more than {len(reviews['nodes'])} reviews: the gate reads one page"
-    found = [review for review in reviews["nodes"] if PASS.match(review.get("body") or "")]
+    found = [
+        review
+        for review in reviews["nodes"]
+        # a review its author has not submitted is theirs alone to see, and no verdict yet
+        if review.get("state") != "PENDING" and PASS.match(review.get("body") or "")
+    ]
     # the lines read, plus the heading's family
     trusted = {(pull.get("author") or {}).get("login"), viewer() if found else None} - {None}
     others = {(review.get("author") or {}).get("login") for review in found} - trusted - {None}
@@ -4852,6 +4954,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                     if key.strip() in ("VERDICT", "SATISFIED", "Risk", LOGIC, RERUN_LINE)
                 },
                 **({NOT_RUN: "\n".join(unrun)} if (unrun := not_run(review["body"])) else {}),
+                **({DOOR: door} if (door := said_door(review["body"])) is not None else {}),
                 **{
                     key.strip(): value.strip()
                     for key, _, value in (
@@ -7058,8 +7161,12 @@ def outside_holds(pull: dict[str, Any], loop: str | None) -> list[str]:
     """What holds a PR outside the loop (outside) at `check merge`: a risk term (terms: `risk:high`, a risk rule's
     `paths`, `labels` or `always`, a critical path) until a person adds `approved:merge` after the head's last push
     (merge_label_gap), since the team's risk rules hold a person's PR too and people don't run `approve merge`.
-    None: `check merge` exits OUTSIDE."""
-    term = next(terms(pull, closing_issues(pull), loop), None)
+    A one-way change waits for its explicit yes instead (one_way_waits), which no label is. None: `check merge` exits
+    OUTSIDE."""
+    if waiting := one_way_waits(pull, loop):
+        return waiting
+    door = one_way(pull)
+    term = next((t for t in terms(pull, closing_issues(pull), loop) if t[2] != door), None)
     if term is None:
         return []
     held = (
@@ -7531,7 +7638,10 @@ def go_waits(
     into a feature branch the `approved:merge` label, added by an approver after the head's push, counts too.
     `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `approval`, by
     default a path the top `risk.levels` rule names, takes an approver's go on the head, into any branch, and no label.
+    A one-way change takes an approver's explicit yes on exactly this head, and nothing in its place (one_way_waits).
     """
+    if one_way(pull):
+        return one_way_waits(pull, loop)
     where, found = f"PR #{pull['number']}", []
     rated = rating(pull, issues, loop)
     if rated.merge == "gates":
@@ -7816,21 +7926,30 @@ def public_repo() -> bool:
 
 class Provenance(NamedTuple):
     """How an approval was given: `voice`, the sentence a person reads atop its record, and `given`, the record's
-    `Given:` value. It informs a reader and decides nothing: `By: owner` and the comment's author do."""
+    `Given:` value. It informs a reader and decides nothing, but for the id a one-way approval names (approval_id):
+    `By: owner` and the comment's author do."""
 
     voice: str
     given: str
 
 
-def provenance(question_id: str | None = None) -> Provenance:
-    """How the approval being recorded was given, read from what this process can see (#5304): a question card, an agent
-    session, else a person's terminal. A card counts as verified only when the ask store's adapter reads it
-    `answered`; any other status it reads is refused, and a card nothing here can read is said to be unverified. An
+# an id that names itself a chat message's
+MESSAGE_ID = re.compile(r"(?:msg|message)(?![A-Za-z])", re.IGNORECASE)
+
+
+def provenance(question_id: str | None = None, answer: bool = False) -> Provenance:
+    """How the approval being recorded was given, read from what this process can see (#5304): the id of the question,
+    card or message it was given on, the person's quoted `answer`, an agent session, else a person's terminal. How a
+    question is shown is the asking tool's own choice, so none of the four is required (#5774). An id is verified, and
+    called a card, only when the ask store's adapter reads that card `answered`; any other status it reads is refused,
+    and an id nothing here can read is recorded as given in a session, unverified: both count. An
     agent session is never said to act on a delegation, which nothing here can tell from the person's own word. A
     session is named only on a private repository, and never by a link to a private host (#5680)."""
     if question_id is not None:
         if not QUESTION_ID.fullmatch(question_id):
-            raise Refused(f"--question-id {question_id!r} is no question card's id")
+            raise Refused(
+                f"--question-id {question_id!r} is no id: letters, digits, `.`, `_` and `-`, at most 128"
+            )
         card = ask_py("card", question_id)
         status = "unchecked" if card is None else str(card.get("status") or "unknown")
         if status not in ("answered", "unchecked"):
@@ -7838,8 +7957,14 @@ def provenance(question_id: str | None = None) -> Provenance:
                 f"question card {question_id} is `{status}`, not `answered`: only the owner's own answer on it is their"
                 " word, so nothing is recorded"
             )
-        checked = "verified" if status == "answered" else "unverified"
-        return Provenance("Approved by the owner on a card.", f"card {question_id} ({checked})")
+        if status == "answered":
+            return Provenance("Approved by the owner on a card.", f"card {question_id} (verified)")
+        kind, voice = (
+            ("message", "Approved by the owner in a message.")
+            if MESSAGE_ID.match(question_id)
+            else ("answer", "Approved by the owner in an answer.")
+        )
+        return Provenance(voice, f"{kind} {question_id} (given in a session, unverified)")
     runner = ask_py("session") or {}
     if runner.get("agent") or any(os.environ.get(name) for name in AGENT_ENVS):
         named = [os.environ.get("LOOP_SESSION_URL", ""), str(runner.get("name") or "")]
@@ -7849,9 +7974,15 @@ def provenance(question_id: str | None = None) -> Provenance:
         )
         if session and public_repo():
             session = ""
+        tail = f" ({session})" if session else ""
+        if answer:
+            return Provenance(
+                "Approved by the owner in an answer.",
+                f"answer, given in a session, unverified{tail}",
+            )
         return Provenance(
-            "Recorded by an agent session, with no card.",
-            "agent, no card" + (f" ({session})" if session else ""),
+            "Recorded by an agent session, with no answer quoted.",
+            f"agent, no answer quoted{tail}",
         )
     if login := viewer():
         return Provenance(f"Approved by {login}.", f"terminal ({login})")
@@ -7872,6 +8003,204 @@ def given_line(given: str, reason: str | None) -> str:
     return f"{given} — {text}"
 
 
+def one_line(flag: str, text: str) -> str:
+    """`text`, what `flag` quotes, as one record line: its white space collapsed, line ends included, since the person's
+    words may span lines. Refused when it says nothing, is still a `<placeholder>`, or would end or hide the record."""
+    said = " ".join(text.split())
+    if not said or re.fullmatch(r"<[^<>]*>", said):
+        raise Refused(f"{flag} quotes nothing: write the words themselves")
+    if "</details>" in said.lower() or "<!--" in said:
+        raise Refused(f"{flag} holds `</details>` or `<!--`, which would end or hide the record")
+    return said
+
+
+def asked_lines(
+    question: str | None, answer: str | None, answered_by: str | None, asked: str = ""
+) -> str:
+    """A record's `Question:`, `Answer:` and `Answered-by:` lines (#5774): what the person was asked, their own words
+    and whose they are, `answered_by`, else the account running this. Nothing without an answer. `asked` are the lines
+    that stand before them. Refused for an answer that plainly says no, and for one by an account that may not approve
+    (is_approver), a bot's first of all."""
+    if answer is None:
+        return ""
+    said = one_line("--answer", answer)
+    if says_no(said):
+        raise Refused("--answer quotes a no or a question, so there is no approval to record")
+    who = answered_by.removeprefix("@") if answered_by else viewer()
+    if who and not is_approver({"login": who}):
+        raise Refused(
+            f"--answer is {who}'s: only a person who can write to the repository approves, never a bot"
+            " (`--answered-by <login>` names who answered)"
+        )
+    return (
+        asked
+        + (f"Question: {one_line('--question', question)}\n" if question is not None else "")
+        + f"Answer: {said}\n"
+        + (f"Answered-by: {who}\n" if who else "")
+    )
+
+
+# words by which an approval says it rests on another one, or on someone else's: never a person's own yes to this change
+DELEGATED = re.compile(
+    r"\bdelegat\w*|\bcovered by\b|\binherit\w*|\bon behalf of\b"
+    r"|\b(?:standing|blanket) (?:instruction|order|permission|approval|authori[sz]ation|go)s?\b",
+    re.IGNORECASE,
+)
+# how a no opens; `no objections` and `not a problem` are a yes
+NO = re.compile(
+    r"\W*(?:(?:no|nope|nah|not|never|don'?t|do not)\b"
+    r"(?!\s+(?:an? )?(?:objections?|problems?|concerns?|issues?|worries)\b)"
+    r"|(?:cancel(?:led)?|declined?|deny|denied|reject(?:ed)?|refused?|stop|wait|hold)\b"
+    r"(?=\s*(?:$|[^\w\s]|(?:it|this|that|off|on|for|until|till|please|merg\w+)\b)))",
+    re.IGNORECASE,
+)
+# a no further in: `I don't approve`, `yes, but do not merge yet`, `absolutely not`
+NO_INSIDE = re.compile(
+    r"\b(?:do not|don'?t|not|never) (?:approved?|merge|land|ship|delete|proceed)\b"
+    r"|^\W*(?:absolutely|definitely|certainly|please|sorry,?) (?:not|no|don'?t|do not)\b",
+    re.IGNORECASE,
+)
+# how an answer that ends in a question may still open with the yes
+YES = re.compile(r"\W*(?:yes|yep|yeah|yup|ok|okay|sure|approved?|go|merge|lgtm)\b", re.IGNORECASE)
+# what points at an answer without being one: a link, an issue or PR, a commit, and the words around them
+POINTER = re.compile(
+    r"https?://\S+|\bwww\.\S+|(?:[\w.-]+/[\w.-]+)?#\d+|\b[0-9a-f]{7,40}\b"
+    r"|\b(?:see|here|link|at|in|on|the|my|their|this|that|via|per|from|comment|message|thread|answer|reply|card|issue"
+    r"|pr|above|below|approval)\b",
+    re.IGNORECASE,
+)
+# a character that says something: a letter, a digit or an emoji, not a space, punctuation or a dash
+SAYS = re.compile(r"[^\s!-/:-@\[-`{-~‐-—‘-”•·…]")
+
+
+def plainly(text: str) -> str:
+    """`text` as DELEGATED and NO read it: no markup or invisible character, straight quotes, a dash inside a word a
+    space, and single spaces, so no spelling of a phrase hides it."""
+    text = unicodedata.normalize("NFKC", text).replace("’", "'")
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(re.sub(r"(?<=\w)[-‐‑](?=\w)", " ", re.sub(r"[*_`~]", "", text)).split())
+
+
+def says_no(answer: str) -> bool:
+    """Whether the answer is plainly no yes: a no (NO, NO_INSIDE), or a question that opens with no yes."""
+    text = plainly(answer)
+    asks = text.endswith("?") and not YES.match(text)
+    return asks or NO.match(text) is not None or NO_INSIDE.search(text) is not None
+
+
+def points_only(text: str) -> bool:
+    """Whether `text` only points elsewhere (POINTER), as a bare link does."""
+    return SAYS.search(POINTER.sub("", text)) is None
+
+
+def approval_id(record: dict[str, str]) -> str | None:
+    """The id an approval's record names on its `Given:` line, whatever it calls it (provenance), or None."""
+    found = re.match(
+        rf"(?:card|message|answer) ({QUESTION_ID.pattern}) \(", record.get("given", "")
+    )
+    return found[1] if found else None
+
+
+def used_before(
+    pull: dict[str, Any], loop: str | None, ident: str, before: str | None
+) -> str | None:
+    """Why the id a one-way approval names can't stand for this head, or None: an approver's record on another issue or
+    PR names it on its `Given:` line (any point; the issues this PR closes are free), or one on an earlier head of this
+    PR does, since that question was about something else. Only records no later than `before` (a one-way approval's own
+    time) count, so the first use stands; None counts every one. A search GitHub doesn't answer whole is a why."""
+    number, head = pull["number"], pull["headRefOid"].lower()
+    points = (*POINTS, "merge", BREAKGLASS)
+    token = re.compile(rf"(?<![\w.-]){re.escape(ident)}(?![\w-]|\.\w)")
+
+    def names_it(note: dict[str, Any]) -> list[dict[str, str]]:
+        when = note.get("createdAt")
+        if before is not None and when and when > before:  # ISO 8601 in UTC, so it orders as text
+            return []
+        found = [record for point in points if (record := parsed(note["body"], point)) is not None]
+        found = [record for record in found if token.search(record.get("given", ""))]
+        return found if found and approver_note(note) else []
+
+    for note in notes(pull):
+        if any((record.get("head") or head).lower() != head for record in names_it(note)):
+            return f"`{ident}` already approved an earlier head of this PR, so it is no answer about this one"
+    free = closed(pull, pull["baseRepository"]["nameWithOwner"], loop) | {number}
+    try:
+        held = comments_holding(ident)
+    except (subprocess.CalledProcessError, OSError, ValueError, LookupError) as exc:
+        return f"whether `{ident}` already approved something else can't be read from the forge ({exc})"
+    for other, note in held:
+        if other not in free and names_it(note):
+            return f"`{ident}` already approved #{other}, so it is no answer about this PR"
+    return None
+
+
+def one_way_gap(
+    pull: dict[str, Any], loop: str | None, record: dict[str, str], before: str | None = None
+) -> str | None:
+    """Why an `Approved: merge` record that names the PR's head is no explicit yes to a one-way change, or None: it quotes the person's own
+    answer (no delegation, no other approval's cover, no bare link, no no) and the question it answers, rests on no
+    delegation, names who answered, a person who may approve (is_approver), and this PR, and any id it names
+    approved nothing else (used_before). `approve merge` asks it of the record it is about to write, the gate of the one
+    it reads, so the two agree. No id is ever required."""
+    answer, question = record.get("answer", ""), record.get("question", "")
+    who = record.get("answered-by", "")
+    if not answer:
+        return "the approval quotes no answer"
+    if DELEGATED.search(plainly(answer)) or DELEGATED.search(plainly(record.get("given", ""))):
+        return "the approval rests on a delegation or on another approval, and a one-way change takes neither"
+    if points_only(answer):
+        return "the approval's answer is a link alone, not the person's words"
+    if says_no(answer):
+        return "the approval's answer is a no or a question"
+    if not question or points_only(question):
+        return "the approval doesn't quote the question that was asked"
+    if not who or not is_approver({"login": who}):
+        return "the approval doesn't name who answered, a person who can write to the repository"
+    if record.get("pr") != f"#{pull['number']}":
+        return f"the approval doesn't name PR #{pull['number']}"
+    ident = approval_id(record)
+    return used_before(pull, loop, ident, before) if ident else None
+
+
+def one_way_fix(pull: dict[str, Any]) -> str:
+    """How to record a one-way change's explicit yes: both forms, the one every tool can use first."""
+    return (
+        "ask them in your tool's own way, then record their words with no id: "
+        f'`approve merge {pull["number"]} --head {pull["headRefOid"]} --question "<what you asked>"'
+        ' --answer "<their own words>"`; or, where your tool gives the question, card or message an id, the same with'
+        " `--question-id <id>`"
+    )
+
+
+def one_way_waits(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """A line while a one-way change (one_way) lacks an approver's explicit yes on exactly its head; none for any other
+    change, or once it has one. The go must stand on the head itself (go_on: an approver's, never withdrawn), never one
+    carried from another head, a label or a GitHub review, which quote no answer; and the newest record of it must be
+    such a yes (one_way_gap), since an older one may have been taken back in between."""
+    if (why := one_way(pull)) is None:
+        return []
+    head, gap = pull["headRefOid"], "no approval is on this head"
+    if go_on(pull, head, loop) == "owner":
+        gap = "no approval by a person who can write to the repository is on this head"
+        for note in reversed(notes(pull)):
+            record = parsed(note["body"], "merge")
+            if (
+                record is not None
+                and record.get("by") in VOICED
+                and record.get("head", "").lower() == head.lower()
+                and approver_note(note)
+            ):
+                if (found := one_way_gap(pull, loop, record, note.get("createdAt"))) is None:
+                    return []
+                gap = found
+                break
+    line = (
+        f"PR #{pull['number']} waits for an approver's explicit yes on its exact head {head}, since {why}, and {gap}:"
+        f" {one_way_fix(pull)}"
+    )
+    return [line]
+
+
 def go(
     number: int,
     head: str,
@@ -7879,13 +8208,18 @@ def go(
     waive: list[str] | None = None,
     question_id: str | None = None,
     reason: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
     head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
-    they waive on it (waived_angles), `question_id` the card they gave it on (provenance) and `reason` what it rests on. Whether the go counts is
-    decided where it is read (go_on): by who wrote it (is_approver)."""
+    they waive on it (waived_angles), `question_id` the question, card or message they gave it on (provenance), `question`, `answer` and
+    `answered_by` what they were asked and said (asked_lines), and `reason` what it rests on. A one-way change (one_way)
+    is refused anything but an explicit yes (one_way_gap), before a status is written. Whether the go counts is
+    decided where it is read (go_on, one_way_waits): by who wrote it (is_approver)."""
     pull = pull_request(number)
     readable_policy(pull["baseRefName"])
     if pull["state"] != "OPEN":
@@ -7911,7 +8245,26 @@ def go(
         refresh_own(number)  # a green status from before must not outlive the go
         return 0
     # before the status, so a refused reason leaves no go behind
-    given = given_line(provenance(question_id).given, reason)
+    given = given_line(provenance(question_id, answer is not None).given, reason)
+    said = asked_lines(question, answer, answered_by, asked=f"PR: #{number}\n")
+
+    def written(unstatused: bool) -> str:
+        return (
+            f"Approved: merge\nBy: owner\nHead: {head}\n"
+            + (f"{WAIVES}: {', '.join(waive)}\n" if waive else "")
+            + (f"{UNSTATUSED}\n" if unstatused else "")
+            + f"{said}Given: {given}"
+        )
+
+    if why := one_way(pull):
+        with policy_from(pull["baseRefName"]):
+            loop = project()[1]
+        if gap := one_way_gap(pull, loop, parsed(written(False), "merge") or {}):
+            raise Refused(
+                f"PR #{number} can't be walked back ({why}), so its merge takes an approver's explicit yes on this exact"
+                f" head, and {gap}: {one_way_fix(pull)}"
+            )
+    denied(written(False))
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
@@ -7919,10 +8272,7 @@ def go(
             # not the provenance's own sentence yet: a gatekeeper before #5304 reads a merge record only under this one
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
-            f"Approved: merge\nBy: owner\nHead: {head}"
-            + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
-            + (f"\n{UNSTATUSED}" if refused is not None else "")
-            + f"\nGiven: {given}",
+            written(refused is not None),
         ),
     )
     if refused is not None:
@@ -8041,6 +8391,9 @@ def breakglass(
     expires: str | None = None,
     withdraw: bool = False,
     question_id: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """approve breakglass: the owner's word that this exact head may land with a red or missing required check, once
     land verifies the proof (breakglass_verify): the status BREAKGLASS on the commit and a record naming the head, the
@@ -8075,7 +8428,9 @@ def breakglass(
     until = parse_time(expires) if expires else utcnow() + timedelta(hours=BREAKGLASS_HOURS)
     if until is None or until <= utcnow():
         raise Refused(f"--expires {expires!r} is no future ISO 8601 time")
-    given = provenance(question_id).given
+    given = provenance(question_id, answer is not None).given
+    said = asked_lines(question, answer, answered_by, asked=f"PR: #{number}\n")
+    denied(said)
     post_status(head, BREAKGLASS, f"The owner's break-glass on {head[:12]}")
     comment(
         number,
@@ -8084,7 +8439,7 @@ def breakglass(
             f"Break-glass for {head[:7]}.",
             f"Approved: {BREAKGLASS}\nBy: owner\nHead: {head}\nProof: {proof_hash(found[-1])}\n"
             f"Expires: {until.astimezone(timezone.utc).strftime(ISO)}\nReason: {reason.strip()}\n"
-            f"Given: {given}",
+            f"{said}Given: {given}",
         ),
     )
     print(f"PR #{number}: the owner's break-glass is on {head}, until {until.strftime(ISO)}")
@@ -8870,6 +9225,8 @@ PORTS = {
         "pull_times",  # (number) -> (opened, merged or None), the times a landed PR's timing entry holds
         "tag_tree",  # (repo, tag) -> (commit, {path: (mode, blob)}) of tag `tag` of `repo`, or None when it has none
         "file_at",  # (ref, path, repo=None) -> the file's text at ref, of `repo` or this one, or None when absent
+        "comments_holding",  # (text) -> [(number, comment)] of every comment on the repo's issues and PRs that holds it;
+        # raises when the forge can't answer for all of them
         "pusher",  # (ref) -> {after, login, app} of the newest push to the branch `ref`, `app` true for an app's account, or None
     ),
     # a commit's statuses, newest first, each with its context, state, description, creator and creation time
@@ -8985,6 +9342,7 @@ pull_status = through("forge", "pull_status")
 pr_changes, merged_pull = through("forge", "pr_changes"), through("forge", "merged_pull")
 tag_tree, file_at = through("forge", "tag_tree"), through("forge", "file_at")
 repo_tags = through("forge", "repo_tags")
+comments_holding = through("forge", "comments_holding")
 pull_times = through("forge", "pull_times")
 merge_base, diff_lines = through("forge", "merge_base"), through("forge", "diff_lines")
 tree, head_pushed = through("forge", "tree"), through("forge", "head_pushed")
@@ -12538,6 +12896,11 @@ def landable(
     if required and (lines := ci(where, pull, required)):
         covered = breakglass_cover(pull, loop, lines)
         if covered.said:  # the owner's own merge: land verifies it and leaves it
+            if asking := one_way_waits(pull, loop):  # a red check excused says nothing of the door
+                for line in asking:
+                    say(line)
+                asks_owner(pull, asking, named)
+                return Verdict((WAITING, False), issues=issues, outcome=("needs-owner", "go"))
             return breakglass_held(pull, covered, issues, named, loop)
         lines = covered.lines
         for line in lines:
@@ -15726,6 +16089,9 @@ def approve(
     question_id: str | None = None,
     given: Provenance | None = None,
     reason: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
     format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
@@ -15734,7 +16100,8 @@ def approve(
     (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
     also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
     reads (closing) in place of a new verifier pass. The record says how the approval was given: `given`, else what
-    provenance reads, with `question_id` the card it was given on, followed by `reason`, what it rests on (given_line)."""
+    provenance reads, with `question_id` the question, card or message it was given on, followed by `reason`, what it
+    rests on (given_line); `question`, `answer` and `answered_by` quote what was asked and answered (asked_lines)."""
     if closing and (point != "spec" or withdraw):
         raise Refused(
             "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
@@ -15803,8 +16170,9 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
-    given = given or provenance(question_id)
+    given = given or provenance(question_id, answer is not None)
     basis = given_line(given.given, reason)
+    record += asked_lines(question, answer, answered_by)
     comment(
         number,
         # the heading stays the comment's first line, which every reader finds it by; the sentence is the one under it
@@ -16008,8 +16376,8 @@ def parse_report(
     prior_mutants: list[str] | None = None,
 ) -> tuple[str, str, list[tuple[str, str, str, str, str, str]], list[str], str]:
     """A verifier report as `verdict` posts it: its review heading, the head it reviewed, its findings, its closing
-    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Behaviour change:`, `Scope:` and `Rerun:` lines (the last
-    three read after the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
+    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Door:`, `Behaviour change:`, `Scope:` and `Rerun:` lines
+    (the last four read after the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
     none). Refused, naming the fix, when `verdict` couldn't post it whole."""
     text = read(report)
     lines = [line.strip() for line in text.splitlines()]
@@ -16126,6 +16494,17 @@ def parse_report(
             f"{report}: `{behaviour[-1]}`: write `{BEHAVIOUR}: no (<test>)`, the existing end-to-end test that covers"
             " the change, as the head proof's status names it"
         )
+    # a door the gate couldn't read would hold the PR as one-way until the next pass
+    doors = [line for line in lines[last_head:] if line.startswith(f"{DOOR}:")]
+    if not doors and any(
+        line.startswith(f"{DOOR}:") for line, fenced in zip(lines, _fenced(lines)) if not fenced
+    ):
+        raise Refused(f"{report}: move the `{DOOR}:` line under the `Head:` line, beside `Risk:`")
+    if doors and not DOOR_SAID.fullmatch(doors[-1].partition(":")[2].strip()):
+        raise Refused(
+            f"{report}: `{doors[-1]}`: write `{DOOR}: two-way — <reason>` when a revert walks the merge back, or"
+            f" `{DOOR}: one-way — <reason>` when nothing does"
+        )
     # the rerun a fresh session the verifier started pushed, which the gate reads from the posted review (passes)
     reruns_named = [line for line in lines[last_head:] if line.startswith(f"{RERUN_LINE}:")]
     if reruns_named and not re.fullmatch(
@@ -16150,6 +16529,7 @@ def parse_report(
         verdicts[-1],
         satisfied[-1],
         judgments[-1],
+        *doors[-1:],
         *logic[-1:],
         *behaviour[-1:],
         *scope[-1:],
@@ -16209,6 +16589,7 @@ def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
     assert risk  # the same
     logic = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{LOGIC}:")]
     scope = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith("Scope:")]
+    doors = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{DOOR}:")]
     rerun = [
         line.partition(":")[2].split()[0].lower()
         for line in closing[3:]
@@ -16235,6 +16616,7 @@ def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
         ),
         "satisfied": closing[1].lower().split()[1:2] == ["yes"],
         "risk": {"level": risk[1].lower(), "reason": risk[2].strip()},
+        **({"door": DOOR_SAID.fullmatch(doors[0])[1].lower() + "-way"} if doors else {}),  # type: ignore[index]
         "logic_change": logic[0] if logic else None,
         "scope": scope[0] if scope else None,
         "rerun": rerun[0] if rerun else None,
@@ -21817,7 +22199,7 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan, merge or breakglass. An approval is the owner's word, given for one change or in advance for many (a standing instruction); --reason says what it rests on. --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An approval is the owner's word, given for one change or in advance for many (a standing instruction); --reason says what it rests on. How the person was asked is your tool's choice: --answer quotes their own words and needs no id; --question-id names the question, card or message where the tool gives it one. A one-way change (the PR's or the verifier's `Door: one-way`) takes only --question and --answer on its exact head, never a standing instruction. --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
@@ -21831,7 +22213,20 @@ def main(argv: list[str]) -> int:
     approving.add_argument(
         "--question-id",
         metavar="ID",
-        help="the question card the owner approved on, which the record then names",
+        help="the id of the question, card or message the approval was given on, where the tool has one: checked where an adapter can read it, else recorded as given in a session; never required",
+    )
+    approving.add_argument(
+        "--question", metavar="TEXT", help="what the person was asked, with --answer"
+    )
+    approving.add_argument(
+        "--answer",
+        metavar="TEXT",
+        help="the person's own answer, quoted: their words or the option they clicked, in any tool; needs no id",
+    )
+    approving.add_argument(
+        "--answered-by",
+        metavar="LOGIN",
+        help="who answered, with --answer (default: the account running this)",
     )
     # merge only: a verifier angle the approver waives on that head (waived_angles)
     approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
@@ -22188,8 +22583,19 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         if args.question_id is not None and args.withdraw:
             raise Refused(
-                "--question-id names the card an approval was given on: not with --withdraw"
+                "--question-id names the question an approval was given on: not with --withdraw"
             )
+        quotes = {
+            "--question": args.question,
+            "--answer": args.answer,
+            "--answered-by": args.answered_by,
+        }
+        if args.withdraw and (given := [flag for flag, text in quotes.items() if text is not None]):
+            raise Refused(f"{given[0]} quotes an approval: not with --withdraw")
+        if args.answer is None and (
+            given := [flag for flag, text in quotes.items() if text is not None]
+        ):
+            raise Refused(f"{given[0]} goes with --answer, the person's own words")
         if args.point == BREAKGLASS:
             if not args.head:
                 raise Refused(
@@ -22204,6 +22610,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.expires,
                 args.withdraw,
                 args.question_id,
+                args.question,
+                args.answer,
+                args.answered_by,
             )
         if args.reason is not None and args.withdraw:
             raise Refused("--reason says what an approval rests on: not with --withdraw")
@@ -22225,6 +22634,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.waive_angle,
                 args.question_id,
                 args.reason,
+                args.question,
+                args.answer,
+                args.answered_by,
             )
             if args.point == "merge"
             else approve(
@@ -22235,6 +22647,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 withdraw=args.withdraw,
                 question_id=args.question_id,
                 reason=args.reason,
+                question=args.question,
+                answer=args.answer,
+                answered_by=args.answered_by,
             )
         )
     if args.command == "write-pending":
