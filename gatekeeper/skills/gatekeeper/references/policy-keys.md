@@ -313,4 +313,8 @@ Settings for hierarchy repair (`github-tracker`'s `scripts/hierarchy_repair.py`)
 - `stale_issue_days`: untouched days before proposing to close an issue in the report, unconditionally exempting data-loss, privacy, and security bugs (default `30`).
 - `stale_draft_days`: unmoved days before reminding about a draft PR — reminder/proposal only, never auto-closed (default `14`).
 - `report_issue`: optional issue number whose body `hygiene_report.py` edits in place with the nightly report.
+- `measurements_file`: optional path to the Goal/Standing Promise measurements JSON file (defaults to `.agents/hygiene-measurements.json` when present).
+- `wake_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <session_id> <message>` to wake an active team session.
+- `restart_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <team> <issues_csv> <message>` when a team session is gone or unreachable.
+- `team_sessions`: optional path to a `{team: session_id}` JSON mapping used by `hygiene_report.py --wake`.
 - `teams`: minimal per-team soft PR WIP list (`[{name: <team>, max_open_prs: <int>}]`), never blocking; `hygiene_report.py` counts open PRs per team and highlights PRs closest to done and what holds them.
