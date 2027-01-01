@@ -55,4 +55,5 @@ The other keys of the file, by section (each is described in this file, under it
 - `breakglass.` `max_age`, `max_commits`, `smoke`, `earlier_runs`, `artifact`
 - `adapters.` `tracker`, `forge`, `evidence`
 - `issue_lint.` `mode`, `exempt_kinds`, `exempt_labels`, `require_after_merge`, `require_before_merge_checks`, `public_repo_hygiene`, `since`
+- `pr_lint.` `mode`, `exempt_bots`
 - `tracker.` `components`, `categories`, `labels`, `renames`, `board`

@@ -118,7 +118,15 @@ AUTOUSE = (
     "no_asks",
     "recorded_alone",
     "current_checkout",
+    "door_unasked",
 )
+
+
+@pytest.fixture
+def door_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pr_lint` off where a test's policy sets no mode: these modules judge the gate's other rules, on PR bodies that
+    name no `Door`. test_approvals_pr_lint.py holds the real default (#5775)."""
+    monkeypatch.setitem(approvals.PR_LINT_DEFAULTS, "mode", "off")
 
 
 @pytest.fixture
@@ -421,6 +429,7 @@ __all__ = [
     "cloud",
     "committed",
     "current_checkout",
+    "door_unasked",
     "gate",
     "gate_faked",
     "gated",

@@ -108,8 +108,8 @@ def test_an_older_demo_edited_as_outdated_is_not_read(trusting: None) -> None:
 
 @pytest.mark.parametrize("footer", FOOTERS)
 def test_the_footer_alone_is_no_evidence(footer: str) -> None:
-    assert approvals.no_evidence(pull(body="Closes #1\n\n## Evidence\n" + footer))
-    assert approvals.no_evidence(pull(body="## Evidence\n\nran it" + footer)) == []
+    assert approvals.pr_lint.evidence_gap("Closes #1\n\n## Evidence\n" + footer)
+    assert approvals.pr_lint.evidence_gap("## Evidence\n\nran it" + footer) is None
 
 
 def test_valid_blob_link_checks_contents_api_once_and_passes(
