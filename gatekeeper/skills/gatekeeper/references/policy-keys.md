@@ -299,3 +299,17 @@ Legacy spellings, still read and to be removed in a later release (#5711): `spec
 `approval`, a list is the list) and a level's `spec: policy` (the same as omitting it). A section setting both
 `spec.auto` and `spec.default` is refused. A gatekeeper older than this grammar refuses `spec: <value>` and
 `spec.default`, so move every reader of a repo's policy to a release that has it before rewriting the file.
+
+## `hygiene`
+
+Settings for hierarchy repair (`github-tracker`'s `scripts/hierarchy_repair.py`) and the deterministic nightly hygiene report (`scripts/hygiene_report.py`), on by default with sensible defaults:
+
+- `triage_inbox`: optional list of triage-inbox parent issue numbers (as strings, e.g. `["101", "202"]`); the repair workflow and report also discover open issues carrying `triage_inbox_label`.
+- `triage_inbox_label`: label marking triage-inbox parent containers (default `triage:inbox`).
+- `goals`: optional list of Goal or Standing Promise issue numbers (as strings) in addition to auto-discovered `kind:goal` / `kind:promise` issues.
+- `sub_issue_warn_at`: warn in the nightly report when a parent reaches this many **total** (open + closed) sub-issues toward GitHub's 100-sub-issue ceiling (default `55`).
+- `sub_issue_rollover_at`: roll over to a new triage-inbox container before hitting GitHub's 100-sub-issue ceiling (default `90`).
+- `stale_issue_days`: untouched days before proposing to close an issue in the report, unconditionally exempting data-loss, privacy, and security bugs (default `30`).
+- `stale_draft_days`: unmoved days before reminding about a draft PR — reminder/proposal only, never auto-closed (default `14`).
+- `report_issue`: optional issue number whose body `hygiene_report.py` edits in place with the nightly report.
+- `teams`: minimal per-team soft PR WIP list (`[{name: <team>, max_open_prs: <int>}]`), never blocking; `hygiene_report.py` counts open PRs per team and highlights PRs closest to done and what holds them.

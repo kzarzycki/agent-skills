@@ -468,3 +468,55 @@ def test_the_script_posts_through_gh_and_refuses_a_deny_list_hit_end_to_end(tmp_
     dry = run("edit", "7", "--title", "Lint every issue before posting", "--dry-run")
     assert dry.returncode == 0 and "would run: gh api -X PATCH" in dry.stdout
     assert len(writes()) == before
+
+
+def test_create_with_optional_parent_links_native_sub_issue(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str) -> str:
+        calls.append(args)
+        if args == ("api", "repos/{owner}/{repo}", "--jq", ".private"):
+            return "false\n"
+        if "-X" in args and "repos/{owner}/{repo}/issues" in args:
+            return json.dumps({"html_url": "https://github.com/o/r/issues/99", "id": 99001})
+        return ""
+
+    monkeypatch.setattr(issue, "gh", fake_gh)
+    monkeypatch.setattr(issue, "context", lambda: (TRACKER, None))
+    monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
+
+    code = issue.main(["create", *GOOD, *LABELS, "--parent", "42"])
+    assert code == 0
+    assert "https://github.com/o/r/issues/99" in capsys.readouterr().out
+    writes = [c for c in calls if "-X" in c]
+    assert len(writes) == 2
+    assert writes[0][:4] == ("api", "-X", "POST", "repos/{owner}/{repo}/issues")
+    assert writes[1] == (
+        "api",
+        "-X",
+        "POST",
+        "repos/{owner}/{repo}/issues/42/sub_issues",
+        "-F",
+        "sub_issue_id=99001",
+        "--silent",
+    )
+
+
+def test_create_with_parent_dry_run_prints_both_calls_and_writes_nothing(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = issue.main(["create", *GOOD, *LABELS, "--parent", "42", "--dry-run"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "repos/{owner}/{repo}/issues" in out
+    assert "repos/{owner}/{repo}/issues/42/sub_issues" in out
+    assert repo.writes == []
+
+
+def test_create_rejects_non_positive_parent(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    code = issue.main(["create", *GOOD, *LABELS, "--parent", "0"])
+    assert code == 1
+    assert "--parent must be a positive issue number" in capsys.readouterr().err
+    assert repo.writes == []

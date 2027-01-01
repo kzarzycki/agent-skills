@@ -12,7 +12,7 @@ those skills' folders, wherever the host installed them.
 Create, edit and spec an issue with `uv run <this skill's folder>/scripts/issue.py`, so its text is
 checked before GitHub keeps it:
 
-- Create: `issue.py create --title "..." (--body "..." | --body-file <f>) --label kind:<kind> --label area:<component>`
+- Create: `issue.py create --title "..." (--body "..." | --body-file <f>) --label kind:<kind> --label area:<component> [--parent <n>]` (optional `--parent` links the new issue natively as a sub-issue; never required)
 - Edit: `issue.py edit <number> [--title "..."] [--body "..." | --body-file <f>] [--add-label ...] [--remove-label ...]`
 - Spec: `issue.py spec <number> (--body "..." | --body-file <f>)` replaces the body; `--comment` posts it as a
   comment whose first line is `## Spec`, added when the text lacks it.

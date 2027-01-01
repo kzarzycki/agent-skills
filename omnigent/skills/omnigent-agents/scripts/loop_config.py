@@ -715,6 +715,17 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "public_repo_hygiene": _bool,
         "since": _text,
     },
+    "hygiene": {
+        "triage_inbox": _strings,
+        "triage_inbox_label": _text,
+        "goals": _strings,
+        "sub_issue_warn_at": _int,
+        "sub_issue_rollover_at": _int,
+        "stale_issue_days": _int,
+        "stale_draft_days": _int,
+        "report_issue": _int,
+        "teams": ("list", Required("name", "max_open_prs", name=_text, max_open_prs=_int)),
+    },
     "bot_lanes": (
         "map",
         None,
