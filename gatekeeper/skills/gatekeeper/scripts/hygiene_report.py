@@ -3,25 +3,28 @@
 # requires-python = ">=3.9"
 # dependencies = ["PyYAML==6.0.3"]
 # ///
-"""Deterministic nightly backlog & PR hygiene report (#5777, #5778).
+"""Deterministic nightly backlog & PR hygiene report (#5777, #5778, #5781).
 
     uv run scripts/hygiene_report.py [--issue <n>] [--out <path>] [--json] [--now <iso>]
+                                     [--measurements <path>] [--wake-plan]
 
 Counts and lists unparented issues, triage-inbox items, parents nearing GitHub's 100-sub-issue
-ceiling (total open + closed), closed parents with open children, Goals missing a measure/end
-(and Standing Promises missing limit/measurement), stale-issue close proposals (exempting
-data-loss/privacy/security bugs), open PRs per team (closest to done + blockers), and unmoved
-draft PRs. Pure deterministic code; never blocks starts or auto-closes issues or PRs.
+ceiling (total open + closed), closed parents with open children, Goals/Standing Promises
+(missing fields, owning team or unowned, and `green`/`near-limit`/`red`/`unknown` measurement
+states), stale-issue close proposals (exempting data-loss/privacy/security bugs), open PRs per
+team (closest to done + blockers), and unmoved draft PRs. Pure deterministic code; never blocks
+starts or auto-closes issues or PRs.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,9 +42,12 @@ GITHUB_ISSUE_BODY_LIMIT = 65_536
 MAX_ISSUE_BODY_CHARS = 60_000
 DEFAULT_MAX_SECTION_ITEMS = 50
 DEFAULT_TEAM_SOFT_LIMIT = 20
+DEFAULT_MEASUREMENT_FRESHNESS_HOURS = 48.0
 
-# Extension point for #5781 (unowned Goals/Promises and measurement states)
+# Goal & Standing Promise measurement states (#5781): `unknown` is NEVER treated as `green`.
 MEASUREMENT_STATES = ("green", "near-limit", "red", "unknown")
+WAKE_STATES = frozenset({"red", "near-limit", "unknown"})
+RATCHET_STATES = frozenset({"target", "kept"})
 
 ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
@@ -53,8 +59,18 @@ _GOAL_MEASURE_KEYS = r"(?:measurement|measure|metrics?|success\s+metrics?|measur
 _GOAL_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)"
 _PROMISE_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
 _PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turns\s+red)"
+_OWNER_TEAM_KEYS = r"(?:owning\s+team|owner\s+team|team\s+owner|owner|team)"
+_OUTCOME_KEYS = r"(?:outcome|objective)"
+_NEAR_LIMIT_KEYS = r"(?:near[- ]?limit(?:\s+threshold)?|warn(?:ing)?(?:\s+threshold)?)"
+_AUTONOMOUS_SCOPE_KEYS = (
+    r"(?:decision\s+boundary|autonomous\s+scope|autonomy(?:\s+boundary)?|escalation\s+boundary)"
+)
+_RATCHET_KEYS = r"(?:ratchet(?:\s+state)?|outcome\s+state|promise\s+state)"
+_FRESHNESS_KEYS = r"(?:freshness(?:\s+window)?|max\s+age)"
 _KNOWN_FIELD_KEYS = (
-    rf"(?:{_GOAL_MEASURE_KEYS}|{_GOAL_END_KEYS}|{_PROMISE_LIMIT_KEYS}|{_PROMISE_MEASUREMENT_KEYS})"
+    rf"(?:{_GOAL_MEASURE_KEYS}|{_GOAL_END_KEYS}|{_PROMISE_LIMIT_KEYS}|{_PROMISE_MEASUREMENT_KEYS}"
+    rf"|{_OWNER_TEAM_KEYS}|{_OUTCOME_KEYS}|{_NEAR_LIMIT_KEYS}|{_AUTONOMOUS_SCOPE_KEYS}"
+    rf"|{_RATCHET_KEYS}|{_FRESHNESS_KEYS})"
 )
 _FIELD_LABEL_LINE_RE = re.compile(
     rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
@@ -62,6 +78,12 @@ _FIELD_LABEL_LINE_RE = re.compile(
     rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
     rf")"
 )
+_UNOWNED_VALUES = frozenset({"none", "unowned", "tbd", "n/a", "nobody", "-", "—"})
+_THRESHOLD_RE = re.compile(
+    r"(?i)(?:(?P<op><=|>=|<|>|\b(?:max|at\s+most|under|below|min|at\s+least|above|over)\b)\s*)?"
+    r"(?P<num>-?\d+(?:,\d{3})*(?:\.\d+)?)"
+)
+_DURATION_HOURS_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(d|days?|h|hours?|hrs?|m|min(?:utes?)?)\b")
 _PROMISE_TITLE_RE = re.compile(
     r"(?i)(?:"
     r"^\s*\[(?:standing\s+)?promise\]"
@@ -103,8 +125,26 @@ _CLOSING_RE = re.compile(
 
 
 @dataclass(frozen=True)
+class GoalCharter:
+    """Charter fields parsed directly from a Goal or Standing Promise issue body (#5781)."""
+
+    issue_number: int
+    title: str
+    kind: str  # "goal" or "promise"
+    owner: str | None = None
+    outcome: str | None = None
+    measure: str | None = None
+    end: str | None = None
+    limit: str | None = None
+    near_limit: str | None = None
+    autonomous_scope: str | None = None
+    ratchet_state: str | None = None
+    freshness_hours: float | None = None
+
+
+@dataclass(frozen=True)
 class GoalGovernanceRecord:
-    """Goal/Standing Promise health entry, with extension fields for #5781."""
+    """Goal/Standing Promise health entry (#5777, #5781)."""
 
     number: int
     title: str
@@ -112,6 +152,31 @@ class GoalGovernanceRecord:
     missing: tuple[str, ...]
     owner: str | None = None
     measurement_state: str = "unknown"
+    measurement_reason: str = ""
+    ratchet_state: str | None = None
+    charter: GoalCharter | None = None
+
+
+@dataclass(frozen=True)
+class WakeAction:
+    """One wake message to send to an owning team for non-green Goal/Promise states (#5781)."""
+
+    team: str
+    issue_numbers: tuple[int, ...]
+    states: tuple[str, ...]
+    message: str
+
+
+@dataclass(frozen=True)
+class WakeResult:
+    """Outcome of dispatching one wake action to a team session or coordinator restart (#5781)."""
+
+    team: str
+    issue_numbers: tuple[int, ...]
+    states: tuple[str, ...]
+    action: str  # "messaged" or "restart_requested"
+    session_id: str | None = None
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,6 +203,7 @@ class HygieneReport:
     team_prs: dict[str, dict[str, Any]]
     stale_drafts: list[dict[str, Any]]
     goal_governance: list[GoalGovernanceRecord] = field(default_factory=list)
+    unowned_goals: list[GoalGovernanceRecord] = field(default_factory=list)
     extra_sections: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
@@ -309,13 +375,191 @@ def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
     return None
 
 
+def _normalize_owner(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip().strip("`'\"").strip()
+    if cleaned.startswith("@"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("team:"):
+        cleaned = cleaned[5:].strip()
+    if not cleaned or cleaned.lower() in _UNOWNED_VALUES:
+        return None
+    return cleaned
+
+
+def parse_freshness_hours(raw: str | None) -> float | None:
+    """Parse a freshness duration string (e.g. `24h`, `7d`, `90m`) into positive hours."""
+    if not raw:
+        return None
+    match = _DURATION_HOURS_RE.search(raw)
+    if not match:
+        return None
+    amount = float(match.group(1))
+    if not math.isfinite(amount) or amount <= 0:
+        return None
+    unit = match.group(2).lower()
+    if unit.startswith("d"):
+        return amount * 24.0
+    if unit.startswith("m"):
+        return amount / 60.0
+    return amount
+
+
+def parse_threshold(text: str | None, *, default_op: str = "<=") -> tuple[str, float] | None:
+    """Extract `(comparator, numeric_value)` from a Limit or Near-limit field string."""
+    if not text:
+        return None
+    match = _THRESHOLD_RE.search(text)
+    if not match:
+        return None
+    raw_op = (match.group("op") or "").strip().lower()
+    op_map = {
+        "<=": "<=",
+        "max": "<=",
+        "at most": "<=",
+        "<": "<",
+        "under": "<",
+        "below": "<",
+        ">=": ">=",
+        "min": ">=",
+        "at least": ">=",
+        ">": ">",
+        "above": ">",
+        "over": ">",
+    }
+    op = op_map.get(re.sub(r"\s+", " ", raw_op), default_op)
+    try:
+        val = float(match.group("num").replace(",", ""))
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    return op, val
+
+
+def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
+    """Parse owning team and charter fields directly from a Goal or Standing Promise issue."""
+    body = str(issue.get("body") or "")
+    owner = _normalize_owner(str(issue.get("owner") or ""))
+    if owner is None:
+        owner = _normalize_owner(_extract_field_value(body, _OWNER_TEAM_KEYS))
+    if owner is None:
+        for lbl in sorted(_labels_lower(issue)):
+            if lbl.startswith("team:"):
+                owner = _normalize_owner(lbl)
+                if owner is not None:
+                    break
+
+    ratchet_raw = _extract_field_value(body, _RATCHET_KEYS)
+    ratchet_state: str | None = None
+    if ratchet_raw:
+        first_word = ratchet_raw.strip().strip("`'\"").split()[0].lower().rstrip(".,;:")
+        if first_word in RATCHET_STATES:
+            ratchet_state = first_word
+
+    measure_pattern = _PROMISE_MEASUREMENT_KEYS if kind == "promise" else _GOAL_MEASURE_KEYS
+    return GoalCharter(
+        issue_number=int(issue["number"]),
+        title=str(issue.get("title") or ""),
+        kind=kind,
+        owner=owner,
+        outcome=_extract_field_value(body, _OUTCOME_KEYS),
+        measure=_extract_field_value(body, measure_pattern),
+        end=_extract_field_value(body, _GOAL_END_KEYS),
+        limit=_extract_field_value(body, _PROMISE_LIMIT_KEYS),
+        near_limit=_extract_field_value(body, _NEAR_LIMIT_KEYS),
+        autonomous_scope=_extract_field_value(body, _AUTONOMOUS_SCOPE_KEYS),
+        ratchet_state=ratchet_state,
+        freshness_hours=parse_freshness_hours(_extract_field_value(body, _FRESHNESS_KEYS)),
+    )
+
+
+def classify_measurement(
+    charter: GoalCharter,
+    reading: Mapping[str, Any] | None,
+    *,
+    now: datetime,
+    default_freshness_hours: float = DEFAULT_MEASUREMENT_FRESHNESS_HOURS,
+) -> tuple[str, str]:
+    """Classify a Goal/Promise measurement into green, near-limit, red, or unknown (#5781).
+
+    Missing, fake-only, stale, or errored checks ALWAYS return `unknown` — never `green`.
+    """
+    if reading is None:
+        return "unknown", "missing measurement"
+    if reading.get("check_missing"):
+        return "unknown", "measurement check missing"
+    if reading.get("error") or reading.get("ok") is False:
+        err = str(reading.get("error") or "runner failed").strip()
+        return "unknown", f"measurement check errored: {err}"
+    if reading.get("fake_only") is True or reading.get("real") is False:
+        return "unknown", "fake-only measurement (no real check)"
+
+    raw_val = reading.get("value")
+    if (
+        raw_val is None
+        or isinstance(raw_val, bool)
+        or not isinstance(raw_val, (int, float))
+        or not math.isfinite(float(raw_val))
+    ):
+        return "unknown", "missing measurement value"
+    val = float(raw_val)
+
+    measured_at = _parse_iso(str(reading.get("measured_at") or ""))
+    if measured_at is None:
+        return "unknown", "missing measurement timestamp"
+
+    raw_fresh = reading.get("freshness_hours")
+    if (
+        isinstance(raw_fresh, (int, float))
+        and not isinstance(raw_fresh, bool)
+        and math.isfinite(float(raw_fresh))
+        and float(raw_fresh) > 0
+    ):
+        freshness_h = float(raw_fresh)
+    elif charter.freshness_hours is not None:
+        freshness_h = charter.freshness_hours
+    else:
+        freshness_h = default_freshness_hours
+
+    age_hours = (now - measured_at).total_seconds() / 3600.0
+    if age_hours > freshness_h:
+        return "unknown", f"stale measurement ({age_hours:.1f}h > {freshness_h:g}h)"
+
+    limit_parsed = parse_threshold(charter.limit or charter.measure)
+    if limit_parsed is None:
+        return "unknown", "no parseable limit threshold on issue"
+    limit_op, limit_val = limit_parsed
+
+    breached = (
+        (limit_op == "<=" and val > limit_val)
+        or (limit_op == "<" and val >= limit_val)
+        or (limit_op == ">=" and val < limit_val)
+        or (limit_op == ">" and val <= limit_val)
+    )
+    if breached:
+        return "red", f"value {val:g} breached limit {limit_op} {limit_val:g}"
+
+    near_parsed = parse_threshold(charter.near_limit, default_op=limit_op)
+    if near_parsed is not None:
+        _, near_val = near_parsed
+        crossed_near = (val >= near_val) if limit_op in ("<=", "<") else (val <= near_val)
+        if crossed_near:
+            return "near-limit", f"value {val:g} crossed near-limit {near_val:g}"
+
+    return "green", f"value {val:g} within limit {limit_op} {limit_val:g}"
+
+
 def evaluate_goal_governance(
     issue: dict[str, Any],
     kind: str,
     *,
+    now: datetime | None = None,
+    measurement: Mapping[str, Any] | None = None,
     evaluator: Callable[[dict[str, Any], str], tuple[str | None, str]] | None = None,
 ) -> GoalGovernanceRecord:
-    """Check Goal measure/end or Standing Promise limit/measurement, with #5781 extension hook."""
+    """Check Goal/Promise charter fields, owning team, and 4-state measurement (#5777, #5781)."""
     body = str(issue.get("body") or "")
     missing: list[str] = []
     if kind == "promise":
@@ -329,17 +573,28 @@ def evaluate_goal_governance(
         if not _has_field(body, _GOAL_END_KEYS):
             missing.append("end")
 
-    owner: str | None = issue.get("owner")
-    if owner is None:
-        assignees = issue.get("assignees") or ()
-        if assignees:
-            first = assignees[0]
-            owner = first["login"] if isinstance(first, dict) else str(first)
-    measurement_state = str(issue.get("measurement_state") or "unknown")
+    charter = parse_goal_charter(issue, kind)
+    owner = charter.owner
+    measurement_reason = ""
     if evaluator is not None:
         owner, measurement_state = evaluator(issue, kind)
+    elif measurement is not None:
+        ref_now = now or datetime.now(timezone.utc)
+        measurement_state, measurement_reason = classify_measurement(
+            charter, measurement, now=ref_now
+        )
+    else:
+        raw_state = str(issue.get("measurement_state") or "").strip().lower()
+        if raw_state in MEASUREMENT_STATES:
+            measurement_state = raw_state
+        else:
+            measurement_state = "unknown"
+            measurement_reason = "missing measurement"
+
     if measurement_state not in MEASUREMENT_STATES:
         measurement_state = "unknown"
+        measurement_reason = "invalid measurement state"
+
     return GoalGovernanceRecord(
         number=int(issue["number"]),
         title=str(issue.get("title") or ""),
@@ -347,7 +602,90 @@ def evaluate_goal_governance(
         missing=tuple(missing),
         owner=owner,
         measurement_state=measurement_state,
+        measurement_reason=measurement_reason,
+        ratchet_state=charter.ratchet_state,
+        charter=charter,
     )
+
+
+def plan_wakes(records: Sequence[GoalGovernanceRecord]) -> list[WakeAction]:
+    """Build exactly one wake message per owning team with any red, near-limit, or unknown state.
+
+    `green` records and `unowned` (`owner is None`) records produce no wake actions.
+    """
+    by_team: dict[str, list[GoalGovernanceRecord]] = {}
+    for rec in records:
+        if rec.owner is None:
+            continue
+        if rec.measurement_state not in WAKE_STATES:
+            continue
+        by_team.setdefault(rec.owner, []).append(rec)
+
+    actions: list[WakeAction] = []
+    for team in sorted(by_team):
+        items = sorted(by_team[team], key=lambda r: r.number)
+        lines = [f"Nightly hygiene wake for team `{team}`:"]
+        for rec in items:
+            reason = f" ({rec.measurement_reason})" if rec.measurement_reason else ""
+            hint = (
+                " — build or fix the real measurement (unknown is never green)"
+                if rec.measurement_state == "unknown"
+                else ""
+            )
+            lines.append(
+                f"- #{rec.number} [{rec.kind}] {rec.title}: state `{rec.measurement_state}`{reason}{hint}"
+            )
+        actions.append(
+            WakeAction(
+                team=team,
+                issue_numbers=tuple(rec.number for rec in items),
+                states=tuple(rec.measurement_state for rec in items),
+                message="\n".join(lines),
+            )
+        )
+    return actions
+
+
+def dispatch_wakes(
+    records: Sequence[GoalGovernanceRecord],
+    *,
+    resolve_session: Callable[[str], str | None],
+    send_message: Callable[[str, str], bool],
+    request_restart: Callable[[str, tuple[int, ...], str], None],
+) -> list[WakeResult]:
+    """Send one wake message to each owning team on red/near-limit/unknown, or trigger restart.
+
+    When the team's session is gone (`resolve_session` returns None or `send_message` returns
+    False), hands off to `request_restart` so the coordinator starts a fresh session from the
+    Goal/Promise issue alone.
+    """
+    results: list[WakeResult] = []
+    for action in plan_wakes(records):
+        session_id = resolve_session(action.team)
+        if session_id and send_message(session_id, action.message):
+            results.append(
+                WakeResult(
+                    team=action.team,
+                    issue_numbers=action.issue_numbers,
+                    states=action.states,
+                    action="messaged",
+                    session_id=session_id,
+                    message=action.message,
+                )
+            )
+        else:
+            request_restart(action.team, action.issue_numbers, action.message)
+            results.append(
+                WakeResult(
+                    team=action.team,
+                    issue_numbers=action.issue_numbers,
+                    states=action.states,
+                    action="restart_requested",
+                    session_id=None,
+                    message=action.message,
+                )
+            )
+    return results
 
 
 def _match_team(pr: dict[str, Any], team_names: set[str]) -> str:
@@ -414,12 +752,23 @@ def evaluate_pr_readiness(pr: dict[str, Any], team: str, now: datetime) -> PrRea
     )
 
 
+def _lookup_measurement(
+    measurements: Mapping[int | str, Mapping[str, Any]] | None, issue_number: int
+) -> Mapping[str, Any] | None:
+    if not measurements:
+        return None
+    if issue_number in measurements:
+        return measurements[issue_number]
+    return measurements.get(str(issue_number))
+
+
 def analyze(
     issues: Sequence[dict[str, Any]],
     prs: Sequence[dict[str, Any]],
     settings: dict[str, Any],
     *,
     now: datetime | None = None,
+    measurements: Mapping[int | str, Mapping[str, Any]] | None = None,
     goal_evaluator: Callable[[dict[str, Any], str], tuple[str | None, str]] | None = None,
     extra_sections: Sequence[tuple[str, list[str]]] = (),
 ) -> HygieneReport:
@@ -481,7 +830,15 @@ def analyze(
             )
 
         if kind := _goal_kind(item, configured_goals):
-            goal_records.append(evaluate_goal_governance(item, kind, evaluator=goal_evaluator))
+            goal_records.append(
+                evaluate_goal_governance(
+                    item,
+                    kind,
+                    now=ref_now,
+                    measurement=_lookup_measurement(measurements, item_num),
+                    evaluator=goal_evaluator,
+                )
+            )
 
         has_open_children = item_num in children_by_parent or (
             int(item.get("sub_issues_total") or 0) > int(item.get("sub_issues_completed") or 0)
@@ -534,7 +891,9 @@ def analyze(
                 }
             )
 
+    goal_records.sort(key=lambda rec: rec.number)
     incomplete_goals = [rec for rec in goal_records if rec.missing]
+    unowned_goals = [rec for rec in goal_records if rec.owner is None]
 
     # PRs (#5778): per-team soft WIP + closest to done + blockers + stale drafts (never auto-closed)
     team_limits: dict[str, int] = {
@@ -575,7 +934,6 @@ def analyze(
     stale_issues.sort(key=lambda row: (-row["idle_days"], row["number"]))
     unparented.sort(key=lambda row: row["number"])
     inbox_items.sort(key=lambda row: (-row["age_days"], row["number"]))
-    incomplete_goals.sort(key=lambda rec: rec.number)
 
     return HygieneReport(
         generated_at=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -588,6 +946,7 @@ def analyze(
         team_prs=team_prs,
         stale_drafts=stale_drafts,
         goal_governance=goal_records,
+        unowned_goals=unowned_goals,
         extra_sections=list(extra_sections),
     )
 
@@ -670,6 +1029,29 @@ def _render_with_limit(
         ],
         item_limit,
     )
+
+    lines += [
+        "",
+        f"## Goals & Standing Promises — ownership & measurement state ({len(report.goal_governance)})",
+    ]
+    if any(rec.measurement_state == "unknown" for rec in report.goal_governance):
+        lines.append(
+            "_`unknown` is never treated as `green` — it keeps the owning team awake to build or fix the real measurement._"
+        )
+    if report.unowned_goals:
+        lines.append(
+            f"_Unowned ({len(report.unowned_goals)}): surfaced for conscious choice (never an error or block)._"
+        )
+    goal_state_rows: list[str] = []
+    for rec in report.goal_governance:
+        owner_str = f"owner: `{rec.owner}`" if rec.owner else "**unowned / nobody holds this**"
+        ratchet_str = f", ratchet: `{rec.ratchet_state}`" if rec.ratchet_state else ""
+        reason_str = f" — {rec.measurement_reason}" if rec.measurement_reason else ""
+        goal_state_rows.append(
+            f"- #{rec.number} [{rec.kind}] {t(rec.title)} — state: **{rec.measurement_state}** "
+            f"({owner_str}{ratchet_str}){reason_str}"
+        )
+    lines += _cap_rows(goal_state_rows, item_limit)
 
     lines += [
         "",
@@ -1008,6 +1390,16 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="emit JSON report")
     parser.add_argument("--now", help="override current UTC timestamp (ISO 8601) for determinism")
     parser.add_argument(
+        "--measurements",
+        type=Path,
+        help="JSON file mapping Goal/Promise issue numbers to measurement readings",
+    )
+    parser.add_argument(
+        "--wake-plan",
+        action="store_true",
+        help="include planned team wake messages (with --json) or print them to stdout",
+    )
+    parser.add_argument(
         "--check-pr",
         type=int,
         help="strictly check that every closing issue of PR <n> has a native parent (exit 1 if missing)",
@@ -1032,11 +1424,18 @@ def main(argv: list[str]) -> int:
         return 1 if violations else 0
 
     now = _parse_iso(args.now) if args.now else None
+    measurements: dict[str, Any] | None = None
+    if args.measurements is not None:
+        measurements = json.loads(args.measurements.read_text(encoding="utf-8"))
     issues, prs = fetch_snapshot()
-    report = analyze(issues, prs, cfg, now=now)
+    report = analyze(issues, prs, cfg, now=now, measurements=measurements)
+    wakes = plan_wakes(report.goal_governance)
 
     if args.as_json:
-        print(json.dumps(asdict(report), indent=2))
+        payload = asdict(report)
+        if args.wake_plan:
+            payload["wakes"] = [asdict(w) for w in wakes]
+        print(json.dumps(payload, indent=2))
         return 0
 
     rendered = render_markdown(report)
@@ -1045,7 +1444,10 @@ def main(argv: list[str]) -> int:
         update_report_issue(int(target_issue), rendered)
     if args.out is not None:
         args.out.write_text(rendered, encoding="utf-8")
-    if target_issue is None and args.out is None:
+    if args.wake_plan:
+        for wake in wakes:
+            sys.stdout.write(wake.message + "\n\n")
+    elif target_issue is None and args.out is None:
         sys.stdout.write(rendered)
     return 0
 

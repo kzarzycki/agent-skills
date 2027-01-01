@@ -70,10 +70,12 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
   `Spec Verdict` record). Read it to change a rule; references/verbs-lint-issue.md's `lint-issue` has the verb.
-- `scripts/hygiene_report.py` and [hygiene-report.yml](hygiene-report.yml): deterministic nightly backlog & PR hygiene report (`--issue <n>`, `--out <path>`, `--json`, `--check-pr <n>`),
+- `scripts/hygiene_report.py` and [hygiene-report.yml](hygiene-report.yml): deterministic nightly backlog & PR hygiene report (`--issue <n>`, `--out <path>`, `--json`, `--measurements <path>`, `--wake-plan`, `--check-pr <n>`),
   counting unparented issues, triage-inbox items, parents nearing 100 total sub-issues, closed parents with open children,
-  incomplete Goals/Promises, stale issues (exempting data-loss/privacy/security bugs), per-team open PRs (closest to done +
-  blockers), and unmoved draft PRs without modifying or closing any issue or PR. Copy `hygiene-report.yml` into `.github/workflows/hygiene-report.yml` to run it nightly.
+  incomplete Goals/Promises, Goal/Promise ownership (`unowned` surfaced non-blocking) and 4 measurement states (`green`,
+  `near-limit`, `red`, `unknown` — missing/fake-only/stale/errored never `green`) with one-message wake dispatch, stale
+  issues (exempting data-loss/privacy/security bugs), per-team open PRs (closest to done + blockers), and unmoved draft PRs
+  without modifying or closing any issue or PR. Copy `hygiene-report.yml` into `.github/workflows/hygiene-report.yml` to run it nightly.
 - `scripts/pr_lint.py`: the linter of a PR's text and the one parser of a PR body's fields (rule ids `DOOR`, `EVD`, `DEV`
   in its docstring), which `gatekeeper.py lint-pr`, `check merge`, `land` and the loop's `brief` run. Read it to change a
   rule; references/verbs-lint-pr.md has the verb.
