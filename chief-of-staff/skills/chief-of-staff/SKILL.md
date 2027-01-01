@@ -169,6 +169,7 @@ Read the file before acting on its subject; the names in the middle column are i
 | [references/delegation.md](references/delegation.md) | Answering the owner's cards, Steward mode, What stays with the owner | delegated answering or steward mode |
 | [references/handover.md](references/handover.md) | Handover, Context rotation, Weekly audit and planning | at start, takeover, each handover change, before a compaction or rotation, weekly planning |
 | [references/setup-tools.md](references/setup-tools.md) | Hygiene scan, Rule ledger, Notify the owner, Values file, Pin updater, Start gate (run it before starting a lead), Memory (recall on each new ask) | a script, a setting, before a start, at recall or retain |
+| [references/goal-promise-teams.md](references/goal-promise-teams.md) | Single-issue charter, 4 measurement states (`unknown` never `green`), Goal vs. Promise lifecycles, code-driven wakes, outcome ratchet, `## Lead state`, 4-trigger escalation boundary | starting, restarting, waking, or coordinating a Goal or Standing Promise team |
 | `roles/pm.md` | A tree of coordinators, the project manager's role | read `roles/pm.md` when you run a tree of coordinators, or start a project manager or run as one |
 | `roles/cos.md` | the chief of staff's role metadata | read by session tools for `--role cos` and label checks |
 

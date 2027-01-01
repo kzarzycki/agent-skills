@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      measurements_file:
+        description: "Optional path to measurements JSON file (defaults to .agents/hygiene-measurements.json when present)"
+        required: false
+        default: ".agents/hygiene-measurements.json"
 
 permissions:
   contents: read
@@ -32,12 +37,20 @@ jobs:
       - name: Generate nightly hygiene report
         env:
           GH_TOKEN: ${{ github.token }}
+          MEASUREMENTS_FILE: ${{ inputs.measurements_file || '.agents/hygiene-measurements.json' }}
         run: |
           for dir in gatekeeper/skills/gatekeeper .agents/skills/gatekeeper .claude/skills/gatekeeper; do
             if [ -f "$dir/scripts/hygiene_report.py" ]; then
-              uv run "$dir/scripts/hygiene_report.py" --out hygiene-report.md
-              cat hygiene-report.md >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+              rc=0
+              if [ -n "$MEASUREMENTS_FILE" ] && [ -f "$MEASUREMENTS_FILE" ]; then
+                uv run "$dir/scripts/hygiene_report.py" --out hygiene-report.md --wake --measurements "$MEASUREMENTS_FILE" || rc=$?
+              else
+                uv run "$dir/scripts/hygiene_report.py" --out hygiene-report.md --wake || rc=$?
+              fi
+              if [ -f hygiene-report.md ]; then
+                cat hygiene-report.md >> "$GITHUB_STEP_SUMMARY"
+              fi
+              exit "$rc"
             fi
           done
           echo "::warning title=hygiene report::hygiene_report.py not found in checkout"
