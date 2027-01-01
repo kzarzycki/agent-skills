@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, authored, gatekeeper_md, loop_md, pull, put_policy
-from test_approvals import OPTED, gate, landing  # noqa: F401
+from test_approvals import OPTED, VERDICT, gate, landing  # noqa: F401
 from test_approvals_gate_step_inputs import PATHS, inputs, step  # noqa: F401
 from test_approvals_issue_lint_gate import (  # noqa: F401
     approve,
@@ -21,6 +21,8 @@ from test_approvals_issue_lint_gate import (  # noqa: F401
     spec_issue,
 )
 from test_legacy_layout_fail_closed import GATEKEEPER, init_repo
+
+_REAL_PR_LINT_DEFAULTS = dict(approvals.PR_LINT_DEFAULTS)
 
 
 def _check_policy(work: Path) -> subprocess.CompletedProcess[str]:
@@ -290,6 +292,48 @@ def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_all
         "authored": {"nodes": [authored("dependabot[bot]")]},
     }
     assert approvals.exempt(uv_only, custom_policy) is True
+
+
+@pytest.mark.parametrize(
+    ("branch", "files", "pinned"),
+    [
+        ("renovate/agent-packages", ("apm.yml", "apm.lock.yaml"), True),
+        ("claude/ready-pack-bump-v1", ("apm.yml", "apm.lock.yaml"), True),
+        ("renovate/lodash", ("package.json", "package-lock.json"), False),
+    ],
+    ids=["renovate-agent-packages", "pack-bump", "renovate-branch"],
+)
+def test_default_bot_lanes_exempt_branch_prs_from_pr_lint(
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    branch: str,
+    files: tuple[str, ...],
+    pinned: bool,
+) -> None:
+    """When `bot_lanes` is omitted and `pr_lint` is active, built-in branch lanes are exempt from `pr_lint`."""
+    monkeypatch.setitem(approvals.PR_LINT_DEFAULTS, "mode", _REAL_PR_LINT_DEFAULTS["mode"])
+    monkeypatch.setattr(approvals, "pin_target", lambda _pr: "v1" if pinned else None)
+    monkeypatch.setattr(approvals, "full_pin_target", lambda _pr: None)
+    monkeypatch.setattr(approvals, "changed", lambda _pr: [])
+    put_policy(Path(), gatekeeper_md(""))
+    mine = landing["pull"]
+    mine.update(pull(files=files, reviews=() if pinned else (VERDICT,)))
+    mine.update(
+        headRefName=branch,
+        body="Bump",
+        author={"__typename": "User", "login": "maintainer"},
+    )
+    mine["closingIssuesReferences"]["nodes"] = []
+    mine["authored"] = {"totalCount": 1, "nodes": [authored("maintainer")]}
+    code, lines = gate(capsys, "check", "merge", "7")
+    assert code == 0, lines
+
+    # Explicitly clearing `bot_lanes: {}` removes the exemption so `pr_lint` refuses the missing Door line.
+    put_policy(Path(), gatekeeper_md("bot_lanes: {}\n"))
+    code_cleared, lines_cleared = gate(capsys, "check", "merge", "7")
+    assert code_cleared == 1, lines_cleared
+    assert any("**Door:**" in line for line in lines_cleared), lines_cleared
 
 
 @pytest.mark.parametrize(

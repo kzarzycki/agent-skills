@@ -4633,7 +4633,7 @@ def branch_lane(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None
     return next(
         (
             bot
-            for bot in settings(loop).get("bot", [])
+            for bot in bot_lanes_of(loop)
             if "branch" in bot
             and pull["headRefName"].startswith(bot["branch"])
             and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
