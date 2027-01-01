@@ -244,9 +244,15 @@ if [ -z "$back" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
 		for kc_arg in "$@"; do
 			case "$kc_arg" in
 			--) break ;;
-			--help | -h)
+			--help)
 				kc_skip=1
 				break
+				;;
+			-h)
+				if [ "${1:-}" != auth ]; then
+					kc_skip=1
+					break
+				fi
 				;;
 			esac
 		done
@@ -278,7 +284,7 @@ def _read_remaining(lock: Path, backoff: float, now: float) -> tuple[float, floa
         recorded = float(lock.read_text().strip())
     except (OSError, ValueError):
         return 0.0, 0.0
-    if not math.isfinite(recorded) or recorded <= 0.0 or recorded > now:
+    if not math.isfinite(recorded) or recorded <= 0.0 or recorded > now + 1.0:
         return 0.0, 0.0
     remaining = recorded + backoff - now
     if remaining <= 0.0:
@@ -288,9 +294,20 @@ def _read_remaining(lock: Path, backoff: float, now: float) -> tuple[float, floa
 def _write_lock(lock: Path, now: float) -> None:
     try:
         lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text(f"{now:.3f}\n")
+        lock.write_text(f"{now!r}\n")
     except OSError:
         pass
+
+def _acquire_probe_lock(probe_fd: int, wait_limit: float) -> bool:
+    deadline = time.monotonic() + wait_limit
+    while True:
+        try:
+            fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
 def _kill_proc(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
@@ -322,15 +339,20 @@ def main() -> int:
     def _on_sigterm(_signum, _frame):
         raise SystemExit(143)
 
+    def _on_sighup(_signum, _frame):
+        raise SystemExit(129)
+
     signal.signal(signal.SIGTERM, _on_sigterm)
+    signal.signal(signal.SIGHUP, _on_sighup)
 
     probe_lock_path = Path(f"{lock}.probe.lock")
     probe_fd = None
+    probe_locked = True
     try:
         try:
             probe_lock_path.parent.mkdir(parents=True, exist_ok=True)
             probe_fd = os.open(probe_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(probe_fd, fcntl.LOCK_EX)
+            probe_locked = _acquire_probe_lock(probe_fd, timeout + 1.0)
         except OSError:
             if probe_fd is not None:
                 try:
@@ -338,6 +360,14 @@ def main() -> int:
                 except OSError:
                     pass
                 probe_fd = None
+
+        if not probe_locked:
+            print(
+                f"macOS login keychain is locked (timed out after {timeout + 1.0:g}s waiting for "
+                f"another keychain probe): run `security unlock-keychain` "
+                f"(or `rm {lock}` after unlocking) or set GH_TOKEN"
+            )
+            return LOCKED_EXIT
 
         now = time.time()
         remaining, age = _read_remaining(lock, backoff, now)
@@ -399,7 +429,7 @@ PY
 			if [ "$kc_rc" -eq 75 ]; then
 				echo "gh-quota shim: $kc_msg" >&2
 				exit 1
-			elif [ "$kc_rc" -eq 130 ] || [ "$kc_rc" -eq 143 ]; then
+			elif [ "$kc_rc" -eq 129 ] || [ "$kc_rc" -eq 130 ] || [ "$kc_rc" -eq 143 ]; then
 				exit "$kc_rc"
 			fi
 		fi

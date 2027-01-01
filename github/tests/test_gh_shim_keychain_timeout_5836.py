@@ -128,12 +128,8 @@ def test_gh_shim_keychain_timeout_clears_expired_lock_when_unlocked(tmp_path: Pa
 
 
 def test_gh_shim_keychain_timeout_probes_with_w_and_discards_secret(tmp_path: Path) -> None:
-    """F1: attributes-only probe exits 0 even when locked; -w must be passed and secret discarded."""
-    pidfile = tmp_path / "security.pid"
-    security_body = (
-        f'case " $* " in *" -w"*) echo $$ > {pidfile}; exec sleep 60 ;; esac\n'
-        "echo leaked-secret\nexit 0"
-    )
+    """F1 / F13 (s02): attributes-only probe exits 0 even when locked; -w must be passed and secret discarded."""
+    security_body = 'case " $* " in *" -w"*) echo leaked-secret; exit 36 ;; esac\nexit 0'
     env, sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", security_body)
     lock = Path(env["GH_QUOTA_KEYCHAIN_LOCK_FILE"])
     lock.parent.mkdir(parents=True)
@@ -204,16 +200,16 @@ def test_gh_shim_keychain_timeout_concurrent_calls_do_not_stampede(tmp_path: Pat
     assert not gh_calls.exists()
 
 
-@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_gh_shim_keychain_timeout_interrupt_cleans_up_security(
     tmp_path: Path, sig_name: str
 ) -> None:
-    """F2: SIGINT/SIGTERM during probe must kill the security child with zero orphans."""
+    """F2 / F11: SIGINT/SIGTERM/SIGHUP during probe must kill the security child with zero orphans."""
     import signal
 
     sig = getattr(signal, sig_name)
     pidfile = tmp_path / "security.pid"
-    env, _sec_calls, _gh_calls = _setup_env(
+    env, _sec_calls, gh_calls = _setup_env(
         tmp_path, "Darwin", f"echo $$ > {pidfile}\nexec sleep 60"
     )
     env["GH_QUOTA_KEYCHAIN_TIMEOUT"] = "5"
@@ -234,6 +230,7 @@ def test_gh_shim_keychain_timeout_interrupt_cleans_up_security(
 
     os.killpg(proc.pid, sig)
     proc.communicate(timeout=5)
+    assert not gh_calls.exists()
 
     reap_deadline = time.monotonic() + 2.0
     while time.monotonic() < reap_deadline and _pid_alive(sec_pid):
@@ -306,7 +303,9 @@ def test_gh_shim_keychain_timeout_other_exit_codes_keep_lock(tmp_path: Path, rc:
         ["config", "list"],
         ["completion"],
         ["auth", "login"],
+        ["auth", "--help"],
         ["pr", "--help"],
+        ["pr", "-h"],
     ],
 )
 def test_gh_shim_keychain_timeout_skips_non_keychain_commands_in_backoff(
@@ -362,3 +361,89 @@ def test_gh_shim_keychain_timeout_fails_open_on_bad_env_or_broken_python(tmp_pat
     )
     assert done2.returncode == 0, done2.stderr
     assert gh_calls2.read_text().strip() == "api user"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["auth", "token", "-h", "github.com"],
+        ["auth", "status", "-h", "github.com"],
+    ],
+)
+def test_gh_shim_keychain_timeout_auth_hostname_flag_is_guarded(
+    tmp_path: Path, args: list[str]
+) -> None:
+    """F9: under `gh auth`, -h means --hostname (not --help) so calls must remain guarded."""
+    env, sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", "exit 36")
+
+    done = subprocess.run([str(SHIM), *args], env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 1
+    assert "locked" in done.stderr.lower()
+    assert sec_calls.read_text().splitlines() == ["call"]
+    assert not gh_calls.exists()
+
+
+@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_gh_shim_keychain_timeout_signal_to_guard_python_exits_and_skips_gh(
+    tmp_path: Path, sig_name: str
+) -> None:
+    """F11 / F13 (s11): killing the guard's Python exits 128+sig, leaves no orphan, and never runs gh."""
+    import signal
+
+    sig = getattr(signal, sig_name)
+    pidfile = tmp_path / "security.pid"
+    env, _sec_calls, gh_calls = _setup_env(
+        tmp_path, "Darwin", f"echo $$ > {pidfile}\nexec sleep 60"
+    )
+    env["GH_QUOTA_KEYCHAIN_TIMEOUT"] = "5"
+
+    proc = subprocess.Popen(
+        [str(SHIM), "api", "user"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not pidfile.exists():
+        time.sleep(0.02)
+    assert pidfile.exists(), "security stub never started"
+    sec_pid = int(pidfile.read_text().strip())
+    py_pid = int(Path(f"/proc/{sec_pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+    os.kill(py_pid, sig)
+    out, _err = proc.communicate(timeout=5)
+    assert proc.returncode == 128 + int(sig), f"expected {128 + int(sig)}, got {proc.returncode}"
+    assert "ok" not in out
+    assert not gh_calls.exists()
+
+    reap_deadline = time.monotonic() + 2.0
+    while time.monotonic() < reap_deadline and _pid_alive(sec_pid):
+        time.sleep(0.05)
+    assert not _pid_alive(sec_pid), f"security child {sec_pid} orphaned on {sig_name}"
+
+
+def test_gh_shim_keychain_timeout_flock_wait_is_bounded(tmp_path: Path) -> None:
+    """F12: a held probe flock (e.g. suspended holder) times out cleanly instead of blocking forever."""
+    import fcntl
+
+    env, sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", "exit 0")
+    env["GH_QUOTA_KEYCHAIN_TIMEOUT"] = "0.2"
+    probe_lock = Path(f"{env['GH_QUOTA_KEYCHAIN_LOCK_FILE']}.probe.lock")
+    probe_lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(probe_lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        start = time.monotonic()
+        done = subprocess.run(
+            [str(SHIM), "api", "user"], env=env, capture_output=True, text=True, check=False
+        )
+        elapsed = time.monotonic() - start
+        assert elapsed < 3.0, f"flock wait took {elapsed:.2f}s"
+        assert done.returncode == 1
+        assert "locked" in done.stderr.lower() and "another keychain probe" in done.stderr.lower()
+        assert not sec_calls.exists()
+        assert not gh_calls.exists()
+    finally:
+        os.close(fd)

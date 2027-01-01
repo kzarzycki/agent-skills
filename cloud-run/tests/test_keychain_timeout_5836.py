@@ -227,9 +227,9 @@ def test_keychain_timeout_falls_back_to_credentials_file_when_locked(
     assert auth["Authorization"] == "Bearer tok-fallback"
 
 
-@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_keychain_timeout_interrupt_cleans_up_security(tmp_path: Path, sig_name: str) -> None:
-    """F2: SIGINT/SIGTERM during security wait leaves zero orphaned child processes."""
+    """F2 / F11: SIGINT/SIGTERM/SIGHUP during security wait leaves zero orphaned child processes."""
     import signal
     import sys
 
@@ -328,3 +328,92 @@ def test_keychain_timeout_ignores_invalid_or_future_timestamps(
     lock.parent.mkdir(parents=True)
     lock.write_text(content)
     assert envs._keychain_locked_remaining() == (0.0, 0.0)
+
+
+def test_keychain_timeout_exit_44_clears_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F13 (e12): exit 44 (item not found, unlocked) clears an existing lock file."""
+    _reset_env(monkeypatch, tmp_path, "darwin")
+    lock = envs._keychain_lock_file()
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"{time.time() - 120!r}\n")
+
+    def fake_run(*cmd: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "security":
+            return subprocess.CompletedProcess(cmd, 44, "", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with pytest.raises(envs.Refused, match=r"no Claude Code login"):
+        envs.headers(fake_run)
+    assert not lock.exists()
+
+
+def test_keychain_timeout_restores_signal_handlers() -> None:
+    """F13 (e10): _run restores previous SIGTERM and SIGHUP handlers on normal exit and timeout."""
+    import signal
+    import sys
+
+    def _sentinel_term(_signum: int, _frame: object) -> None:
+        pass
+
+    def _sentinel_hup(_signum: int, _frame: object) -> None:
+        pass
+
+    prev_term = signal.signal(signal.SIGTERM, _sentinel_term)
+    prev_hup = signal.signal(signal.SIGHUP, _sentinel_hup)
+    try:
+        envs._run(sys.executable, "-c", "pass", timeout=2.0)
+        assert signal.getsignal(signal.SIGTERM) is _sentinel_term
+        assert signal.getsignal(signal.SIGHUP) is _sentinel_hup
+
+        with pytest.raises(subprocess.TimeoutExpired):
+            envs._run(sys.executable, "-c", "import time; time.sleep(10)", timeout=0.1)
+        assert signal.getsignal(signal.SIGTERM) is _sentinel_term
+        assert signal.getsignal(signal.SIGHUP) is _sentinel_hup
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGHUP, prev_hup)
+
+
+def test_keychain_timeout_run_in_worker_thread_skips_signal_install() -> None:
+    """F13 (e13): _run with timeout works from a non-main thread without installing signal handlers."""
+    import sys
+    import threading
+
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            done = envs._run(sys.executable, "-c", "print('ok')", timeout=2.0)
+            assert done.stdout.strip() == "ok"
+        except (ValueError, AssertionError, OSError, subprocess.SubprocessError) as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(timeout=5.0)
+    assert not errors, f"worker thread raised: {errors!r}"
+
+
+def test_keychain_timeout_flock_wait_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12: a held probe flock (e.g. suspended holder) times out cleanly instead of blocking forever."""
+    import fcntl
+
+    _reset_env(monkeypatch, tmp_path, "darwin")
+    monkeypatch.setattr(envs, "KEYCHAIN_TIMEOUT", 0.2)
+    lock = envs._keychain_lock_file()
+    probe_lock = Path(f"{lock}.probe.lock")
+    probe_lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(probe_lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        start = time.monotonic()
+        with pytest.raises(envs.Refused, match=r"(?i)locked.*another keychain probe"):
+            envs.headers()
+        elapsed = time.monotonic() - start
+        assert elapsed < 3.0, f"flock wait took {elapsed:.2f}s"
+    finally:
+        os.close(fd)
