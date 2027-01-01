@@ -91,8 +91,9 @@ EXTRA_WRAPPER_VALUED = {
 STRIP_LEADING_WRAPPERS = {"env", "time", "sudo", "xargs", "timeout"}
 INTERPRETERS = re.compile(r"^(python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua)$")
 CODE_FLAGS = {"-c", "-e", "-p", "-r", "--eval", "--print"}
-# `-E` is inline code in Perl (`perl -E '...'`), but ignore-env (no argument) in Python
-PERL_CODE_FLAGS = {"-E"}
+# `-E` is inline code in Perl (`perl -E '...'`) and PHP (`php -E '...'`),
+# but ignore-env (no argument) in Python
+E_CODE_INTERPS = {"perl", "php"}
 IMPLICIT_PRINT_FLAGS = {"-p", "--print"}
 IMPLICIT_PRINT_INTERPS = {"node", "nodejs", "perl", "ruby"}
 # flags that consume the next argument as a module/option value rather than a script path
@@ -243,12 +244,71 @@ def secret(name: str) -> bool:
     return any(p.endswith(SECRET_ENDINGS) or p in SECRET_PARTS for p in name.split("_"))
 
 
+def _join_line_continuations(text: str) -> str:
+    """Join bash ``\\`` + newline continuations outside comments, single quotes, and escaped
+    backslashes (``\\\\`` + newline does not continue the line)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_single = False
+    in_double = False
+    in_comment = False
+    prev = ""
+    while i < n:
+        ch = text[i]
+        if in_comment:
+            out.append(ch)
+            if ch == "\n":
+                in_comment = False
+            prev = ch
+            i += 1
+            continue
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            prev = ch
+            i += 1
+            continue
+        if (
+            not in_double
+            and ch == "#"
+            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")")
+        ):
+            in_comment = True
+            out.append(ch)
+            prev = ch
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
+                i += 3
+                continue
+            if i + 1 < n:
+                out.append(ch)
+                out.append(text[i + 1])
+                prev = text[i + 1]
+                i += 2
+                continue
+        if ch == '"':
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = True
+        out.append(ch)
+        prev = ch
+        i += 1
+    return "".join(out)
+
+
 def pipelines(command: str) -> list[tuple[list[str], str, list[str]]]:
     """Each simple command's words, the separator that follows it ("" at the end) and the files it
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    text = re.sub(r"\\\r?\n", "", drop_heredocs(command))
+    text = _join_line_continuations(drop_heredocs(command))
     text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
@@ -548,7 +608,8 @@ _NP_SAFE_PATTERNS = (
     re.compile(r"\bprocess\.env\.hasOwnProperty\(\s*[^)\n]{0,200}\)"),
     re.compile(r"\bObject\.prototype\.hasOwnProperty\.call\(\s*process\.env\s*,[^)\n]{0,200}\)"),
     re.compile(rf"\bBoolean\(\s*process\.env{_JS_ENV_KEY_ACCESS}\s*\)"),
-    re.compile(rf"!!\s*process\.env{_JS_ENV_KEY_ACCESS}"),
+    re.compile(rf"!\s*process\.env{_JS_ENV_KEY_ACCESS}"),
+    re.compile(rf"\bif\s*\(\s*process\.env{_JS_ENV_KEY_ACCESS}\s*\)"),
     re.compile(
         rf"""(?:\(\s*)?process\.env{_JS_ENV_KEY_ACCESS}"""
         r"""(?:\s*\|\|\s*['"]['"]\s*\))?\??\.length\b"""
@@ -559,10 +620,18 @@ _NP_SAFE_PATTERNS = (
     ),
 )
 # Child-process calls whose options object may legitimately pass `env: process.env` / `env: alias`
-_JS_SPAWN_CALL = re.compile(r"\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(")
+_JS_SPAWN_NAMES = frozenset(
+    {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"}
+)
+_JS_CALL_OPEN = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\(")
+_JS_SPAWN_RECEIVER = re.compile(r"(?:\b(?:child_process|childProcess|cp|child|proc)|\))\s*\.\s*$")
+_JS_PROCESS_ALIAS = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*process\b(?![.\[])")
+_JS_DESTRUCTURED_KEYS = re.compile(
+    r"\b(?:const|let|var)\s*\{([^{}]+)\}\s*=\s*process\.env\b(?![.\[])"
+)
 _JS_ENV_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
-    r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}|"
+    r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}|"
     r"Object\.(?:assign|entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
 )
 _JS_DESTRUCTURED_ENV_ALIAS = re.compile(
@@ -579,23 +648,65 @@ _RUBY_DYNAMIC_ENV_FETCH = re.compile(r"""\bENV\.(?:fetch|dig)\s*\(\s*(?!['"][A-Z
 _PHP_DYNAMIC_GETENV = re.compile(r"\bgetenv\s*\(\s*\$")
 
 
-def _strip_js_spawn_env(code: str, value_pat: str) -> str:
-    """Strip ``env: <value_pat>`` ONLY when it appears at top-level argument depth inside a
-    child_process spawn/exec call's options object, never inside nested callbacks,
-    regex ``/x/.exec(...)`` calls, or general logging calls."""
+def _inside_print_call(code: str, pos: int) -> bool:
+    """Return True if ``pos`` is inside the argument list of a printing/serializing call."""
+    depth = 0
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                before = code[max(0, i - 64) : i].rstrip()
+                m = re.search(r"([A-Za-z_$][\w$.]*)$", before)
+                if m and CODE_PRINTS.search(m.group(1)):
+                    return True
+            else:
+                depth -= 1
+        i -= 1
+    return False
+
+
+def _expand_js_env_destructuring(code: str) -> str:
+    """Rewrite ``const { PORT = 3000 } = process.env`` (with no ``...rest`` spread) into
+    explicit named property reads so non-secret keys pass and secret keys are still caught."""
+
+    def _repl(m: re.Match[str]) -> str:
+        body = m.group(1)
+        if "..." in body:
+            return m.group(0)
+        keys = re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)", body)
+        if not keys:
+            return m.group(0)
+        expanded = ", ".join(f"{k}: process.env.{k}" for k in keys)
+        return m.group(0)[: m.group(0).rfind("process.env")] + "{" + expanded + "}"
+
+    return _JS_DESTRUCTURED_KEYS.sub(_repl, code)
+
+
+def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False) -> str:
+    """Strip ``env: <value_pat>`` (and optionally ``{ env }`` shorthand) ONLY when it appears at
+    top-level argument depth inside a child_process spawn/exec call or a non-printing helper call,
+    never inside nested callbacks, ``console.log(...)``, ``db.exec(...)``, or ``/x/.exec(...)``."""
     env_re = re.compile(rf"\benv\s*:\s*(?:{value_pat})")
+    shorthand_re = re.compile(r"(?<=[{,])(\s*)\benv\b(?=\s*[,}])") if allow_shorthand else None
     out: list[str] = []
     pos = 0
-    for m in _JS_SPAWN_CALL.finditer(code):
+    for m in _JS_CALL_OPEN.finditer(code):
         if m.start() < pos:
             continue
-        # Skip RegExp `/.../.exec(...)` calls
-        if m.group(0).startswith("exec"):
-            before = code[max(0, m.start() - 200) : m.start()]
-            if _REGEX_DOT.search(before):
+        fn = m.group(1)
+        before = code[max(0, m.start() - 200) : m.start()]
+        has_dot = bool(re.search(r"\.\s*$", before))
+        if fn in _JS_SPAWN_NAMES:
+            if has_dot and not _JS_SPAWN_RECEIVER.search(before):
                 continue
-        # Scan inside the spawn/exec call, tracking paren depth so we ONLY strip `env: ...`
-        # at depth == 1 (the spawn/exec argument list), NOT inside nested `console.log(...)`
+        else:
+            if has_dot or CODE_PRINTS.search(fn) or _inside_print_call(code, m.start()):
+                continue
+        # Scan inside the call, tracking paren depth so we ONLY strip `env: ...`
+        # at depth == 1 (the call's argument list), NOT inside nested `console.log(...)`
         # or arrow-function callback bodies.
         depth = 1
         i = m.end()
@@ -632,7 +743,11 @@ def _strip_js_spawn_env(code: str, value_pat: str) -> str:
         out.append(code[pos : m.end()])
         for cs, ce, is_top in top_chunks:
             seg = code[cs:ce]
-            out.append(env_re.sub("_env: {}", seg) if is_top else seg)
+            if is_top:
+                seg = env_re.sub("_env: {}", seg)
+                if shorthand_re is not None:
+                    seg = shorthand_re.sub(r"\1_env: {}", seg)
+            out.append(seg)
         pos = i
     out.append(code[pos:])
     return "".join(out)
@@ -642,21 +757,33 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
     """Default-deny check for non-Python snippets (Node/JS, Ruby, Perl, PHP).
 
     Only explicit in-place name-only extractions (``Object.keys(process.env)``, ``ENV.keys``),
-    presence checks, length/hash reductions, and ``env:`` options inside child_process spawn/exec
-    calls are exempted — never a global ``len``/``.length`` or blanket ``env:`` exemption.
+    presence checks, length/hash reductions, named non-secret destructuring/property reads, and
+    ``env:`` options inside child_process/helper calls are exempted — never a global
+    ``len``/``.length`` or blanket ``env:`` exemption.
     """
     if not (implicit_print or CODE_PRINTS.search(code)):
         return None
     cleaned = code
+    # Rewrite JS aliases of `process` (`const p = process; p.env[k]`) to `process.env`
+    proc_aliases = list(_JS_PROCESS_ALIAS.finditer(cleaned))
+    for pm in reversed(proc_aliases):
+        alias = pm.group(1)
+        after = re.sub(rf"\b{re.escape(alias)}\.env\b", "process.env", cleaned[pm.end() :])
+        after = re.sub(
+            rf"""\b{re.escape(alias)}\s*\[\s*['"]env['"]\s*\]""", 'process["env"]', after
+        )
+        cleaned = cleaned[: pm.end()] + after
+    cleaned = _expand_js_env_destructuring(cleaned)
     for pat in _NP_SAFE_PATTERNS:
         cleaned = pat.sub(" 0 ", cleaned)
-    # Strip `env: process.env` / `env: {...process.env}` ONLY inside child_process spawn/exec calls
+    # Strip `env: process.env` / `env: {...process.env}` inside spawn/helper options objects
     cleaned = _strip_js_spawn_env(
         cleaned,
-        r"process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}",
+        r"process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}",
     )
     # Track JS aliases of process.env (e.g. `const e = {...process.env}` or `const {env} = process`):
-    # allow only if every subsequent use is `Object.keys(e)` or `env: e` inside a spawn/exec call.
+    # allow only if every subsequent use is `Object.keys(e)`, non-secret `e.NAME`, or `env: e` /
+    # `{env}` inside a spawn/helper call.
     js_aliases: list[tuple[int, int, str]] = [
         (m.start(), m.end(), m.group(1)) for m in _JS_ENV_ALIAS.finditer(cleaned)
     ]
@@ -671,7 +798,26 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
     for start, end, alias in js_aliases:
         after = cleaned[end:]
         after_safe = re.sub(rf"\bObject\.keys\(\s*{re.escape(alias)}\s*\)", "[]", after)
-        after_safe = _strip_js_spawn_env(after_safe, rf"{re.escape(alias)}\b")
+        after_safe = _strip_js_spawn_env(
+            after_safe, rf"{re.escape(alias)}\b", allow_shorthand=(alias == "env")
+        )
+        # Allow reading/writing single named non-secret properties (`env.PORT`, `env["CI"]`)
+        alias_named = re.compile(
+            rf"""\b{re.escape(alias)}(?:\.([A-Za-z0-9_]+)|\[\s*['"]([A-Za-z0-9_]+)['"]\s*\])"""
+        )
+        secret_hit = False
+
+        def _strip_named_prop(nm: re.Match[str]) -> str:
+            nonlocal secret_hit
+            key = nm.group(1) or nm.group(2)
+            if secret(key):
+                secret_hit = True
+                return nm.group(0)
+            return "0"
+
+        after_safe = alias_named.sub(_strip_named_prop, after_safe)
+        if secret_hit:
+            return f"`{prog}` code prints a variable that looks like a secret"
         if re.search(rf"\b{re.escape(alias)}\b", after_safe):
             return f"`{prog}` code prints values from the whole environment"
         cleaned = cleaned[:start] + cleaned[end:]
@@ -692,17 +838,28 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
     return None
 
 
+def _norm_script_key(path_str: str, cwd: str | None) -> str:
+    p = Path(path_str)
+    if not p.is_absolute():
+        p = (Path(cwd) if cwd else Path.cwd()) / p
+    return str(p.resolve(strict=False))
+
+
 def _read_script_or_inline(
-    path_str: str, cwd: str | None, inline_files: dict[str, str] | None = None
-) -> str:
-    """Return script text from ``inline_files`` (written earlier in the same command) or disk."""
+    path_str: str, cwd: str | None, inline_files: dict[str, list[str]] | None = None
+) -> list[str]:
+    """Return all candidate script texts for ``path_str``: any inline writes to that path in the
+    same command AND the file currently on disk, so an append, a write after the run, or a
+    same-named file in another directory never masks the script on disk."""
+    texts: list[str] = []
     if inline_files:
-        if path_str in inline_files:
-            return inline_files[path_str]
-        base = Path(path_str).name
-        if base in inline_files:
-            return inline_files[base]
-    return read_script(path_str, cwd)
+        for key in (path_str, _norm_script_key(path_str, cwd)):
+            for t in inline_files.get(key, ()):
+                if t and t not in texts:
+                    texts.append(t)
+    if (disk := read_script(path_str, cwd)) and disk not in texts:
+        texts.append(disk)
+    return texts
 
 
 def _stdin_sources(
@@ -710,7 +867,7 @@ def _stdin_sources(
     reads: list[str] | tuple[str, ...] = (),
     piped: list[str] | tuple[str, ...] = (),
     cwd: str | None = None,
-    inline_files: dict[str, str] | None = None,
+    inline_files: dict[str, list[str]] | None = None,
 ) -> list[tuple[str, bool]]:
     sources: list[tuple[str, bool]] = []
     for text in piped:
@@ -719,8 +876,9 @@ def _stdin_sources(
     for r in reads:
         if r.startswith("<<<"):
             sources.append((r[3:], False))
-        elif text := _read_script_or_inline(r, cwd, inline_files):
-            sources.append((text, False))
+        else:
+            for text in _read_script_or_inline(r, cwd, inline_files):
+                sources.append((text, False))
     bodies = heredoc_bodies(stdin)
     if bodies:
         sources.extend((b, False) for b in bodies)
@@ -733,7 +891,7 @@ def _is_code_flag(prog: str, flag: str) -> tuple[bool, bool]:
     """Return ``(takes_code_arg, implicit_print)`` for an interpreter option flag."""
     if flag in CODE_FLAGS:
         return True, (flag in IMPLICIT_PRINT_FLAGS and prog in IMPLICIT_PRINT_INTERPS)
-    if flag in PERL_CODE_FLAGS and prog == "perl":
+    if flag == "-E" and prog in E_CODE_INTERPS:
         return True, False
     # Combined short flags: e.g. python3 -Ic, node -pe / -ep, perl -ne / -pe, ruby -pe
     if re.fullmatch(r"-[a-zA-Z]{2,}", flag):
@@ -768,7 +926,7 @@ def _attached_code(prog: str, arg: str) -> tuple[str, bool] | None:
         return arg[2:], False
     if prog in ("node", "nodejs", "ruby") and prefix in ("-e", "-p"):
         return arg[2:], prefix == "-p"
-    if prog == "php" and prefix == "-r":
+    if prog == "php" and prefix in ("-r", "-E"):
         return arg[2:], False
     return None
 
@@ -780,7 +938,7 @@ def _interpreter_sources(
     cwd: str | None,
     reads: list[str] | tuple[str, ...] = (),
     piped: list[str] | tuple[str, ...] = (),
-    inline_files: dict[str, str] | None = None,
+    inline_files: dict[str, list[str]] | None = None,
 ) -> list[tuple[str, bool]]:
     """The ``(code, implicit_print)`` snippets an interpreter invocation executes (inline
     ``-c``/``-e``/``-p``/``--eval=``/``--print=``, stdin/heredoc/pipe, or a small readable
@@ -817,14 +975,12 @@ def _interpreter_sources(
                 nxt = args[i + 1]
                 if nxt == "-":
                     return _stdin_sources(stdin, reads, piped, cwd, inline_files)
-                text = _read_script_or_inline(nxt, cwd, inline_files)
-                return [(text, False)] if text else []
+                return [(t, False) for t in _read_script_or_inline(nxt, cwd, inline_files)]
             return []
         if a.startswith("-"):
             i += 1
             continue
-        text = _read_script_or_inline(a, cwd, inline_files)
-        return [(text, False)] if text else []
+        return [(t, False) for t in _read_script_or_inline(a, cwd, inline_files)]
     return _stdin_sources(stdin, reads, piped, cwd, inline_files)
 
 
@@ -873,7 +1029,7 @@ def judge_words(
     cwd: str | None = None,
     reads: list[str] | tuple[str, ...] = (),
     piped: list[str] | tuple[str, ...] = (),
-    inline_files: dict[str, str] | None = None,
+    inline_files: dict[str, list[str]] | None = None,
 ) -> str | None:
     """The refusal for one command (its leading words stripped), else None. ``reduced``: its output
     goes into a hasher or counter; ``stdin``: the whole command line, the code an interpreter with
@@ -1047,11 +1203,20 @@ _INLINE_PRINT_TO_FILE = re.compile(
 )
 
 
-def inline_heredoc_files(command: str) -> dict[str, str]:
+def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list[str]]:
     """Map filenames written inline in ``command`` via heredoc (``cat > new.py <<'EOF'``) or
-    ``printf``/``echo`` redirection (``printf '...' > new.py``) to their content so a subsequent
-    ``python3 new.py`` in the same command is inspected."""
-    files: dict[str, str] = {}
+    ``printf``/``echo`` redirection (``printf '...' > new.py``) to their written content(s) so a
+    subsequent ``python3 new.py`` in the same command is inspected."""
+    files: dict[str, list[str]] = {}
+
+    def _record(target: str, body: str) -> None:
+        if not target or not body:
+            return
+        for key in (target, _norm_script_key(target, cwd)):
+            bucket = files.setdefault(key, [])
+            if body not in bucket:
+                bucket.append(body)
+
     ending: str | None = None
     cur_targets: list[str] = []
     cur_lines: list[str] = []
@@ -1060,8 +1225,7 @@ def inline_heredoc_files(command: str) -> dict[str, str]:
             if line.strip() == ending:
                 body = "".join(cur_lines)
                 for target in cur_targets:
-                    files[target] = body
-                    files[Path(target).name] = body
+                    _record(target, body)
                 ending = None
                 cur_targets = []
                 cur_lines = []
@@ -1083,13 +1247,16 @@ def inline_heredoc_files(command: str) -> dict[str, str]:
                 body = _unquote(m.group("str"))
                 target = m.group(2) or m.group(3) or m.group(4)
                 if target:
-                    files[target] = body
-                    files[Path(target).name] = body
+                    _record(target, body)
     return files
 
 
 def _piped_stdin_sources(
-    items: list, i: int, cwd: str | None, inline_files: dict[str, str] | None = None
+    items: list,
+    i: int,
+    cwd: str | None,
+    inline_files: dict[str, list[str]] | None = None,
+    stdin: str = "",
 ) -> list[str]:
     """Code piped into ``items[i]`` from ``echo '...' | ...`` or ``cat file | ...``."""
     if not i or items[i - 1][1] not in ("|", "|&"):
@@ -1108,10 +1275,18 @@ def _piped_stdin_sources(
     if prog in ("cat", "head", "tail"):
         out: list[str] = []
         for a in before[1:]:
+            if a == "-":
+                upstream = _piped_stdin_sources(items, i - 1, cwd, inline_files, stdin)
+                if upstream:
+                    out.extend(upstream)
+                elif stdin:
+                    out.append(stdin)
+                continue
             if a.startswith("-"):
                 continue
-            if text := _read_script_or_inline(a, cwd, inline_files):
-                out.append(text)
+            out.extend(_read_script_or_inline(a, cwd, inline_files))
+        if len(out) > 1:
+            out.append("\n".join(out))
         return out
     return []
 
@@ -1164,7 +1339,11 @@ def judge_stdin_shell(
         if before and Path(before[0]).name in PRINTERS | {"cat"}:
             fed.append(" ".join(before[1:]))
     for text in fed:
-        if why := judge(text, depth + 1, tainted, cwd):
+        try:
+            why = judge(text, depth + 1, tainted, cwd)
+        except ValueError:
+            why = None
+        if why:
             return why
     return None
 
@@ -1178,7 +1357,7 @@ def judge(
     """The reason ``command`` is refused, else None. ``tainted``: names assigned from a secret
     variable by an outer command line."""
     items = pipelines(command)
-    inline_files = inline_heredoc_files(command)
+    inline_files = inline_heredoc_files(command, cwd)
     cur_path: Path | None = Path(cwd) if cwd else Path.cwd()
     for i, (words, _sep, reads) in enumerate(items):
         # a segment whose output a later segment of its pipeline reduces to a length or a digest
@@ -1202,14 +1381,22 @@ def judge(
                 return "`env` with no command prints the whole environment"
             continue
         if Path(rest[0]).name == "eval":
-            if depth < SHELL_DEPTH and (
-                why := judge(" ".join(rest[1:]), depth + 1, tainted, cur_cwd)
-            ):
-                return why
+            if depth < SHELL_DEPTH:
+                try:
+                    why = judge(" ".join(rest[1:]), depth + 1, tainted, cur_cwd)
+                except ValueError:
+                    why = None
+                if why:
+                    return why
             continue
         if (inner := shell_string(rest)) is not None:
-            if depth < SHELL_DEPTH and (why := judge(inner, depth + 1, tainted, cur_cwd)):
-                return why
+            if depth < SHELL_DEPTH:
+                try:
+                    why = judge(inner, depth + 1, tainted, cur_cwd)
+                except ValueError:
+                    why = None
+                if why:
+                    return why
             continue
         if stdin_shell(rest) and not reduced:
             if why := judge_stdin_shell(items, i, reads, command, depth, tainted, cur_cwd):
@@ -1220,19 +1407,26 @@ def judge(
             and not reduced
             and depth < SHELL_DEPTH
         ):
-            if (script_text := _read_script_or_inline(sh_script, cur_cwd, inline_files)) and (
-                why := judge(script_text, depth + 1, tainted, cur_cwd)
-            ):
-                return why
+            for script_text in _read_script_or_inline(sh_script, cur_cwd, inline_files):
+                try:
+                    why = judge(script_text, depth + 1, tainted, cur_cwd)
+                except ValueError:
+                    why = None
+                if why:
+                    return why
             continue
         if Path(rest[0]).name == "find" and not reduced and depth < SHELL_DEPTH:
             for found in find_commands(rest):
-                if why := judge(found, depth + 1, tainted, cur_cwd):
+                try:
+                    why = judge(found, depth + 1, tainted, cur_cwd)
+                except ValueError:
+                    why = None
+                if why:
                     return why
         fed = [r[3:] for r in reads if r.startswith("<<<")]
         if fed and not reduced and Path(rest[0]).name in READERS and names_used(fed, tainted):
             return f"`{Path(rest[0]).name}` prints ${names_used(fed, tainted)[0]}, which looks like a secret"
-        piped = _piped_stdin_sources(items, i, cur_cwd, inline_files)
+        piped = _piped_stdin_sources(items, i, cur_cwd, inline_files, command)
         if why := judge_words(
             rest, reduced, command, tainted, depth, cur_cwd, reads, piped, inline_files
         ):

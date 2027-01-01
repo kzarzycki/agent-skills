@@ -34,17 +34,18 @@ PEM_PRIVATE_KEY_BLOCK = re.compile(
 PEM_PRIVATE_KEY_TRUNCATED = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*(?:\r?\n|\\n)[A-Za-z0-9+/=:\- \t]{16,})*"
 )
-# Wrapped base64 (e.g. `base64` default 64- or 76-col output): 3+ consecutive lines of 60..76
-# base64 chars, optional shorter final line with `=` padding. Supports CRLF, YAML indentation,
-# and `NAME=` prefix on the first line.
+# Wrapped base64 (e.g. `base64 -w 40`..`-w 98`, default 64/76): 2+ consecutive lines of 40..98
+# base64 chars totaling >= MIN_WRAPPED_BASE64_LEN, optional shorter final line with `=` padding.
+# Starts directly on a base64 char (no leading `[ \t]*`) to avoid quadratic backtracking on long
+# runs of spaces.
 WRAPPED_BASE64_BLOCK = re.compile(
-    r"(?m)(?:(?:^|(?<=[=:\s'\"])[ \t]*)[A-Za-z0-9+/]{60,76}[ \t]*\r?\n)"
-    r"(?:[ \t]*[A-Za-z0-9+/]{60,76}[ \t]*\r?\n)+"
-    r"[ \t]*[A-Za-z0-9+/]{16,76}={0,2}[ \t]*\r?$"
+    r"(?m)(?:^|(?<=[=:\s'\"]))[A-Za-z0-9+/]{40,98}[ \t]*\r?\n"
+    r"(?:[ \t]*[A-Za-z0-9+/]{40,98}[ \t]*\r?\n)*"
+    r"[ \t]*[A-Za-z0-9+/]{1,98}={0,2}[ \t]*\r?$"
 )
 # Wrapped base64 inside JSON string literals with literal `\n` / `\r\n` escapes.
 WRAPPED_BASE64_ESCAPED = re.compile(
-    r"(?<![A-Za-z0-9+/])(?:[A-Za-z0-9+/]{60,76}(?:\\r)?\\n){2,}[A-Za-z0-9+/]{16,76}={0,2}(?![A-Za-z0-9+/=])"
+    r"(?<![A-Za-z0-9+/])(?:[A-Za-z0-9+/]{40,98}(?:\\r)?\\n)+[A-Za-z0-9+/]{1,98}={0,2}(?![A-Za-z0-9+/=])"
 )
 SINGLE_LINE_BASE64 = re.compile(
     r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{98,}(?:={0,2})(?![A-Za-z0-9+/=_-])"
@@ -180,7 +181,10 @@ def process(payload: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if "tool_response" not in payload or payload["tool_response"] is None:
         return None
-    redacted, changed = redact_value(payload["tool_response"])
+    resp = payload["tool_response"]
+    if isinstance(resp, dict) and resp.get("isImage"):
+        return None
+    redacted, changed = redact_value(resp)
     if not changed:
         return None
     return {

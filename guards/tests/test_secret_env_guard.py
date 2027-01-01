@@ -1013,3 +1013,136 @@ def test_5780_redaction_jks_base64_pem_and_benign_paths() -> None:
     t0 = time.monotonic()
     redact.redact_text("-----BEGIN PRIVATE KEY-----\n" * 4000)
     assert time.monotonic() - t0 < 1.0
+
+
+def test_5780_pass1_f1_f2_f3_f6_shell_and_script_regressions(tmp_path: Path) -> None:
+    """F1 (unparseable bash script), F2 (comment / escaped backslash line continuation),
+    F3 (inline write shadowing disk script), and F6 (cat file - | python3)."""
+    (tmp_path / "dump.py").write_text("import os\nprint(dict(os.environ))\n")
+    (tmp_path / "odd.sh").write_text("#!/bin/bash\nmsg=$'it\\'s done'\necho \"$msg\"\n")
+    (tmp_path / "pre.py").write_text("import os\n")
+    (tmp_path / "sub").mkdir()
+
+    refused = [
+        # F1: unparseable bash script must not disable checking later segments
+        "bash odd.sh; python3 dump.py",
+        "bash odd.sh && env",
+        # F2: comment or escaped backslash at line end must not swallow next line
+        "# run \\\npython3 dump.py",
+        "echo a\\\\\npython3 dump.py",
+        "echo \\\\\nenv",
+        # F2 + F10 (m07): real line continuation still joins arguments
+        'echo \\\n"$GITHUB_TOKEN"',
+        # F3: append, write-after-run, and same-named file in subdir never shadow disk script
+        "echo '# end' >> dump.py && python3 dump.py",
+        "cat >> dump.py <<'EOF'\n# end\nEOF\npython3 dump.py",
+        "python3 dump.py; echo 'x = 1' > dump.py",
+        "echo 'x = 1' > sub/dump.py; python3 dump.py",
+        # F6: cat file - | python3 still inspects piped stdin
+        "echo 'print(os.environ[\"GH_TOKEN\"])' | cat pre.py - | python3",
+        # F10 (m03): EXTRA_WRAPPER_VALUED non-digit option values
+        "taskset -c 0,1 env",
+        "stdbuf -o L env",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    # Safe sibling: unparseable bash script alone with no dump stays allowed
+    code, line = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "bash -x odd.sh"}, "cwd": str(tmp_path)}
+    )
+    assert (code, line) == (0, "")
+
+
+def test_5780_pass1_f4_f5_node_and_php_cases() -> None:
+    """F4 (ordinary Node scripts allowed), F5 (narrow dumps refused), and F10 (m15)."""
+    mdx_runner = (
+        Path(__file__).resolve().parents[2]
+        / "experimental/skills/communicating-in-mdx/runner/bin/mdx-runner.mjs"
+    )
+    allowed = [
+        f"node {mdx_runner} --dir x/.work --open",
+        "node -e 'const { PORT = 3000 } = process.env; console.log(\"listening on \" + PORT)'",
+        "node -e 'const env = process.env; console.log(\"listening on \" + env.PORT)'",
+        'node -e \'const env = {...process.env}; env.CI = "1"; require("child_process").spawnSync("ls", {env}); console.log("done")\'',
+        'node -e \'const env = {...process.env, CI: "1"}; require("child_process").spawnSync("ls", [], {env}); console.log("done")\'',
+        'node -e \'run("ls", {env: {...process.env, CI: "1"}}); console.log("done")\'',
+        'node -e \'for (const n of ["CI"]) if (!process.env[n]) console.log("missing " + n)\'',
+        'node -e \'for (const n of ["CI"]) if (process.env[n]) console.log("has " + n)\'',
+    ]
+    for command in allowed:
+        code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert (code, line) == (0, ""), (command, line)
+
+    refused = [
+        # F5: process alias, arbitrary .exec callee, php -E
+        "node -e 'const p = process; for (const k in process.env) console.log(k, p.env[k])'",
+        "node -e 'const p = process; Object.keys(process.env).forEach(k => console.log(k, p.env[k]))'",
+        "node -e 'console.log(db.exec({env: process.env}))'",
+        "echo x | php -E 'print_r($_ENV);'",
+        # F10 (m15): regex .exec at depth 1
+        "node -e 'console.log(/x/.exec({env: process.env}))'",
+        # Destructuring secrets or rest-spread still refused
+        "node -e 'const { GITHUB_TOKEN } = process.env; console.log(GITHUB_TOKEN)'",
+        "node -e 'const { PORT, ...rest } = process.env; console.log(rest)'",
+        "node -e 'const env = process.env; console.log(env.GITHUB_TOKEN)'",
+    ]
+    for command in refused:
+        code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_pass1_f7_f8_f9_f10_redaction_fixes() -> None:
+    """F7 (linear-time spaces), F8 (40..98 col wrapped base64), F9 (isImage skipped),
+    and F10 (m30 / m32 path-vs-base64 mutants)."""
+    import base64
+    import random
+    import textwrap
+    import time
+
+    # F7: long space runs do not trigger quadratic backtracking
+    t0 = time.monotonic()
+    out_sp, changed_sp = redact.redact_text(" " * 30000)
+    assert changed_sp is False and len(out_sp) == 30000
+    assert time.monotonic() - t0 < 0.5
+
+    # F8: wrapped base64 at 40..98 columns is redacted
+    rnd = random.Random(5803)
+    raw = base64.b64encode(rnd.randbytes(400)).decode()
+    for width in (40, 50, 59, 77, 80, 90, 98):
+        wrapped = "\n".join(textwrap.wrap(raw, width))
+        out, changed = redact.redact_text(wrapped)
+        assert changed is True and redact.REDACTED_BASE64 in out, f"width={width}"
+
+    # F9: Bash responses marked isImage: true are left untouched
+    img_payload = {
+        "tool_name": "Bash",
+        "tool_response": {
+            "stdout": "data:image/png;base64," + raw,
+            "stderr": "",
+            "interrupted": False,
+            "isImage": True,
+        },
+    }
+    assert redact.process(img_payload) is None
+
+    # F10 (m30): base64 with >=4 path-like `/`-segments AND `+` is still redacted
+    m30_blob = (
+        "AbCd12/EfGh34/IjKl56/MnOp78/QrSt90/UvWx12/YzAb34/"
+        "CdEf56/GhIj78/KlMn90/OpQr12/StUv34/WxYz56/AbCd78/Ef+Gh90=="
+    )
+    out_m30, changed_m30 = redact.redact_text(m30_blob)
+    assert changed_m30 is True and out_m30 == redact.REDACTED_BASE64
+
+    # F10 (m32): `/`-prefixed base64 WITHOUT `+` and with non-path random chunks is still redacted
+    m32_blob = (
+        "/u377QAAAAIAAAAB"
+        "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2/"
+        "z9Y8x7W6v5U4t3S2r1Q0p9O8n7M6l5K4j3I2h1G0=="
+    )
+    assert "+" not in m32_blob and m32_blob.startswith("/")
+    out_m32, changed_m32 = redact.redact_text(m32_blob)
+    assert changed_m32 is True and out_m32 == redact.REDACTED_BASE64
