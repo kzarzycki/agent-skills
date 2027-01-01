@@ -4828,32 +4828,26 @@ def _hygiene() -> ModuleType:
 def _hygiene_issue(issue: dict[str, Any]) -> dict[str, Any]:
     """Normalize a gatekeeper GraphQL issue node for `hygiene_report.check_closing_issue_parent`."""
     parent = issue.get("parent")
-    parent_number = parent.get("number") if isinstance(parent, dict) else issue.get("parent_number")
-    raw_labels = issue.get("labels")
-    if isinstance(raw_labels, dict):
-        label_list = [
-            node["name"]
-            for node in raw_labels.get("nodes") or ()
-            if isinstance(node, dict) and "name" in node
-        ]
-    elif isinstance(raw_labels, list):
-        label_list = list(raw_labels)
-    else:
-        label_list = []
-    issue_type = issue.get("issue_type")
-    if issue_type is None and isinstance(issue.get("issueType"), dict):
-        issue_type = issue["issueType"].get("name")
+    issue_type = issue.get("issueType")
     return {
-        "number": issue.get("number"),
-        "labels": label_list,
-        "issue_type": issue_type,
-        "parent_number": parent_number,
+        "number": issue["number"],
+        "labels": sorted(names(issue)),
+        "issue_type": issue_type.get("name") if isinstance(issue_type, dict) else None,
+        "parent_number": parent["number"] if isinstance(parent, dict) else None,
     }
 
 
-def closing_parent_gaps(issues: Sequence[dict[str, Any]], loop: str | None) -> list[str]:
-    """One violation message per closing issue lacking a native parent (or hierarchy root), via hygiene_report."""
-    if not issues:
+def closing_parent_gaps(
+    pull: dict[str, Any], issues: Sequence[dict[str, Any]], loop: str | None
+) -> list[str]:
+    """One violation message per closing issue lacking a native parent (or hierarchy root), via hygiene_report.
+
+    Only issues the PR actually closes (`Closes`/`Fixes`/`Resolves` or GitHub's own closing references) are checked;
+    `Part of #n` and `Implements #n` links do not close the issue and are excluded.
+    """
+    kinds = links(pull.get("body") or "")
+    closing = [issue for issue in issues if kinds.get(issue["number"], CLOSES) == CLOSES]
+    if not closing:
         return []
     hr = _hygiene()
     cfg = hygiene_settings(loop)
@@ -4861,9 +4855,7 @@ def closing_parent_gaps(issues: Sequence[dict[str, Any]], loop: str | None) -> l
     configured_inboxes = hr._parse_issue_numbers(cfg.get("triage_inbox") or ())
     configured_goals = hr._parse_issue_numbers(cfg.get("goals") or ())
     gaps: list[str] = []
-    for item in issues:
-        if not item.get("number"):
-            continue
+    for item in closing:
         msg = hr.check_closing_issue_parent(
             _hygiene_issue(item),
             inbox_label=inbox_label,
@@ -4888,7 +4880,7 @@ def pr_text(
     parent_gaps: list[str] = []
     if exempt is None:
         loaded = closing_issues(pull) if issues is None else issues
-        parent_gaps = closing_parent_gaps(loaded, loop)
+        parent_gaps = closing_parent_gaps(pull, loaded, loop)
     return pr_lint.lint(
         pull.get("body"),
         exempt=exempt,
