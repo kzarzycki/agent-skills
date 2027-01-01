@@ -293,11 +293,17 @@ def test_an_event_with_no_guards_is_allowed(stubs) -> None:
 def test_the_registration_and_the_guard_table_cover_each_other(hooks: Path) -> None:
     guards = table(hooks / "dispatch.py")
     config = json.loads((hooks / "hooks-claude.json").read_text())
-    assert list(config["hooks"]) == ["PreToolUse"]
-    entries = [(e["matcher"], h) for e in config["hooks"]["PreToolUse"] for h in e["hooks"]]
-    named = [tuple(hook["command"].split()[-2:]) for _, hook in entries]
+    assert set(config["hooks"]) <= {"PreToolUse", "PostToolUse"}
+    entries = [
+        (event, e["matcher"], h)
+        for event, rows in config["hooks"].items()
+        for e in rows
+        for h in e["hooks"]
+    ]
+    named = [tuple(hook["command"].split()[-2:]) for _, _, hook in entries]
     assert sorted(named) == sorted(guards)
-    for (matcher, hook), key in zip(entries, named, strict=True):
+    for (event, matcher, hook), key in zip(entries, named, strict=True):
+        assert key[0] == event
         assert key[1] in matcher.split("|")
         # Claude Code drops the whole answer of a command that outlives its timeout
         assert hook["timeout"] > max(limit for _, limit in guards[key])
