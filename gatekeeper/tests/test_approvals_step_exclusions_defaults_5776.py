@@ -321,6 +321,113 @@ def test_opted_out_repo_with_default_bot_lanes_keeps_bot_prs_outside(
     assert code == approvals.OUTSIDE
 
 
+@pytest.mark.parametrize("extra", ["", "bot_lanes: {}\n"], ids=["omitted-lanes", "empty-lanes"])
+@pytest.mark.parametrize(
+    ("kind", "login", "branch", "files"),
+    [
+        ("Bot", "dependabot", "dependabot/github_actions/x", (".github/workflows/ci.yml",)),
+        ("Bot", "renovate", "renovate/actions", (".github/workflows/ci.yml",)),
+        ("Bot", "renovate", "renovate/all", (".github/workflows/ci.yml", "package.json")),
+        ("User", "maintainer", "fix-ci", (".github/workflows/ci.yml",)),
+        ("User", "maintainer", "fix-owners", ("CODEOWNERS",)),
+        ("User", "maintainer", "fix-policy", (".gatekeeper.yml",)),
+    ],
+    ids=[
+        "dependabot-workflow",
+        "renovate-workflow",
+        "renovate-workflow-and-manifest",
+        "person-workflow",
+        "person-codeowners",
+        "person-gatekeeper-yml",
+    ],
+)
+def test_opted_out_repo_with_omitted_risk_keeps_default_risk_paths_outside(
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    extra: str,
+    kind: str,
+    login: str,
+    branch: str,
+    files: tuple[str, ...],
+) -> None:
+    """With `land.require_trail: false` and omitted `risk`, built-in default `risk` paths do not hold outside PRs."""
+    put_policy(Path(), gatekeeper_md("land:\n  require_trail: false\n" + extra))
+    mine = landing["pull"]
+    mine.update(pull(files=files))
+    mine.update(headRefName=branch, body="Bump", author={"__typename": kind, "login": login})
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = []
+    mine["authored"] = {"nodes": [authored(login + ("[bot]" if kind == "Bot" else ""))]}
+    code, _lines = gate(capsys, "check", "merge", "7")
+    assert code == approvals.OUTSIDE
+
+
+@pytest.mark.parametrize(
+    ("kind", "login", "branch", "files"),
+    [
+        ("Bot", "dependabot", "dependabot/github_actions/x", (".github/workflows/ci.yml",)),
+        ("Bot", "renovate", "renovate/actions", (".github/workflows/ci.yml",)),
+        ("User", "maintainer", "fix-ci", (".github/workflows/ci.yml",)),
+        ("User", "maintainer", "fix-owners", ("CODEOWNERS",)),
+    ],
+    ids=["dependabot-workflow", "renovate-workflow", "person-workflow", "person-codeowners"],
+)
+def test_opted_out_repo_with_explicit_risk_holds_outside_prs(
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    login: str,
+    branch: str,
+    files: tuple[str, ...],
+) -> None:
+    """With `land.require_trail: false` and explicit `risk.levels`, risk path rules still hold outside PRs."""
+    put_policy(
+        Path(),
+        gatekeeper_md(
+            "land:\n"
+            "  require_trail: false\n"
+            "risk:\n"
+            "  levels:\n"
+            "    - name: low\n"
+            "    - name: high\n"
+            "      label: risk:high\n"
+            "      when:\n"
+            "        paths:\n"
+            "          - .github/**\n"
+            "          - CODEOWNERS\n"
+            "      merge: go\n"
+        ),
+    )
+    mine = landing["pull"]
+    mine.update(pull(files=files))
+    mine.update(headRefName=branch, body="Bump", author={"__typename": kind, "login": login})
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = []
+    mine["authored"] = {"nodes": [authored(login + ("[bot]" if kind == "Bot" else ""))]}
+    code, lines = gate(capsys, "check", "merge", "7")
+    assert code == 1
+    assert any("approved:merge" in line for line in lines), lines
+
+
+def test_opted_out_repo_with_omitted_risk_still_holds_risk_high_label(
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With `land.require_trail: false` and omitted `risk`, an explicit `risk:high` label still holds the outside PR."""
+    put_policy(Path(), OPTED)
+    mine = landing["pull"]
+    mine.update(pull(files=("src/app.py",), labels=("risk:high",)))
+    mine.update(
+        headRefName="fix-app", body="Fix", author={"__typename": "User", "login": "maintainer"}
+    )
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = []
+    mine["authored"] = {"nodes": [authored("maintainer")]}
+    code, lines = gate(capsys, "check", "merge", "7")
+    assert code == 1
+    assert any("risk:high" in line and "approved:merge" in line for line in lines), lines
+
+
 def test_default_issue_lint_mode_is_warn_and_overrides_cleanly() -> None:
     default = approvals.issue_lint_settings(None)
     assert default["mode"] == "warn"
@@ -360,17 +467,27 @@ def test_default_issue_lint_warns_hyg002_on_public_repo(
     assert any("HYG-002" in line for line in err.splitlines()), err
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        approvals.Refused("gh api repos/{owner}/{repo}: HTTP 502"),
+        subprocess.CalledProcessError(1, ["gh", "api", "repos/{owner}/{repo}"], "", "HTTP 502"),
+        OSError("gh not found"),
+    ],
+    ids=["refused", "called-process-error", "os-error"],
+)
 def test_warn_mode_does_not_crash_when_repo_visibility_unreadable(
     checkout: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
 ) -> None:
     """Under advisory `mode: warn` (omitted `issue_lint`), an unreadable visibility API does not block `approve spec`."""
     checkout["write"]("")
     checkout["issue"] = spec_issue(spec_issue()["body"] + "\nSee /home/alice/private/notes.md\n")
 
     def down() -> dict[str, Any]:
-        raise approvals.Refused("gh api repos/{owner}/{repo}: HTTP 502")
+        raise exc
 
     monkeypatch.setattr(approvals, "repo_settings", down)
     code, _out, _err = approve(capsys)

@@ -2572,7 +2572,11 @@ def level_labels(loop: str | None) -> list[str]:
 
 
 def terms(
-    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    *,
+    include_rules: bool = True,
 ) -> Iterator[tuple[str, bool, str]]:
     """The risk terms that hold on the change, in the order the gate quotes them, each as (level, after, why): per level,
     lowest first, its label on the PR or an issue it names, and at the flagged level (flagged_level) a feature branch's
@@ -2602,6 +2606,8 @@ def terms(
             yield name, True, f"`{tag}` is on {', '.join(marked)}"
         if name == flagged and (why := pull.get("reverted")):
             yield name, True, why
+    if not include_rules:
+        return
     labels = names(pull).union(*(names(issue) for issue in issues))
     for name, why in rule_terms(labels, touched(pull), loop):
         yield name, False, why
@@ -7109,8 +7115,17 @@ def outside_holds(pull: dict[str, Any], loop: str | None) -> list[str]:
     """What holds a PR outside the loop (outside) at `check merge`: a risk term (terms: `risk:high`, a risk rule's
     `paths`, `labels` or `always`, a critical path) until a person adds `approved:merge` after the head's last push
     (merge_label_gap), since the team's risk rules hold a person's PR too and people don't run `approve merge`.
-    None: `check merge` exits OUTSIDE."""
-    term = next(terms(pull, closing_issues(pull), loop), None)
+    None: `check merge` exits OUTSIDE. When `.gatekeeper.yml` omits `risk.levels`, built-in default `when` rules do
+    not hold opted-out PRs (#5776), while explicit `risk` labels and explicit `risk.levels` rules still do."""
+    term = next(
+        terms(
+            pull,
+            closing_issues(pull),
+            loop,
+            include_rules=bool(settings(loop).get("risk", {}).get("levels")),
+        ),
+        None,
+    )
     if term is None:
         return []
     held = (
