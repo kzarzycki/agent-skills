@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.247 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.246 - 2027-01-01
 
 - Added `hygiene` settings forwarding in `loop_config.py` for `.gatekeeper.yml` policy reads (#5777, #5778).
