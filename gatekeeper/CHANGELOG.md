@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.245 - 2027-01-01
+
+- `checks.steps[].paths` now supports negated exclusion globs (`!<glob>`), allowing exclusion-only and combined include + exclude step input matching validated by `check policy` and reflected in `inputs_key` pass reuse; `risk`, `bot_lanes`, and `issue_lint` now provide built-in defaults when omitted from `.gatekeeper.yml` while preserving explicit overrides (#5776).
+
 ## 0.37.244 - 2027-01-01
 
 - **A one-way change waits for an approver's explicit yes, and no approval needs a card** (#5774). A PR whose body says
