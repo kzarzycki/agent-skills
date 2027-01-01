@@ -4,6 +4,7 @@
 import fcntl
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -851,7 +852,10 @@ def test_a_pass_recorded_on_one_host_is_reused_on_another_for_the_same_head_and_
     assert approvals.reusable(head)["head"] == head  # local-ci <pr> reads this
     assert approvals.main(["local-ci", "7", "--run"]) == 0
     [(_, _, body)] = github
-    assert f"Reused by tree from the pass recorded on {head} at 20" in body
+    assert re.search(
+        rf"Reused by tree from the pass recorded on {re.escape(head)} at \d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}Z",
+        body,
+    )
     assert {s["description"] for s in hub[head]} == {line}  # B shows the same pass
 
 
