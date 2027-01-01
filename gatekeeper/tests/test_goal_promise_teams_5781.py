@@ -642,6 +642,8 @@ def test_heading_owner_ignores_trailing_note_line() -> None:
     # F18: single-value heading fields take only the first non-empty line
     issue = _promise_issue(owner_line="## Owner team\nalpha\n\nSee the roster for members.")
     assert hr.parse_goal_charter(issue, "promise").owner == "alpha"
+    assert hr._extract_field_value(issue["body"], hr._OWNER_TEAM_KEYS, multiline=False) == "alpha"
+    assert hr._normalize_owner("alpha\nSee the roster for members.") == "alpha"
 
 
 def test_huge_ints_ambiguous_near_bool_flags_skew_and_non_object_file(
@@ -678,17 +680,19 @@ def test_huge_ints_ambiguous_near_bool_flags_skew_and_non_object_file(
     # Ambiguous Near-limit with two numbers -> None (kills f3-ambiguous-near)
     assert hr.parse_threshold("100 to 160ms", default_op="<=") is None
 
-    # Non-object JSON measurements file -> unknown without crash (kills f6-non-object)
+    # Non-object JSON measurements file -> returns None + warning without crash (kills f6-non-object)
     list_file = tmp_path / "list.json"
     list_file.write_text("[1, 2, 3]", encoding="utf-8")
+    loaded, load_err = hr.load_measurements(list_file)
+    assert loaded is None and load_err is not None and "JSON object" in load_err
     issues = [_promise_issue(1, owner_line="Owner team: alpha")]
     monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
     monkeypatch.setattr(hr, "fetch_snapshot", lambda: (issues, []))
     rc = hr.main(["--json", "--now", "2027-01-15T12:00:00Z", "--measurements", str(list_file)])
     assert rc == 0
-    assert (
-        json.loads(capsys.readouterr().out)["goal_governance"][0]["measurement_state"] == "unknown"
-    )
+    captured = capsys.readouterr()
+    assert "JSON object" in captured.err
+    assert json.loads(captured.out)["goal_governance"][0]["measurement_state"] == "unknown"
 
 
 def test_policy_config_measurements_and_wake_gate_and_failure_exits(
