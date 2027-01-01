@@ -54,7 +54,8 @@ label is anyone's with triage rights, so `approved:merge` there is no go, nor is
 an `owner` status an older gate wrote from the label (marked as from it). On a change whose level asks no go the
 label means nothing. Risk is a rating, and the policy's `risk.levels` say what each level asks (rating, levels): `high` is
 `risk:high` on the PR or an issue it names, or a risk rule matching (below); `critical` a path its rule names
-(below); `low` anything else. Each level may set a `spec` value of its own (omitted, the top level's) and asks `gates`, `go` (a person's go on the
+(below), or a one-way change (`Door: one-way` in the PR body or the newest verifier report), whose merge always asks an
+approver's explicit yes on the exact head (verbs-approvals.md, A one-way change); `low` anything else. Each level may set a `spec` value of its own (omitted, the top level's) and asks `gates`, `go` (a person's go on the
 head, as above) or `approval` (an explicit go on the head, into any branch, no label counting) of
 the merge; the merge takes the strictest any of its terms asks. By default each level takes the top level's
 `spec`, and merges ask `low` `gates`, `high` `go` and `critical` `approval`. A term the spec's hold never

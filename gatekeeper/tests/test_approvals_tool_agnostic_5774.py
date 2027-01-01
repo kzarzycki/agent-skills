@@ -1,6 +1,6 @@
 """The guard that keeps approvals tool-agnostic (#5774): every approval path (spec, plan, merge, a one-way merge and
-break-glass) is recorded and then counted by the gate with the gatekeeper package alone, no Omnigent and no ask store
-adapter anywhere, and with no card, question or message id. A path that starts to ask for one fails here.
+break-glass) is recorded and then counted by the gate with the gatekeeper package alone, no agent runner and no ask
+store adapter anywhere, and with no card, question or message id. A path that starts to ask for one fails here.
 
 The package is copied out of this repo, whose tree holds an adapter, and `ask.py` runs for real, so what the gate reads
 of a card is what a contributor with no runner gets."""
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import os
 import shutil
 import subprocess
 import sys
@@ -67,9 +66,8 @@ def forge(
     """Issue #1 and PR #7, each comment and status kept as the module posts it, by a person who can write; a home and
     an environment in which no runner is named."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    for name in list(os.environ):
-        if name.startswith("OMNIGENT") or name in (*alone.AGENT_ENVS, "LOOP_SESSION_URL"):
-            monkeypatch.delenv(name)
+    for name in (*alone.AGENT_ENVS, "LOOP_SESSION_URL"):
+        monkeypatch.delenv(name, raising=False)
     issue = specced(1, "kind:bug")
     issue["comments"]["nodes"].append(note("## Plan\n\nthe plan"))
     items = {"1": issue, "7": pull(body="## Evidence\n\nran\n\n**Door:** two-way\n")}

@@ -1319,7 +1319,7 @@ def release(number: int) -> int:
 
 STAMPED = re.compile(r"(Verifier|Head|VERDICT|SATISFIED):")
 NOT_RUN = re.compile(r"Not run:(?!\s*none\.?\s*$)", re.IGNORECASE)
-# a line of the closing block stamp's lines open: one `verdict` reads only after `Head:` (Scope:, Rerun:, Behaviour change:), one it reads
+# a line of the closing block stamp's lines open: one `verdict` reads only after `Head:` (Scope:, Door:, Rerun:, Behaviour change:), one it reads
 # anywhere (Risk:, Logic change:, Not run:, Accepted on evidence:), or one verifier.md places beside them (Out of scope:,
 # After merge: and its list); any case, since gatekeeper reads `Not run:` in any case and a stray case only widens the block
 CLOSING = re.compile(
@@ -1327,6 +1327,7 @@ CLOSING = re.compile(
         re.escape(key)
         for key in (
             "Risk:",
+            "Door:",
             "Scope:",
             f"{gatekeeper.LOGIC}:",
             f"{gatekeeper.BEHAVIOUR}:",

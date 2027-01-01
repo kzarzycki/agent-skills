@@ -15,7 +15,7 @@ on any violation under `--strict`, else 0.
   one door. The field may be a line, bulleted or nested, a `### Door` heading over its value, or a table's `Door` row or
   column. Code blocks, HTML comments, quotes and other prose hold no field. Missing, empty, the template's placeholder,
   both doors, two fields that disagree, any other word, and a body that could not be read are all refused. Whether a
-  one-way PR needs an approval is no lint rule.
+  one-way PR needs an approval is no lint rule: `check merge` and `land` ask one (verbs-approvals.md, A one-way change).
 - **EVD-001**: the body has a `## Evidence` section with content, unless the PR's incubation or bot lane waives it.
 - **DEV-001**, a warning: the `Spec deviations:` line says `none`, or links the owner's decision on each deviation. The
   loop's `brief` refuses on the same function. A base with `spec.required: false` asks none.

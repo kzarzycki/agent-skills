@@ -296,6 +296,7 @@ def test_an_id_passes_verified_or_not(
         "ok",
         "Approved",
         "No objections, merge it",
+        "Yes. Was it backed up?",
         "Not a problem",
         "1",
         "Stop the old job and drop its table",
@@ -342,7 +343,20 @@ def test_a_delegation_or_a_link_is_no_answer(
 
 
 @pytest.mark.parametrize(
-    "answer", ["no", "No, keep them", "not yet", "Don’t merge", "wait", "Hold off", "rejected."]
+    "answer",
+    [
+        "no",
+        "No, keep them",
+        "not yet",
+        "Don’t merge",
+        "wait",
+        "Hold off",
+        "rejected.",
+        "I don't approve",
+        "yes, but do not merge yet",
+        "absolutely not",
+        "What does it delete?",
+    ],
 )
 @pytest.mark.parametrize("point", ["merge", "spec"])
 def test_a_no_records_no_approval(
@@ -810,3 +824,14 @@ def test_a_report_with_a_door_nobody_can_read_is_refused(
     path.write_text(REPORT + f"Door: {door}\n")
     assert approvals.main(["report", str(path)]) == 1
     assert "write `Door: two-way — <reason>`" in capsys.readouterr().out
+
+
+def test_a_door_above_the_head_line_is_refused_not_dropped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "report.md"
+    path.write_text(REPORT.replace("Head:", "Door: one-way\n\nHead:"))
+    assert approvals.main(["report", str(path)]) == 1
+    assert "move the `Door:` line under the `Head:` line" in capsys.readouterr().out
+    path.write_text(REPORT.replace("Head:", "```\nDoor: one-way\n```\n\nHead:"))
+    assert approvals.main(["report", str(path)]) == 0

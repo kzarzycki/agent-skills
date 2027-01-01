@@ -8025,7 +8025,7 @@ def asked_lines(
         return ""
     said = one_line("--answer", answer)
     if says_no(said):
-        raise Refused("--answer quotes a no, so there is no approval to record")
+        raise Refused("--answer quotes a no or a question, so there is no approval to record")
     who = answered_by.removeprefix("@") if answered_by else viewer()
     if who and not is_approver({"login": who}):
         raise Refused(
@@ -8054,6 +8054,14 @@ NO = re.compile(
     r"(?=\s*(?:$|[^\w\s]|(?:it|this|that|off|on|for|until|till|please|merg\w+)\b)))",
     re.IGNORECASE,
 )
+# a no further in: `I don't approve`, `yes, but do not merge yet`, `absolutely not`
+NO_INSIDE = re.compile(
+    r"\b(?:do not|don'?t|not|never) (?:approved?|merge|land|ship|delete|proceed)\b"
+    r"|^\W*(?:absolutely|definitely|certainly|please|sorry,?) (?:not|no|don'?t|do not)\b",
+    re.IGNORECASE,
+)
+# how an answer that ends in a question may still open with the yes
+YES = re.compile(r"\W*(?:yes|yep|yeah|yup|ok|okay|sure|approved?|go|merge|lgtm)\b", re.IGNORECASE)
 # what points at an answer without being one: a link, an issue or PR, a commit, and the words around them
 POINTER = re.compile(
     r"https?://\S+|\bwww\.\S+|(?:[\w.-]+/[\w.-]+)?#\d+|\b[0-9a-f]{7,40}\b"
@@ -8074,7 +8082,10 @@ def plainly(text: str) -> str:
 
 
 def says_no(answer: str) -> bool:
-    return NO.match(plainly(answer)) is not None
+    """Whether the answer is plainly no yes: a no (NO, NO_INSIDE), or a question that opens with no yes."""
+    text = plainly(answer)
+    asks = text.endswith("?") and not YES.match(text)
+    return asks or NO.match(text) is not None or NO_INSIDE.search(text) is not None
 
 
 def points_only(text: str) -> bool:
@@ -8140,7 +8151,7 @@ def one_way_gap(
     if points_only(answer):
         return "the approval's answer is a link alone, not the person's words"
     if says_no(answer):
-        return "the approval's answer is a no"
+        return "the approval's answer is a no or a question"
     if not question or points_only(question):
         return "the approval doesn't quote the question that was asked"
     if not who or not is_approver({"login": who}):
@@ -16487,6 +16498,10 @@ def parse_report(
         )
     # a door the gate couldn't read would hold the PR as one-way until the next pass
     doors = [line for line in lines[last_head:] if line.startswith(f"{DOOR}:")]
+    if not doors and any(
+        line.startswith(f"{DOOR}:") for line, fenced in zip(lines, _fenced(lines)) if not fenced
+    ):
+        raise Refused(f"{report}: move the `{DOOR}:` line under the `Head:` line, beside `Risk:`")
     if doors and not DOOR_SAID.fullmatch(doors[-1].partition(":")[2].strip()):
         raise Refused(
             f"{report}: `{doors[-1]}`: write `{DOOR}: two-way — <reason>` when a revert walks the merge back, or"
