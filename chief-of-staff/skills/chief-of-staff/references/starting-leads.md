@@ -134,3 +134,11 @@ its epic or the epic's sub-issues.
 - **One writer per checkout.** A lead whose work merges or checks out branches in a checkout
   others use says so in its brief or relay, and every other lead works in its own worktree until
   that ends, because two writers overwrite each other's tree.
+- **Goal & Standing Promise teams.** Long-running teams bind directly to their Goal or Standing
+  Promise GitHub issue as their single charter (no second charter file; see
+  [goal-promise-teams.md](goal-promise-teams.md)). Generate startup and
+  restart briefs from the issue alone with `scripts/team_brief.py --repo <owner/repo> --issue <n>
+  [--restart]`. If a team's session is gone when the nightly report wakes it (`red`, `near-limit`,
+  or `unknown`), start a fresh session from the issue alone; leave internal work selection,
+  workers, verifiers, and normal landings to the team, keeping only shared capacity, cross-team
+  priority, and the 4-trigger escalation boundary with the coordinator.
