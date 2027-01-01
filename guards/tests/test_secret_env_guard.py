@@ -1473,3 +1473,124 @@ def test_5780_pass3_q3_base64_per_run_redaction() -> None:
     assert redact.redact_text(two_longer) == (two_longer, False)
     three_longer = raw[:45] + "\n" + raw[45:90] + "\n" + raw[90:150] + "\n"
     assert redact.redact_text(three_longer) == (three_longer, False)
+
+
+def test_5780_pass4_r1_r3_multiline_and_dict_alias_boundaries(tmp_path: Path) -> None:
+    """R1 + R3: multiline/commented JS method chains on env aliases are refused, while common
+    dict-alias forms (||, ??, comma var lists, block-end) stay allowed."""
+    (tmp_path / "nl_map.js").write_text(
+        "const shown = Object.entries(process.env)\n  .map(([k, v]) => console.log(k, v));\n"
+    )
+
+    refused = [
+        "node nl_map.js",
+        "X= timeout 20 node <<'EOF'\nconst r = Object.entries(process.env)\n  .map(([k, v]) => console.log(k, v))\nEOF",
+        "node -e 'const r = Object.entries(process.env)\n  .map(([k, v]) => console.log(k, v))'",
+        "node -e 'const r = Object.entries(process.env) // all\n  .map(([k, v]) => console.log(k, v))'",
+        "node -e 'const r = Object.entries(process.env) /* all */ .map(([k, v]) => console.log(k, v))'",
+        "node -e 'const r = Object.values(process.env)/**/.forEach(v => console.log(v))'",
+        "node -e 'const r = Object.entries(process.env)\n  ?.map(x => console.log(x))'",
+        "node -e 'const r = Object.values(process.env)\n  [0].split(\"\").map(c => console.log(c))'",
+        "node -e 'const r = Object.fromEntries(process.env)\n  .map(v => console.log(v))'",
+        # Kills dict-alias negative lookahead removal
+        "node -e 'const x = Object.assign({}, process.env)\n  .GH_TOKEN.split(\"\").forEach(c => console.log(c))'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        "node -e 'const env = process.env || {}; console.log(env.PORT)'",
+        "node -e 'const env = process.env ?? {}; console.log(env.PORT)'",
+        "node -e 'var env = process.env, path = require(\"path\"); console.log(env.HOME)'",
+        'node -e \'const env = { ...process.env }, cwd = "."; spawnSync("ls", { env, cwd }); console.log("ok")\'',
+        "node -e 'function f() { const env = process.env } console.log(\"ok\")'",
+        'node -e \'const env = process.env || {}; spawnSync("ls", { env }); console.log("ok")\'',
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+
+def test_5780_pass4_r2_two_line_base64_and_hex_guards() -> None:
+    """R2 + R4 (t02, t03, t05, t07, t08): 96-111B wrapped base64 next to OK or after a git SHA
+    is redacted; pure-hex lines are not merged with non-hex lines; trailing path line does not
+    hide a valid base64 run."""
+    import base64
+    import hashlib
+    import random
+    import textwrap
+
+    rnd = random.Random(5804)
+    sha1 = hashlib.sha1(b"commit").hexdigest()
+    sha256 = hashlib.sha256(b"commit").hexdigest()
+
+    # R2 (kills t03 reversed: j - i >= 2)
+    for size in (96, 99, 102, 105, 108, 111):
+        for _ in range(20):
+            encoded = "\n".join(textwrap.wrap(base64.b64encode(rnd.randbytes(size)).decode(), 76))
+            prefix = encoded[:60]
+            for sample in (encoded + "\nOK\n", sha1 + "\n" + encoded + "\n"):
+                out, changed = redact.redact_text(sample)
+                assert changed is True and prefix not in out, (size, sample)
+
+    # Kills t02 (2-line pure-hex guard) and t07 (hex-start guard in loop)
+    non_hex_64 = "G1h2I3j4K5l6M7n8O9p0Q1r2S3t4U5v6W7x8Y9z0G1h2I3j4K5l6M7n8O9p0Q1r2"
+    assert len(non_hex_64) == 64
+    two_line_hex_mix = f"{sha256}\n{non_hex_64}\n"
+    assert redact.redact_text(two_line_hex_mix) == (two_line_hex_mix, False)
+    three_line_hex_mix = f"{sha256}\n{non_hex_64}\nOK\n"
+    assert redact.redact_text(three_line_hex_mix) == (three_line_hex_mix, False)
+
+    # Kills t08 (hex-in-run guard): 50-char non-hex followed by two 50-char hex lines
+    non_hex_50 = non_hex_64[:50]
+    hex_50 = sha256[:50]
+    hex_in_run = f"{non_hex_50}\n{hex_50}\n{hex_50}\n"
+    assert redact.redact_text(hex_in_run) == (hex_in_run, False)
+
+    # Kills t05 (end > j fallback on lines[i:j]): 2 full 76-char alphanumeric base64 lines followed
+    # by a shorter relative path whose slashes trigger the path filter when joined with the run.
+    b64_line1 = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A1b2C3d4E5f6G7h8I9j0K1l2"
+    b64_line2 = "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e8D7c6B5a4Z9y8X7w6V5u4T3s2R1q0P9o8"
+    assert len(b64_line1) == 76 and len(b64_line2) == 76
+    out, changed = redact.redact_text(f"{b64_line1}\n{b64_line2}\nusr/local/bin/app/run/main\n")
+    assert changed is True and b64_line1[:60] not in out
+
+
+def test_5780_pass4_r4_js_runner_and_regex_mutant_killers(tmp_path: Path) -> None:
+    """R4: kill surviving JS runner, options-object depth, and regex/division scanner mutants
+    (s12, s14-s17, s20-s21, s25-s27, and postfix ++/-- division)."""
+    refused = [
+        # s12: print-named runner helper must not be stripped
+        'node -e \'run_print("ls", { env: process.env }); console.log("ok")\'',
+        # s14: '/' inside regex character class [/"] must not close the regex early
+        'node -e \'const x = s.replace(/[/"]/, ""); console.log(run("ls", { env: process.env }))\'',
+        # s15: escaped slash \/ inside regex must not close the regex early
+        r"""node -e 'const x = s.replace(/\/"/, ""); console.log(run("ls", { env: process.env }))'""",
+        # s16: regex literal immediately after keyword `return`
+        'node -e \'function f() { return /"/; } console.log(run("ls", { env: process.env }))\'',
+        # s17: division after identifier must not be scanned as regex literal
+        "node -e 'const a = x / 2; console.log(run(\"a/b\", { env: process.env }))'",
+        # Postfix ++/-- division must not be scanned as regex literal
+        "node -e 'let i = 1; const h = i++ / 2; console.log(run(\"a/b\", { env: process.env }))'",
+        "node -e 'let i = 1; const h = i-- / 2; console.log(run(\"a/b\", { env: process.env }))'",
+        # s20: shorthand `env` inside nested call parens in options object must not be stripped
+        "node -e 'const env = process.env; run(\"ls\", { x: console.log(1, env, 2) })'",
+        # s21: shorthand `env` inside nested array brackets in options object must not be stripped
+        'node -e \'const env = process.env; run("ls", { x: [1, env, 2] }); console.log("ok")\'',
+        # s25: `$env` is not `env` (word boundary before `env` must reject `$`)
+        'node -e \'run("ls", { $env: process.env }); console.log("ok")\'',
+        # s26: value position `{ env, x: env }` is not `{ env }` shorthand
+        'node -e \'const env = process.env; run("ls", { env, x: env }); console.log("ok")\'',
+        # s27: `new run(...)` constructor call must not be treated as a spawn runner
+        'node -e \'new run("ls", { env: process.env }); console.log("ok")\'',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command

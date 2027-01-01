@@ -118,7 +118,7 @@ def _is_wrapped_base64_lines(lines: list[str]) -> bool:
         j = i + 1
         while j < n and len(lines[j]) == w and not _PURE_HEX.fullmatch(lines[j]):
             j += 1
-        if j - i >= 2:
+        if j - i >= 1:
             end = j + 1 if j < n and len(lines[j]) <= w else j
             if _is_likely_base64("".join(lines[i:end]), min_len=MIN_WRAPPED_BASE64_LEN):
                 return True

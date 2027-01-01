@@ -664,11 +664,12 @@ _JS_ENV_DICT_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}|"
     r"Object\.assign\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\))"
-    r"(?=\s*(?:;|\n|$|//|/\*))"
+    r"(?!(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*(?:\.|\?\.|\[|\())"
 )
 _JS_ENV_COLLECTION_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"Object\.(?:entries|values|fromEntries)\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\)"
+    r"(?!(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*(?:\.|\?\.|\[|\())"
     r"(?=\s*(?:;|\n|$|//|/\*))"
 )
 _JS_DESTRUCTURED_ENV_ALIAS = re.compile(
@@ -691,6 +692,8 @@ def _skip_js_regex_literal(code: str, slash_pos: int) -> int | None:
     j = slash_pos - 1
     while j >= 0 and code[j] in " \t\r":
         j -= 1
+    if j >= 1 and code[j] in "+-" and code[j - 1] == code[j]:
+        return None
     if j >= 0 and code[j] not in _JS_REGEX_PREV_CHARS:
         k = j
         while k >= 0 and (code[k].isalnum() or code[k] in "_$"):
