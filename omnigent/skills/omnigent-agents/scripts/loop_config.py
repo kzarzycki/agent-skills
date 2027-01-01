@@ -65,7 +65,7 @@ LOCAL_FILE = Path(".agents") / "loop.local.yml"
 # operational keys SCHEMA's `loop` names, LOOP_OPERATIONAL)
 POLICY_KEYS = (
     "spec", "levels", "loop", "land", "risk", "select", "timeouts", "breakglass", "bot", "incubating",
-    "signoff", "issue_lint", "tracker", "forge", "adapters", "plan", "policy", "checks", "mutate",
+    "signoff", "issue_lint", "pr_lint", "tracker", "forge", "adapters", "plan", "policy", "checks", "mutate",
     "verifier", "bot_lanes", "branches",
 )  # fmt: skip
 REPO_SLUG = re.compile(r"[\w.-]+/[\w.-]+")
@@ -726,6 +726,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "report_issue": _int,
         "teams": ("list", Required("name", "max_open_prs", name=_text, max_open_prs=_int)),
     },
+    "pr_lint": {"mode": ("off", "warn", "enforce"), "exempt_bots": _strings},
     "bot_lanes": (
         "map",
         None,

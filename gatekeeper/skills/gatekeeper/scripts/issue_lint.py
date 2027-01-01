@@ -1,8 +1,8 @@
 """issue_lint.py: the deterministic linter of an issue or its spec, and the seam a Stage 2 agentic spec verifier reads.
 
 Pure stdlib (Python 3.9+), reaching no tracker: it reads a title, a body, labels and comment bodies as text, so the
-gatekeeper's `lint-issue` verb and any tracker's adapter import it alike. It imports only its siblings `denylist.py`
-(HYG-001) and `folding.py` (the folded comments it writes), loaded by path.
+gatekeeper's `lint-issue` verb and any tracker's adapter import it alike. It imports only its sibling `lint_core.py`,
+loaded by path: what it shares with pr_lint.py (headings, findings, the sticky comment, the policy modes).
 
 Two stages: `intent` (hygiene, a title and a body, labels) and `spec` (the size-tiered canonical spec); `auto` reads
 `spec` when the item carries `approved:spec` or a `size:*` label, has a `## Spec` comment, or its text has an
@@ -48,7 +48,6 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 STAGES = ("intent", "spec", "auto")
-ERROR, WARNING = "error", "warning"
 READY, EPIC, DOCS = "approved:spec", "epic", "kind:documentation"
 SIZES = ("size:XS", "size:S", "size:M", "size:L", "size:XL")
 TIERED = {"size:M", "size:L"}
@@ -60,21 +59,23 @@ STICKY = "<!-- issue-lint -->"
 VERDICT_HEADING = "Spec Verdict"
 
 
-def _sibling(name: str) -> ModuleType:
-    """Sibling `<name>.py`, loaded by path under its own module name, so this file imports cleanly from any caller."""
-    key = f"issue_lint_{name}"
-    if key in sys.modules:
-        return sys.modules[key]
-    spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name(f"{name}.py"))
+def _core() -> ModuleType:
+    """lint_core.py, loaded by path under this module's own name, so this file imports cleanly from any caller."""
+    spec = importlib.util.spec_from_file_location(
+        f"{__name__}_lint_core", Path(__file__).with_name("lint_core.py")
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    sys.modules[key] = module
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-denylist = _sibling("denylist")
-folding = _sibling("folding")
+core = _core()
+denylist, folding = core.denylist, core.folding
+ERROR, WARNING, COMMENT, HEADING = core.ERROR, core.WARNING, core.COMMENT, core.HEADING
+Violation, Findings = core.Violation, core.Findings
+strip_banner, unfenced, report_lines = core.strip_banner, core.unfenced, core.report_lines
 
 # the gatekeeper's migration row line (gatekeeper.py's ROW, which a test keeps this equal to)
 ROW = re.compile(r"\A\s*Part of #(\d+) \(row ([^)\n]+)\)", re.IGNORECASE)
@@ -84,10 +85,6 @@ ROW_LIKE = re.compile(r"\A\s*Part of\b[^\n]*\(\s*row\b", re.IGNORECASE)
 SIGNOFF = re.compile(
     r"^[ \t>*-]*\**Sign-off\**:?\**[ \t]*`?(owner|none)\b", re.MULTILINE | re.IGNORECASE
 )
-BANNER = re.compile(r"\A\s*> 🤖 AI[^\n]*\n\s*")
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
-HEADING = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t#]*$")
 RULE = re.compile(r"^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 BULLET = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$")
 
@@ -202,29 +199,7 @@ IMPERATIVES = frozenset(
 
 
 @dataclass
-class Violation:
-    rule: str
-    severity: str
-    message: str
-    section: str | None = None
-    # the message as a public comment may say it: no deny-list term, path, host or quoted text of the item (`shown`)
-    public: str | None = None
-
-    @property
-    def shown(self) -> str:
-        return self.public if self.public is not None else self.message
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "rule": self.rule,
-            "severity": self.severity,
-            "message": self.message,
-            "section": self.section,
-        }
-
-
-@dataclass
-class Result:
+class Result(Findings):  # type: ignore[valid-type, misc]  # a class of a module loaded by path
     stage: str
     labels: list[str]
     spec_source: str
@@ -235,42 +210,13 @@ class Result:
     exempt: str | None = None
 
     @property
-    def errors(self) -> list[Violation]:
-        return [v for v in self.violations if v.severity == ERROR]
-
-    @property
-    def warnings(self) -> list[Violation]:
-        return [v for v in self.violations if v.severity == WARNING]
-
-    @property
-    def ok(self) -> bool:
-        return not self.errors
-
-    @property
     def spec_sha256(self) -> str:
         """The hex digest gatekeeper.py's texted() names the spec by: its text as stored, line ends made \\n."""
         return sha256(self.spec_text)
 
-    def add(
-        self,
-        rule: str,
-        message: str,
-        severity: str = ERROR,
-        section: str | None = None,
-        public: str | None = None,
-    ) -> None:
-        self.violations.append(Violation(rule, severity, message, section, public))
-
 
 def sha256(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
-
-
-def strip_banner(text: str) -> str:
-    """The text with line ends made `\\n` and without a leading `> 🤖 AI` line, trailing words included
-    (github-tracker's marker of an agent's text). gatekeeper.py's headed() reads a comment's heading through
-    first_line(), so the two never pick different `## Spec` comments."""
-    return BANNER.sub("", text.replace("\r\n", "\n"), count=1)
 
 
 def first_line(text: str) -> str:
@@ -282,29 +228,6 @@ def spec_comment(comments: Iterable[str]) -> str | None:
     """The last comment whose first line is `## Spec` (gatekeeper.py's spec_holder), or None."""
     found = [body for body in comments if first_line(body or "") == "## Spec"]
     return found[-1] if found else None
-
-
-def unfenced(text: str) -> list[str]:
-    """`text`'s lines with each line of a fenced code block (``` or ~~~, its fence lines too) blanked."""
-    lines: list[str] = []
-    fence: str | None = None
-    for line in text.split("\n"):
-        mark = FENCE.match(line)
-        if fence is not None:
-            if (
-                mark
-                and mark[1][0] == fence[0]
-                and len(mark[1]) >= len(fence)
-                and not mark[2].strip()
-            ):
-                fence = None
-            lines.append("")
-        elif mark:
-            fence = mark[1]
-            lines.append("")
-        else:
-            lines.append(line)
-    return lines
 
 
 def canonical(heading: str) -> str | None:
@@ -706,14 +629,6 @@ def payload(result: Result, item: Any = None, spec_sha256: str | None = None) ->
     }
 
 
-def report_lines(result: Result, public: bool = False) -> list[str]:
-    """One line per violation, errors first; `public`, each as a public comment may say it (Violation.shown)."""
-    return [
-        f"{v.severity} {v.rule}: {v.shown if public else v.message}"
-        for v in result.errors + result.warnings
-    ]
-
-
 def format_comment(result: Result, spec_sha256: str | None = None) -> str:
     """The sticky comment: the marker, a one-line state and its summary, then the spec's digest and every violation
     folded (folding.py)."""
@@ -724,20 +639,12 @@ def format_comment(result: Result, spec_sha256: str | None = None) -> str:
         heading = f"Issue lint ({result.stage}): passed"
         summary = "No violations." if result.exempt is None else f"Exempt: `{result.exempt}`."
     digest = f"Spec: sha256 {spec_sha256 or result.spec_sha256}"
-    details = "\n".join([digest, *(f"- {line}" for line in report_lines(result, public=True))])
-    try:  # a public message never names a listed term; a label or a reason might, so the rule ids alone then
-        denylist.check(heading + "\n" + summary + "\n" + details)
-    except denylist.Denied:
-        summary = "A label or an exemption names a term of the deny list: run lint-issue locally for the details."
-        details = "\n".join(
-            [digest, *(f"- {v.severity} {v.rule}" for v in result.errors + result.warnings)]
-        )
-    return folding.fold(f"{STICKY}\n{heading}", summary, details)
+    return core.sticky(STICKY, heading, summary, result, [digest])
 
 
 def is_sticky(body: str) -> bool:
     """Whether a comment is lint-issue's sticky one."""
-    return strip_banner(body or "").lstrip().startswith(STICKY)
+    return core.is_sticky(STICKY, body)
 
 
 VERDICT = re.compile(rf"^{VERDICT_HEADING} \((.+?), pass (\d+)\)$")

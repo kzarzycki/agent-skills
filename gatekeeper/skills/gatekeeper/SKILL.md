@@ -74,6 +74,11 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
   counting unparented issues, triage-inbox items, parents nearing 100 total sub-issues, closed parents with open children,
   incomplete Goals/Promises, stale issues (exempting data-loss/privacy/security bugs), per-team open PRs (closest to done +
   blockers), and unmoved draft PRs without modifying or closing any issue or PR. Copy `hygiene-report.yml` into `.github/workflows/hygiene-report.yml` to run it nightly.
+- `scripts/pr_lint.py`: the linter of a PR's text and the one parser of a PR body's fields (rule ids `DOOR`, `EVD`, `DEV`
+  in its docstring), which `gatekeeper.py lint-pr`, `check merge`, `land` and the loop's `brief` run. Read it to change a
+  rule; references/verbs-lint-pr.md has the verb.
+- `scripts/lint_core.py`: what the two linters share: headings and labelled lines, findings, the sticky comment and the
+  `off`/`warn`/`enforce` modes. Read it to change what both do.
 - `scripts/events.py` and [events.md](events.md): a step's state written as a small git ref
   (`emit`, `read`, `wait`, `clear`), which the gatekeeper reads and the loop and a runner write.
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or

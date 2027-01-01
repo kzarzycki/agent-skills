@@ -56,4 +56,5 @@ The other keys of the file, by section (each is described in this file, under it
 - `adapters.` `tracker`, `forge`, `evidence`
 - `issue_lint.` `mode`, `exempt_kinds`, `exempt_labels`, `require_after_merge`, `require_before_merge_checks`, `public_repo_hygiene`, `since`
 - `hygiene.` `triage_inbox`, `triage_inbox_label`, `goals`, `sub_issue_warn_at`, `sub_issue_rollover_at`, `stale_issue_days`, `stale_draft_days`, `report_issue`, `teams`
+- `pr_lint.` `mode`, `exempt_bots`
 - `tracker.` `components`, `categories`, `labels`, `renames`, `board`

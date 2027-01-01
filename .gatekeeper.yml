@@ -125,6 +125,11 @@ issue_lint:
   # comment per issue. `enforce` follows after a week or two of real traffic.
   mode: warn
 
+pr_lint:
+  # every PR says its `Door` (#5775): issue-lint.yml keeps one sticky comment per PR, and `check merge` and `land` refuse
+  # a body without it. A bot's PR is exempt, and so is one a branch lane above names (a pack bump, a release).
+  mode: enforce
+
 tracker:
   # `components` are the `area:` labels, one per plugin plus `ci`; every issue carries at least one. `board` maps the
   # loop's `Done` to the board's `Closed` column. "Item closed" sets that column for every closed issue: completed, not
