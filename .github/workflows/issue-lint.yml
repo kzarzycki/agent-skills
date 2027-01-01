@@ -70,10 +70,12 @@ jobs:
           exit "$code"
 
   pr:
-    # never the merge queue's own draft PRs, whose text no person writes
+    # never the merge queue's own draft PRs, whose text no person writes: this repository's branches only, since a fork
+    # may give its branch any name
     if: >-
       github.event_name == 'pull_request_target' &&
-      !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+      !(github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/'))
     permissions:
       contents: read
       issues: read

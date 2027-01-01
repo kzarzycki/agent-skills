@@ -119,7 +119,11 @@ _TOKEN = re.compile(r"'(?:[^']|'')*'|github(?:\.[\w-]+)+|&&|\|\||==|!=|!|[()]|,|
 
 def _expr(text: str, event: dict) -> bool:
     def get(path: str) -> object:
-        node: object = {"event_name": event.get("_name"), "event": event}
+        node: object = {
+            "event_name": event.get("_name"),
+            "repository": "octo/pack",
+            "event": event,
+        }
         for key in path.split(".")[1:]:
             node = node.get(key) if isinstance(node, dict) else None
         return node
@@ -173,15 +177,21 @@ def test_the_job_runs_on_issue_events_and_spec_comments_only(event: dict, runs: 
     assert _expr(_workflow()["jobs"]["lint"]["if"], event) is runs
 
 
-def _pull(ref: str) -> dict:
-    return {"_name": "pull_request_target", "pull_request": {"number": 8, "head": {"ref": ref}}}
+def _pull(ref: str, repo: str | None = "octo/pack") -> dict:
+    """A PR from branch `ref` of `repo`, None once its fork is deleted."""
+    head = {"ref": ref, "repo": {"full_name": repo} if repo else None}
+    return {"_name": "pull_request_target", "pull_request": {"number": 8, "head": head}}
 
 
 @pytest.mark.parametrize(
     ("event", "runs"),
     [
         (_pull("feature"), True),
+        (_pull("feature", "someone/pack"), True),
         (_pull("mergify/merge-queue/abc"), False),
+        # a fork may name its branch as the queue does, and is linted all the same
+        (_pull("mergify/merge-queue/abc", "someone/pack"), True),
+        (_pull("mergify/merge-queue/abc", None), True),
         (_comment(SPEC), False),
         ({"_name": "issues", "issue": {"number": 7}}, False),
     ],
