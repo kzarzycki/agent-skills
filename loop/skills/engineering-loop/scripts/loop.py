@@ -1447,7 +1447,9 @@ RUNBOOK = Path(".agents/loop.md")
 TOOL_CALL_BUDGET = 40
 FILE_LIST_CAP = 120
 # lines of a PR body a verifier gains nothing from, since no criterion is about them
-NOISE = re.compile(r"^(?:Token estimate|Tokens spent):.*\n?", re.MULTILINE)
+NOISE = gatekeeper.pr_lint.NOISE
+# the gatekeeper's one parser of a PR body reads its `Spec deviations:` line (pr_lint.py)
+deviations_gap = gatekeeper.pr_lint.deviations_gap
 
 
 def host_only_lines(body: str) -> list[str]:
@@ -1533,59 +1535,6 @@ def repeat_counts(pull: dict[str, Any], last: int) -> dict[str, int]:
 def fid(text: str) -> str:
     """The id (`F1`) a posted finding's comment heads itself with."""
     return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
-
-
-# the label, plain or in the template's other labels' styles: a list bullet, and bold or underscore around the label with
-# its colon inside or outside (`- **Spec deviations:** none`), so a body written in either reads the same (#3967)
-DEVIATIONS_LABEL = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<bullet>[-*][ \t]+)?"
-    r"(?:(?P<mark>\*\*|__)Spec deviations(?::(?P=mark)|(?P=mark):)|Spec deviations:)[ \t]*(?P<value>.*?)[ \t]*$",
-    re.IGNORECASE,
-)
-FENCE = re.compile(r"^[ \t]*(?:```|~~~)")
-DEVIATIONS_FIX = (
-    "write the plain line `Spec deviations: none` in the PR body, or each deviation with a link to the owner's"
-    " decision; deviations are measured against the spec as last approved, so an amendment the owner re-approved is"
-    " `none`"
-)
-
-
-def deviations_gap(body: str) -> str | None:
-    """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
-    or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
-    `#n`), read outside fenced code blocks. `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
-    bullet reads only the bullets nested under it. Each refusal names the PR body, since a report's line never counts
-    (#3967)."""
-    lines, fenced = NOISE.sub("", body).splitlines(), False
-    for at, line in enumerate(lines):
-        if FENCE.match(
-            line
-        ):  # a code block quotes text, as a diff of the template does: never the body's line
-            fenced = not fenced
-        elif not fenced and (found := DEVIATIONS_LABEL.match(line)):
-            break
-    else:
-        return f"the PR body has no `Spec deviations:` line (the report's line doesn't count): {DEVIATIONS_FIX}"
-    value = found["value"].strip()
-    if value.strip("`*_ .").lower() == "none":
-        return None
-    nested = len(found["indent"].expandtabs()) if found["bullet"] else -1
-    items = [value] if value.strip("`*_ ") else []
-    for line in lines[at + 1 :]:
-        stripped = line.lstrip()
-        if not stripped.startswith(("- ", "* ")) or len(line) - len(stripped) <= nested:
-            break
-        items.append(stripped[2:])
-    if items and [item.strip("`*_ .").lower() for item in items] == ["none"]:
-        return None
-    if not items:
-        return f"the PR body's `Spec deviations:` line lists nothing: {DEVIATIONS_FIX}"
-    if bare := [item for item in items if not re.search(r"https?://|(?<![\w&])#\d+", item)]:
-        return (
-            f"the PR body's `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
-            " (a change the owner re-approved in the spec is no deviation: write `none`)"
-        )
-    return None
 
 
 def deviations(pr: int) -> int:

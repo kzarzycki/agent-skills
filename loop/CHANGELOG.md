@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.243 - 2027-01-01
+
+- engineering-loop: `brief` and `loop.py deviations` read the PR body's `Spec deviations:` line with the gatekeeper's
+  `pr_lint.py`, the one parser of a PR body, and refuse exactly what they did (#5775).
+
 ## 0.37.242 - 2026-12-31
 
 - No changes in this package; bumped in lockstep.

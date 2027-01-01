@@ -1,6 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Follow the pack's dev release line: `<package>-vX.Y.Z-dev` tags, the `-next` tags of its old name, and stable ones, pinned by `ref:` under a `- git: owner/repo/<package>` line in apm.yml.",
+  "prBodyNotes": [
+    "**Door:** two-way"
+  ],
+  "github-actions": {
+    "enabled": true
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -43,6 +49,13 @@
       "prPriority": 90,
       "draftPR": true,
       "automerge": false
+    },
+    {
+      "description": "Manage github-actions updates with a 7-day cooldown so consumers can drop Dependabot",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "minimumReleaseAge": "7 days"
     }
   ]
 }

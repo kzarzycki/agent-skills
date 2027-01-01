@@ -6675,7 +6675,10 @@ def test_a_pass_from_a_host_or_a_cloud_session_is_pushed_and_reused_by_another_c
     assert approvals.reusable(head)["ref"] == branch
     assert approvals.main(["local-ci", "7", "--run"]) == 0
     [(_, _, body)] = github
-    assert f"Reused by tree from the pass recorded on {head} at 2026-" in body
+    assert re.search(
+        rf"Reused by tree from the pass recorded on {re.escape(head)} at \d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}Z",
+        body,
+    )
     assert f"and pushed as {branch}, not run again." in body
     assert {(s["context"], s["state"], s["description"]) for s in hub[head]} == {
         ("gate", "success", line)
@@ -6735,9 +6738,15 @@ def test_gate_record_reuses_origins_record_only_for_the_same_tree_and_command(
     head = published_on_a_with(tmp_path, monkeypatch, no_status, ("GATE_TIER=full", "true"))
     capsys.readouterr()
     assert approvals.main(["gate-record", head]) == 0
-    assert f"as {branch_of(head, gate)} at 2026-" in capsys.readouterr().out
+    assert re.search(
+        rf"as {re.escape(branch_of(head, gate))} at \d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}Z",
+        capsys.readouterr().out,
+    )
     assert approvals.main(["gate-record", head, "--", "GATE_TIER=full", "true"]) == 0
-    assert f"as {branch_of(head, gate)} at 2026-" in capsys.readouterr().out
+    assert re.search(
+        rf"as {re.escape(branch_of(head, gate))} at \d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}Z",
+        capsys.readouterr().out,
+    )
     assert approvals.main(["gate-record", head, "--", "pytest", "tests/test_other.py"]) == 1
     assert "no record of `pytest tests/test_other.py`" in capsys.readouterr().out
     b = tmp_path / "b"

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.243 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.242 - 2026-12-31
 
 - `queue_trends.py`'s read of a job log no longer fails on a log holding terminal escape sequences under `gh` 2.108 and later: it passes `--allow-escape-sequences`, and drops it for an older `gh` that does not know it (#5768).
