@@ -56,7 +56,7 @@ project, each a node. The root reads this section too.
 - **Question a larger enhancement's framing** when you see its spec: prior art, the layer that owns it, YAGNI.
 - **A bug, drop or inefficiency** also gets a system fix: it can't recur or is detected earlier.
 - **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
-  lands its thread by itself (references/starting-leads.md, Brief): leave it alone until it asks. Sessions you
+  or Goal/Promise team lands its thread by itself (references/starting-leads.md, references/goal-promise-teams.md): leave it alone until it asks or hits the 4-trigger escalation boundary. Sessions you
   collect from are closed at once (SKILL.md, Authority, Close finished children).
 - **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to about that topic. Relay,
   re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a

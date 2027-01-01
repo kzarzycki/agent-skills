@@ -1091,3 +1091,14 @@ def test_f32_f33_f34_bold_multiword_labels_heading_stops_and_plus_bullets() -> N
         ("promise", "## Limit\nslo://api/latency\n## Measurement\nprobe", ()),
     ):
         assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
+
+
+def test_goal_measure_heading_with_target_bullet_extracts_threshold() -> None:
+    body = "### Measure\n- Target: <= 100ms\n### End\nDate: 2027-06-30"
+    issue = _issue(1, body=body)
+    record = hr.evaluate_goal_governance(issue, "goal")
+    assert record.missing == ()
+    charter = hr.parse_goal_charter(issue, "goal")
+    assert charter.measure == "- Target: <= 100ms"
+    assert charter.limit == "<= 100ms"
+    assert hr.parse_threshold(charter.limit) == ("<=", 100.0)
