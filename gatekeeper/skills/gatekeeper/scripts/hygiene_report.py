@@ -77,11 +77,16 @@ _KNOWN_FIELD_KEYS = (
     rf"|{_OWNER_TEAM_KEYS}|{_OUTCOME_KEYS}|{_NEAR_LIMIT_KEYS}|{_AUTONOMOUS_SCOPE_KEYS}"
     rf"|{_RATCHET_KEYS}|{_FRESHNESS_KEYS})"
 )
-_KNOWN_FIELD_LINE_RE = re.compile(
-    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
+_HEADING_STOP_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
+_HEADING_STOP_KEYS = (
+    rf"(?:{_GOAL_MEASURE_KEYS}|{_GOAL_END_KEYS}|{_HEADING_STOP_LIMIT_KEYS}"
+    rf"|{_PROMISE_MEASUREMENT_KEYS}|{_OWNER_TEAM_KEYS}|{_OUTCOME_KEYS}|{_NEAR_LIMIT_KEYS}"
+    rf"|{_AUTONOMOUS_SCOPE_KEYS}|{_RATCHET_KEYS}|{_FRESHNESS_KEYS})"
 )
 _KNOWN_FIELD_LABEL = rf"(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)(?:\*\*|__)?"
-_KNOWN_FIELD_LINE_RE = re.compile(rf"(?i)^[ \t]*(?:[-*+][ \t]+)?{_KNOWN_FIELD_LABEL}")
+_KNOWN_FIELD_LINE_RE = re.compile(
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{_HEADING_STOP_KEYS}(?:\*\*|__)?[ \t]*:(?!//)(?:\*\*|__)?"
+)
 _FIELD_LABEL_LINE_RE = re.compile(
     rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:"
     rf"{_KNOWN_FIELD_LABEL}"
