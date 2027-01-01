@@ -226,6 +226,86 @@ omnigent_driver() {
 	done
 }
 
+# On macOS, when no token env var is set and hosts.yml has no plain-text oauth_token, gh itself invokes
+# `security find-generic-password` with no timeout; a locked login keychain wedges securityd (#5836).
+# Skipped immediately on non-Darwin systems or when a token is already supplied (zero overhead on Linux).
+if [ -z "$back" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+	case "${1:-}" in
+	--version | version | --help | -h | help) ;;
+	*)
+		if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+			gh_hosts=${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml
+			has_plain_token=
+			if [ -f "$gh_hosts" ] && grep -Eq '^[[:space:]]+oauth_token:[[:space:]]*[^[:space:]#]+' "$gh_hosts" 2>/dev/null; then
+				has_plain_token=1
+			fi
+			if [ -z "$has_plain_token" ] && command -v security >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+				kc_lock=${GH_QUOTA_KEYCHAIN_LOCK_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/gh-quota/keychain-locked}
+				kc_timeout=${GH_QUOTA_KEYCHAIN_TIMEOUT:-5}
+				kc_backoff=${GH_QUOTA_KEYCHAIN_BACKOFF:-60}
+				kc_msg=$(
+					python3 - "$kc_lock" "$kc_timeout" "$kc_backoff" <<'PY'
+import os, signal, subprocess, sys, time
+from pathlib import Path
+
+lock = Path(sys.argv[1])
+timeout = float(sys.argv[2])
+backoff = float(sys.argv[3])
+now = time.time()
+try:
+    recorded = float(lock.read_text().strip())
+except (OSError, ValueError):
+    recorded = 0.0
+remaining = recorded + backoff - now
+if remaining > 0:
+    print(f"macOS login keychain is locked (backing off for {int(remaining) + 1}s after a previous timeout): run `security unlock-keychain` or set GH_TOKEN")
+    sys.exit(1)
+proc = subprocess.Popen(
+    ["security", "find-generic-password", "-s", "gh:github.com"],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+try:
+    rc = proc.wait(timeout=timeout)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        proc.kill()
+    proc.wait()
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(f"{now:.3f}\n")
+    except OSError:
+        pass
+    print(f"macOS login keychain is locked (timed out after {timeout:g}s waiting for `security`): run `security unlock-keychain` or set GH_TOKEN")
+    sys.exit(1)
+if rc == 36:  # errSecInteractionNotAllowed
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(f"{now:.3f}\n")
+    except OSError:
+        pass
+    print("macOS login keychain is locked (interaction not allowed): run `security unlock-keychain` or set GH_TOKEN")
+    sys.exit(1)
+if rc in (0, 44):  # unlocked (found or item not found)
+    try:
+        lock.unlink(missing_ok=True)
+    except OSError:
+        pass
+PY
+				)
+				if [ $? -ne 0 ]; then
+					echo "gh-quota shim: $kc_msg" >&2
+					exit 1
+				fi
+			fi
+		fi
+		;;
+	esac
+fi
+
 if [ -z "$back" ] && [ -n "${OMNIGENT_SESSION_ID:-}${OMNIGENT_TERMINAL_LAUNCH_SESSION_ID:-}${OMNIGENT_RUNNER_PRIMARY_SESSION_ID:-}" ] &&
 	[ ! -t 1 ] && creates_pr "$@" && out=$(mktemp 2>/dev/null); then
 	trap 'rm -f "$out"' EXIT
