@@ -47,14 +47,21 @@ ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
 
 _HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+")
-_FIELD_LABEL_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?[A-Za-z][A-Za-z0-9 _/-]{0,30}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
-)
+_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|")
 _TABLE_SEP_RE = re.compile(r"^[\s:-]+$")
 _GOAL_MEASURE_KEYS = r"(?:measurement|measure|metrics?|success\s+metrics?|measured\s+by|kpis?)"
 _GOAL_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)"
 _PROMISE_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
 _PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turns\s+red)"
+_KNOWN_FIELD_KEYS = (
+    rf"(?:{_GOAL_MEASURE_KEYS}|{_GOAL_END_KEYS}|{_PROMISE_LIMIT_KEYS}|{_PROMISE_MEASUREMENT_KEYS})"
+)
+_FIELD_LABEL_LINE_RE = re.compile(
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
+    rf"{_KNOWN_FIELD_KEYS}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?!//)"
+    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
+    rf")"
+)
 _PROMISE_TITLE_RE = re.compile(
     r"(?i)(?:"
     r"^\s*\[(?:standing\s+)?promise\]"
@@ -238,7 +245,7 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
 def _extract_field_value(body: str, keys_pattern: str) -> str | None:
     """Return the first non-empty value for a field written inline, on the next line, under a heading, or in a table."""
     inline_re = re.compile(
-        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
+        rf"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
     )
     match = inline_re.search(body)
     if match:
@@ -251,22 +258,27 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
             return val
 
     label_only_re = re.compile(
-        rf"(?i)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
+        rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
     )
     heading_re = re.compile(rf"(?i)^\s*#{{1,6}}\s*{keys_pattern}\b")
     lines = body.splitlines()
     for idx, line in enumerate(lines):
         if heading_re.match(line):
             for nxt in lines[idx + 1 :]:
-                if _HEADING_LINE_RE.match(nxt):
+                if not nxt.strip():
+                    continue
+                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
                     break
-                if nxt.strip():
-                    return nxt.strip()
+                return nxt.strip()
         elif label_only_re.match(line):
             for nxt in lines[idx + 1 :]:
                 if not nxt.strip():
                     continue
-                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
+                if (
+                    _HEADING_LINE_RE.match(nxt)
+                    or _FIELD_LABEL_LINE_RE.match(nxt)
+                    or _TABLE_ROW_RE.match(nxt)
+                ):
                     break
                 return nxt.strip()
     return None

@@ -983,6 +983,22 @@ def test_f28_blank_bold_and_underscore_fields_are_reported_missing() -> None:
         assert [(g.number, g.missing) for g in rep.incomplete_goals] == expected
 
 
+def test_f29_next_line_stop_rule_edge_cases() -> None:
+    for kind, body, expected_missing in (
+        ("goal", "Measure:\nEnd:2027-06-30", ("measure",)),
+        ("goal", "Measure:\nEnd (date): 2027-06-30\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n| End | Q2 |", ("measure",)),
+        ("goal", "+ Measure:\n+ End: Q2", ("measure",)),
+        ("goal", "### Measure\nEnd: Q2", ("measure",)),
+        ("goal", "### Measure\n\n### End\n\nQ2", ("measure",)),
+        ("goal", "Measure:\np95 CI time: under 10 min\nEnd: Q2", ()),
+        ("goal", "Measure:\n- CI time: p95 under 10 min\nEnd: Q2", ()),
+        ("goal", "Measure:\n10:30 daily count\nEnd: Q2", ()),
+        ("goal", "+ Measure: p95\n+ End: Q2", ()),
+    ):
+        assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
+
+
 def test_f26_promise_title_edge_cases() -> None:
     cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["51"]}
     for title, body, expected_kind, expected_missing in (
