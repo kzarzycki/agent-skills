@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1079,6 +1080,9 @@ def test_f32_f33_f34_bold_multiword_labels_heading_stops_and_plus_bullets() -> N
         # Bold value without colon (or colon after closing bold) is NOT a label
         ("goal", "Measure:\n**p95 latency** under 100ms\nEnd: Q2", ()),
         ("goal", "Measure:\n**p95** under 10: ok\nEnd: Q2", ()),
+        # F12: bold/underscore label ends at its first closing marker
+        ("goal", "Measure:\n**a** and **b**: c\nEnd: Q2", ()),
+        ("goal", "Measure:\n__a__ and __b__: c\nEnd: Q2", ()),
         # F33: under a heading, stop only at known field names (not arbitrary single-word labels)
         ("goal", "### Measure\n- Target: p95 < 100ms\n### End\nDate: 2027-06-30", ()),
         ("promise", "## Limit\n- Target: 99.9% uptime\n## Measurement\n- Probe: synthetic", ()),
@@ -1091,6 +1095,20 @@ def test_f32_f33_f34_bold_multiword_labels_heading_stops_and_plus_bullets() -> N
         ("promise", "## Limit\nslo://api/latency\n## Measurement\nprobe", ()),
     ):
         assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
+
+
+def test_field_label_line_re_linear_time_on_long_whitespace_runs() -> None:
+    # F10: dropping redundant [ \t]* before :\*\* and :__ prevents quadratic backtracking
+    for line in (
+        "**a" + " " * 60_000,
+        "**a" + "\t" * 60_000,
+        "__a" + " " * 60_000,
+        "__a" + "\t" * 60_000,
+    ):
+        start = time.perf_counter()
+        assert hr._FIELD_LABEL_LINE_RE.match(line) is None
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.5, f"regex took {elapsed:.3f}s on 60k whitespace input"
 
 
 def test_goal_measure_heading_with_target_bullet_extracts_threshold() -> None:
