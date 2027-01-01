@@ -99,6 +99,20 @@ def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
     return True
 
 
+def _is_wrapped_base64_lines(lines: list[str]) -> bool:
+    """Return True if ``lines`` look like a wrapped base64 block rather than hex digests
+    (e.g. git commit SHAs) or variable-width identifiers."""
+    if len(lines) < 2:
+        return False
+    if all(_PURE_HEX.fullmatch(ln) for ln in lines[:-1]):
+        return False
+    if len(lines) >= 3:
+        body_lens = {len(ln) for ln in lines[1:-1]}
+        if len(body_lens) > 1 or len(lines[-1]) > len(lines[1]):
+            return False
+    return _is_likely_base64("".join(lines), min_len=MIN_WRAPPED_BASE64_LEN)
+
+
 def redact_text(text: str) -> tuple[str, bool]:
     """Redact PEM private key blocks and long base64 blobs from ``text``.
 
@@ -120,8 +134,8 @@ def redact_text(text: str) -> tuple[str, bool]:
     def _sub_wrapped(m: re.Match[str]) -> str:
         nonlocal changed
         raw = m.group(0)
-        joined = "".join(raw.split())
-        if _is_likely_base64(joined, min_len=MIN_WRAPPED_BASE64_LEN):
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        if _is_wrapped_base64_lines(lines):
             changed = True
             return REDACTED_BASE64
         return raw
@@ -131,8 +145,8 @@ def redact_text(text: str) -> tuple[str, bool]:
     def _sub_wrapped_escaped(m: re.Match[str]) -> str:
         nonlocal changed
         raw = m.group(0)
-        joined = raw.replace("\\r", "").replace("\\n", "")
-        if _is_likely_base64(joined, min_len=MIN_WRAPPED_BASE64_LEN):
+        lines = [ln for ln in re.split(r"(?:\\r)?\\n", raw) if ln]
+        if _is_wrapped_base64_lines(lines):
             changed = True
             return REDACTED_BASE64
         return raw

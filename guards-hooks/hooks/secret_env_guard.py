@@ -273,7 +273,7 @@ def _join_line_continuations(text: str) -> str:
         if (
             not in_double
             and ch == "#"
-            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")")
+            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`", "<", ">")
         ):
             in_comment = True
             out.append(ch)
@@ -624,15 +624,43 @@ _JS_SPAWN_NAMES = frozenset(
     {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"}
 )
 _JS_CALL_OPEN = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\(")
-_JS_SPAWN_RECEIVER = re.compile(r"(?:\b(?:child_process|childProcess|cp|child|proc)|\))\s*\.\s*$")
+_JS_SPAWN_RECEIVER = re.compile(
+    r"(?:\b(?:child_process|childProcess|cp|child|proc)|"
+    r"""\brequire\s*\(\s*['"](?:node:)?child_process['"]\s*\))\s*\.\s*$"""
+)
+_JS_KEYWORDS = frozenset(
+    {
+        "return",
+        "if",
+        "for",
+        "while",
+        "switch",
+        "catch",
+        "typeof",
+        "await",
+        "yield",
+        "throw",
+        "new",
+        "void",
+        "delete",
+        "case",
+    }
+)
+_JS_COMMENT_OR_STR = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/"""
+)
 _JS_PROCESS_ALIAS = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*process\b(?![.\[])")
 _JS_DESTRUCTURED_KEYS = re.compile(
     r"\b(?:const|let|var)\s*\{([^{}]+)\}\s*=\s*process\.env\b(?![.\[])"
 )
-_JS_ENV_ALIAS = re.compile(
+_JS_ENV_DICT_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}|"
-    r"Object\.(?:assign|entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
+    r"Object\.assign\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
+)
+_JS_ENV_COLLECTION_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+    r"Object\.(?:entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\)"
 )
 _JS_DESTRUCTURED_ENV_ALIAS = re.compile(
     r"\b(?:const|let|var)\s*\{[^}\n]{0,120}\benv(?:\s*:\s*([A-Za-z_$][\w$]*))?[^}\n]{0,120}\}\s*=\s*process\b"
@@ -648,35 +676,118 @@ _RUBY_DYNAMIC_ENV_FETCH = re.compile(r"""\bENV\.(?:fetch|dig)\s*\(\s*(?!['"][A-Z
 _PHP_DYNAMIC_GETENV = re.compile(r"\bgetenv\s*\(\s*\$")
 
 
-def _inside_print_call(code: str, pos: int) -> bool:
-    """Return True if ``pos`` is inside the argument list of a printing/serializing call."""
-    depth = 0
-    i = pos - 1
-    while i >= 0:
+def _find_print_call_spans(code: str) -> list[tuple[int, int]]:
+    """Return sorted merged ``(open_paren, close_paren)`` spans of printing/serializing calls
+    in a single O(n) pass, ignoring parentheses inside strings and comments."""
+    raw_spans: list[tuple[int, int]] = []
+    stack: list[tuple[int, bool]] = []
+    i = 0
+    n = len(code)
+    in_str: str | None = None
+    escaped = False
+    while i < n:
         ch = code[i]
-        if ch == ")":
+        if in_str is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = code[i + 1]
+            if nxt == "/":
+                nl = code.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = code.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+        if ch == "(":
+            before = code[max(0, i - 64) : i].rstrip()
+            m = re.search(r"([A-Za-z_$][\w$.]*)$", before)
+            is_print = bool(m and CODE_PRINTS.search(m.group(1)))
+            stack.append((i, is_print))
+        elif ch == ")" and stack:
+            open_pos, is_print = stack.pop()
+            if is_print:
+                raw_spans.append((open_pos, i))
+        i += 1
+    for open_pos, is_print in stack:
+        if is_print:
+            raw_spans.append((open_pos, n))
+    if not raw_spans:
+        return []
+    raw_spans.sort()
+    merged: list[tuple[int, int]] = [raw_spans[0]]
+    for s, e in raw_spans[1:]:
+        if s <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _split_js_top_level_commas(body: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_str: str | None = None
+    escaped = False
+    for i, ch in enumerate(body):
+        if in_str is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+        elif ch in ("'", '"', "`"):
+            in_str = ch
+        elif ch in "([{":
             depth += 1
-        elif ch == "(":
-            if depth == 0:
-                before = code[max(0, i - 64) : i].rstrip()
-                m = re.search(r"([A-Za-z_$][\w$.]*)$", before)
-                if m and CODE_PRINTS.search(m.group(1)):
-                    return True
-            else:
-                depth -= 1
-        i -= 1
-    return False
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    parts.append(body[start:])
+    return parts
 
 
 def _expand_js_env_destructuring(code: str) -> str:
-    """Rewrite ``const { PORT = 3000 } = process.env`` (with no ``...rest`` spread) into
-    explicit named property reads so non-secret keys pass and secret keys are still caught."""
+    """Rewrite ``const { PORT = 3000 } = process.env`` (with no ``...rest`` spread, computed
+    keys, or quoted keys) into explicit named property reads so non-secret keys pass and secret
+    keys are still caught."""
 
     def _repl(m: re.Match[str]) -> str:
-        body = m.group(1)
+        body = _JS_COMMENT_OR_STR.sub(
+            lambda cm: " " if cm.group(0).startswith("/") else cm.group(0),
+            m.group(1),
+        )
         if "..." in body:
             return m.group(0)
-        keys = re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)", body)
+        keys: list[str] = []
+        for raw_entry in _split_js_top_level_commas(body):
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            em = re.match(
+                r"^([A-Za-z_$][\w$]*)(?:\s*:\s*[A-Za-z_$][\w$]*)?(?:\s*=.*)?$",
+                entry,
+                re.DOTALL,
+            )
+            if not em:
+                return m.group(0)
+            keys.append(em.group(1))
         if not keys:
             return m.group(0)
         expanded = ", ".join(f"{k}: process.env.{k}" for k in keys)
@@ -687,34 +798,54 @@ def _expand_js_env_destructuring(code: str) -> str:
 
 def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False) -> str:
     """Strip ``env: <value_pat>`` (and optionally ``{ env }`` shorthand) ONLY when it appears at
-    top-level argument depth inside a child_process spawn/exec call or a non-printing helper call,
-    never inside nested callbacks, ``console.log(...)``, ``db.exec(...)``, or ``/x/.exec(...)``."""
+    top-level argument depth after a command-like first argument (string, variable, or array)
+    inside a child_process spawn/exec call or a non-printing command-runner helper call, never
+    inside nested callbacks, ``console.log(...)``, ``db.exec(...)``, ``/x/.exec(...)``, or
+    single-argument object calls like ``show({env: process.env})``."""
     env_re = re.compile(rf"\benv\s*:\s*(?:{value_pat})")
     shorthand_re = re.compile(r"(?<=[{,])(\s*)\benv\b(?=\s*[,}])") if allow_shorthand else None
+    if not env_re.search(code) and (shorthand_re is None or not shorthand_re.search(code)):
+        return code
+    print_spans = _find_print_call_spans(code)
+    span_idx = 0
     out: list[str] = []
     pos = 0
+    n = len(code)
     for m in _JS_CALL_OPEN.finditer(code):
         if m.start() < pos:
             continue
         fn = m.group(1)
+        if fn in _JS_KEYWORDS:
+            continue
         before = code[max(0, m.start() - 200) : m.start()]
+        if re.search(r"\bnew\s+$", before):
+            continue
         has_dot = bool(re.search(r"\.\s*$", before))
         if fn in _JS_SPAWN_NAMES:
             if has_dot and not _JS_SPAWN_RECEIVER.search(before):
                 continue
         else:
-            if has_dot or CODE_PRINTS.search(fn) or _inside_print_call(code, m.start()):
+            while span_idx < len(print_spans) and print_spans[span_idx][1] < m.start():
+                span_idx += 1
+            in_print = (
+                span_idx < len(print_spans)
+                and print_spans[span_idx][0] < m.start() < print_spans[span_idx][1]
+            )
+            if has_dot or CODE_PRINTS.search(fn) or in_print:
                 continue
-        # Scan inside the call, tracking paren depth so we ONLY strip `env: ...`
-        # at depth == 1 (the call's argument list), NOT inside nested `console.log(...)`
-        # or arrow-function callback bodies.
+        # Scan inside the call, tracking paren/brace/bracket depth and top-level arg index so we
+        # ONLY strip `env: ...` at depth == 1 in arg_index >= 1 after a command-like first arg.
         depth = 1
+        brace_depth = 0
+        bracket_depth = 0
+        arg_index = 0
+        first_arg_char = ""
         i = m.end()
         in_str: str | None = None
         escaped = False
         top_chunks: list[tuple[int, int, bool]] = []
         chunk_start = i
-        while i < len(code) and depth > 0:
+        while i < n and depth > 0:
             ch = code[i]
             if in_str is not None:
                 if escaped:
@@ -723,23 +854,46 @@ def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False
                     escaped = True
                 elif ch == in_str:
                     in_str = None
-            elif ch in ("'", '"', "`"):
-                in_str = ch
-            elif ch == "(":
-                if depth == 1:
-                    top_chunks.append((chunk_start, i, True))
-                    chunk_start = i
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 1:
-                    top_chunks.append((chunk_start, i + 1, False))
-                    chunk_start = i + 1
-                elif depth == 0:
-                    top_chunks.append((chunk_start, i + 1, True))
+            else:
+                if not first_arg_char and arg_index == 0 and not ch.isspace():
+                    first_arg_char = ch
+                if ch in ("'", '"', "`"):
+                    in_str = ch
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]":
+                    bracket_depth = max(0, bracket_depth - 1)
+                elif ch == "," and depth == 1 and brace_depth == 0 and bracket_depth == 0:
+                    if arg_index == 0:
+                        top_chunks.append((chunk_start, i + 1, False))
+                        chunk_start = i + 1
+                    arg_index += 1
+                elif ch == "(":
+                    if depth == 1:
+                        top_chunks.append((chunk_start, i, arg_index >= 1))
+                        chunk_start = i
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 1:
+                        top_chunks.append((chunk_start, i + 1, False))
+                        chunk_start = i + 1
+                    elif depth == 0:
+                        top_chunks.append((chunk_start, i + 1, arg_index >= 1))
             i += 1
         if depth > 0:
-            top_chunks.append((chunk_start, i, depth == 1))
+            top_chunks.append((chunk_start, i, depth == 1 and arg_index >= 1))
+        first_arg_ok = bool(first_arg_char) and (
+            first_arg_char in ("'", '"', "`", "[")
+            or first_arg_char.isalpha()
+            or first_arg_char in ("_", "$")
+        )
+        if not first_arg_ok or arg_index == 0:
+            continue
         out.append(code[pos : m.end()])
         for cs, ce, is_top in top_chunks:
             seg = code[cs:ce]
@@ -781,27 +935,44 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
         cleaned,
         r"process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}",
     )
-    # Track JS aliases of process.env (e.g. `const e = {...process.env}` or `const {env} = process`):
-    # allow only if every subsequent use is `Object.keys(e)`, non-secret `e.NAME`, or `env: e` /
-    # `{env}` inside a spawn/helper call.
-    js_aliases: list[tuple[int, int, str]] = [
-        (m.start(), m.end(), m.group(1)) for m in _JS_ENV_ALIAS.finditer(cleaned)
+    # Track JS aliases of process.env:
+    # - dict aliases (`= process.env`, `{...process.env}`, `Object.assign`, `{env} = process`):
+    #   allow `Object.keys(e)`, writes (`delete e.K`, `e.K = ...`), non-secret `e.NAME`, or
+    #   `env: e` / `{env}` inside a spawn/helper call.
+    # - collection aliases (`Object.entries`/`values`/`fromEntries` of `process.env`):
+    #   allow ONLY `e.length`, never `.forEach`/`.map`/`.join`/`.filter`/`.sort`.
+    js_aliases: list[tuple[int, int, str, bool]] = [
+        (m.start(), m.end(), m.group(1), False) for m in _JS_ENV_DICT_ALIAS.finditer(cleaned)
     ]
     js_aliases.extend(
-        (m.start(), m.end(), m.group(1) or "env")
+        (m.start(), m.end(), m.group(1), True) for m in _JS_ENV_COLLECTION_ALIAS.finditer(cleaned)
+    )
+    js_aliases.extend(
+        (m.start(), m.end(), m.group(1) or "env", False)
         for m in _JS_DESTRUCTURED_ENV_ALIAS.finditer(cleaned)
     )
     js_aliases.extend(
-        (m.start(), m.end(), m.group(1) or "env") for m in _JS_IMPORT_ENV_ALIAS.finditer(cleaned)
+        (m.start(), m.end(), m.group(1) or "env", False)
+        for m in _JS_IMPORT_ENV_ALIAS.finditer(cleaned)
     )
     js_aliases.sort(key=lambda item: item[0], reverse=True)
-    for start, end, alias in js_aliases:
+    for start, end, alias, is_collection in js_aliases:
         after = cleaned[end:]
+        if is_collection:
+            after_safe = re.sub(rf"\b{re.escape(alias)}\.length\b", "0", after)
+            if re.search(rf"\b{re.escape(alias)}\b", after_safe):
+                return f"`{prog}` code prints values from the whole environment"
+            cleaned = cleaned[:start] + cleaned[end:]
+            continue
         after_safe = re.sub(rf"\bObject\.keys\(\s*{re.escape(alias)}\s*\)", "[]", after)
         after_safe = _strip_js_spawn_env(
             after_safe, rf"{re.escape(alias)}\b", allow_shorthand=(alias == "env")
         )
-        # Allow reading/writing single named non-secret properties (`env.PORT`, `env["CI"]`)
+        # Treat `delete alias.NAME` and `alias.NAME = ...` as writes, not reads
+        alias_prop = rf"""\b{re.escape(alias)}(?:\.[A-Za-z0-9_]+|\[\s*['"][A-Za-z0-9_]+['"]\s*\])"""
+        after_safe = re.sub(rf"\bdelete\s+{alias_prop}", "true", after_safe)
+        after_safe = re.sub(rf"{alias_prop}\s*=(?!=)", "_ =", after_safe)
+        # Allow reading single named non-secret properties (`env.PORT`, `env["CI"]`)
         alias_named = re.compile(
             rf"""\b{re.escape(alias)}(?:\.([A-Za-z0-9_]+)|\[\s*['"]([A-Za-z0-9_]+)['"]\s*\])"""
         )
@@ -1274,7 +1445,11 @@ def _piped_stdin_sources(
         return [" ".join(args)] if args else []
     if prog in ("cat", "head", "tail"):
         out: list[str] = []
+        skip_next = False
         for a in before[1:]:
+            if skip_next:
+                skip_next = False
+                continue
             if a == "-":
                 upstream = _piped_stdin_sources(items, i - 1, cwd, inline_files, stdin)
                 if upstream:
@@ -1283,8 +1458,18 @@ def _piped_stdin_sources(
                     out.append(stdin)
                 continue
             if a.startswith("-"):
+                if prog in ("head", "tail") and a in ("-n", "-c"):
+                    skip_next = True
                 continue
-            out.extend(_read_script_or_inline(a, cwd, inline_files))
+            texts = _read_script_or_inline(a, cwd, inline_files)
+            if texts:
+                out.extend(texts)
+            else:
+                upstream = _piped_stdin_sources(items, i - 1, cwd, inline_files, stdin)
+                if upstream:
+                    out.extend(upstream)
+                if stdin and stdin not in out:
+                    out.append(stdin)
         if len(out) > 1:
             out.append("\n".join(out))
         return out

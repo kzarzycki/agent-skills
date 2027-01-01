@@ -1146,3 +1146,172 @@ def test_5780_pass1_f7_f8_f9_f10_redaction_fixes() -> None:
     assert "+" not in m32_blob and m32_blob.startswith("/")
     out_m32, changed_m32 = redact.redact_text(m32_blob)
     assert changed_m32 is True and out_m32 == redact.REDACTED_BASE64
+
+
+def test_5780_pass2_node_env_and_spawn_regressions(tmp_path: Path) -> None:
+    """P1 (entries/values alias), P2 ({env: process.env} helper/keyword/receiver), P6 (destructuring
+    with comments/quotes), P7 (delete/write on env alias), P8 (n19/n24/n25/n26), and P9 (O(n) scan)."""
+    import time
+
+    (tmp_path / "list.js").write_text(
+        "const e = Object.entries(process.env);\ne.forEach(([k, v]) => console.log(`${k}=${v}`));\n"
+    )
+    filler = (
+        "const a = 1;\n"
+        + "".join(
+            f"if (isReady(item{i})) {{ result.push(convert(item{i}, parse(value{i}))); }}\n"
+            for i in range(860)
+        )
+    )[:62000]
+    (tmp_path / "big_safe.js").write_text(filler + "\nconsole.log('done');\n")
+    (tmp_path / "big_dump.js").write_text(filler + "\nconsole.log(process.env);\n")
+
+    refused = [
+        # P1: Object.entries/values/fromEntries aliases must not allow array methods as named keys
+        "node -e 'const e = Object.entries(process.env); e.forEach(([k, v]) => console.log(k, v))'",
+        "node -e 'const e = Object.entries(process.env); console.log(e.map(x => x.join()))'",
+        "node -e 'const v = Object.values(process.env); console.log(v.join())'",
+        "node -e 'const e = Object.entries(process.env); console.log(e.filter(Boolean))'",
+        "node -e 'const e = Object.entries(process.env); console.log(e.sort())'",
+        "X= timeout 20 node list.js",
+        # P2: {env: process.env} must not be trusted in non-command-first, keyword, constructor,
+        # print-enclosed, dotted, or arbitrary ().exec calls
+        "node -e 'const show = (o) => console.log(o); show({ env: process.env })'",
+        "node -e 'const s = fmt({ env: process.env }); console.log(s)'",
+        "node -e 'const f = () => { return ({ env: process.env }); }; console.log(f())'",
+        "node -e 'const f = () => { return (\"x\", { env: process.env }); }; console.log(f())'",
+        "node -e 'run({ a: 1 }, { env: process.env }); console.log(1)'",
+        "node -e 'const show = (o) => console.log(o); const env = process.env; show({ env })'",
+        "node -e 'console.log(getDb().exec({ env: process.env }))'",
+        "node -e 'const proc = { exec: (o) => o }; console.log(proc.exec({ env: process.env }))'",
+        "node -e 'class Box { constructor(o) { this.o = o; } } const b = new Box({ env: process.env }); console.log(b)'",
+        "node -e 'class Box { constructor(a, o) { this.o = o; } } const b = new Box(\"x\", { env: process.env }); console.log(b)'",
+        # Kills n24 (inside print call, including paren inside string), n25 (print name), n26 (dotted)
+        'node -e \'console.log("a) ", id("ls", { env: process.env }))\'',
+        "node -e 'console.log(run(\"ls\", { env: process.env }))'",
+        "node -e 'print(\"ls\", { env: process.env })'",
+        "node -e 'obj.run(\"ls\", { env: process.env }); console.log(1)'",
+        # P6: destructuring with comments, quoted keys, or computed keys still caught
+        "node <<'EOF'\nconst {\n  PORT, // the port\n  GH_TOKEN,\n} = process.env;\nconsole.log(GH_TOKEN);\nEOF",
+        "node <<'EOF'\nconst { PORT, /* token */ GH_TOKEN } = process.env;\nconsole.log(GH_TOKEN);\nEOF",
+        "node <<'EOF'\nconst {\n  // token\n  GH_TOKEN,\n  PORT,\n} = process.env;\nconsole.log(PORT, GH_TOKEN);\nEOF",
+        "node -e \"const { PORT, 'GH_TOKEN': t } = process.env; console.log(PORT, t)\"",
+        "node -e \"const k = 'GH_TOKEN'; const { PORT, [k]: t } = process.env; console.log(PORT, t)\"",
+        # P7 negative siblings: RHS secret read and == comparison still caught
+        "node -e 'const env = {...process.env}; env.X = env.GH_TOKEN; console.log(env.X)'",
+        'node -e \'const env = {...process.env}; if (env.GH_TOKEN == "a") console.log("y")\'',
+        # P8 (n19): process alias bracket index p["env"]
+        "node -e 'const p = process; console.log(p[\"env\"])'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        # P1 safe sibling: .length on entries alias
+        "node -e 'const vars = Object.entries(process.env); console.log(vars.length)'",
+        # P6 safe siblings: comments and default value containing // inside string
+        "node <<'EOF'\nconst {\n  PORT, // the port\n  HOST,\n} = process.env;\nconsole.log(PORT, HOST);\nEOF",
+        "node -e 'const { API_URL = \"https://example.com\" } = process.env; console.log(API_URL)'",
+        # P7: deleting or overwriting a secret on an env copy before spawnSync is allowed
+        'node -e \'const env = {...process.env}; delete env.GH_TOKEN; require("child_process").spawnSync("ls", {env}); console.log("done")\'',
+        'node -e \'const env = {...process.env}; env.GH_TOKEN = ""; require("child_process").spawnSync("ls", {env}); console.log("done")\'',
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+    # P9: 62 KB call-dense JS files stay linear-time (well under 1s)
+    t0 = time.monotonic()
+    c_safe, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "node big_safe.js"}, "cwd": str(tmp_path)}
+    )
+    c_dump, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "node big_dump.js"}, "cwd": str(tmp_path)}
+    )
+    assert c_safe == 0 and c_dump == 2
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_5780_pass2_shell_cat_and_mutant_regressions(tmp_path: Path) -> None:
+    """P3 (cat/head/tail unreadable paths), P5 (backtick/redirect comments), and P8 (m07 + n03..n17)."""
+    (tmp_path / "dump.py").write_text("import os\nprint(dict(os.environ))\n")
+    (tmp_path / "pre.py").write_text("import os\n")
+    (tmp_path / "env_only.js").write_text("const e = process.env;\n")
+    (tmp_path / "odd.sh").write_text("#!/bin/bash\nmsg=$'it\\'s done'\necho \"$msg\"\n")
+    sec = 'print(os.environ["GH_TOKEN"])'
+
+    refused = [
+        # P3: /dev/stdin, /dev/fd/0, /proc/self/fd/0, variable, glob, printf-created file
+        f"echo '{sec}' | cat pre.py /dev/stdin | python3",
+        f"echo '{sec}' | cat pre.py /dev/fd/0 | python3",
+        f"echo '{sec}' | cat pre.py /proc/self/fd/0 | python3",
+        f"F=b.py; echo '{sec}' > b.py; cat pre.py $F | python3",
+        f"echo '{sec}' > part2.py; cat pre.py part*.py | python3",
+        f"printf '%s' '{sec}' > n.py; cat pre.py n.py | python3",
+        # Kills n14 (cat - fed through non-printer sed) and n15 (multi-part cat joined together)
+        f"echo '{sec}' | sed s/a/a/ | cat pre.py - | python3",
+        "echo 'console.log(e)' | cat env_only.js - | node",
+        # P5: comment right after backtick
+        "`# x \\\npython3 dump.py`",
+        # P8 (m07): line continuation joining python3 and -c
+        "python3 \\\n  -c 'import os; print(dict(os.environ))'",
+        # Kills n04 (CRLF continuation)
+        "python3 \\\r\n  -c 'import os; print(dict(os.environ))'",
+        # Kills n03 (single-quote state: backslash inside single quotes does not escape ')
+        "echo 'a\\' ; python3 \\\n  -c 'import os; print(dict(os.environ))'",
+        # Kills n05 (# inside double quotes must not start a comment)
+        'python3 -W "#" \\\n  -c "import os; print(dict(os.environ))"',
+        # Kills n07 (_norm_script_key lookup for ./new.py -> new.py)
+        f"cat > ./new.py <<'EOF'\nimport os\n{sec}\nEOF\npython3 new.py",
+        # Kills n09, n10, n11, n12 (ValueError recovery in eval, bash -c, stdin shell, find -exec)
+        'eval "echo \'x"; python3 dump.py',
+        'bash -c "echo \'x"; python3 dump.py',
+        "bash <<'EOF'\necho $'it\\'s'\nEOF\npython3 dump.py",
+        'find . -exec bash -c "echo \'x" \\; ; python3 dump.py',
+        # Kills n17 (attached php -E'...')
+        "echo x | php -E'print_r($_ENV);'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_pass2_p4_redaction_hex_shas_and_escaped_widths() -> None:
+    """P4 (git SHAs + status word / camelCase test names not redacted) and P8 (n32 escaped widths)."""
+    import base64
+    import hashlib
+    import json
+    import random
+    import textwrap
+
+    sha1 = [hashlib.sha1(str(i).encode()).hexdigest() for i in range(4)]
+    sha256 = [hashlib.sha256(str(i).encode()).hexdigest() for i in range(2)]
+    benign_outputs = [
+        "\n".join(sha1) + "\nOK\n",
+        "\n".join(sha1[:3]) + "\nFeatureX\n",
+        "\n".join(sha256) + "\nDone\n",
+        json.dumps({"out": "\n".join(sha1) + "\nOK\n"}),
+        (
+            "testReturnsNotFoundWhenTheRouteIsMissing404\n"
+            "testRetriesThreeTimesOnServerError503Responses\n"
+            "testKeepsTheSessionAliveAfterTokenRefresh2\n"
+            "PASS\n"
+        ),
+    ]
+    for sample in benign_outputs:
+        out, changed = redact.redact_text(sample)
+        assert changed is False and out == sample, sample
+
+    # Kills n32: JSON-escaped wrapped base64 at non-64/76 widths (e.g. 50 cols) is still redacted
+    rnd = random.Random(5803)
+    raw = base64.b64encode(rnd.randbytes(400)).decode()
+    escaped_50 = json.dumps({"blob": "\n".join(textwrap.wrap(raw, 50))})
+    out_esc, changed_esc = redact.redact_text(escaped_50)
+    assert changed_esc is True and redact.REDACTED_BASE64 in out_esc
