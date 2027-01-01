@@ -191,7 +191,7 @@ def deviations_gap(body: str) -> str | None:
     `#n`), read outside fenced code blocks. `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
     bullet reads only the bullets nested under it. Each refusal names the PR body, since a report's line never counts
     (#3967)."""
-    lines, fenced = NOISE.sub("", core.lf(body)).splitlines(), False
+    lines, fenced = NOISE.sub("", body).splitlines(), False
     for at, line in enumerate(lines):
         if QUOTE.match(
             line
