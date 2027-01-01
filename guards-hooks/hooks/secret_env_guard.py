@@ -55,8 +55,18 @@ except (
     sys.exit(0)
 
 # a name holds a secret when one of its `_`-parts is, or ends in, one of these words (so GH_TOKEN,
-# GITHUBTOKEN, CODEX_AUTH_JSON and AWS_SECRET_ACCESS_KEY do; TOKENIZER, AUTHOR and SSH_AUTH_SOCK do not)
-SECRET_ENDINGS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "APIKEY")
+# GITHUBTOKEN, CODEX_AUTH_JSON, ANDROID_KEYSTORE_B64 and AWS_SECRET_ACCESS_KEY do; TOKENIZER,
+# AUTHOR and SSH_AUTH_SOCK do not)
+SECRET_ENDINGS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "APIKEY",
+    "KEYSTORE",
+)
 SECRET_PARTS = {"KEY", "AUTH", "AUTHORIZATION", "OAUTH"}
 NOT_SECRET = {"SSH_AUTH_SOCK"}
 # a command that reduces its input to a length or a digest, or only tests it: no value comes out
@@ -71,13 +81,25 @@ READERS |= {"cut", "paste", "sort", "uniq", "nl", "base64", "xargs", "awk", "gaw
 READERS |= {"cp", "dd", "tee", "grep", "egrep", "fgrep", "rg", "ag", "ack", "column", "fold"}
 # programs that run the rest of the line as a command, which strip_leading does not know
 EXTRA_WRAPPERS = {"nice", "ionice", "stdbuf", "busybox", "setsid", "builtin", "chrt", "taskset"}
+EXTRA_WRAPPER_VALUED = {
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "taskset": {"-c", "--cpu-list"},
+    "chrt": {"-p"},
+}
+STRIP_LEADING_WRAPPERS = {"env", "time", "sudo", "xargs", "timeout"}
 INTERPRETERS = re.compile(r"^(python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua)$")
-CODE_FLAGS = {"-c", "-e", "-p", "-r", "--eval", "--print", "-E"}
+CODE_FLAGS = {"-c", "-e", "-p", "-r", "--eval", "--print"}
+# `-E` is inline code in Perl (`perl -E '...'`), but ignore-env (no argument) in Python
+PERL_CODE_FLAGS = {"-E"}
+IMPLICIT_PRINT_FLAGS = {"-p", "--print"}
+IMPLICIT_PRINT_INTERPS = {"node", "nodejs", "perl", "ruby"}
 # flags that consume the next argument as a module/option value rather than a script path
+# (`-I` is a valued include-path flag in perl/ruby, NOT Python where `-I` is isolated mode)
 INTERP_VALUED_FLAGS = {
     "-W",
     "-X",
-    "-I",
     "--require",
     "--import",
     "--loader",
@@ -85,8 +107,30 @@ INTERP_VALUED_FLAGS = {
     "--env-file",
     "--check-hash-based-pycs",
 }
+INTERP_I_VALUED_INTERPS = {"perl", "ruby"}
 # `-r` loads a module in node/ruby (not inline code, unlike `php -r`)
 MODULE_R_INTERPS = {"node", "nodejs", "ruby"}
+# uv run flags that take a following argument before the command to execute
+UV_RUN_VALUED_FLAGS = {
+    "-p",
+    "--python",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "--directory",
+    "--project",
+    "--env-file",
+    "--extra",
+    "--group",
+    "--only-group",
+    "--no-group",
+    "--index",
+    "--default-index",
+    "--index-url",
+    "--extra-index-url",
+    "-C",
+    "--config-setting",
+}
 # maximum script file size (bytes) read when an interpreter runs `<file>`
 MAX_SCRIPT_BYTES = 65536
 SHELL_CALLS = frozenset(
@@ -158,8 +202,10 @@ AWK_ENV = re.compile(r"\bENVIRON\b(?!\s*\[\s*[\"'])")
 CODE_WHOLE = re.compile(
     r"\bos\.environb?\b(?!\s*(?:\[|\.get\b|\.setdefault\b|\.pop\b))"
     r"|\bprocess\.env\b(?![\w.\[])"
+    r"""|\bprocess\s*\[\s*['"]env['"]\s*\]"""
     r"|\b(?:Deno\.env\.toObject|environ\.items|getenv\(\s*\))"
-    r"|(?<![\w$])%ENV\b|\bENV\.(?:to_h|each|inspect|to_a|map)\b|\bENV(?![\w\[.])|\$_ENV\b|\$_SERVER\b|\bgetenv\(\)"
+    r"|(?<![\w$])%ENV\b|\bENV\.(?:to_h|to_hash|each|inspect|to_a|map|values|values_at|select|filter|reject)\b"
+    r"|\bENV(?![\w\[.])|\$_ENV\b|\$_SERVER\b|\bgetenv\(\)"
 )
 CODE_NAMED = re.compile(
     r"(?:environb?|getenv|process\.env|ENV|env\.get)\W{1,4}(?:b(?=['\"]))?\W?([A-Za-z0-9_]+)"
@@ -202,7 +248,8 @@ def pipelines(command: str) -> list[tuple[list[str], str, list[str]]]:
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    text = re.sub(r"`([^`]*)`", r" ( \1 ) ", drop_heredocs(command))
+    text = re.sub(r"\\\r?\n", "", drop_heredocs(command))
+    text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
@@ -489,63 +536,323 @@ def read_script(path_str: str, cwd: str | None) -> str:
         return ""
 
 
-def _stdin_sources(stdin: str) -> list[str]:
-    return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+_JS_ENV_KEY_ACCESS = r"""(?:\.[A-Za-z0-9_]+|\[\s*(?:['"][A-Za-z0-9_]+['"]|[A-Za-z_$][\w$]*)\s*\])"""
+# Non-Python (JS/Node, Ruby, Perl, PHP) safe in-place reductions and alias detection
+_NP_SAFE_PATTERNS = (
+    re.compile(r"\bObject\.keys\(\s*process\.env\s*\)"),
+    re.compile(r"\bfor\s*\(\s*(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*\s+in\s+process\.env\s*\)"),
+    re.compile(r"\bENV\.keys\b"),
+    re.compile(r"\bkeys\s+%ENV\b"),
+    re.compile(r"\barray_keys\(\s*\$_(?:ENV|SERVER)\s*\)"),
+    re.compile(r"""['"][^'"\n]*['"]\s+in\s+process\.env\b"""),
+    re.compile(r"\bprocess\.env\.hasOwnProperty\(\s*[^)\n]{0,200}\)"),
+    re.compile(r"\bObject\.prototype\.hasOwnProperty\.call\(\s*process\.env\s*,[^)\n]{0,200}\)"),
+    re.compile(rf"\bBoolean\(\s*process\.env{_JS_ENV_KEY_ACCESS}\s*\)"),
+    re.compile(rf"!!\s*process\.env{_JS_ENV_KEY_ACCESS}"),
+    re.compile(
+        rf"""(?:\(\s*)?process\.env{_JS_ENV_KEY_ACCESS}"""
+        r"""(?:\s*\|\|\s*['"]['"]\s*\))?\??\.length\b"""
+    ),
+    re.compile(
+        rf"""\.update\(\s*process\.env{_JS_ENV_KEY_ACCESS}"""
+        r"""(?:\s*\|\|\s*['"]['"]\s*)?\)"""
+    ),
+)
+# Child-process calls whose options object may legitimately pass `env: process.env` / `env: alias`
+_JS_SPAWN_CALL = re.compile(r"\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(")
+_JS_ENV_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+    r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}|"
+    r"Object\.(?:assign|entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
+)
+_JS_DESTRUCTURED_ENV_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s*\{[^}\n]{0,120}\benv(?:\s*:\s*([A-Za-z_$][\w$]*))?[^}\n]{0,120}\}\s*=\s*process\b"
+)
+_JS_IMPORT_ENV_ALIAS = re.compile(
+    r"""\bimport\s*\{[^}\n]{0,120}\benv(?:\s+as\s+([A-Za-z_$][\w$]*))?[^}\n]{0,120}\}\s*from\s*['"](?:node:)?process['"]"""
+)
+_JS_DYNAMIC_ENV_INDEX = re.compile(r"""\bprocess\.env\s*\[\s*(?!['"])""")
+_JS_PROCESS_INDEX_ENV = re.compile(r"""\bprocess\s*\[\s*['"]env['"]\s*\]""")
+_PERL_DYNAMIC_ENV_INDEX = re.compile(r"""\$ENV\s*\{\s*(?!['"][A-Za-z0-9_]+['"]\s*\})""")
+_RUBY_DYNAMIC_ENV_INDEX = re.compile(r"""\bENV\s*\[\s*(?!['"][A-Za-z0-9_]+['"]\s*\])""")
+_RUBY_DYNAMIC_ENV_FETCH = re.compile(r"""\bENV\.(?:fetch|dig)\s*\(\s*(?!['"][A-Za-z0-9_]+['"])""")
+_PHP_DYNAMIC_GETENV = re.compile(r"\bgetenv\s*\(\s*\$")
 
 
-def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None) -> list[str]:
-    """The code snippets an interpreter invocation executes (inline ``-c``/``-e``, stdin/heredoc,
-    or a small readable script file)."""
+def _strip_js_spawn_env(code: str, value_pat: str) -> str:
+    """Strip ``env: <value_pat>`` ONLY when it appears at top-level argument depth inside a
+    child_process spawn/exec call's options object, never inside nested callbacks,
+    regex ``/x/.exec(...)`` calls, or general logging calls."""
+    env_re = re.compile(rf"\benv\s*:\s*(?:{value_pat})")
+    out: list[str] = []
+    pos = 0
+    for m in _JS_SPAWN_CALL.finditer(code):
+        if m.start() < pos:
+            continue
+        # Skip RegExp `/.../.exec(...)` calls
+        if m.group(0).startswith("exec"):
+            before = code[max(0, m.start() - 200) : m.start()]
+            if _REGEX_DOT.search(before):
+                continue
+        # Scan inside the spawn/exec call, tracking paren depth so we ONLY strip `env: ...`
+        # at depth == 1 (the spawn/exec argument list), NOT inside nested `console.log(...)`
+        # or arrow-function callback bodies.
+        depth = 1
+        i = m.end()
+        in_str: str | None = None
+        escaped = False
+        top_chunks: list[tuple[int, int, bool]] = []
+        chunk_start = i
+        while i < len(code) and depth > 0:
+            ch = code[i]
+            if in_str is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_str:
+                    in_str = None
+            elif ch in ("'", '"', "`"):
+                in_str = ch
+            elif ch == "(":
+                if depth == 1:
+                    top_chunks.append((chunk_start, i, True))
+                    chunk_start = i
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 1:
+                    top_chunks.append((chunk_start, i + 1, False))
+                    chunk_start = i + 1
+                elif depth == 0:
+                    top_chunks.append((chunk_start, i + 1, True))
+            i += 1
+        if depth > 0:
+            top_chunks.append((chunk_start, i, depth == 1))
+        out.append(code[pos : m.end()])
+        for cs, ce, is_top in top_chunks:
+            seg = code[cs:ce]
+            out.append(env_re.sub("_env: {}", seg) if is_top else seg)
+        pos = i
+    out.append(code[pos:])
+    return "".join(out)
+
+
+def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) -> str | None:
+    """Default-deny check for non-Python snippets (Node/JS, Ruby, Perl, PHP).
+
+    Only explicit in-place name-only extractions (``Object.keys(process.env)``, ``ENV.keys``),
+    presence checks, length/hash reductions, and ``env:`` options inside child_process spawn/exec
+    calls are exempted — never a global ``len``/``.length`` or blanket ``env:`` exemption.
+    """
+    if not (implicit_print or CODE_PRINTS.search(code)):
+        return None
+    cleaned = code
+    for pat in _NP_SAFE_PATTERNS:
+        cleaned = pat.sub(" 0 ", cleaned)
+    # Strip `env: process.env` / `env: {...process.env}` ONLY inside child_process spawn/exec calls
+    cleaned = _strip_js_spawn_env(
+        cleaned,
+        r"process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}",
+    )
+    # Track JS aliases of process.env (e.g. `const e = {...process.env}` or `const {env} = process`):
+    # allow only if every subsequent use is `Object.keys(e)` or `env: e` inside a spawn/exec call.
+    js_aliases: list[tuple[int, int, str]] = [
+        (m.start(), m.end(), m.group(1)) for m in _JS_ENV_ALIAS.finditer(cleaned)
+    ]
+    js_aliases.extend(
+        (m.start(), m.end(), m.group(1) or "env")
+        for m in _JS_DESTRUCTURED_ENV_ALIAS.finditer(cleaned)
+    )
+    js_aliases.extend(
+        (m.start(), m.end(), m.group(1) or "env") for m in _JS_IMPORT_ENV_ALIAS.finditer(cleaned)
+    )
+    js_aliases.sort(key=lambda item: item[0], reverse=True)
+    for start, end, alias in js_aliases:
+        after = cleaned[end:]
+        after_safe = re.sub(rf"\bObject\.keys\(\s*{re.escape(alias)}\s*\)", "[]", after)
+        after_safe = _strip_js_spawn_env(after_safe, rf"{re.escape(alias)}\b")
+        if re.search(rf"\b{re.escape(alias)}\b", after_safe):
+            return f"`{prog}` code prints values from the whole environment"
+        cleaned = cleaned[:start] + cleaned[end:]
+    bare = CODE_STRING.sub("''", cleaned)
+    if (
+        CODE_WHOLE.search(bare)
+        or _JS_DYNAMIC_ENV_INDEX.search(cleaned)
+        or _JS_PROCESS_INDEX_ENV.search(cleaned)
+        or _PERL_DYNAMIC_ENV_INDEX.search(cleaned)
+        or _RUBY_DYNAMIC_ENV_INDEX.search(cleaned)
+        or _RUBY_DYNAMIC_ENV_FETCH.search(cleaned)
+        or _PHP_DYNAMIC_GETENV.search(cleaned)
+    ):
+        return f"`{prog}` code prints values from the whole environment"
+    named = CODE_NAMED.findall(cleaned) + CODE_GET.findall(cleaned)
+    if any(secret(n) for n in named):
+        return f"`{prog}` code prints a variable that looks like a secret"
+    return None
+
+
+def _read_script_or_inline(
+    path_str: str, cwd: str | None, inline_files: dict[str, str] | None = None
+) -> str:
+    """Return script text from ``inline_files`` (written earlier in the same command) or disk."""
+    if inline_files:
+        if path_str in inline_files:
+            return inline_files[path_str]
+        base = Path(path_str).name
+        if base in inline_files:
+            return inline_files[base]
+    return read_script(path_str, cwd)
+
+
+def _stdin_sources(
+    stdin: str,
+    reads: list[str] | tuple[str, ...] = (),
+    piped: list[str] | tuple[str, ...] = (),
+    cwd: str | None = None,
+    inline_files: dict[str, str] | None = None,
+) -> list[tuple[str, bool]]:
+    sources: list[tuple[str, bool]] = []
+    for text in piped:
+        if text:
+            sources.append((text, False))
+    for r in reads:
+        if r.startswith("<<<"):
+            sources.append((r[3:], False))
+        elif text := _read_script_or_inline(r, cwd, inline_files):
+            sources.append((text, False))
+    bodies = heredoc_bodies(stdin)
+    if bodies:
+        sources.extend((b, False) for b in bodies)
+    elif not sources and stdin:
+        sources.append((stdin, False))
+    return sources
+
+
+def _is_code_flag(prog: str, flag: str) -> tuple[bool, bool]:
+    """Return ``(takes_code_arg, implicit_print)`` for an interpreter option flag."""
+    if flag in CODE_FLAGS:
+        return True, (flag in IMPLICIT_PRINT_FLAGS and prog in IMPLICIT_PRINT_INTERPS)
+    if flag in PERL_CODE_FLAGS and prog == "perl":
+        return True, False
+    # Combined short flags: e.g. python3 -Ic, node -pe / -ep, perl -ne / -pe, ruby -pe
+    if re.fullmatch(r"-[a-zA-Z]{2,}", flag):
+        letters = flag[1:]
+        if prog.startswith("python"):
+            # Only `-...c` takes inline code in Python (`-I`, `-E`, `-u`, `-B` are boolean flags)
+            return letters.endswith("c"), False
+        if prog == "perl":
+            if letters[-1] in ("e", "E"):
+                return True, ("p" in letters)
+            return False, False
+        if prog in ("node", "nodejs", "ruby"):
+            if letters[-1] in ("e", "p") or ("p" in letters and "e" in letters):
+                return True, ("p" in letters)
+            return False, False
+        if letters[-1] in ("c", "e"):
+            return True, False
+    return False, False
+
+
+def _attached_code(prog: str, arg: str) -> tuple[str, bool] | None:
+    """Extract inline code attached directly to a short code flag (e.g. ``python3 -c'...'``
+    or ``perl -e'print %ENV'``) when ``arg`` is not a plain flag cluster."""
+    if len(arg) <= 2 or not arg.startswith("-") or arg.startswith("--"):
+        return None
+    if re.fullmatch(r"-[a-zA-Z]{2,}", arg):
+        return None
+    prefix = arg[:2]
+    if prog.startswith("python") and prefix == "-c":
+        return arg[2:], False
+    if prog == "perl" and prefix in ("-e", "-E"):
+        return arg[2:], False
+    if prog in ("node", "nodejs", "ruby") and prefix in ("-e", "-p"):
+        return arg[2:], prefix == "-p"
+    if prog == "php" and prefix == "-r":
+        return arg[2:], False
+    return None
+
+
+def _interpreter_sources(
+    prog: str,
+    args: list[str],
+    stdin: str,
+    cwd: str | None,
+    reads: list[str] | tuple[str, ...] = (),
+    piped: list[str] | tuple[str, ...] = (),
+    inline_files: dict[str, str] | None = None,
+) -> list[tuple[str, bool]]:
+    """The ``(code, implicit_print)`` snippets an interpreter invocation executes (inline
+    ``-c``/``-e``/``-p``/``--eval=``/``--print=``, stdin/heredoc/pipe, or a small readable
+    script file)."""
     i = 0
     while i < len(args):
         a = args[i]
         if a == "-r" and prog in MODULE_R_INTERPS:
             i += 2
             continue
-        if a in CODE_FLAGS or re.fullmatch(r"-[a-zA-Z]*[ceE]", a):
+        if a.startswith("--eval="):
+            return [(a.split("=", 1)[1], False)]
+        if a.startswith("--print="):
+            return [(a.split("=", 1)[1], prog in IMPLICIT_PRINT_INTERPS)]
+        is_code, implicit_print = _is_code_flag(prog, a)
+        if is_code:
             rest = args[i + 1 :]
             if not rest:
                 return []
             if len(rest) == 1:
-                return [rest[0]]
-            return [rest[0], " ".join(rest)]
+                return [(rest[0], implicit_print)]
+            return [(rest[0], implicit_print), (" ".join(rest), implicit_print)]
+        if (attached := _attached_code(prog, a)) is not None:
+            return [attached]
         if a == "-":
-            return _stdin_sources(stdin)
+            return _stdin_sources(stdin, reads, piped, cwd, inline_files)
         if a == "-m":
             return []
-        if a in INTERP_VALUED_FLAGS:
+        if a in INTERP_VALUED_FLAGS or (a == "-I" and prog in INTERP_I_VALUED_INTERPS):
             i += 2
             continue
         if a == "--":
             if i + 1 < len(args):
                 nxt = args[i + 1]
                 if nxt == "-":
-                    return _stdin_sources(stdin)
-                text = read_script(nxt, cwd)
-                return [text] if text else []
+                    return _stdin_sources(stdin, reads, piped, cwd, inline_files)
+                text = _read_script_or_inline(nxt, cwd, inline_files)
+                return [(text, False)] if text else []
             return []
         if a.startswith("-"):
             i += 1
             continue
-        text = read_script(a, cwd)
-        return [text] if text else []
-    return _stdin_sources(stdin)
+        text = _read_script_or_inline(a, cwd, inline_files)
+        return [(text, False)] if text else []
+    return _stdin_sources(stdin, reads, piped, cwd, inline_files)
 
 
-def check_code(prog: str, code: str, depth: int, tainted: frozenset, cwd: str | None) -> str | None:
+def check_code(
+    prog: str,
+    code: str,
+    depth: int,
+    tainted: frozenset,
+    cwd: str | None,
+    implicit_print: bool = False,
+) -> str | None:
     """Check one interpreter code snippet for direct env dumps, secret prints, or embedded
     shell/subprocess commands."""
     if ENV_RUN.search(code) or CODE_EXEC.search(_JS_REGEX_EXEC.sub("(", code)):
         return f"`{prog}` code reads or dumps the whole environment"
-    if CODE_PRINTS.search(code) and not CODE_REDUCED.search(code):
-        bare = CODE_ASSIGNED.sub("=", CODE_STRING.sub("''", code))
-        if CODE_IMPORT_ENVIRON.search(bare):
-            bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))
-        if CODE_WHOLE.search(bare):
-            return f"`{prog}` code prints the whole environment"
-        named = CODE_NAMED.findall(code) + CODE_GET.findall(code)
-        if any(secret(n) for n in named):
-            return f"`{prog}` code prints a variable that looks like a secret"
+    if prog.startswith("python"):
+        if CODE_PRINTS.search(code) and not CODE_REDUCED.search(code):
+            bare = CODE_ASSIGNED.sub("=", CODE_STRING.sub("''", code))
+            if CODE_IMPORT_ENVIRON.search(bare):
+                bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))
+            if CODE_WHOLE.search(bare):
+                return f"`{prog}` code prints the whole environment"
+            named = CODE_NAMED.findall(code) + CODE_GET.findall(code)
+            if any(secret(n) for n in named):
+                return f"`{prog}` code prints a variable that looks like a secret"
+    else:
+        if why := _non_python_check_env(prog, code, implicit_print):
+            return why
     if depth < SHELL_DEPTH:
         for embedded in embedded_commands(prog, code):
             try:
@@ -564,6 +871,9 @@ def judge_words(
     tainted: frozenset = frozenset(),
     depth: int = 0,
     cwd: str | None = None,
+    reads: list[str] | tuple[str, ...] = (),
+    piped: list[str] | tuple[str, ...] = (),
+    inline_files: dict[str, str] | None = None,
 ) -> str | None:
     """The refusal for one command (its leading words stripped), else None. ``reduced``: its output
     goes into a hasher or counter; ``stdin``: the whole command line, the code an interpreter with
@@ -615,22 +925,69 @@ def judge_words(
     ):
         return "`curl` in verbose or trace mode prints the request headers, a secret included"
     if INTERPRETERS.match(prog) and not reduced:
-        for code in _interpreter_sources(prog, args, stdin, cwd):
-            if why := check_code(prog, code, depth, tainted, cwd):
+        for code, implicit_print in _interpreter_sources(
+            prog, args, stdin, cwd, reads, piped, inline_files
+        ):
+            if why := check_code(prog, code, depth, tainted, cwd, implicit_print):
                 return why
     return None
 
 
 def unwrap(rest: list[str]) -> list[str]:
-    """``rest`` without leading wrappers ``strip_leading`` does not know (``nice``, ``busybox``),
-    with their options."""
-    while rest and Path(rest[0]).name in EXTRA_WRAPPERS:
-        i = 1
-        while i < len(rest) and (rest[i].startswith("-") or rest[i].isdigit()):
-            i += 1
-        rest = rest[i:]
-        if rest and Path(rest[0]).name != "env":  # `nice env` is a dump, judged as `env`
-            rest, _, _ = strip_leading(rest, None)
+    """``rest`` without leading wrappers ``strip_leading`` does not know (``nice``, ``busybox``,
+    ``stdbuf``, ``uv run``, path-qualified ``/usr/bin/timeout`` / ``/usr/bin/env``), with their
+    options."""
+    while rest:
+        head = Path(rest[0]).name
+        if head == "uv" and len(rest) >= 2 and rest[1] == "run":
+            i = 2
+            while i < len(rest):
+                tok = rest[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in UV_RUN_VALUED_FLAGS:
+                    i += 2
+                elif tok.startswith("-") and tok != "-":
+                    i += 1
+                else:
+                    break
+            inner = rest[i:]
+            if not inner:
+                return []
+            if inner[0] == "-" or inner[0].endswith(".py"):
+                rest = ["python3", *inner]
+            else:
+                rest = inner
+            continue
+        if head in EXTRA_WRAPPERS:
+            valued = EXTRA_WRAPPER_VALUED.get(head, ())
+            i = 1
+            while i < len(rest):
+                if rest[i] == "--":
+                    i += 1
+                    break
+                if rest[i] in valued:
+                    i += 2
+                elif rest[i].startswith("-") or rest[i].isdigit():
+                    i += 1
+                else:
+                    break
+            rest = rest[i:]
+            continue
+        if ASSIGN_VALUE.fullmatch(rest[0]):
+            rest = rest[1:]
+            continue
+        if head in STRIP_LEADING_WRAPPERS:
+            candidate = [head, *rest[1:]]
+            stripped, _, _ = strip_leading(candidate, None)
+            if not stripped:
+                return ["env"] if any(Path(w).name == "env" for w in candidate) else []
+            if stripped == candidate:
+                break
+            rest = stripped
+            continue
+        break
     return rest
 
 
@@ -682,6 +1039,102 @@ def heredoc_bodies(command: str) -> list[str]:
     return bodies
 
 
+_HEREDOC_WRITE_FILE = re.compile(
+    r"""(?:>>?\s*|\btee(?:\s+-[a-zA-Z]+)*\s+)(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>]+))"""
+)
+_INLINE_PRINT_TO_FILE = re.compile(
+    rf"""\b(?:printf|echo(?:\s+-[neE]+)*)\s+(?P<str>{_QSTR})\s*>>?\s*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>]+))"""
+)
+
+
+def inline_heredoc_files(command: str) -> dict[str, str]:
+    """Map filenames written inline in ``command`` via heredoc (``cat > new.py <<'EOF'``) or
+    ``printf``/``echo`` redirection (``printf '...' > new.py``) to their content so a subsequent
+    ``python3 new.py`` in the same command is inspected."""
+    files: dict[str, str] = {}
+    ending: str | None = None
+    cur_targets: list[str] = []
+    cur_lines: list[str] = []
+    for line in command.split("\n"):
+        if ending is not None:
+            if line.strip() == ending:
+                body = "".join(cur_lines)
+                for target in cur_targets:
+                    files[target] = body
+                    files[Path(target).name] = body
+                ending = None
+                cur_targets = []
+                cur_lines = []
+            else:
+                cur_lines.append(line + "\n")
+            continue
+        cleaned_line = line.replace("<<<", "   ")
+        if found := HEREDOC.search(cleaned_line):
+            ending = found.group(2)
+            cur_lines = []
+            # Remove the `<<DELIM` part before scanning for `> file` or `tee file`
+            without_hd = cleaned_line[: found.start()] + " " + cleaned_line[found.end() :]
+            cur_targets = [
+                m.group(1) or m.group(2) or m.group(3)
+                for m in _HEREDOC_WRITE_FILE.finditer(without_hd)
+            ]
+        else:
+            for m in _INLINE_PRINT_TO_FILE.finditer(cleaned_line):
+                body = _unquote(m.group("str"))
+                target = m.group(2) or m.group(3) or m.group(4)
+                if target:
+                    files[target] = body
+                    files[Path(target).name] = body
+    return files
+
+
+def _piped_stdin_sources(
+    items: list, i: int, cwd: str | None, inline_files: dict[str, str] | None = None
+) -> list[str]:
+    """Code piped into ``items[i]`` from ``echo '...' | ...`` or ``cat file | ...``."""
+    if not i or items[i - 1][1] not in ("|", "|&"):
+        return []
+    before, _, _ = strip_leading(items[i - 1][0], None)
+    before = unwrap(before)
+    if not before:
+        return []
+    prog = Path(before[0]).name
+    if prog in PRINTERS:
+        # Strip leading echo flags (-n, -e, -E)
+        args = before[1:]
+        while args and re.fullmatch(r"-[neE]+", args[0]):
+            args = args[1:]
+        return [" ".join(args)] if args else []
+    if prog in ("cat", "head", "tail"):
+        out: list[str] = []
+        for a in before[1:]:
+            if a.startswith("-"):
+                continue
+            if text := _read_script_or_inline(a, cwd, inline_files):
+                out.append(text)
+        return out
+    return []
+
+
+def _shell_script_arg(rest: list[str]) -> str | None:
+    """First script path argument of a shell invocation (e.g. ``bash -e dump.sh``), else None."""
+    if not rest or Path(rest[0]).name not in SHELLS or shell_string(rest) is not None:
+        return None
+    i = 1
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            return rest[i + 1] if i + 1 < len(rest) else None
+        if a in ("-o", "+o"):
+            i += 2
+            continue
+        if a.startswith(("-", "+")):
+            i += 1
+            continue
+        return a
+    return None
+
+
 def stdin_shell(rest: list[str]) -> bool:
     """Whether ``rest`` is a shell that reads its commands from stdin (no ``-c``, no script)."""
     return (
@@ -725,6 +1178,7 @@ def judge(
     """The reason ``command`` is refused, else None. ``tainted``: names assigned from a secret
     variable by an outer command line."""
     items = pipelines(command)
+    inline_files = inline_heredoc_files(command)
     cur_path: Path | None = Path(cwd) if cwd else Path.cwd()
     for i, (words, _sep, reads) in enumerate(items):
         # a segment whose output a later segment of its pipeline reduces to a length or a digest
@@ -761,6 +1215,16 @@ def judge(
             if why := judge_stdin_shell(items, i, reads, command, depth, tainted, cur_cwd):
                 return why
             continue
+        if (
+            (sh_script := _shell_script_arg(rest)) is not None
+            and not reduced
+            and depth < SHELL_DEPTH
+        ):
+            if (script_text := _read_script_or_inline(sh_script, cur_cwd, inline_files)) and (
+                why := judge(script_text, depth + 1, tainted, cur_cwd)
+            ):
+                return why
+            continue
         if Path(rest[0]).name == "find" and not reduced and depth < SHELL_DEPTH:
             for found in find_commands(rest):
                 if why := judge(found, depth + 1, tainted, cur_cwd):
@@ -768,7 +1232,10 @@ def judge(
         fed = [r[3:] for r in reads if r.startswith("<<<")]
         if fed and not reduced and Path(rest[0]).name in READERS and names_used(fed, tainted):
             return f"`{Path(rest[0]).name}` prints ${names_used(fed, tainted)[0]}, which looks like a secret"
-        if why := judge_words(rest, reduced, command, tainted, depth, cur_cwd):
+        piped = _piped_stdin_sources(items, i, cur_cwd, inline_files)
+        if why := judge_words(
+            rest, reduced, command, tainted, depth, cur_cwd, reads, piped, inline_files
+        ):
             return why
     return None
 

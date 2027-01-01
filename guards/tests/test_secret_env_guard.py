@@ -75,7 +75,7 @@ REFUSED = [
     "python3 -c 'import os\nfor k in os.environ: print(k, os.environ[k])'",
     "python3 -c \"import os; print([f'{k}={v}' for k,v in os.environ.items()])\"",
     "python3 - <<X\nimport os\nfor k in os.environ: print(k)\nX",
-    "node -e 'for (const k in process.env) console.log(k)'",
+    "node -e 'for (const k in process.env) console.log(k, process.env[k])'",
     "awk 'BEGIN{print ENVIRON[\"GH_TOKEN\"]}'",
     "cat <<< $GH_TOKEN",
     "tee /dev/stdout <<< $GH_TOKEN",
@@ -627,3 +627,389 @@ def test_the_hook_parses_on_the_oldest_python3_a_consumer_has() -> None:
     import ast
 
     ast.parse(SCRIPT.read_text(), feature_version=(3, 9))
+    ast.parse((HOOKS / "secret_output_redact.py").read_text(), feature_version=(3, 9))
+
+
+# ---- #5780 non-AST secret_env_guard hardening & PostToolUse redaction ----
+
+_NODE_DUMP_SNIPPETS = [
+    ("node_entries", "console.log(Object.entries(process.env));\n"),
+    ("node_stringify", "console.log(JSON.stringify(process.env));\n"),
+    ("node_spread", "const e = {...process.env}; console.log(e);\n"),
+]
+
+
+@pytest.mark.parametrize("name,snippet", _NODE_DUMP_SNIPPETS)
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "VAR= timeout 20 ",
+        "/usr/bin/timeout 20 ",
+        "nice -n 5 ",
+        "stdbuf -o0 ",
+    ],
+)
+def test_5780_node_env_value_dumps_refused_across_inline_heredoc_and_script(
+    tmp_path: Path, name: str, snippet: str, prefix: str
+) -> None:
+    inline_cmd = f'{prefix}node -e "{snippet.strip()}"'
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": inline_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, inline_cmd)
+
+    heredoc_cmd = f"{prefix}node - <<'EOF'\n{snippet}EOF"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": heredoc_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, heredoc_cmd)
+
+    script = tmp_path / f"{name}.js"
+    script.write_text(snippet)
+    script_cmd = f"{prefix}node {script}"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": script_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, script_cmd)
+
+
+def test_5780_f10_bash_plus_equals_does_not_hang() -> None:
+    """F10: bash `+=` assignments must terminate quickly and still refuse following dumps."""
+    for cmd in (
+        "args+=(--flag); env",
+        "PATH+=:/opt/bin python3 -c 'import os; print(dict(os.environ))'",
+    ):
+        done = subprocess.run(
+            [sys.executable, str(HOOKS / "secret_env_guard.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert done.returncode == 2 and "secret_env_guard" in done.stderr, cmd
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # KEYSTORE secret-name keyword
+        "printenv KEYSTORE",
+        "printenv ANDROID_KEYSTORE_B64",
+        'echo "$RELEASE_KEYSTORE"',
+        "declare -p KEYSTORE_DATA",
+        "python3 -c \"import os; print(os.environ['ANDROID_KEYSTORE_B64'])\"",
+        "python3 -c \"import os; print(os.environ.get('KEYSTORE_PASS'))\"",
+        "node -e 'console.log(process.env.ANDROID_KEYSTORE_B64)'",
+        # Node env: process.env outside spawn/exec, destructuring, ESM import, bracket/dynamic access
+        "node -p 'Object.entries(process.env)'",
+        "VAR= timeout 20 node --print 'process.env'",
+        "node -pe 'process.env'",
+        "node --print='process.env'",
+        "node --eval='console.log(process.env)'",
+        "node -e 'console.log({env: process.env})'",
+        "node -e 'console.log(JSON.stringify({env: process.env}))'",
+        "node -e 'console.log({env: {...process.env}})'",
+        "node -e 'const e = process.env; console.log({env: e})'",
+        "node -e 'const {env} = process; console.log(env)'",
+        "node --input-type=module -e 'import {env} from \"node:process\"; console.log(env)'",
+        "node -e 'console.log(process[\"env\"])'",
+        "node -e 'const k = \"HOME\"; console.log(process.env[k])'",
+        'node -e \'require("child_process").exec("true", () => console.log({env: process.env}))\'',
+        "node -e 'console.log(/x/.exec(JSON.stringify({env: process.env})))'",
+        # Perl, Ruby, PHP env-dump hardening
+        "perl -e 'for (sort keys %ENV) { print \"$_=$ENV{$_}\\n\" }'",
+        "perl -e'print %ENV'",
+        "perl -le 'print \"$_ $ENV{$_}\" for keys %ENV'",
+        "ruby -e 'ENV.keys.each { |k| puts ENV[k] }'",
+        "ruby -e 'ENV.keys.each { |k| puts ENV.fetch(k) }'",
+        "ruby -e 'puts ENV.values'",
+        "php -r 'foreach (array_keys($_SERVER) as $k) echo getenv($k);'",
+        # Wrappers, interpreter flags, inline write-then-run, pipes, uv run, line continuation
+        "nice env FOO=1",
+        "X+=1 timeout 5 env",
+        "X+=1 nice -n 5 env",
+        "nice -n 5 timeout 5 env",
+        "uv run timeout 5 env",
+        "python3 -I -c 'import os; print(dict(os.environ))'",
+        "python3 -c'import os; print(dict(os.environ))'",
+        "cat > new.py <<'EOF'\nimport os\nprint(dict(os.environ))\nEOF\npython3 new.py",
+        "printf 'import os\\nprint(dict(os.environ))\\n' > new.py && python3 new.py",
+        "echo 'import os; print(dict(os.environ))' | python3 -",
+        "uv run python3 -c 'import os; print(dict(os.environ))'",
+        "uv run - <<'EOF'\nimport os\nprint(dict(os.environ))\nEOF",
+        "printenv \\\nRELEASE_TOKEN",
+    ],
+)
+def test_5780_non_ast_hardening_refused(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_script_flag_and_stdin_routes_refused(tmp_path: Path) -> None:
+    """Interpreter flags (-I/-E), stdin redirects, pipes, uv run, perl -I, and bash scripts."""
+    (tmp_path / "dump.py").write_text("import os\nprint(dict(os.environ))\n")
+    (tmp_path / "d.js").write_text("console.log(Object.entries(process.env))\n")
+    (tmp_path / "dump.sh").write_text("env\n")
+    (tmp_path / "dump.pl").write_text("print %ENV;\n")
+    commands = [
+        "python3 -I dump.py",
+        "python3 -E dump.py",
+        "python3 < dump.py",
+        "cat dump.py | python3 -",
+        "node < d.js",
+        "bash dump.sh",
+        "uv run dump.py",
+        "uv run --script dump.py",
+        "uv run --with rich dump.py",
+        "perl -I /tmp dump.pl",
+    ]
+    for command in commands:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Node name-only / length / presence / spawnSync env / regex exec
+        "node -e 'console.log(Object.keys(process.env))'",
+        "node -e 'console.log(Object.keys(process.env).sort())'",
+        "node -e 'for (const k in process.env) console.log(k)'",
+        "node -e 'for (const k in process.env) console.log(k, process.env[k].length)'",
+        "VAR= timeout 20 node -e \"console.log((process.env.ANDROID_KEYSTORE_B64 || '').length)\"",
+        "node -e \"console.log('ANDROID_KEYSTORE_B64' in process.env)\"",
+        "node -p '!!process.env.RELEASE_KEYSTORE_B64'",
+        "node -e \"const cp = require('child_process'); console.log(cp.spawnSync('echo', ['hi'], {env: process.env}).status)\"",
+        "node -e \"const cp = require('child_process'); const e = {...process.env, A: '1'}; console.log(cp.spawnSync('echo', ['hi'], {env: e}).status)\"",
+        "node -e 'const r = /env/.exec(\"env\"); console.log(r)'",
+        # Perl / Ruby names-only without value lookup
+        "perl -e 'for (sort keys %ENV) { print \"$_\\n\" }'",
+        "ruby -e 'ENV.keys.each { |k| puts k }'",
+        # Shell KEYSTORE safe forms & non-secret PUBLIC_KEYSTORE
+        "printenv ANDROID_KEYSTORE_B64 | wc -c",
+        "printenv ANDROID_KEYSTORE_B64 | sha256sum | cut -c1-8",
+        'echo "$PUBLIC_KEYSTORE"',
+        # Normal non-env command under VAR= timeout wrapper and bare timeout
+        "VAR= timeout 20 python3 - <<'EOF'\nprint('hello world')\nEOF",
+        "timeout",
+    ],
+)
+def test_5780_non_ast_safe_forms_allowed(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert (code, line) == (0, ""), (command, line)
+
+
+def test_5780_dispatch_e2e_refuses_heredoc_dump_and_allows_safe() -> None:
+    """Exercise the real hooks dispatcher (dispatch.py PreToolUse Bash) end-to-end."""
+    dispatch = HOOKS / "dispatch.py"
+    dump_cmd = "VAR= timeout 20 node - <<'EOF'\nconsole.log(Object.entries(process.env));\nEOF"
+    done = subprocess.run(
+        [sys.executable, str(dispatch), "PreToolUse", "Bash"],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": dump_cmd}}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 2 and "secret_env_guard" in done.stderr
+
+    safe_cmd = "VAR= timeout 20 node -e 'console.log(Object.keys(process.env))'"
+    done_ok = subprocess.run(
+        [sys.executable, str(dispatch), "PreToolUse", "Bash"],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": safe_cmd}}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done_ok.returncode == 0
+
+
+# ---- PostToolUse Bash output redaction (secret_output_redact.py) ----
+
+redact_spec = importlib.util.spec_from_file_location(
+    "secret_output_redact", HOOKS / "secret_output_redact.py"
+)
+redact = importlib.util.module_from_spec(redact_spec)
+redact_spec.loader.exec_module(redact)
+
+
+def _fake_pem() -> str:
+    body = (
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+        "QyNTUxOQAAACB1234567890abcdefghijklmnopqrstuvwxyzABCDEF1234567890abcd"
+    )
+    return f"-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n-----END OPENSSH PRIVATE KEY-----"
+
+
+def _fake_b64_single(length: int = 140) -> str:
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return "".join(alphabet[(i * 7 + 3) % len(alphabet)] for i in range(length)) + "=="
+
+
+def _fake_b64_wrapped(lines: int = 4) -> str:
+    raw = _fake_b64_single(lines * 64)
+    return "\n".join(raw[i : i + 64] for i in range(0, len(raw), 64))
+
+
+def test_post_tool_use_redacts_private_key_blocks_in_dict_response() -> None:
+    payload = {
+        "tool_name": "Bash",
+        "tool_response": {
+            "stdout": f"header\n{_fake_pem()}\nfooter\n",
+            "stderr": "",
+            "interrupted": False,
+        },
+    }
+    res = redact.process(payload)
+    assert res is not None
+    hso = res["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PostToolUse"
+    out = hso["updatedToolOutput"]
+    assert out["interrupted"] is False
+    assert out["stderr"] == ""
+    assert redact.REDACTED_PRIVATE_KEY in out["stdout"]
+    assert "BEGIN OPENSSH PRIVATE KEY" not in out["stdout"]
+    assert "header" in out["stdout"] and "footer" in out["stdout"]
+
+
+def test_post_tool_use_redacts_truncated_private_key() -> None:
+    trunc = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7"
+    out, changed = redact.redact_text(trunc)
+    assert changed is True
+    assert out == redact.REDACTED_PRIVATE_KEY
+
+
+def test_post_tool_use_redacts_single_line_and_wrapped_base64() -> None:
+    single = _fake_b64_single(140)
+    res_single = redact.process(
+        {
+            "tool_name": "Bash",
+            "tool_response": f"KEYSTORE={single}\n",
+        }
+    )
+    assert res_single is not None
+    updated = res_single["hookSpecificOutput"]["updatedToolOutput"]
+    assert isinstance(updated, str)
+    assert updated == f"KEYSTORE={redact.REDACTED_BASE64}\n"
+
+    wrapped = _fake_b64_wrapped(4)
+    res_wrapped = redact.process(
+        {
+            "tool_name": "Bash",
+            "tool_response": [{"type": "text", "text": f"blob:\n{wrapped}\ndone"}],
+        }
+    )
+    assert res_wrapped is not None
+    updated_list = res_wrapped["hookSpecificOutput"]["updatedToolOutput"]
+    assert isinstance(updated_list, list)
+    assert redact.REDACTED_BASE64 in updated_list[0]["text"]
+    assert wrapped[:40] not in updated_list[0]["text"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pytest: 378 passed in 2.1s\n",
+        "sha512=" + "a1b2c3d4e5f60718" * 8 + "\n",
+        "=" * 140 + "\n",
+        "/usr/local/lib/python3.12/site-packages/some_package/sub_module/another_module/very_long_directory_name/file_name_here/more_segments/item\n",
+        "token=" + _fake_b64_single(40) + "\n",
+    ],
+)
+def test_post_tool_use_leaves_benign_output_untouched(text: str) -> None:
+    assert redact.process({"tool_name": "Bash", "tool_response": {"stdout": text}}) is None
+
+
+def test_post_tool_use_ignores_non_bash_and_malformed_input() -> None:
+    assert redact.process({"tool_name": "Read", "tool_response": _fake_pem()}) is None
+    assert redact.process({"tool_name": "Bash"}) is None
+    done = subprocess.run(
+        [sys.executable, str(HOOKS / "secret_output_redact.py")],
+        input="not json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0 and done.stdout == ""
+
+
+def test_post_tool_use_dispatch_e2e_redacts_via_updated_tool_output() -> None:
+    """Exercise dispatch.py PostToolUse Bash end-to-end."""
+    dispatch = HOOKS / "dispatch.py"
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat secret.pem"},
+        "tool_response": {
+            "stdout": f"ok\n{_fake_pem()}\n",
+            "stderr": _fake_b64_single(150),
+        },
+    }
+    done = subprocess.run(
+        [sys.executable, str(dispatch), "PostToolUse", "Bash"],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    parsed = json.loads(done.stdout)
+    hso = parsed["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PostToolUse"
+    assert redact.REDACTED_PRIVATE_KEY in hso["updatedToolOutput"]["stdout"]
+    assert hso["updatedToolOutput"]["stderr"] == redact.REDACTED_BASE64
+
+
+def test_5780_redaction_jks_base64_pem_and_benign_paths() -> None:
+    """/-prefixed JKS base64 (/u3+7Q), CRLF/YAML/NAME=/JSON-escaped wrapped base64,
+    complete PEM with headers, benign paths/hex/letters-only/low-diversity, and linear-time BEGIN spam."""
+    import base64
+    import random
+    import textwrap
+    import time
+
+    rnd = random.Random(5785)
+    jks = base64.b64encode(bytes.fromhex("feedfeed00000002") + rnd.randbytes(300)).decode()
+    assert jks.startswith("/u3+7Q")
+    p12 = base64.b64encode(bytes.fromhex("3082") + rnd.randbytes(300)).decode()
+    wrapped_jks = "\n".join(textwrap.wrap(jks, 76))
+    wrapped_p12 = "\n".join(textwrap.wrap(p12, 76))
+
+    for sample in (
+        jks,
+        f"ANDROID_KEYSTORE_B64={jks}",
+        wrapped_jks,
+        wrapped_p12.replace("\n", "\r\n"),
+        "data: |\n" + textwrap.indent(wrapped_p12, "  "),
+        "K=" + wrapped_p12,
+        '{"k":"' + wrapped_p12.replace("\n", "\\n") + '"}',
+    ):
+        out, changed = redact.redact_text(sample)
+        assert changed is True, sample[:60]
+        assert redact.REDACTED_BASE64 in out
+        assert jks[:30] not in out and p12[:30] not in out
+
+    pem_enc = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "Proc-Type: 4,ENCRYPTED\n"
+        "\n"
+        "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhgw4E2+5V7n9Q2A\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    out_pem, changed_pem = redact.redact_text(pem_enc)
+    assert changed_pem is True and out_pem == redact.REDACTED_PRIVATE_KEY
+
+    for benign in (
+        "sha512=" + "A1b2C3d4E5f60718" * 8 + "\n",
+        "AbCdEfGhIjKlMnOpQrStUvWxYz" * 5 + "\n",
+        "Sources/FeatureKit2/Views/MainWindow/Settings/AdvancedOptions/KeyboardShortcuts/ShortcutRecorderViewControllerTests/testThatItWorks\n",
+        "test_HTTPServer2_returns_404_when_the_requested_resource_does_not_exist_and_the_client_sends_no_accept_header_v2\n",
+        "/opt/dev/Library/Developer/Xcode/DerivedData/MyApp-abcdefghijklmnopqrst/Build/Products/Debug-iphonesimulator/MyApp/Contents/MacOS/MyApp\n",
+        "/srv/build-42/my-service/src/main/java/com/example/my_service/internal/v2/handlers/http/AbstractRequestHandlerFactory2Impl\n",
+        "/srv/ci/work-1/app-web/node_modules/react-dom-17/cjs/vendor-3rd/x86_64/Release-v2/packages-1/react-reconciler/src/ReactFiberHooks\n",
+        "/opt/dev/Projects/App/Sources/FeatureKit/Views/MainWindow/Settings/AdvancedOptions/KeyboardShortcuts/ShortcutRecorder2View\n",
+        "/repos/Example-Org/My-Repo-1/git/trees/5f6737d94c76c63f8e42a3c99b5c6262b6ed77b5/Sources-2/Feature_Kit/Views-v3/Main_Window2\n",
+        "A1b2" * 30 + "\n",
+    ):
+        out_b, changed_b = redact.redact_text(benign)
+        assert changed_b is False and out_b == benign, benign[:60]
+
+    t0 = time.monotonic()
+    redact.redact_text("-----BEGIN PRIVATE KEY-----\n" * 4000)
+    assert time.monotonic() - t0 < 1.0
