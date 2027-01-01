@@ -657,6 +657,18 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
+    # hierarchy repair, nightly report and soft PR WIP hygiene (#5777, #5778)
+    "hygiene": {
+        "triage_inbox": list,
+        "triage_inbox_label": str,
+        "goals": list,
+        "sub_issue_warn_at": int,
+        "sub_issue_rollover_at": int,
+        "stale_issue_days": int,
+        "stale_draft_days": int,
+        "report_issue": int,
+        "teams": Rows(name=str, max_open_prs=int, unique=("name",)),
+    },
     # the PR text linter's settings (pr_lint.py, lint-pr; pr_lint_settings has the defaults: on for every person's PR)
     "pr_lint": {"mode": Choice(("off", "warn", "enforce")), "exempt_bots": list},
     "bot_lanes": {"paths": list, "branch": str, "waive": list, "verifier": Choice(BOT_VERIFIER)},
@@ -1509,6 +1521,23 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 raise Refused(f"{file}'s `land.batch_size` must be a whole number, 1 or more")
             if name == "incubating" and data[name].get("stale_days", INCUBATING_STALE_DAYS) < 1:
                 raise Refused(f"{file}'s `incubating.stale_days` must be a whole number, 1 or more")
+            if name == "hygiene":
+                for field in (
+                    "sub_issue_warn_at",
+                    "sub_issue_rollover_at",
+                    "stale_issue_days",
+                    "stale_draft_days",
+                    "report_issue",
+                ):
+                    if data[name].get(field, 1) < 1:
+                        raise Refused(
+                            f"{file}'s `hygiene.{field}` must be a whole number, 1 or more"
+                        )
+                for row in data[name].get("teams", ()):
+                    if row["max_open_prs"] < 1:
+                        raise Refused(
+                            f"{file}'s `hygiene.teams` `max_open_prs` for {row['name']!r} must be a whole number, 1 or more"
+                        )
             if "wait" in data[name] and name == "land":
                 if span(str(data[name]["wait"])) is None:
                     raise Refused(
@@ -3648,6 +3677,25 @@ def issue_lint_settings(loop: str | None) -> dict[str, Any]:
     return (
         ISSUE_LINT_DEFAULTS | found.get("issue_lint", {}) | {"require_signoff": "signoff" in found}
     )
+
+
+HYGIENE_DEFAULTS: dict[str, Any] = {
+    "triage_inbox": [],
+    "triage_inbox_label": "triage:inbox",
+    "goals": [],
+    "sub_issue_warn_at": 55,
+    "sub_issue_rollover_at": 90,
+    "stale_issue_days": 30,
+    "stale_draft_days": 14,
+    "report_issue": None,
+    "teams": [],
+}
+
+
+def hygiene_settings(loop: str | None) -> dict[str, Any]:
+    """.gatekeeper.yml's `hygiene` with each unset key at its default (#5777, #5778)."""
+    found = settings(loop)
+    return HYGIENE_DEFAULTS | found.get("hygiene", {})
 
 
 def lint_issue(args: argparse.Namespace) -> int:

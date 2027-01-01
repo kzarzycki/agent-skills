@@ -453,8 +453,13 @@ def labels_rule(result: Result, known: Mapping[str, set[str]] | None, strict: bo
         )
     if not areas:
         result.add("LBL-001", "an item needs at least one `area:*` label", severity)
+    hierarchy_kinds = {"kind:goal", "kind:promise", "kind:epic"}
     if known is not None and (
-        unknown := [name for name in kinds if name not in known.get("category", set())]
+        unknown := [
+            name
+            for name in kinds
+            if name not in known.get("category", set()) and name not in hierarchy_kinds
+        ]
         + [name for name in areas if name not in known.get("component", set())]
     ):
         result.add(
