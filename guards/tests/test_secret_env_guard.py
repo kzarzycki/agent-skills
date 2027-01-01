@@ -1100,3 +1100,196 @@ def test_post_tool_use_dispatch_e2e_redacts_via_updated_tool_output() -> None:
     assert hso["hookEventName"] == "PostToolUse"
     assert redact.REDACTED_PRIVATE_KEY in hso["updatedToolOutput"]["stdout"]
     assert hso["updatedToolOutput"]["stderr"] == redact.REDACTED_BASE64
+
+
+# ---- Pass-2 findings F10-F18 regressions (#5780) ----
+
+
+def test_5780_f10_bash_plus_equals_does_not_hang() -> None:
+    """F10: bash `+=` assignments must terminate quickly and still refuse following dumps."""
+    for cmd in (
+        "args+=(--flag); env",
+        "PATH+=:/opt/bin python3 -c 'import os; print(dict(os.environ))'",
+    ):
+        done = subprocess.run(
+            [sys.executable, str(HOOKS / "secret_env_guard.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert done.returncode == 2 and "secret_env_guard" in done.stderr, cmd
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F11: default-deny whole-env Python shapes (main above helper/printer, methods, attrs,
+        # globals, containers, csv/yaml/rich/click/partial/submit/except*/*args/**kwargs/zip)
+        "python3 -c 'import os\ndef main():\n    print(load())\ndef load():\n    return dict(os.environ)\nmain()'",
+        "python3 -c 'import os\ndef main():\n    show(dict(os.environ))\ndef show(d):\n    print(d)\nmain()'",
+        "python3 -c 'import os\nclass R:\n    def load(self):\n        return dict(os.environ)\nprint(R().load())'",
+        "python3 -c 'import os\nclass R:\n    def show(self, d):\n        print(d)\nR().show(dict(os.environ))'",
+        "python3 -c 'import os\nclass R:\n    def __init__(self):\n        self.env = dict(os.environ)\n    def show(self):\n        print(self.env)\nR().show()'",
+        "python3 -c 'import os\nclass C:\n    env = dict(os.environ)\nprint(C.env)'",
+        "python3 -c 'import os\nout = []\ndef collect():\n    for k, v in os.environ.items():\n        out.append(v)\ncollect()\nprint(out)'",
+        "python3 -c 'import os\nE = None\ndef load():\n    global E\n    E = dict(os.environ)\nload()\nprint(E)'",
+        'python3 -c \'import os, json\nd = {"vars": []}\nfor k, v in os.environ.items():\n    d["vars"].append(f"{k}={v}")\nprint(json.dumps(d))\'',
+        "python3 -c 'import os\nout = []\n[out.append(v) for k, v in os.environ.items()]\nprint(out)'",
+        "python3 -c 'import csv, os, sys; csv.writer(sys.stdout).writerows(os.environ.items())'",
+        "python3 -c 'import csv, os, sys\nw = csv.writer(sys.stdout)\nfor k, v in os.environ.items():\n    w.writerow([k, v])'",
+        "python3 -c 'import os, sys, yaml; yaml.safe_dump(dict(os.environ), sys.stdout)'",
+        "python3 -c 'import os, rich; rich.print_json(data=dict(os.environ))'",
+        "python3 -c 'import os\nshow = lambda d: print(d)\nshow(dict(os.environ))'",
+        "python3 -c 'import os\nlast = \"\"\nfor k, v in os.environ.items():\n    print(last)\n    last = v'",
+        "python3 -c 'import functools, os\np = functools.partial(print, sep=\"=\")\nfor k, v in os.environ.items():\n    p(k, v)'",
+        "python3 -c 'import os\ntry:\n    print(dict(os.environ))\nexcept* ValueError:\n    pass'",
+        "python3 -c 'import os\ndef show(*a):\n    print(*a)\nfor k, v in os.environ.items():\n    show(k, v)'",
+        "python3 -c 'import os\ndef show(**kw):\n    print(kw)\nshow(**os.environ)'",
+        "python3 -c 'import os\nfrom concurrent.futures import ThreadPoolExecutor\nwith ThreadPoolExecutor() as p:\n    p.submit(print, dict(os.environ))'",
+        "python3 -c 'import collections, os\nq = collections.deque()\nfor k, v in os.environ.items():\n    q.appendleft(v)\nprint(q)'",
+        "python3 -c 'import click, os; click.secho(str(dict(os.environ)))'",
+        "python3 -c 'import os\ndef a(d):\n    b(d)\ndef b(d):\n    print(d)\na(dict(os.environ))'",
+        "python3 -c \"import os\ndef main():\n    print(tok())\ndef tok():\n    return os.environ['RELEASE_TOKEN']\nmain()\"",
+        "python3 -c 'import os\nfor k, v in zip(os.environ.keys(), os.environ.values()):\n    print(k, v)'",
+        "python3 -c 'import os\nfor k in os.environ.keys():\n    v = os.environ[k]\n    print(k, v)'",
+        # F14: Node spawn callback, regex .exec, ESM import; PHP getenv($k); Ruby ENV.fetch/values
+        'node -e \'require("child_process").exec("true", () => console.log({env: process.env}))\'',
+        "node -e 'console.log(/x/.exec(JSON.stringify({env: process.env})))'",
+        "node --input-type=module -e 'import {env} from \"node:process\"; console.log(env)'",
+        "php -r 'foreach (array_keys($_SERVER) as $k) echo getenv($k);'",
+        "ruby -e 'ENV.keys.each { |k| puts ENV.fetch(k) }'",
+        "ruby -e 'puts ENV.values'",
+        # F15: attached code flags, uv run -, printf > file && python3 file
+        "python3 -c'import os; print(dict(os.environ))'",
+        "perl -e'print %ENV'",
+        "perl -le 'print \"$_ $ENV{$_}\" for keys %ENV'",
+        "uv run - <<'EOF'\nimport os\nprint(dict(os.environ))\nEOF",
+        "printf 'import os\\nprint(dict(os.environ))\\n' > new.py && python3 new.py",
+        # F18: mutant killers (a02, a07, a15, a16, a18, a23, a24, f04, p1-m28)
+        "python3 -c \"import os\nd = {}\nd.update(k=os.environ['RELEASE_TOKEN'])\nprint(d)\"",
+        "python3 -c \"import os\ndef show(x):\n    print(x)\nshow(x=os.environ['RELEASE_TOKEN'])\"",
+        "python3 -c 'import os\ndef f(*, e=os.environ):\n    print(e)\nf()'",
+        "python3 -c \"import importlib; print(importlib.import_module('os').environ)\"",
+        "python3 -c \"import os\nclass C:\n    x = ''\nc = C()\nc.x += os.environ['RELEASE_TOKEN']\nprint(c.x)\"",
+        "python3 -c \"import os\nd = {'x': ''}\nd['x'] += os.environ['RELEASE_TOKEN']\nprint(d)\"",
+        "python3 -c 'import os; print(sorted(os.environ, key=lambda k: os.environ[k]))'",
+        "python3 -c 'import os\nwhile False:\n    print(dict(os.environ))'",
+    ],
+)
+def test_5780_pass2_findings_refused(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_pass2_script_routes_refused(tmp_path: Path) -> None:
+    """F15 & F18 (d02, h06, h07): uv run --script/--with/file.py and perl -I <dir> script."""
+    (tmp_path / "dump.py").write_text("import os\nprint(dict(os.environ))\n")
+    (tmp_path / "dump.pl").write_text("print %ENV;\n")
+    for cmd in (
+        "uv run dump.py",
+        "uv run --script dump.py",
+        "uv run --with rich dump.py",
+        "perl -I /tmp dump.pl",
+    ):
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, cmd
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F12: constant plain names, loops over plain names, enumerate, curl in Python, Node length
+        "python3 -c 'import os\nNAME = \"HOME\"\nprint(os.environ.get(NAME))'",
+        'python3 -c \'import os\nfor k in ("HOME", "PATH"):\n    print(k, os.environ.get(k))\'',
+        "python3 -c 'import os\nfor i, k in enumerate(os.environ):\n    print(i, k)'",
+        'python3 -c \'import os, subprocess\nsubprocess.run(["curl", "-s", "-H", "Authorization: Bearer " + os.environ["API_TOKEN"], "https://api.example.com"])\'',
+        "node -e 'for (const k in process.env) console.log(k, process.env[k].length)'",
+        # F12: documented repo scripts (role_directory.py takeover, job.py start, demo.sh)
+        "python3 chief-of-staff/skills/chief-of-staff/scripts/role_directory.py takeover cos --target x",
+        "python3 gatekeeper/skills/gatekeeper/scripts/job.py start --record r -- true",
+        "python3 loop/skills/engineering-loop/scripts/job.py start --record r -- true",
+        "bash engineering/skills/demo/scripts/demo.sh --help",
+    ],
+)
+def test_5780_pass2_findings_allowed(command: str) -> None:
+    code, line = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(HOOKS.parents[1])}
+    )
+    assert (code, line) == (0, ""), (command, line)
+
+
+def test_5780_f12_api_script_allowed(tmp_path: Path) -> None:
+    """F12: Python script sending API_TOKEN in an HTTP header and printing r.status is allowed."""
+    (tmp_path / "api.py").write_text(
+        "import os, urllib.request\n"
+        "req = urllib.request.Request('https://api.example.com', "
+        "headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})\n"
+        "with urllib.request.urlopen(req) as r:\n"
+        "    print(r.status)\n"
+    )
+    for cmd in ("python3 api.py", "uv run api.py"):
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (cmd, line)
+
+
+def test_5780_f13_and_f16_redaction() -> None:
+    """F13 & F16: /-prefixed JKS base64, CRLF/YAML/NAME=/JSON-escaped wrapped base64, benign
+    paths/test-names/hex/letters-only, complete PEM with headers, and linear-time BEGIN spam."""
+    import base64
+    import random
+    import textwrap
+    import time
+
+    rnd = random.Random(5785)
+    jks = base64.b64encode(bytes.fromhex("feedfeed00000002") + rnd.randbytes(300)).decode()
+    assert jks.startswith("/u3+7Q")
+    p12 = base64.b64encode(bytes.fromhex("3082") + rnd.randbytes(300)).decode()
+    wrapped_jks = "\n".join(textwrap.wrap(jks, 76))
+    wrapped_p12 = "\n".join(textwrap.wrap(p12, 76))
+
+    for sample in (
+        jks,
+        f"ANDROID_KEYSTORE_B64={jks}",
+        wrapped_jks,
+        wrapped_p12.replace("\n", "\r\n"),
+        "data: |\n" + textwrap.indent(wrapped_p12, "  "),
+        "K=" + wrapped_p12,
+        '{"k":"' + wrapped_p12.replace("\n", "\\n") + '"}',
+    ):
+        out, changed = redact.redact_text(sample)
+        assert changed is True, sample[:60]
+        assert redact.REDACTED_BASE64 in out
+        assert jks[:30] not in out and p12[:30] not in out
+
+    # r01 killer: PEM block with Proc-Type header + blank line before END (truncated regex stops
+    # at the blank line, so only PEM_PRIVATE_KEY_BLOCK catches the full block including END)
+    pem_enc = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "Proc-Type: 4,ENCRYPTED\n"
+        "\n"
+        "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhgw4E2+5V7n9Q2A\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    out_pem, changed_pem = redact.redact_text(pem_enc)
+    assert changed_pem is True and out_pem == redact.REDACTED_PRIVATE_KEY
+
+    # Benign outputs must NOT be redacted (kills r05, r07, r08)
+    for benign in (
+        "sha512=" + "A1b2C3d4E5f60718" * 8 + "\n",  # mixed-case pure hex (r05)
+        "AbCdEfGhIjKlMnOpQrStUvWxYz" * 5 + "\n",  # letters-only, no digits (r07)
+        "Sources/FeatureKit2/Views/MainWindow/Settings/AdvancedOptions/KeyboardShortcuts/ShortcutRecorderViewControllerTests/testThatItWorks\n",  # rel path (r08)
+        "test_HTTPServer2_returns_404_when_the_requested_resource_does_not_exist_and_the_client_sends_no_accept_header_v2\n",  # snake_case test name
+    ):
+        out_b, changed_b = redact.redact_text(benign)
+        assert changed_b is False and out_b == benign, benign[:60]
+
+    # Performance: 4,000 BEGIN lines with no END must complete in < 1s (linear, not quadratic)
+    t0 = time.monotonic()
+    redact.redact_text("-----BEGIN PRIVATE KEY-----\n" * 4000)
+    assert time.monotonic() - t0 < 1.0

@@ -27,16 +27,24 @@ MIN_WRAPPED_BASE64_LEN = 128
 MIN_DISTINCT_CHARS = 12
 
 PEM_PRIVATE_KEY_BLOCK = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:(?!-----BEGIN )[\s\S])*?"
     r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 )
 PEM_PRIVATE_KEY_TRUNCATED = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*\r?\n[A-Za-z0-9+/=:\- \t]{16,})*"
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*(?:\r?\n|\\n)[A-Za-z0-9+/=:\- \t]{16,})*"
 )
 # Wrapped base64 (e.g. `base64` default 64- or 76-col output): 3+ consecutive lines of 60..76
-# base64 chars, optional shorter final line with `=` padding.
+# base64 chars, optional shorter final line with `=` padding. Supports CRLF, YAML indentation,
+# and `NAME=` prefix on the first line.
 WRAPPED_BASE64_BLOCK = re.compile(
-    r"(?m)(?:^[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/]{16,76}={0,2}[ \t]*$"
+    r"(?m)(?:(?:^|(?<=[=:\s'\"])[ \t]*)[A-Za-z0-9+/]{60,76}[ \t]*\r?\n)"
+    r"(?:[ \t]*[A-Za-z0-9+/]{60,76}[ \t]*\r?\n)+"
+    r"[ \t]*[A-Za-z0-9+/]{16,76}={0,2}[ \t]*\r?$"
+)
+# Wrapped base64 inside JSON string literals with literal `\n` / `\r\n` escapes.
+WRAPPED_BASE64_ESCAPED = re.compile(
+    r"(?<![A-Za-z0-9+/])(?:[A-Za-z0-9+/]{60,76}(?:\\r)?\\n){2,}[A-Za-z0-9+/]{16,76}={0,2}(?![A-Za-z0-9+/=])"
 )
 SINGLE_LINE_BASE64 = re.compile(
     r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{98,}(?:={0,2})(?![A-Za-z0-9+/=_-])"
@@ -45,15 +53,13 @@ _PURE_HEX = re.compile(r"^[0-9a-fA-F]+$")
 _HAS_UPPER = re.compile(r"[A-Z]")
 _HAS_LOWER = re.compile(r"[a-z]")
 _HAS_DIGIT = re.compile(r"[0-9]")
+_PATH_WORD = re.compile(r"^[A-Za-z]+[0-9]{0,2}$")
 
 
 def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
     """Return True if ``token`` looks like an encoded base64 secret blob rather than a hash,
-    separator line, or filesystem path."""
+    separator line, long identifier, or filesystem path."""
     if len(token) < min_len:
-        return False
-    # Reject filesystem paths and URL remainders (`//host/path...`)
-    if token.startswith("/"):
         return False
     # `=` padding is only valid at the end (at most two `=` characters)
     body = token.rstrip("=")
@@ -67,10 +73,18 @@ def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
         return False
     if len(set(body)) < MIN_DISTINCT_CHARS:
         return False
-    # Reject multi-segment lowercase paths (e.g. `some/long/path/with/many/segments/...`)
-    if "/" in body:
-        segs = body.split("/")
-        if len(segs) >= 4 and sum(1 for s in segs if s.islower()) >= len(segs) // 2:
+    # Reject multi-segment filesystem paths (absolute or relative, e.g. `/usr/local/lib/...` or
+    # `Sources/FeatureKit2/Views/...`) without rejecting `/`-prefixed base64 blobs like Java
+    # keystores (`/u3+7Q...`) which contain `+` or random non-word segments.
+    if "/" in body and "+" not in body:
+        segs = [s for s in body.split("/") if s]
+        if len(segs) >= 4 and sum(1 for s in segs if _PATH_WORD.fullmatch(s)) * 5 >= len(segs) * 3:
+            return False
+    # Reject long snake_case identifiers/test names (e.g. `test_HTTPServer2_returns_404_...`)
+    # without rejecting URL-safe base64 blobs whose `_`-separated chunks are random gibberish.
+    if "_" in body and "+" not in body and "/" not in body:
+        segs = [s for s in body.split("_") if s]
+        if len(segs) >= 4 and sum(1 for s in segs if s.islower() or s.isdigit()) * 2 >= len(segs):
             return False
     return True
 
@@ -87,18 +101,34 @@ def redact_text(text: str) -> tuple[str, bool]:
         changed = True
         return REDACTED_PRIVATE_KEY
 
-    out = PEM_PRIVATE_KEY_BLOCK.sub(_sub_key, text)
-    out = PEM_PRIVATE_KEY_TRUNCATED.sub(_sub_key, out)
+    out = text
+    if "-----BEGIN " in out:
+        if "-----END " in out:
+            out = PEM_PRIVATE_KEY_BLOCK.sub(_sub_key, out)
+        out = PEM_PRIVATE_KEY_TRUNCATED.sub(_sub_key, out)
 
     def _sub_wrapped(m: re.Match[str]) -> str:
         nonlocal changed
-        joined = "".join(m.group(0).split())
+        raw = m.group(0)
+        joined = "".join(raw.split())
         if _is_likely_base64(joined, min_len=MIN_WRAPPED_BASE64_LEN):
             changed = True
             return REDACTED_BASE64
-        return m.group(0)
+        return raw
 
     out = WRAPPED_BASE64_BLOCK.sub(_sub_wrapped, out)
+
+    def _sub_wrapped_escaped(m: re.Match[str]) -> str:
+        nonlocal changed
+        raw = m.group(0)
+        joined = raw.replace("\\r", "").replace("\\n", "")
+        if _is_likely_base64(joined, min_len=MIN_WRAPPED_BASE64_LEN):
+            changed = True
+            return REDACTED_BASE64
+        return raw
+
+    if "\\n" in out:
+        out = WRAPPED_BASE64_ESCAPED.sub(_sub_wrapped_escaped, out)
 
     def _sub_single(m: re.Match[str]) -> str:
         nonlocal changed
