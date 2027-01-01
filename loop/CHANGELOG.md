@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.247 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.246 - 2027-01-01
 
 - Added one-page backlog & PR hygiene routine (`references/hygiene-routine.md`) and updated `issues.md` with the three-level `Goal / Standing Promise -> Epic -> Issue` hierarchy (#5777, #5778).
