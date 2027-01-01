@@ -70,6 +70,10 @@ them, and the verbs that wrote them left this script (`claim` and `record waitin
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
   `Spec Verdict` record). Read it to change a rule; references/verbs-lint-issue.md's `lint-issue` has the verb.
+- `scripts/hygiene_report.py`: deterministic nightly backlog & PR hygiene report (`--issue <n>`, `--out <path>`, `--json`),
+  counting unparented issues, triage-inbox items, parents nearing 100 total sub-issues, closed parents with open children,
+  incomplete Goals/Promises, stale issues (exempting data-loss/privacy/security bugs), per-team open PRs (closest to done +
+  blockers), and unmoved draft PRs without modifying or closing any issue or PR.
 - `scripts/events.py` and [events.md](events.md): a step's state written as a small git ref
   (`emit`, `read`, `wait`, `clear`), which the gatekeeper reads and the loop and a runner write.
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or
