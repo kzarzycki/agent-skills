@@ -17,12 +17,15 @@ Standard library only, plus `claude` for the login's organization.
 
 from __future__ import annotations
 
+import fcntl
 import json
+import math
 import os
 import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,6 +40,7 @@ KEYCHAIN_TIMEOUT = (
 )
 KEYCHAIN_BACKOFF = 60.0  # seconds to fail fast after a locked-keychain timeout
 _keychain_locked_until = 0.0
+_keychain_locked_at = 0.0
 
 
 class Refused(Exception):
@@ -51,22 +55,29 @@ def _keychain_lock_file() -> Path:
     return Path(state) / "gh-quota" / "keychain-locked"
 
 
-def _keychain_locked_remaining() -> float:
+def _keychain_locked_remaining() -> tuple[float, float]:
+    """Return ``(remaining_seconds, age_seconds)`` when locked, else ``(0.0, 0.0)``."""
     now = time.time()
     if _keychain_locked_until > now:
-        return _keychain_locked_until - now
+        age = max(0.0, now - _keychain_locked_at) if _keychain_locked_at > 0.0 else 0.0
+        return _keychain_locked_until - now, age
     lock = _keychain_lock_file()
     try:
         recorded = float(lock.read_text().strip())
     except (OSError, ValueError):
-        return 0.0
+        return 0.0, 0.0
+    if not math.isfinite(recorded) or recorded <= 0.0 or recorded > now:
+        return 0.0, 0.0
     remaining = recorded + KEYCHAIN_BACKOFF - now
-    return remaining if remaining > 0 else 0.0
+    if remaining <= 0.0:
+        return 0.0, 0.0
+    return remaining, max(0.0, now - recorded)
 
 
 def _mark_keychain_locked() -> None:
-    global _keychain_locked_until
+    global _keychain_locked_until, _keychain_locked_at
     now = time.time()
+    _keychain_locked_at = now
     _keychain_locked_until = now + KEYCHAIN_BACKOFF
     lock = _keychain_lock_file()
     try:
@@ -77,11 +88,28 @@ def _mark_keychain_locked() -> None:
 
 
 def _clear_keychain_locked() -> None:
-    global _keychain_locked_until
+    global _keychain_locked_until, _keychain_locked_at
     _keychain_locked_until = 0.0
+    _keychain_locked_at = 0.0
     try:
         _keychain_lock_file().unlink(missing_ok=True)
     except OSError:
+        pass
+
+
+def _kill_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.communicate()
+    except (OSError, subprocess.SubprocessError):
         pass
 
 
@@ -93,25 +121,33 @@ def _run(
             cmd, capture_output=True, text=True, errors="replace", check=False, **kw
         )
     else:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            start_new_session=True,
-            **kw,
-        )
+        prev_sigterm = None
+        is_main = threading.current_thread() is threading.main_thread()
+        if is_main:
+
+            def _on_sigterm(_signum: int, _frame: object) -> None:
+                raise SystemExit(143)
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+                **kw,
+            )
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.communicate()
-            raise
-        done = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except BaseException:
+                _kill_proc(proc)
+                raise
+            done = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        finally:
+            if is_main and prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
     if check and done.returncode:
         raise Refused(
             f"`{' '.join(cmd)}` exited {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}"
@@ -129,43 +165,68 @@ def headers(run: Run = _run, secret: Callable[..., None] = lambda *_: None) -> d
     raw = ""
     keychain_locked: str | None = None
     if sys.platform == "darwin":
-        remaining = _keychain_locked_remaining()
-        if remaining > 0:
-            keychain_locked = (
-                f"macOS login keychain is locked (backing off for {int(remaining) + 1}s after a"
-                " previous timeout): run `security unlock-keychain` and retry"
-            )
-        else:
-            user = os.environ.get("USER") or run("id", "-un").stdout.strip()
+        lock = _keychain_lock_file()
+        probe_lock_path = Path(f"{lock}.probe.lock")
+        probe_fd: int | None = None
+        try:
             try:
-                done = run(
-                    "security",
-                    "find-generic-password",
-                    "-a",
-                    user,
-                    "-s",
-                    "Claude Code-credentials",
-                    "-w",
-                    check=False,
-                    timeout=KEYCHAIN_TIMEOUT,
-                )
-            except subprocess.TimeoutExpired:
-                _mark_keychain_locked()
+                probe_lock_path.parent.mkdir(parents=True, exist_ok=True)
+                probe_fd = os.open(probe_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(probe_fd, fcntl.LOCK_EX)
+            except OSError:
+                if probe_fd is not None:
+                    try:
+                        os.close(probe_fd)
+                    except OSError:
+                        pass
+                    probe_fd = None
+
+            remaining, age = _keychain_locked_remaining()
+            if remaining > 0.0:
                 keychain_locked = (
-                    f"macOS login keychain is locked (timed out after {KEYCHAIN_TIMEOUT:g}s waiting"
-                    " for `security`): run `security unlock-keychain` and retry"
+                    f"macOS login keychain was observed locked {int(age)}s ago (backing off"
+                    f" {int(remaining) + 1}s): run `security unlock-keychain` and `rm {lock}`,"
+                    " then retry"
                 )
             else:
-                if done.returncode == 36:  # errSecInteractionNotAllowed
+                user = os.environ.get("USER") or run("id", "-un").stdout.strip()
+                try:
+                    done = run(
+                        "security",
+                        "find-generic-password",
+                        "-a",
+                        user,
+                        "-s",
+                        "Claude Code-credentials",
+                        "-w",
+                        check=False,
+                        timeout=KEYCHAIN_TIMEOUT,
+                    )
+                except subprocess.TimeoutExpired:
                     _mark_keychain_locked()
                     keychain_locked = (
-                        "macOS login keychain is locked (interaction not allowed): run"
-                        " `security unlock-keychain` and retry"
+                        f"macOS login keychain is locked (timed out after {KEYCHAIN_TIMEOUT:g}s"
+                        f" waiting for `security`): run `security unlock-keychain` (or `rm {lock}`"
+                        " after unlocking) and retry"
                     )
                 else:
-                    if done.returncode in (0, 44):  # unlocked (found or item not found)
-                        _clear_keychain_locked()
-                    raw = done.stdout
+                    if done.returncode == 36:  # errSecInteractionNotAllowed
+                        _mark_keychain_locked()
+                        keychain_locked = (
+                            "macOS login keychain is locked (interaction not allowed): run"
+                            f" `security unlock-keychain` (or `rm {lock}` after unlocking) and"
+                            " retry"
+                        )
+                    else:
+                        if done.returncode in (0, 44):  # unlocked (found or item not found)
+                            _clear_keychain_locked()
+                        raw = done.stdout
+        finally:
+            if probe_fd is not None:
+                try:
+                    os.close(probe_fd)
+                except OSError:
+                    pass
     if not raw and (path := Path.home() / ".claude" / ".credentials.json").exists():
         raw = path.read_text()
     if not raw:
