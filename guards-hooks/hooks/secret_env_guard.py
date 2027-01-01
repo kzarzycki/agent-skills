@@ -664,12 +664,12 @@ _JS_ENV_DICT_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}|"
     r"Object\.assign\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\))"
-    r"(?!(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*(?:\.|\?\.|\[|\())"
+    r"(?!(?:\s|//[^\n]*(?:\n|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*(?:\.|\?\.|\[|\())"
 )
 _JS_ENV_COLLECTION_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"Object\.(?:entries|values|fromEntries)\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\)"
-    r"(?!(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*(?:\.|\?\.|\[|\())"
+    r"(?!(?:\s|//[^\n]*(?:\n|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*(?:\.|\?\.|\[|\())"
     r"(?=\s*(?:;|\n|$|//|/\*))"
 )
 _JS_DESTRUCTURED_ENV_ALIAS = re.compile(

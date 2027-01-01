@@ -1594,3 +1594,85 @@ def test_5780_pass4_r4_js_runner_and_regex_mutant_killers(tmp_path: Path) -> Non
             {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
         )
         assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_pass5_s1_s2_comment_backtracking_and_fp(tmp_path: Path) -> None:
+    """S1 + S2: slash/block-comment banners after env aliases complete quickly without ReDoS,
+    and punctuation (., (, [) inside ordinary comments does not trigger false refusals."""
+    import subprocess
+
+    # S2: punctuation (., (, [) inside ordinary comments must not trigger false refusals
+    s2_allowed = [
+        "node -e 'const env = process.env // the config.\nconsole.log(env.PORT)'",
+        "node <<'EOF'\nconst env = process.env\n// Load settings (defaults below)\nconsole.log(env.PORT)\nEOF",
+        "node <<'EOF'\nconst env = process.env\n// see config.js\nconsole.log(env.PORT)\nEOF",
+        "node -e 'const env = process.env // see [docs]\nconsole.log(env.PORT)'",
+        "node -e 'const e = Object.entries(process.env) // count them.\nconsole.log(e.length)'",
+        "node -e 'const e = Object.entries(process.env) // count (all) [items]\nconsole.log(e.length)'",
+    ]
+    for command in s2_allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+    # S1: 80-slash and 30-block-comment banners must finish well under 0.5s with no backtracking.
+    # Run in a timeout-bounded subprocess so a ReDoS regression fails fast instead of hanging.
+    probe = (
+        "import importlib.util, json, sys, time\n"
+        "spec = importlib.util.spec_from_file_location('seg', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "slashes = '/' * 80\n"
+        "blocks = '/* a */ ' * 30\n"
+        "cases = [\n"
+        "    (f\"node <<'EOF'\\nconst all = Object.entries(process.env)\\n{slashes}\\nconsole.log(all)\\nEOF\", 2),\n"
+        "    (f\"node <<'EOF'\\nconst env = process.env\\n{slashes}\\nconsole.log(env)\\nEOF\", 2),\n"
+        "    (f\"node <<'EOF'\\nconst env = process.env\\n{slashes}\\nconsole.log(env.PORT)\\nEOF\", 0),\n"
+        "    (f\"node <<'EOF'\\nconst env = process.env {blocks}\\nconsole.log(env.PORT)\\nEOF\", 0),\n"
+        "    (f\"node <<'EOF'\\nconst all = Object.entries(process.env) {blocks}\\nconsole.log(all)\\nEOF\", 2),\n"
+        "]\n"
+        "for cmd, want in cases:\n"
+        "    t0 = time.monotonic()\n"
+        "    code, line = mod.verdict({'tool_name': 'Bash', 'tool_input': {'command': cmd}, 'cwd': sys.argv[2]})\n"
+        "    dt = time.monotonic() - t0\n"
+        "    assert code == want, (want, code, line, cmd)\n"
+        "    assert dt < 0.5, f'ReDoS: {dt:.3f}s for {cmd!r}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe, str(Path(guard.__file__)), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=3.0,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_5780_pass5_s3_mutant_killers(tmp_path: Path) -> None:
+    """S3: kill the 8 surviving mutants from pass-4 rules (dict/collection lookahead parts
+    and postfix ++/-- same-character check)."""
+    refused = [
+        # u-dict-line-comment
+        "node -e 'const x = Object.assign({}, process.env) // all\n  .GH_TOKEN.split(\"\").forEach(c => console.log(c))'",
+        # u-dict-block-comment
+        "node -e 'const x = Object.assign({}, process.env) /* all */ .GH_TOKEN.split(\"\").forEach(c => console.log(c))'",
+        # u-dict-optional
+        "node -e 'const x = Object.assign({}, process.env)\n  ?.GH_TOKEN.split(\"\").forEach(c => console.log(c))'",
+        # u-dict-index
+        'node -e \'const x = Object.assign({}, process.env)\n  ["GH_TOKEN"].split("").forEach(c => console.log(c))\'',
+        # u-dict-call
+        "node -e 'const x = Object.assign({}, process.env)\n  (console.log(\"ok\"))'",
+        # u-coll-call
+        "node -e 'const r = Object.entries(process.env)\n  (console.log(\"x\"))'",
+        # u-coll-end (TypeScript non-null assertion before chained .map)
+        "node -e 'const s = Object.entries(process.env)!\n  .map(x => console.log(x))'",
+        # u-postfix-same: single '+' / '-' before regex literal must still parse regex, unlike '++' / '--'
+        'node -e \'const h = "" + /"/.source; console.log(run("a/b", { env: process.env }))\'',
+        'node -e \'const h = 1 - /"/.source.length; console.log(run("a/b", { env: process.env }))\'',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
