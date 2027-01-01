@@ -29,8 +29,8 @@ quotes nothing from the PR. `--json` prints `{schema_version: 1, item, door, ok,
 enforce`, the default, DOOR-001 is one more refused proof; `warn` prints it on stderr; `off` asks nothing. EVD-001 is
 refused whatever the mode. A PR outside the loop (`land.require_trail: false`) is judged by neither, as for every proof.
 
-Exempt from DOOR-001 and DEV-001: a bot's PR (`exempt_bots` narrows it to the bots it lists), and a PR that a `bot_lanes`
-entry with `branch` names, which is automation opening PRs under a person's login. For those `lint-pr` reports nothing,
+Exempt from DOOR-001 and DEV-001: a bot's PR (`exempt_bots` narrows it to the bots it lists), and a PR on a
+`bot_lanes` entry's `branch` changing only that entry's `paths`, which is automation opening PRs under a person's login. For those `lint-pr` reports nothing,
 while the merge still asks the evidence it always did.
 
 ### In CI

@@ -100,26 +100,34 @@ def test_a_deleted_accounts_pr_is_held() -> None:
     assert merge_lines(pull(body=NO_DOOR) | {"author": None}, policy())
 
 
-def test_a_pr_a_branch_lane_names_is_exempt_and_a_login_lane_exempts_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lane: dict[str, Any] = {"login": "release", "branch": "release/", "paths": ["*"]}
-    monkeypatch.setattr(approvals, "laning", lambda _pr, _loop: lane)
-    monkeypatch.setattr(approvals, "bot_waives", lambda _pr, _loop: set())
-    assert merge_lines(pull(body=NO_DOOR), policy()) == []
-    del lane["branch"]
-    assert merge_lines(pull(body=NO_DOOR), policy())
+def release(*files: str, branch: str = "release/1", fork: bool = False) -> dict[str, Any]:
+    return pull(body=NO_DOOR, files=files) | {"headRefName": branch, "isCrossRepository": fork}
 
 
-def test_the_lane_is_proven_by_its_paths_not_its_branch_name_alone() -> None:
-    def release(path: str) -> dict[str, Any]:
-        pr = pull(body=NO_DOOR, files=(path,)) | {"headRefName": "release/1"}
-        who = {"user": {"login": "worker"}}
-        nodes = [{"commit": {"author": who, "committer": who}}]
-        return pr | {"authored": {"totalCount": 1, "nodes": nodes}}
+@pytest.mark.parametrize(
+    ("pr", "held"),
+    [
+        (release("CHANGELOG.md", "a/CHANGELOG.md"), False),
+        (release("CHANGELOG.md", "app.py"), True),  # a file outside the lane's paths
+        (release("CHANGELOG.md", branch="fix/release/1"), True),
+        (release("CHANGELOG.md", fork=True), True),  # a fork may name any branch
+        (release(), True),  # the files can't be read, or there are none
+    ],
+)
+def test_a_branch_lanes_pr_is_exempt_inside_its_paths(pr: dict[str, Any], held: bool) -> None:
+    assert bool(merge_lines(pr, policy(LANE))) is held
 
-    assert merge_lines(release("CHANGELOG.md"), policy(LANE)) == []
-    assert merge_lines(release("app.py"), policy(LANE))
+
+def test_a_lane_named_by_login_exempts_no_person() -> None:
+    lane = "bot_lanes:\n  worker:\n    paths: ['*.md']\n"
+    assert merge_lines(release("CHANGELOG.md"), policy(lane))
+
+
+def test_lint_pr_proves_no_release_tag_to_exempt_a_lane(live, monkeypatch) -> None:
+    """A tag pin's proof takes minutes, and a text rule's exemption needs none."""
+    monkeypatch.setattr(approvals, "laning", lambda *_a: pytest.fail("a lane was proven"))
+    live["policy"], live["pr"] = LANE, release("CHANGELOG.md")
+    assert approvals.main(["lint-pr", "7"]) == 0
 
 
 def test_merge_land_and_ready_ask_the_one_function(

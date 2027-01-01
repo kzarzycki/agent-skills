@@ -3603,9 +3603,8 @@ def lint_pr(args: argparse.Namespace) -> int:
         pull = pull_request(args.number)
         with policy_from(pull["baseRefName"]):
             loop = project()[1]
-            waived = text_waivers(pull, loop, write=False)
-            if pr_lint_exempt(pull, loop) is not None:
-                waived |= {"evidence"}
+            exempt = pr_lint_exempt(pull, loop) is not None
+            waived = {"evidence"} if exempt else text_waivers(pull, loop, write=False)
             result = pr_text(pull, loop, waived)
         item, said = args.number, f"#{args.number}"
     if args.json:
@@ -4454,9 +4453,29 @@ def pr_lint_settings(loop: str | None) -> dict[str, Any]:
     return PR_LINT_DEFAULTS | settings(loop).get("pr_lint", {})
 
 
+def branch_lane(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
+    """The `bot_lanes` section with a `branch` whose prefix the PR's own-repository branch has and whose `paths` cover
+    every file it changes, or None: automation that opens its PRs under a person's login. Unlike laning(), which
+    exempts from review, it proves nothing of the commits or a tag's bytes, which takes minutes: it only says that no
+    person wrote the PR's text."""
+    files = paths(pull)
+    if pull["isCrossRepository"] or not files:
+        return None
+    return next(
+        (
+            bot
+            for bot in settings(loop).get("bot", [])
+            if "branch" in bot
+            and pull["headRefName"].startswith(bot["branch"])
+            and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
+        ),
+        None,
+    )
+
+
 def pr_lint_exempt(pull: dict[str, Any], loop: str | None) -> str | None:
     """Why the PR's text is held to no `pr_lint` rule, or None: the mode is `off`, a bot opened it (`exempt_bots`), or
-    a `bot_lanes` section with a `branch` names it (laning): automation that opens its PRs under a person's login."""
+    it is a `bot_lanes` branch's (branch_lane)."""
     policy = pr_lint_settings(loop)
     if policy["mode"] == "off":
         return "`pr_lint.mode` is `off`"
@@ -4466,8 +4485,7 @@ def pr_lint_exempt(pull: dict[str, Any], loop: str | None) -> str | None:
         listed = policy["exempt_bots"]
         if listed is None or login in {name.removesuffix("[bot]").lower() for name in listed}:
             return f"`{login}` is a bot"
-    lane = laning(pull, loop)
-    if lane is not None and "branch" in lane:
+    if (lane := branch_lane(pull, loop)) is not None:
         return f"the bot lane `{lane['login']}` names it"
     return None
 
