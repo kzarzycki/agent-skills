@@ -10,7 +10,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check build --issue <n>   # before the PR exists: the issue's build proofs; exit 0 or 1
     uv run scripts/approvals.py check build <n>           # <n> no PR has: the same as --issue <n>
     uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses (an `issue_lint.since` included), its mise tasks and workflows run the scripts with uv, and its Issue Forms match the policy (github-tracker's issue_forms.py --check, where installed); exit 0 or 1
-    uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR body's `## Evidence` (and demo form) alone, the check merge runs; exit 0 or 1
+    uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR's text alone (`lint-pr`'s rules and the demo form), the check merge runs; exit 0 or 1
     uv run scripts/approvals.py check build|merge <pr> --json   # one JSON document, {point, pr, issue, ok, state, exit, lines, errors}, with the verb's exit code: 0 allowed, 1 refused, 3 waiting, 4 outside; a forge read error is a document too (`errors`, exit 1)
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head) and idle past `--stalled-after-hours` (the loop's `workflow.stalled_after_hours`, default 4) with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only|--all]] [--wait] [--json]  # land named PR(s) (default --only) or every landable PR (bare or --all); exit 0, 1 or 3
@@ -39,6 +39,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
     uv run scripts/gatekeeper.py lint-issue [<n>|--file <path>|--stdin] [--stage intent|spec|auto] [--json] [--strict] [--post-comment] [--title <t>] [--labels <l1,l2>] [--creating]  # lint an issue or its spec (issue_lint.py): one line per violation, exit 1 on an error (or a warning under --strict); --json: the Stage 2 payload; --post-comment: one sticky comment on issue <n>
+    uv run scripts/gatekeeper.py lint-pr [<n>|--file <path>|--stdin] [--json] [--strict] [--post-comment]  # lint a PR's text (pr_lint.py) by the function check merge and land run: one line per violation, exit 1 on what the merge would refuse (or any violation under --strict); --json: one document with the door read; --post-comment: one sticky comment on PR <n>
 ```
 
 gatekeeper.py is the gatekeeper; approvals.py, its name before #614, runs it for one release line, every verb above

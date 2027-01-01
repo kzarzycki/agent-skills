@@ -274,7 +274,7 @@ gates, or `craft` skills.
 The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML (#4039; the gatekeeper
 skill's policy.md has every key):
 
-- the rule sections: `spec`, `levels`, `loop`, `risk`, `verifier`, `plan`, `signoff`, `bot`, `land`, `select`, `timeouts`, `breakglass`, `incubating`, `issue_lint`, `mutate`;
+- the rule sections: `spec`, `levels`, `loop`, `risk`, `verifier`, `plan`, `signoff`, `bot`, `land`, `select`, `timeouts`, `breakglass`, `incubating`, `issue_lint`, `pr_lint`, `mutate`;
 - `checks`: the repo's check commands (`gate`, `steps`, `affected`, `acceptance` and the rest);
 - `tracker`: the tracker's labels and board;
 - `adapters: {tracker, forge, evidence}`: the adapter for each port.

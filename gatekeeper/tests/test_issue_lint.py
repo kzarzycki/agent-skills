@@ -505,7 +505,9 @@ def test_the_module_imports_no_tracker() -> None:
         "types",
         "typing",
     }
-    assert sorted(re.findall(r'_sibling\("(\w+)"\)', source)) == ["denylist", "folding"]
+    assert set(re.findall(r'"(\w+)\.py"', source)) == {
+        "lint_core"
+    }  # pr_lint's too (test_pr_lint.py)
 
 
 # ---- fix round 1
@@ -668,3 +670,16 @@ def test_after_merge_footer_rule_inside_fenced_code_does_not_truncate() -> None:
 def test_after_merge_footer_prose_before_a_rule_still_fails() -> None:
     assert "SPEC-003" in rules(run(spec(after="We will see.\n\n---\n_Some footer_")))
     assert "SPEC-003" in rules(run(spec(after="\n\n---\n_Some footer_")))
+
+
+@pytest.mark.parametrize("end", ["\r\n", "\r"])
+def test_a_spec_reads_the_same_whatever_its_line_ends(end: str) -> None:
+    """GitHub's web editor saves a body with `\\r\\n` (#5775): parsed alone or as a comment, it is the same spec."""
+    text = (
+        "> 🤖 AI-generated\n\n## Spec\n\n### Problem\n\nx\n\n```\n### Solution\n```\n\n- a\n  b\n"
+    )
+    crossed = text.replace("\n", end)
+    assert lint_mod.parse_sections(crossed) == lint_mod.parse_sections(text)
+    assert lint_mod.unfenced(crossed) == lint_mod.unfenced(text)
+    assert lint_mod.bullets(crossed) == lint_mod.bullets(text) == ["a b"]
+    assert lint_mod.first_line(crossed) == "## Spec"
