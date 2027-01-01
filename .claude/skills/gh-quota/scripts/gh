@@ -14,6 +14,9 @@
 # Real gh: $GH_QUOTA_REAL, else the first gh on PATH that is not this file, another copy of it, or a version
 # manager's shim (mise, asdf, rtx): those fall back to the next gh on PATH, which is this shim, and loop.
 # A call that re-enters this shim at the same process id (a shim that execs) is not logged a second time.
+# A gh that is a script may be a launcher that looks gh up on PATH again and so calls back into this shim (#5373). It
+# runs with every copy of the shim's folder off its PATH; should it call back anyway, the call is not logged again and
+# goes to a gh not tried yet; a chain more than 8 shims deep is refused.
 
 installed_driver= # set by `gh_quota.py install`
 
@@ -21,13 +24,30 @@ self=$0
 case $self in */*) ;; *) self=$(command -v -- "$0") ;; esac
 here=$(cd "$(dirname "$self")" 2>/dev/null && pwd -P)/$(basename "$self")
 
+depth=${GH_QUOTA_DEPTH:-0}
+case $depth in '' | *[!0-9]*) depth=0 ;; esac
+if [ "$depth" -ge 8 ]; then
+	echo "gh-quota shim: $depth gh calls deep: a gh wrapper on PATH keeps calling back into $here; set GH_QUOTA_REAL to the real gh" >&2
+	exit 127
+fi
+
+nl='
+'
+# the scripts this chain of calls has already run, so a call that comes back goes on to the next gh
+tried=${GH_QUOTA_TRIED:-}
+was_tried() { case "$nl$tried$nl" in *"$nl$1$nl"*) return 0 ;; esac; return 1; }
+is_shim() { head -c 120 "$1" 2>/dev/null | grep -q "gh-quota's logging shim"; }
+canonical() { printf '%s/gh' "$(cd "$1" 2>/dev/null && pwd -P)"; }
+
 real=${GH_QUOTA_REAL:-}
+[ -n "$real" ] && was_tried "$real" && real=
 if [ -z "$real" ]; then
+	again=
 	ifs=$IFS
 	IFS=:
 	for dir in $PATH; do
 		[ -n "$dir" ] && [ -x "$dir/gh" ] && [ ! -d "$dir/gh" ] || continue
-		cand=$(cd "$dir" 2>/dev/null && pwd -P)/gh
+		cand=$(canonical "$dir")
 		[ "$cand" = "$here" ] && continue
 		# a version manager's shim directory, as spelled on PATH or after symlinks
 		case $dir/ in */mise/shims/* | */.asdf/shims/* | */asdf/shims/* | */.rtx/shims/* | */rtx/shims/*) continue ;; esac
@@ -35,18 +55,31 @@ if [ -z "$real" ]; then
 		# a gh that is a link to the version manager's own binary
 		case $(readlink "$cand" 2>/dev/null) in */mise | */asdf | */rtx) continue ;; esac
 		# a second copy of the shim (another install) is skipped too
-		head -c 120 "$cand" 2>/dev/null | grep -q "gh-quota's logging shim" && continue
+		is_shim "$cand" && continue
+		if was_tried "$dir/gh"; then
+			[ -n "$again" ] || again=$dir/gh
+			continue
+		fi
 		real=$dir/gh
 		break
 	done
 	IFS=$ifs
+	# every gh left was tried: a gh run by gh itself (an alias or extension) takes the first again, the depth bounds it
+	[ -n "$real" ] || real=$again
 fi
 if [ -z "$real" ]; then
 	echo "gh-quota shim: no real gh on PATH after $here" >&2
 	exit 127
 fi
 
-if [ "${GH_QUOTA_LOGGED:-}" != "$$" ]; then {
+# a script coming back with the arguments it was handed is one call, already logged
+back=
+if [ "$depth" -gt 0 ] && [ -n "${GH_QUOTA_ARGS:-}" ] &&
+	[ "$GH_QUOTA_ARGS" = "$(printf '%s\n' "$@" | cksum)" ]; then
+	back=1
+fi
+
+if [ -z "$back" ] && [ "${GH_QUOTA_LOGGED:-}" != "$$" ]; then {
 	log=${GH_QUOTA_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/gh-quota/calls.log}
 	mkdir -p "$(dirname "$log")" 2>/dev/null
 	now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -106,6 +139,32 @@ if [ "${GH_QUOTA_LOGGED:-}" != "$$" ]; then {
 } 2>/dev/null; fi
 GH_QUOTA_LOGGED=$$
 export GH_QUOTA_LOGGED
+GH_QUOTA_DEPTH=$((depth + 1))
+export GH_QUOTA_DEPTH
+
+# A script runs without the shim on its PATH; a binary keeps it, so a gh it runs itself (an extension) is counted
+path=$PATH
+if [ "$(head -c 2 "$real" 2>/dev/null)" = '#!' ]; then
+	GH_QUOTA_TRIED=$tried${tried:+$nl}$real
+	GH_QUOTA_ARGS=$(printf '%s\n' "$@" | cksum)
+	export GH_QUOTA_TRIED GH_QUOTA_ARGS
+	path=
+	sep=
+	ifs=$IFS
+	IFS=:
+	set -f
+	for dir in $PATH; do
+		if [ -x "${dir:-.}/gh" ] && { [ "$(canonical "${dir:-.}")" = "$here" ] || is_shim "${dir:-.}/gh"; }; then
+			continue
+		fi
+		path=$path$sep$dir
+		sep=:
+	done
+	set +f
+	IFS=$ifs
+else
+	unset GH_QUOTA_ARGS
+fi
 
 # whether this call creates a PR: `pr create` (or its alias `pr new`), or a POST to a repository's pulls
 creates_pr() {
@@ -167,10 +226,10 @@ omnigent_driver() {
 	done
 }
 
-if [ -n "${OMNIGENT_SESSION_ID:-}${OMNIGENT_TERMINAL_LAUNCH_SESSION_ID:-}${OMNIGENT_RUNNER_PRIMARY_SESSION_ID:-}" ] &&
+if [ -z "$back" ] && [ -n "${OMNIGENT_SESSION_ID:-}${OMNIGENT_TERMINAL_LAUNCH_SESSION_ID:-}${OMNIGENT_RUNNER_PRIMARY_SESSION_ID:-}" ] &&
 	[ ! -t 1 ] && creates_pr "$@" && out=$(mktemp 2>/dev/null); then
 	trap 'rm -f "$out"' EXIT
-	"$real" "$@" >"$out"
+	(PATH=$path && export PATH && exec "$real" "$@") >"$out"
 	code=$?
 	cat "$out"
 	if [ $code = 0 ]; then
@@ -188,4 +247,6 @@ if [ -n "${OMNIGENT_SESSION_ID:-}${OMNIGENT_TERMINAL_LAUNCH_SESSION_ID:-}${OMNIG
 	exit $code
 fi
 
+PATH=$path
+export PATH
 exec "$real" "$@"

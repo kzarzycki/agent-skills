@@ -41,6 +41,7 @@ import functools
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import itertools
 import json
 import math
@@ -56,6 +57,8 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
+import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -129,6 +132,11 @@ NO_BEHAVIOUR = re.compile(r"no[ \t]*\([ \t`]*([^\s`][^`]*?)[ \t`]*\)\.?", re.IGN
 # the record a fresh session it started pushed
 RERUN_VAR = "LOOP_RERUN"
 RERUN_LINE = "Rerun"
+# the verdict line by which a verifier says whether the merge can be walked back, `Door: one-way` or `Door: two-way`
+# beside its `Risk:` line (one_way, #5774): a field of its own, since a `Risk:` reason may only mention the rule
+DOOR = "Door"
+# what such a line may say: one door, and a reason after a dash, a colon, a comma or in brackets
+DOOR_SAID = re.compile(r"(one|two)-way(?:[ \t]*[—–:;,.(-].*)?", re.IGNORECASE)
 # the candidate record the launcher writes at verifier start (`<report>.harnesses`): each harness (and model) of the
 # loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
 # `verifier.cross_family: preferred` checks which other-family candidates could not run (#3132, #4038, #5171)
@@ -246,6 +254,8 @@ TIMEOUTS = {"test": "60s", "run": "60m"}
 TIMED_OUT = 124
 # run_check's output for a run it stopped at its budget, so a command's own exit 124 is never read as one
 SPENT = object()
+# how long run_check waits, once a check has exited, for what it left running to end before it stops it (#5723)
+LEFTOVER_GRACE_SECONDS = 5.0
 # land --wait runs landing() (a GraphQL read of every named PR's PULL, 5 points each, and more) again only this many
 # seconds after the last run, unless it waits on something its probe watches (FULL): a merge queue or a check takes minutes to move, so
 # 30 s polls spend the account's quota, and its per-minute limit, on answers that did not change. POLL is the step
@@ -341,14 +351,6 @@ def named(body: str) -> list[int]:
     return list(links(body))
 
 
-def section(text: str, heading: str) -> str:
-    """The text under `## <heading>`, up to the next `## ` heading; empty when there is none."""
-    found = re.search(
-        rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE
-    )
-    return found.group(1) if found else ""
-
-
 def qualified(kind: str, name: str) -> str:
     """A component's or category's label: `billing` and `area:billing` both name `area:billing`."""
     prefix = PREFIXES[kind.lower()]
@@ -437,30 +439,48 @@ SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # is the one the gate's own flag raises to (flagged_level). These are the only level names in the code.
 DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
     {"name": "low", "spec": "policy", "merge": "gates"},
-    {"name": "high", "label": RISK_LABEL, "spec": "policy", "merge": "go"},
+    {
+        "name": "high",
+        "label": RISK_LABEL,
+        "when": {
+            "paths": [".github/**", "CODEOWNERS", ".gatekeeper.yml"],
+        },
+        "spec": "policy",
+        "merge": "go",
+    },
     {"name": "critical", "label": CRITICAL_LABEL, "spec": "policy", "merge": "approval"},
 )
 # the top-level `levels` section before the table
-OLD_LEVELS = "a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`"
+OLD_RISK_REVIEWED_BY = (
+    "; set `reviewed_by: verifier` on each row to keep verifier-only review (default: `either`)"
+)
+OLD_LEVELS = (
+    f"a level's `spec`, `merge` and `rerun` go on its row in `risk.levels`{OLD_RISK_REVIEWED_BY}"
+)
 # the `risk` keys the settings before the table had, each refused with the key that replaces it (settings)
 OLD_RISK_KEYS = {
-    "paths": "write them as `when: {paths: [...]}` on the level they raise to in `risk.levels`",
-    "critical_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
-    "merge_paths": "write them as `when: {paths: [...]}` on the top level in `risk.levels`",
-    "labels": "write them as `when: {labels: [...]}` on the level they raise to in `risk.levels`",
-    "verifier": "write it as `when: {verifier: true}` on the level it raises to in `risk.levels`",
-    "always": "write it as `when: {always: true}` on the level it raises to in `risk.levels`",
+    "paths": f"write them as `when: {{paths: [...]}}` on the level they raise to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "critical_paths": f"write them as `when: {{paths: [...]}}` on the top level in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "merge_paths": f"write them as `when: {{paths: [...]}}` on the top level in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "labels": f"write them as `when: {{labels: [...]}}` on the level they raise to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "verifier": f"write it as `when: {{verifier: true}}` on the level it raises to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
+    "always": f"write it as `when: {{always: true}}` on the level it raises to in `risk.levels`{OLD_RISK_REVIEWED_BY}",
 }
 # a level's rule (`risk.levels[].when`): the terms matches() reads, and `verifier`, the verifier's `Risk:` line
 RULE_TERMS = {"always": bool, "labels": list, "paths": list, "verifier": bool}
-# what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
-SPEC_ACTIONS = ("policy", "approval")
+# what a level asks of the spec, or a list of spec classes as `spec.auto` takes: `auto`, the policy approves it;
+# `approval`, an explicit approval: the record and `approved:spec`; omitted (legacy `policy`), the top level decides
+SPEC_ACTIONS = ("policy", "approval", "auto")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
 # the types the last release that read the old risk keys held them to (risk_rows)
 OLD_RISK_TYPES = {key: bool if key in ("always", "verifier") else list for key in OLD_RISK_KEYS}
-OLD_LEVEL_TYPES = {"spec": Choice(SPEC_ACTIONS), "merge": Choice(MERGE_ACTIONS), "rerun": bool}
+OLD_LEVEL_TYPES = {
+    "spec": Choice(("policy", "approval")),
+    "merge": Choice(MERGE_ACTIONS),
+    "rerun": bool,
+}
 # what a level asks as its merge's review (#4754, review_gap): a verifier pass on the head, a person's approving review on
 # the head (person_approval), either one, or no review proof at all
 REVIEWERS = ("verifier", "person", "either", "none")
@@ -488,6 +508,77 @@ BOT_WAIVABLE = ("issue", "evidence")
 # level's `reviewed_by` asks; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on
 # the commit check alone, and so needs `branch`
 BOT_VERIFIER = ("exempt", "required", "tag-pin")
+# built-in `bot_lanes` used when `.gatekeeper.yml` omits `bot_lanes:` (#5776): common dependency updaters
+# (`verifier: required` so they waive `issue` and `evidence` while still requiring review) and `tag-pin` pack-bump lanes
+# (byte-for-byte release proof only). An explicit `bot_lanes:` section (including `bot_lanes: {}`) replaces these.
+DEFAULT_DEPENDENCY_PATHS: tuple[str, ...] = (
+    "uv.lock",
+    "**/uv.lock",
+    "pyproject.toml",
+    "**/pyproject.toml",
+    "package.json",
+    "**/package.json",
+    "package-lock.json",
+    "**/package-lock.json",
+    "pnpm-lock.yaml",
+    "**/pnpm-lock.yaml",
+    "yarn.lock",
+    "**/yarn.lock",
+    "Cargo.lock",
+    "**/Cargo.lock",
+    "Cargo.toml",
+    "**/Cargo.toml",
+    "go.mod",
+    "**/go.mod",
+    "go.sum",
+    "**/go.sum",
+    "Gemfile.lock",
+    "**/Gemfile.lock",
+    "poetry.lock",
+    "**/poetry.lock",
+    "requirements*.txt",
+    "**/requirements*.txt",
+)
+DEFAULT_PACK_PATHS: tuple[str, ...] = (
+    "apm.yml",
+    "apm.lock.yaml",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+)
+DEFAULT_BOT_LANES: tuple[dict[str, Any], ...] = (
+    {
+        "login": "dependabot[bot]",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+    {
+        "login": "renovate[bot]",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+    {
+        "login": "renovate-pack-bump",
+        "branch": "renovate/agent-packages",
+        "verifier": "tag-pin",
+        "paths": list(DEFAULT_PACK_PATHS),
+    },
+    {
+        "login": "pack-bump",
+        "branch": "claude/ready-pack-bump-",
+        "verifier": "tag-pin",
+        "paths": list(DEFAULT_PACK_PATHS),
+    },
+    {
+        "login": "renovate",
+        "branch": "renovate/",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+)
 SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
@@ -533,7 +624,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
             name=str,
             label=str,
             when=RULE_TERMS,
-            spec=Choice(SPEC_ACTIONS),
+            spec=either(
+                f"`auto`, `approval` or a list of {', '.join(SPEC_KINDS)} and `paths` terms",
+                Choice(SPEC_ACTIONS),
+                SPEC_KINDS,
+            ),
             merge=Choice(MERGE_ACTIONS),
             rerun=bool,
             reviewed_by=Choice(REVIEWERS),
@@ -549,7 +644,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "cross_family": Choice(CROSS_FAMILY),
         "same_family": Choice(SAME_FAMILY_LIMITS),
     },
-    "incubating": {"append_paths": list, "waive": list},
+    "incubating": {"append_paths": list, "waive": list, "stale_days": int},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
     # the issue and spec linter's settings (issue_lint.py, lint-issue; issue_lint_settings has the defaults)
@@ -562,6 +657,24 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
+    # hierarchy repair, nightly report and soft PR WIP hygiene (#5777, #5778, #5781)
+    "hygiene": {
+        "triage_inbox": list,
+        "triage_inbox_label": str,
+        "goals": list,
+        "sub_issue_warn_at": int,
+        "sub_issue_rollover_at": int,
+        "stale_issue_days": int,
+        "stale_draft_days": int,
+        "report_issue": int,
+        "measurements_file": str,
+        "wake_command": str,
+        "restart_command": str,
+        "team_sessions": str,
+        "teams": Rows(name=str, max_open_prs=int, unique=("name",)),
+    },
+    # the PR text linter's settings (pr_lint.py, lint-pr; pr_lint_settings has the defaults: on for every person's PR)
+    "pr_lint": {"mode": Choice(("off", "warn", "enforce")), "exempt_bots": list},
     "bot_lanes": {"paths": list, "branch": str, "waive": list, "verifier": Choice(BOT_VERIFIER)},
     "land": Table(
         signed_squash_to=str,
@@ -692,16 +805,23 @@ def source(policy: str | None) -> str:
 
 
 @functools.cache
-def yaml12() -> Any:
-    """A safe loader with YAML 1.2 booleans, the loop config's (loop_config.py): only `true` and `false` are booleans,
-    so a bare `on`, `off`, `yes` or `no` stays a string, and typed() refuses it where a boolean is meant."""
+def _yaml12_loader(use_libyaml: bool) -> Any:
+    base = yaml.CSafeLoader if use_libyaml else yaml.SafeLoader
 
-    class Loader(yaml.SafeLoader):
+    class Loader(base):  # type: ignore[valid-type, misc]
         """YAML 1.2 booleans."""
+
+        if use_libyaml:
+
+            def __init__(self, stream: Any) -> None:
+                # libyaml's CParser checks exact str, rejecting str subclasses such as Policy.
+                if type(stream) is not str and isinstance(stream, str):
+                    stream = str.__str__(stream)
+                super().__init__(stream)
 
     Loader.yaml_implicit_resolvers = {
         ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
-        for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()
+        for ch, rs in base.yaml_implicit_resolvers.items()
     }
     Loader.add_implicit_resolver(
         "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"), list("tf")
@@ -709,12 +829,21 @@ def yaml12() -> Any:
     return Loader
 
 
-def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
-    """The policy file's text, parsed whole as YAML 1.2 (yaml12); refused when it is no YAML mapping. A key set twice
-    is refused, since YAML would keep the last one silently."""
+def yaml12() -> Any:
+    """A safe loader with YAML 1.2 booleans, the loop config's (loop_config.py): only `true` and `false` are booleans,
+    so a bare `on`, `off`, `yes` or `no` stays a string, and typed() refuses it where a boolean is meant. Uses
+    `yaml.CSafeLoader` when libyaml is available."""
+    return _yaml12_loader(
+        bool(getattr(yaml, "__with_libyaml__", False) and hasattr(yaml, "CSafeLoader"))
+    )
+
+
+@functools.lru_cache(maxsize=64)
+def _parse_policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    loader = yaml12()
     try:
-        once(yaml.compose(text, Loader=yaml12()), file)
-        data = yaml.load(text, Loader=yaml12())
+        once(yaml.compose(text, Loader=loader), file)
+        data = yaml.load(text, Loader=loader)
     except yaml.YAMLError as exc:
         raise Refused(f"{file} is not YAML: {exc}") from None
     if data is None:  # an empty file: no settings
@@ -722,6 +851,13 @@ def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise Refused(f"{file} is not YAML sections of `key: value`, but {data!r}")
     return data
+
+
+def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    """The policy file's text, parsed whole as YAML 1.2 (yaml12); refused when it is no YAML mapping. A key set twice
+    is refused, since YAML would keep the last one silently."""
+    raw = str.__str__(text) if type(text) is not str and isinstance(text, str) else text
+    return copy.deepcopy(_parse_policy_block(raw, file))
 
 
 # the policy's old spellings (#4755), each with the section and key it is now: refused, naming the new one, since an
@@ -787,6 +923,37 @@ def base_said(text: str) -> None:
         print(f"ignored: {text}", file=sys.stderr)
 
 
+def spec_value(value: Any, where: str) -> bool | list[Any]:
+    """A `spec` value of the one grammar (`auto`, `approval` or a list) as `spec.auto` holds it."""
+    if isinstance(value, list):
+        return value
+    if value in ("auto", "approval"):
+        return value == "auto"
+    raise Refused(
+        f"{where} must be `auto`, `approval` or a list of {', '.join(SPEC_KINDS)} and `paths` terms, not {value!r}"
+    )
+
+
+def current_spec(data: dict[str, Any], file: str) -> dict[str, Any]:
+    """`data`, a parsed policy, with its `spec`, and each `branches:` entry's, in the one shape the rest reads,
+    {auto, required}: the shorthand `spec: <value>` and the mapping's `default` (#5711) become `auto`, so a
+    `branches:` entry merges over the top level whichever way each is written. A section setting both `auto` and
+    `default` is refused, since either choice could drop a rule."""
+    value = data.get("spec")
+    if isinstance(value, (str, list)):
+        data["spec"] = {"auto": spec_value(value, f"{file}'s `spec`")}
+    elif isinstance(value, dict) and "default" in value:
+        if "auto" in value:
+            raise Refused(f"{file} sets both `spec.auto` and `spec.default`: keep `spec.default`")
+        data["spec"] = {k: v for k, v in value.items() if k != "default"}
+        data["spec"]["auto"] = spec_value(value["default"], f"{file}'s `spec.default`")
+    branches = data.get("branches")
+    for pattern, entry in branches.items() if isinstance(branches, dict) else ():
+        if isinstance(entry, dict):
+            current_spec(entry, f"{file}'s `branches.{pattern}`")
+    return data
+
+
 def policy_scopes(parsed: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
     """The top level, as (None, it), then each `branches.<pattern>` entry, as (pattern, it)."""
     branches = parsed.get("branches")
@@ -821,7 +988,12 @@ def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
             raise Refused(f"{file}'s `{name}` must be a section")
         return value
 
-    rows = {row["name"]: dict(row) for row in DEFAULT_LEVELS}
+    scope = current_spec(dict(scope), file)
+    # before risk.levels (#4754), only a verifier pass counted as review on every level, never a person's approval
+    rows = {
+        row["name"]: {**{k: v for k, v in row.items() if k != "when"}, "reviewed_by": "verifier"}
+        for row in DEFAULT_LEVELS
+    }
     _, high, critical = rows
     risk = section(scope.get("risk"), "risk")
     old = {key: value for key, value in risk.items() if key in OLD_RISK_KEYS}
@@ -875,7 +1047,10 @@ def current_risk(parsed: dict[str, Any], file: str) -> dict[str, Any]:
         converted.append((pattern, data))
     for pattern, key in old:
         where = file if pattern is None else f"{file}'s `branches.{pattern}`"
-        base_said(f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`")
+        base_said(
+            f"{where}'s `{key}` is replaced (#4753): read as `risk.levels`"
+            " (reviewed_by: verifier on the base; a hand-converted row defaults to either)"
+        )
     result = converted[0][1]
     if len(converted) > 1:
         result["branches"] = {**parsed["branches"], **dict(converted[1:])}
@@ -886,7 +1061,7 @@ def current_keys(parsed: dict[str, Any], file: str) -> dict[str, Any]:
     """`parsed`, the base's policy, with each old key old_spelling refuses read under its current name (RENAMED), or
     dropped where it is no merge rule (TO_WORKFLOW, the pass budget), one `ignored:` line each. A key set under both its
     names is refused, since either choice could drop a rule."""
-    data = dict(parsed)
+    data = current_spec(dict(parsed), file)
 
     def said(text: str) -> None:
         base_said(f"{file}'s {text}")
@@ -944,6 +1119,8 @@ def base_copy(text: str | None) -> str | None:
     if text is None:
         return None
     parsed = block(text)
+    # before any key is read: a newer policy may spell one otherwise
+    pack_floor(parsed, str(POLICY))
     if not old_spelling(parsed, str(POLICY)) and not any(
         old_risk_keys(scope) for _, scope in policy_scopes(parsed)
     ):
@@ -953,11 +1130,14 @@ def base_copy(text: str | None) -> str | None:
 
 
 def policy_block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
-    """The policy file's block (block), refused where it sets an old key (old_spelling)."""
+    """The policy file's block (block) without its `min_pack`, refused where this gatekeeper is older than that
+    (pack_floor) or where it sets an old key (old_spelling)."""
     parsed = block(text, file)
+    pack_floor(parsed, file)
+    parsed.pop(MIN_PACK, None)  # the one top-level key that is no section
     if said := old_spelling(parsed, file):
         raise Refused(said)
-    return parsed
+    return current_spec(parsed, file)
 
 
 def once(node: Any, file: str, path: str = "") -> None:
@@ -978,7 +1158,14 @@ def sections(data: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
         if value is None:
             data[name] = {}
         elif not isinstance(value, dict) and (name, value) != ("tracker", "local"):
-            raise Refused(f"{file} has a setting `{name}` outside a section")
+            raise Refused(
+                f"{file} has a setting `{name}` outside a section"
+                + (
+                    ""
+                    if name in (*SCHEMA, "tracker", "branches")
+                    else f"; if a newer pack reads it, {UPDATE_PACK}"
+                )
+            )
     return data
 
 
@@ -1001,11 +1188,66 @@ def pack_version() -> str:
     return "unversioned"
 
 
-def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") -> None:
+# what a policy this gatekeeper is too old for asks of the caller, whether the branch rebases or merges (#3737)
+UPDATE_PACK = "update the pack"
+# the policy's optional floor, `min_pack: 0.38.0` at the top level: the oldest gatekeeper that may judge by it (#5246)
+MIN_PACK = "min_pack"
+RELEASE = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?")
+# the sections whose keys decide a merge or its checks: one this gatekeeper doesn't know there, or a whole section it
+# doesn't know, may be a merge rule, so dropping it could let through what the policy holds (#5246)
+GATE_SECTIONS = ("risk", "land", "checks")
+# set by `hold` alone, which stops work and judges nothing: a policy too new for this gatekeeper only warns there, so an
+# old pack can still place or lift a hold
+WARN_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("WARN_ONLY", default=False)
+
+
+def release_order(text: str) -> tuple[int, int, int, bool] | None:
+    """A release (`0.38.0`, `v0.38.0`) as a value that sorts by age, None when it is none. `-dev` and `-next` name the
+    channel a release was tagged on, so they are that release; any other suffix (`-alpha.2`) is older than it."""
+    if not (found := RELEASE.fullmatch(text)):
+        return None
+    major, minor, patch, suffix = found.groups()
+    return int(major), int(minor), int(patch), suffix in (None, "dev", "next")
+
+
+def too_new(text: str, marker: str, refuse: bool) -> None:
+    """Say `text`, that the policy is newer than this gatekeeper: refused with `refuse`, except under `hold`
+    (WARN_ONLY), else one stderr line per run and `marker`."""
+    if refuse and not WARN_ONLY.get():
+        raise Refused(text)
+    if marker not in DEPRECATED:
+        DEPRECATED.add(marker)
+        print(text, file=sys.stderr)
+
+
+def pack_floor(parsed: dict[str, Any], file: str) -> None:
+    """Refuse a policy whose `min_pack` is newer than this gatekeeper, or that sets one where this copy names no version
+    (pack_version), since it can't show it is new enough (#5246)."""
+    if MIN_PACK not in parsed:
+        return
+    floor = parsed[MIN_PACK]
+    wanted = release_order(str(floor))
+    if wanted is None:
+        raise Refused(f"{file}'s `{MIN_PACK}` must be a release such as `0.38.0`, not {floor!r}")
+    running_pack = pack_version()
+    have = release_order(running_pack)
+    if have is None or have < wanted:
+        too_new(
+            f"{file} needs gatekeeper v{floor.removeprefix('v')} or newer (`{MIN_PACK}`), and this one is"
+            f" {running_pack}: {UPDATE_PACK}",
+            MIN_PACK,
+            refuse=True,
+        )
+
+
+def unknown(
+    file: str, where: str, key: str, known: Any, kind: str = "setting", *, gate: bool = False
+) -> None:
     """An unknown setting or section: refused when it is a near match to a key `known` holds in the same place (a
-    typo, naming the key it probably meant), else said once per run on stderr and left to the caller to drop, so the
-    run goes on as if it were absent (#2475): a repo's main may set a key only a newer pack knows, and every branch
-    still on an older one would otherwise refuse every command until it merged main."""
+    typo, naming the key it probably meant). Else it may be a newer pack's: refused with `gate`, for a top-level
+    section or a key under GATE_SECTIONS, since a merge judged without it could pass what the policy holds (#5246);
+    elsewhere said once per run on stderr and left to the caller to drop, so the run goes on as if it were absent
+    (#2475)."""
     near = difflib.get_close_matches(key, [k for k in known if isinstance(k, str)], n=1, cutoff=0.8)
     if near:
         raise Refused(
@@ -1013,13 +1255,12 @@ def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") 
             if kind == "setting"
             else f"{file} has an unknown settings section `{key}`: did you mean `{near[0]}`?"
         )
-    if where not in DEPRECATED:
-        DEPRECATED.add(where)
-        print(
-            f"{file} sets {where}, which this gatekeeper ({pack_version()}) doesn't know: this repo's policy needs a"
-            " newer pack; merge main",
-            file=sys.stderr,
-        )
+    too_new(
+        f"{file} sets {where}, which this gatekeeper ({pack_version()}) doesn't know: this repo's policy needs a"
+        f" newer pack; {UPDATE_PACK}",
+        where,
+        refuse=gate,
+    )
 
 
 def typed(
@@ -1040,7 +1281,7 @@ def typed(
             raise Refused(f"{file}'s {where} is no name: quote it")
         kind = schema.get(key) if isinstance(schema, dict) else schema
         if kind is None:
-            unknown(file, where, key, schema)
+            unknown(file, where, key, schema, gate=name.partition(".")[0] in GATE_SECTIONS)
             del section[key]  # as if it were absent
             continue
         if isinstance(kind, Rows):  # a list of sections, such as `loop.gate_steps`
@@ -1212,6 +1453,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
         if (section := gone(section, name, file)) is None:
             continue  # a whole section that is gone, such as `carry_over_main`
         if name == "bot_lanes":
+            data.setdefault("bot", [])
             for login, bot in section.items():
                 where = f"bot_lanes.{login}"
                 if not isinstance(login, str):
@@ -1281,6 +1523,25 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 )
             if data[name].get("batch_size", 1) < 1:
                 raise Refused(f"{file}'s `land.batch_size` must be a whole number, 1 or more")
+            if name == "incubating" and data[name].get("stale_days", INCUBATING_STALE_DAYS) < 1:
+                raise Refused(f"{file}'s `incubating.stale_days` must be a whole number, 1 or more")
+            if name == "hygiene":
+                for field in (
+                    "sub_issue_warn_at",
+                    "sub_issue_rollover_at",
+                    "stale_issue_days",
+                    "stale_draft_days",
+                    "report_issue",
+                ):
+                    if data[name].get(field, 1) < 1:
+                        raise Refused(
+                            f"{file}'s `hygiene.{field}` must be a whole number, 1 or more"
+                        )
+                for row in data[name].get("teams", ()):
+                    if row["max_open_prs"] < 1:
+                        raise Refused(
+                            f"{file}'s `hygiene.teams` `max_open_prs` for {row['name']!r} must be a whole number, 1 or more"
+                        )
             if "wait" in data[name] and name == "land":
                 if span(str(data[name]["wait"])) is None:
                     raise Refused(
@@ -1304,7 +1565,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 if adapter not in ADAPTERS:
                     raise Refused(unknown_adapter(file, port_name, adapter))
         else:
-            unknown(file, f"`{name}`", name, SCHEMA, "section")
+            unknown(file, f"`{name}`", name, SCHEMA, "section", gate=True)
     return data
 
 
@@ -1340,7 +1601,7 @@ def cross_family_limit(verifier: dict[str, Any]) -> str | None:
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
     """`branches:` (#4240; was `targets:`) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
     TARGET_SECTIONS names, each read as the top-level section is (read_sections, its messages naming the entry). A
-    section a target may not set, a nested `branches:` among them, is refused, never dropped as an unknown key is,
+    section a target may not set, a nested `branches:` among them, is refused, never dropped,
     since an entry that silently lost one would judge a PR by a rule nobody wrote. The entries, each {} for none."""
     found: dict[str, dict[str, Any]] = {}
     for pattern, entry in section.items():
@@ -1575,6 +1836,48 @@ MOVED_TO_HOSTS = {
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
 
 
+def step_paths_checked(steps: list[dict[str, Any]], file: str) -> None:
+    """Validate `checks.steps[].paths` patterns (#5776): refuse empty strings, bare `!`, double-negated `!!...`, and
+    near-miss exclusions (whitespace around `!`, leading `/` or `./`, or trailing `/`)."""
+    for step in steps:
+        for pattern in step.get("paths") or ():
+            if not pattern.strip():
+                raise Refused(
+                    f"{file}'s `checks.steps` step `{step['name']}` has an empty `paths` pattern"
+                )
+            if pattern != pattern.lstrip() and pattern.lstrip().startswith("!"):
+                raise Refused(
+                    f"{file}'s `checks.steps` step `{step['name']}` has leading whitespace before `!` in `paths`"
+                    f" pattern {pattern!r}: remove the leading space"
+                )
+            if pattern.startswith("!"):
+                inner = pattern[1:]
+                if not inner.strip():
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has an empty negated `paths` pattern {pattern!r}"
+                    )
+                if inner != inner.lstrip():
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has whitespace after `!` in `paths` pattern"
+                        f" {pattern!r}: write `!{inner.lstrip()}` with no space"
+                    )
+                if inner.startswith("!"):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a double-negated `paths` pattern {pattern!r}:"
+                        " use a positive glob or a single `!` exclusion"
+                    )
+                if inner.startswith(("/", "./")):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a root-prefixed negated `paths` pattern"
+                        f" {pattern!r}: paths are repo-relative without a leading `/` or `./`"
+                    )
+                if inner.endswith("/"):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a directory-style negated `paths` pattern"
+                        f" {pattern!r}: use `!{inner}**` to exclude a directory"
+                    )
+
+
 def checks_flat(section: dict[str, Any], file: str) -> dict[str, Any]:
     """`checks:`'s checked values under the settings keys CHECK_KEYS names: `acceptance` as `acceptance.tests` and
     `acceptance.budget` (spec, nightly minutes)."""
@@ -1589,6 +1892,8 @@ def checks_flat(section: dict[str, Any], file: str) -> dict[str, Any]:
                     raise Refused(f"{file}'s `checks.acceptance.budget` minutes must be 0 or more")
                 flat["acceptance.budget"] = (spec, nightly)
         else:
+            if key == "steps":
+                step_paths_checked(value, file)
             if key in ("gate_base", "wall_clock_variable") and not VARIABLE.fullmatch(value):
                 raise Refused(f"{file}'s `checks.{key}` names {value!r}, which is no variable name")
             flat[CHECK_KEYS[key]] = value
@@ -1647,23 +1952,50 @@ def is_approver(actor: dict[str, Any] | None, label: bool = False) -> bool:
     return label or login == viewer() or writer(login)
 
 
-def spec_auto(loop: str | None) -> bool:
-    """Whether .gatekeeper.yml's `spec.auto` is true, under which a risk rule holds the spec instead of the merge."""
-    return settings(loop).get("spec", {}).get("auto") is True
+def spec_policed(loop: str | None) -> bool:
+    """Whether the policy approves any spec: `spec.auto`, or a level's own `auto` or list."""
+    return bool(settings(loop).get("spec", {}).get("auto")) or any(
+        level["spec"] == "auto" or isinstance(level["spec"], list)
+        for level in levels(loop).values()
+    )
 
 
-def spec_kinds(loop: str | None) -> set[str]:
-    """The kinds of spec .gatekeeper.yml's `spec.auto` list names (SPEC_KINDS), which the policy approves; empty when it
-    is no list."""
-    auto = settings(loop).get("spec", {}).get("auto")
-    return {kind for kind in auto if isinstance(kind, str)} if isinstance(auto, list) else set()
+def level_spec(loop: str | None, name: str) -> bool | list[Any]:
+    """What approves a spec by policy at level `name`, as `spec.auto` holds it: the level's own `auto` or list, else the
+    top level's. A level asking `approval` reads the top level's here too, since spec_owned() holds its specs."""
+    own = levels(loop)[name]["spec"]
+    if own == "auto":
+        return True
+    return own if isinstance(own, list) else settings(loop).get("spec", {}).get("auto", False)
+
+
+def spec_grants(
+    pull: dict[str, Any], issue: dict[str, Any], loop: str | None
+) -> list[bool | list[Any]]:
+    """level_spec() of each level that rates the issue's spec before the build: every level a risk rule raises it to,
+    else the lowest. The policy approves the spec only where every one of them does, so a level's `auto` never
+    loosens what another level on the same change asks."""
+    raised = [name for name, _ in rule_terms(names(issue) | names(pull), touched(pull), loop)]
+    return [level_spec(loop, name) for name in raised or [lowest(loop)]]
+
+
+def spec_kinds(grant: bool | list[Any]) -> set[str]:
+    """The kinds of spec a grant's list names (SPEC_KINDS); empty when it is no list."""
+    return {kind for kind in grant if isinstance(kind, str)} if isinstance(grant, list) else set()
+
+
+def spec_listed(issue: dict[str, Any], grants: list[bool | list[Any]]) -> bool:
+    """Whether the lists among `grants` approve the issue: at least one list, and every grant `true` or a list naming a
+    kind the issue is (spec_policy)."""
+    lists = [grant for grant in grants if grant is not True]
+    return bool(lists) and all(spec_policy(issue, spec_kinds(grant)) for grant in lists)
 
 
 def spec_paths(loop: str | None) -> list[str]:
-    """The globs of .gatekeeper.yml's `spec.auto` `paths` terms, inside which a spec carrying SCOPED is approved by policy
-    (scoped); empty without one."""
-    auto = settings(loop).get("spec", {}).get("auto")
-    terms = [term for term in auto if isinstance(term, dict)] if isinstance(auto, list) else []
+    """The globs of the `paths` terms of the lowest level's grant (level_spec), inside which a spec carrying SCOPED is
+    approved by policy (scoped); empty without one. A raised change is never approved by path."""
+    grant = level_spec(loop, lowest(loop))
+    terms = [term for term in grant if isinstance(term, dict)] if isinstance(grant, list) else []
     return [glob for term in terms for glob in term["paths"]]
 
 
@@ -1684,6 +2016,8 @@ def matches(terms: dict[str, Any], labels: set[str], paths: list[str] | None) ->
 
 # an incubating feature's PR and its tracking epic carry this label (policy.md, `incubating`)
 INCUBATING = "incubating"
+# default days an incubating epic may sit before the nightly workflow flags it (`incubating.stale_days`, #1331)
+INCUBATING_STALE_DAYS = 30
 # the body line naming the epic that tracks the feature an incubating PR belongs to
 INCUBATES = re.compile(r"^[ \t>*-]*Incubates:[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
 GRADUATES = re.compile(r"^[ \t>*-]*Graduates:?[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
@@ -1812,11 +2146,18 @@ def exempt(pull: dict[str, Any], loop: str | None) -> bool:
 
 
 def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
-    """The body/spec requirements a matching `bot_lanes.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
-    Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves),
-    whatever its `verifier` asks: a `required` lane waives them and keeps its level's review (#4459)."""
+    """The body/spec requirements a matching `bot_lanes.<name>` section waives (`waive`: `issue`, `evidence`).
+    Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves, or
+    under `tag-pin` the verified tag proof), whatever its `verifier` asks: a `required` lane waives what it lists and
+    keeps its level's review (#4459); a verified `tag-pin` lane that omits `waive` waives `issue` and `evidence` because
+    the released tag's bytes are the proof (#5479), and an explicit `waive`, `[]` included, replaces that default
+    (#5639)."""
     bot = laning(pull, loop)
-    return set(bot.get("waive", ())) if bot is not None else set()
+    if bot is None:
+        return set()
+    if "waive" not in bot and bot.get("verifier") == "tag-pin":
+        return {"issue", "evidence"}
+    return set(bot.get("waive", ()))
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
@@ -1825,6 +2166,18 @@ def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     nothing: the PR follows its level's `reviewed_by` like any other (#4459)."""
     bot = laning(pull, loop)
     return bot if bot is not None and bot.get("verifier", "exempt") != "required" else None
+
+
+def bot_lanes_of(loop: str | None) -> list[dict[str, Any]]:
+    """The policy's `bot_lanes` entries, or `DEFAULT_BOT_LANES` when `.gatekeeper.yml` omits `bot_lanes` (#5776).
+    Without `.gatekeeper.yml` (`loop is None`), returns no lanes. An explicit `bot_lanes:` section (including
+    `bot_lanes: {}`) replaces the defaults."""
+    found = settings(loop)
+    if "bot" in found:
+        return list(found["bot"])
+    if loop is None:
+        return []
+    return copy.deepcopy(list(DEFAULT_BOT_LANES))
 
 
 def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
@@ -1862,14 +2215,20 @@ def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     nodes = commits.get("nodes") or []
     complete = bool(nodes) and (commits.get("totalCount") or 0) <= len(nodes)
     released: list[bool] = []
+    released_full: list[bool] = []
 
     def proven(bot: dict[str, Any]) -> bool:
-        """Whether a `branch` section's PR is a pin to a released tag byte for byte (pin_target), read once."""
+        """Whether a `branch` section's PR is a pin to a released tag byte for byte (pin_target), read once.
+        Subset skill selection is accepted only on `verifier: tag-pin` lanes; other lanes require a full-package pin."""
         if "branch" not in bot:
             return False
-        if not released:
-            released.append(pin_target(pull) is not None)
-        return released[0]
+        if bot.get("verifier") == "tag-pin":
+            if not released:
+                released.append(pin_target(pull) is not None)
+            return released[0]
+        if not released_full:
+            released_full.append(full_pin_target(pull) is not None)
+        return released_full[0]
 
     # each commit's author and committer login; None for no GitHub account
     accounts = [
@@ -1903,12 +2262,24 @@ def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
             and bot["login"].removesuffix("[bot]").lower() == login
         )
 
+    def covers(bot: dict[str, Any]) -> bool:
+        """Whether the lane's `paths` cover every file; a tag-pin lane says which they don't."""
+        outside = [
+            path for path in files if not any(fnmatch.fnmatch(path, glob) for glob in bot["paths"])
+        ]
+        if outside and bot.get("verifier") == "tag-pin":
+            say_no_pin(
+                pull["number"],
+                f"non-pack files in the diff, outside the lane's paths: {some_of(outside)}",
+            )
+        return not outside
+
     return next(
         (
             bot
-            for bot in settings(loop).get("bot", [])
+            for bot in bot_lanes_of(loop)
             if names(bot)
-            and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
+            and covers(bot)
             and (
                 proven(bot)
                 if bot.get("verifier") == "tag-pin"
@@ -2164,6 +2535,12 @@ def risk_levels_checked(rows: list[dict[str, Any]] | None, file: str) -> None:
     if again := sorted({label for label in labels if labels.count(label) > 1}):
         raise Refused(f"{file}'s `risk.levels` gives `{again[0]}` to more than one level")
     for row in rows:
+        if isinstance(
+            row.get("spec"), bool
+        ):  # the list alternative would take a bool, `spec.auto`'s old spelling
+            raise Refused(
+                f"{file}'s `risk.levels` level `{row['name']}` sets `spec` to true or false: write `auto` or `approval`"
+            )
         for angle in row.get("angles") or []:
             if not ANGLE.fullmatch(angle) or angle == FUNCTIONAL:
                 raise Refused(
@@ -2187,7 +2564,17 @@ def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
         "angles": [],
     }
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
-    return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
+    return {
+        row["name"]: {
+            **blank,
+            **{
+                k: copy.deepcopy(v)
+                for k, v in row.items()
+                if k != "name" and (loop is not None or k != "when")
+            },
+        }
+        for row in rows
+    }
 
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:
@@ -2213,7 +2600,11 @@ def level_labels(loop: str | None) -> list[str]:
 
 
 def terms(
-    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    *,
+    include_rules: bool = True,
 ) -> Iterator[tuple[str, bool, str]]:
     """The risk terms that hold on the change, in the order the gate quotes them, each as (level, after, why): per level,
     lowest first, its label on the PR or an issue it names, and at the flagged level (flagged_level) a feature branch's
@@ -2243,6 +2634,8 @@ def terms(
             yield name, True, f"`{tag}` is on {', '.join(marked)}"
         if name == flagged and (why := pull.get("reverted")):
             yield name, True, why
+    if not include_rules:
+        return
     labels = names(pull).union(*(names(issue) for issue in issues))
     for name, why in rule_terms(labels, touched(pull), loop):
         yield name, False, why
@@ -2251,14 +2644,86 @@ def terms(
         # spec_hold() read the paths and labels before the build; the verdict comes after it
         for name in reversed(verified):
             yield name, True, f"it matches a risk rule (verifier): {why}"
+    if why := one_way(pull):
+        yield one_way_level(loop), True, why
+
+
+# the level a one-way change rates, `critical`, whatever the policy's rules say of it (one_way_level)
+CRITICAL = DEFAULT_LEVELS[-1]["name"]
+
+
+def one_way_level(loop: str | None) -> str:
+    """The level a one-way change rates: `critical`, or the highest level of a table that names none."""
+    table = levels(loop)
+    return CRITICAL if CRITICAL in table else list(table)[-1]
+
+
+def said_door(body: str) -> str | None:
+    """The value of the last `Door:` field a verifier's posted report shows (pr_lint.doors, outside its fold), or None
+    when it has none."""
+    found: list[str] = pr_lint.doors(folding.visible(body))
+    return found[-1] if found else None
+
+
+def verifier_doors(pull: dict[str, Any]) -> list[tuple[str, str]] | str:
+    """What the newest verifier report that has a `Door:` field says there, each as where it stands and its value: a
+    PR review (passes), or an issue comment headed as one by an account whose review would count (trusted). A later
+    report without the field says nothing of the door, so it takes nothing back; a mixed PR's two verifiers share a pass
+    and both count. A string names why no report can be read."""
+    found = passes(pull)
+    if isinstance(found, str):
+        return found
+    said = [
+        (
+            lines["At"],
+            (commit, number),
+            f"the verifier's pass {number} on {commit[:7]}",
+            lines[DOOR],
+        )
+        for commit, number, lines in found
+        if DOOR in lines
+    ]
+    for note in notes(pull):
+        heading = PASS.match(note["body"] or "")
+        if heading and trusted(pull, note) and (door := said_door(note["body"])) is not None:
+            number = int(heading[2])
+            where = f"the verifier's pass {number}, in a comment,"
+            said.append((note.get("createdAt") or "", ("", number), where, door))
+    said.sort(
+        key=lambda one: one[0]
+    )  # ISO 8601 in UTC, so it orders as text; posting order within one time
+    return [(where, door) for _, key, where, door in said if key == said[-1][1]]
+
+
+def one_way(pull: dict[str, Any]) -> str | None:
+    """Why the merge of this PR can't be walked back (#5774), or None: its body's `Door:` names `one-way`
+    (pr_lint.says_one_way), or the newest verifier report with a `Door:` field says anything but `two-way`. Fail-closed:
+    a body or a report that can't be read counts as one-way. A bot's body is not asked, as pr_lint asks none of it; what a
+    verifier says of a bot's PR counts."""
+    if not is_bot(pull.get("author")):
+        if (body := pull.get("body")) is None:
+            return "its body could not be read, so neither could its `Door:`"
+        if pr_lint.says_one_way(body):
+            return "its body says `Door: one-way`"
+    found = verifier_doors(pull)
+    if isinstance(found, str):
+        return f"the gate can't read the verifier's `Door:` line: the PR {found}"
+    for where, door in found:
+        said = DOOR_SAID.fullmatch(door)
+        if said is None:
+            return f"{where} has a `Door:` line that says neither `one-way` nor `two-way`"
+        if said[1].lower() == "one":
+            return f"{where} says `Door: one-way`"
+    return None
 
 
 def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
     """What a term at `level` asks of the merge (levels' `table`): the level's `merge`, but `go` for a term read only
-    after the spec was approved (`after`) where the level's `spec` is `approval` and its `merge` is `gates`, since the
-    owner's spec approval, which stood in for the go, never saw that rating."""
+    after the spec was approved (`after`) where the level's `spec` is `approval` or a list and its `merge` is `gates`,
+    since the spec approval, which stood in for the go, never saw that rating."""
     merge = table[level]["merge"]
-    if after and merge == "gates" and table[level]["spec"] == "approval":
+    spec = table[level]["spec"]
+    if after and merge == "gates" and (spec == "approval" or isinstance(spec, list)):
         return "go"
     return merge
 
@@ -2343,6 +2808,16 @@ def stated_parts(label: list[str], said: str | None) -> list[str]:
 
 
 def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> Rated:
+    """The change's level and what its merge needs, as its terms rate it (rated_by_terms); a one-way change (one_way)
+    rates `critical` at the least with no label, and its merge needs an approval whatever its level's `merge` says."""
+    rated = rated_by_terms(pull, issues, loop)
+    if (why := one_way(pull)) is None:
+        return rated
+    level = max((rated.level, one_way_level(loop)), key=list(levels(loop)).index)
+    return Rated(level, why, "approval", level, why)
+
+
+def rated_by_terms(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> Rated:
     """The change's level (terms) and what its merge needs (merge_for), the strictest any term asks; a change no term
     raises rates the lowest level and takes its `merge`."""
     table = levels(loop)
@@ -2416,15 +2891,14 @@ def judged(pull: dict[str, Any], loop: str | None = None) -> str | None:
     reviewed head, so a verifier's risk is the highest `Risk:` of its passes since the last that reviewed the whole
     change: its first pass (by posting order, so a repeated `pass 1` later is a delta), or a later pass whose closing
     `Scope:` line is exactly `full`. A pass whose `Risk:` is any other word than `low`,
-    or has no such line, holds; a mixed PR's two verifiers each count. A head no review covers is None, since reviewed()
-    then refuses the merge, or the PR needs no review (exempt, an exact revert)."""
-    found = head_passes(pull, loop)
+    or has no such line, holds; a mixed PR's two verifiers each count. It reads the passes on every head, not only the
+    current one, so a head no pass covers yet keeps the risk the passes on earlier heads give (#2977). A PR with no pass
+    at all is None, since reviewed() then refuses the merge, or the PR needs no review (exempt, an exact revert)."""
+    found = passes(pull)
     if isinstance(found, str):
         return f"the gate can't read the verifier's `Risk:` line: PR #{pull['number']} {found}"
-    if not found[1]:
-        return None
     families: dict[str, list[tuple[int, str, dict[str, str]]]] = {}
-    for commit, number, lines in passes(pull):  # type: ignore[union-attr]
+    for commit, number, lines in found:
         families.setdefault(kin(lines["Family"]), []).append((number, commit, lines))
     for family in families.values():
         whole = [
@@ -2452,15 +2926,177 @@ def risk(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     return None
 
 
+FETCH_BATCH_SIZE = 100
+
+# each remote's every gate record ref as (commit, ref), listed once in a record_listing_scope (gate_refs)
+_RECORD_LISTING_CACHE: contextvars.ContextVar[dict[str, list[tuple[str, str]]] | None] = (
+    contextvars.ContextVar("_RECORD_LISTING_CACHE", default=None)
+)
+
+
+class CommitReader:
+    """Commits read from this checkout's object store through one `git cat-file --batch`, started at the first read
+    and again only where the working directory changed (`land` moves into a batch's worktree) (#5747)."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen[bytes] | None = None
+        self.cwd = ""
+
+    def read(self, commit: str) -> str | None:
+        """The commit object's text, as `git cat-file commit` prints it; None where the store lacks it or it is no
+        commit. A commit fetched after the process started is found, since git looks again before it says missing."""
+        if self.process is None or self.cwd != os.getcwd():
+            self.close()
+            self.cwd = os.getcwd()
+            self.process = subprocess.Popen(
+                ["git", *SIGNING, "cat-file", "--batch"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        assert self.process.stdin and self.process.stdout
+        try:
+            self.process.stdin.write(f"{commit}^{{commit}}\n".encode())
+            self.process.stdin.flush()
+            # `<oid> commit <size>`, or `<asked> missing`
+            said = self.process.stdout.readline().split()
+            if len(said) != 3 or said[1] != b"commit":
+                if not said:
+                    self.close()  # git ended, so the next read starts another
+                return None
+            return self.process.stdout.read(int(said[2]) + 1)[:-1].decode()
+        except BaseException:
+            self.close()  # an answer left half read would be taken for the next commit's
+            raise
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is not None:
+            with contextlib.suppress(OSError):
+                process.communicate()
+
+
+_COMMIT_READER: contextvars.ContextVar[CommitReader | None] = contextvars.ContextVar(
+    "_COMMIT_READER", default=None
+)
+
+
+@contextlib.contextmanager
+def commit_reader() -> Iterator[CommitReader]:
+    """The CommitReader of the scope around this one, else one of its own that ends with it, so a loop over records
+    (or a whole record_listing_scope) reads them all through one process."""
+    if (outer := _COMMIT_READER.get()) is not None:
+        yield outer
+        return
+    reader = CommitReader()
+    token = _COMMIT_READER.set(reader)
+    try:
+        yield reader
+    finally:
+        _COMMIT_READER.reset(token)
+        reader.close()
+
+
+@contextlib.contextmanager
+def record_listing_scope() -> Iterator[None]:
+    """List origin's gate records once (gate_refs) and read them through one process (commit_reader) in one read-only
+    evaluation (#5583, #5747). Entering starts a fresh cache dict; exiting restores the outer scope so neither
+    `land --wait` poll rounds nor tests leak stale listings."""
+    token = _RECORD_LISTING_CACHE.set({})
+    try:
+        with commit_reader():
+            yield
+    finally:
+        _RECORD_LISTING_CACHE.reset(token)
+
+
+def shared_listing_scope() -> contextlib.AbstractContextManager[None]:
+    """The record_listing_scope already open, else a new one: a gate-record on its own lists origin once too, and one
+    inside `check merge` or `land` reads that evaluation's listing (#5747)."""
+    if _RECORD_LISTING_CACHE.get() is not None:
+        return contextlib.nullcontext()
+    return record_listing_scope()
+
+
+def invalidate_record_listing_cache() -> None:
+    """Clear the active listing of origin's gate records (gate_refs), if any (#5583). Called on every gate-ref write,
+    push or delete, after a wait, and when a listed record can't be fetched, since it may have moved or been deleted."""
+    cache = _RECORD_LISTING_CACHE.get()
+    if cache is not None:
+        cache.clear()
+
+
+def _has_local_commit(commit: str) -> bool:
+    """Whether `commit` is already a commit object in the local git object store (#5583)."""
+    try:
+        with commit_reader() as reader:
+            return reader.read(commit) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def commit_text(commit: str) -> str:
+    """`commit`'s object as `git cat-file commit` prints it, read through commit_reader's process. Raises what that
+    command raises for one the local store lacks."""
+    text = None
+    with contextlib.suppress(OSError), commit_reader() as reader:
+        text = reader.read(commit)
+    return git("cat-file", "commit", commit) if text is None else text
+
+
+def _fetch_records(refs: Sequence[str]) -> None:
+    """Fetch origin's record `refs` in one `git fetch`. A failure clears the listing they came from, so the next reader
+    lists origin again."""
+    try:
+        git(
+            "fetch",
+            "-q",
+            "--no-tags",
+            forge(),
+            *(f"+{ref}:refs/loop/records/{ref.rsplit('/', 1)[1]}" for ref in refs),
+        )
+    except (subprocess.CalledProcessError, OSError):
+        invalidate_record_listing_cache()
+        raise
+
+
+def _fetch_missing_records(listed: Sequence[tuple[str, str]]) -> None:
+    """Batch-fetch any `(commit, ref)` record commits not yet in the local git object store (#5583)."""
+    with commit_reader():
+        missing = [ref for commit, ref in listed if not _has_local_commit(commit)]
+    for start in range(0, len(missing), FETCH_BATCH_SIZE):
+        _fetch_records(missing[start : start + FETCH_BATCH_SIZE])
+
+
+def gate_refs(*tails: str) -> list[tuple[str, str]]:
+    """Origin's refs whose name under refs/loop/gate/ or as a `loop-gate/` branch matches one of the globs `tails`, as
+    (commit, ref). In a record_listing_scope every such ref is listed at the first call and the rest read that list
+    (#5747); outside one, the matching refs alone are asked for. Raises what `ls-remote` raises, and caches no failure."""
+    remote, forms = forge(), (RECORD_REF, RECORD_BRANCH)
+    cache = _RECORD_LISTING_CACHE.get()
+    if cache is not None and remote in cache:
+        every = cache[remote]
+    else:
+        asked = tails if cache is None else ("*",)
+        out = git("ls-remote", remote, *(form.format(tail) for tail in asked for form in forms))
+        every = [(commit, ref) for ref, commit in sha_by_ref_of(out).items()]
+        if cache is None:
+            return every
+        cache[remote] = every
+    patterns = [form.format(tail) for tail in tails for form in forms]
+    return [
+        (commit, ref)
+        for commit, ref in every
+        if any(fnmatch.fnmatchcase(ref, pattern) for pattern in patterns)
+    ]
+
+
 def record_listing(*tails: str) -> list[tuple[str, str]]:
     """Origin's records whose name matches one of the globs `tails` (`<tree>-*`, `*-<key>`), under refs/loop/gate/
     and as `loop-gate/` branches, as (commit, ref); a name held under both forms is listed once, as refs/loop/gate/.
     Raises what `ls-remote` raises."""
     found: dict[str, tuple[str, str]] = {}
-    patterns = [form.format(tail) for tail in tails for form in (RECORD_REF, RECORD_BRANCH)]
-    out = git("ls-remote", forge(), *patterns)
-    for line in out.splitlines():
-        commit, _, ref = line.partition("\t")
+    for commit, ref in gate_refs(*tails):
         name = ref.rsplit("/", 1)[-1]
         if not RECORD_NAME.fullmatch(name):
             continue
@@ -2476,10 +3112,14 @@ def reruns(held: str) -> list[tuple[str, str]]:
     --rerun` writes. Who pushed it is rerun_gap's question, not this one's. origin unreadable: none."""
     found = []
     try:
-        for commit, ref in record_listing(f"{held}-*"):
-            name = ref.rsplit("/", 1)[1]
-            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{name}")
-            header, _, message = git("cat-file", "commit", commit).partition("\n\n")
+        listed = record_listing(f"{held}-*")
+        if not listed:
+            return []
+        _fetch_missing_records(listed)
+        with commit_reader():
+            texts = [(ref, commit, commit_text(commit)) for commit, ref in listed]
+        for ref, commit, text in texts:
+            header, _, message = text.partition("\n\n")
             fields = [line.split(" ", 1) for line in header.splitlines()]
             parents = [value for key, value in fields if key == "parent"]
             lines = message.splitlines()
@@ -2742,6 +3382,12 @@ def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = Fa
     if (verdict := judged(pull, loop)) and verdict in why:
         body = f"{flagged_note(loop)}, since {why}. A later pass that says `Scope: full` and `Risk: low` takes it off.\n"
         failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
+    elif why == one_way(pull):
+        body = (
+            f"{flagged_note(loop)}, since {why}. It comes off once the PR's `Door:` and the newest verifier report's"
+            " no longer say `one-way`.\n"
+        )
+        failed = f"{where}: could not comment why the gate added `{tag}`, so it stays until a person removes it"
     else:
         body = f"`{tag}` added, since {why}.\n"
         failed = f"{where}: could not comment why `{tag}` was added ({why})"
@@ -2884,11 +3530,16 @@ def boarded(
             return []
         except (ValueError, LookupError, TypeError, OSError, subprocess.CalledProcessError) as exc:
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
-    # a Low PR has no label, so the verifier's line is what still shows its risk
-    shows = f"`{flagged_label(loop)}` label" if option == "High" else "verifier's `Risk:` line"
+    # a Low PR has no label, so the verifier's line is what still shows its risk, beside the field's old value (#1079)
+    old = ""
+    if option != "High" and repo is not None:
+        old = f", which still shows `{said}`" if said else ", which stays unset"
+    present = [name for name in level_labels(loop) if name in names(pull)]
+    shown_label = present[-1] if present else flagged_label(loop)
+    shows = f"`{shown_label}` label" if option == "High" else "verifier's `Risk:` line"
     return [
         (
-            f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}); the"
+            f"PR #{pull['number']}: could not set the board's `{BOARD_RISK}` field to `{option}` ({why}){old}; the"
             f" {shows} alone shows the risk"
         )
     ]
@@ -2961,9 +3612,13 @@ def unflag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     except subprocess.CalledProcessError as exc:
         return [f"{where}: could not remove `{tag}` ({(exc.stderr or '').strip() or exc})"]
     pull["labels"] = unlabelled["labels"]
-    return [
-        f"{where}: removed the `{tag}` the gate added, since the verifier now judges the risk low"
-    ]
+    flags = [note["body"] for note in notes(pull) if note["body"].startswith(flagged_note(loop))]
+    why = (
+        f"nothing says `{DOOR}: one-way` any more"
+        if f"`{DOOR}:" in flags[-1]
+        else "the verifier now judges the risk low"
+    )
+    return [f"{where}: removed the `{tag}` the gate added, since {why}"]
 
 
 def hold_verb(number: int, release: bool = False, why: str = "") -> int:
@@ -3008,7 +3663,7 @@ def hold_verb(number: int, release: bool = False, why: str = "") -> int:
 
 # issue_lint's settings where .gatekeeper.yml leaves them unset (policy.md, `issue_lint`)
 ISSUE_LINT_DEFAULTS: dict[str, Any] = {
-    "mode": "off",
+    "mode": "warn",
     "exempt_kinds": [],
     "exempt_labels": [],
     "require_after_merge": True,
@@ -3026,6 +3681,29 @@ def issue_lint_settings(loop: str | None) -> dict[str, Any]:
     return (
         ISSUE_LINT_DEFAULTS | found.get("issue_lint", {}) | {"require_signoff": "signoff" in found}
     )
+
+
+HYGIENE_DEFAULTS: dict[str, Any] = {
+    "triage_inbox": [],
+    "triage_inbox_label": "triage:inbox",
+    "goals": [],
+    "sub_issue_warn_at": 55,
+    "sub_issue_rollover_at": 90,
+    "stale_issue_days": 30,
+    "stale_draft_days": 14,
+    "report_issue": None,
+    "measurements_file": None,
+    "wake_command": None,
+    "restart_command": None,
+    "team_sessions": None,
+    "teams": [],
+}
+
+
+def hygiene_settings(loop: str | None) -> dict[str, Any]:
+    """.gatekeeper.yml's `hygiene` with each unset key at its default (#5777, #5778)."""
+    found = settings(loop)
+    return HYGIENE_DEFAULTS | found.get("hygiene", {})
 
 
 def lint_issue(args: argparse.Namespace) -> int:
@@ -3084,7 +3762,8 @@ def lint_issue(args: argparse.Namespace) -> int:
         )
         print(f"lint-issue {said} ({result.stage}): {state}")
     if args.post_comment and node is not None:
-        done = lint_sticky(args.number, node, result, digest)
+        body = issue_lint.format_comment(result, digest)
+        done = lint_sticky(args.number, node, issue_lint, body, bool(result.violations))
         print(
             f"lint-issue {said}: sticky comment {done}",
             file=sys.stderr if args.json else sys.stdout,
@@ -3125,6 +3804,7 @@ def lint_node(
     labels: list[str] | None = None,
     *,
     policy: dict[str, Any],
+    fail_open_visibility: bool = False,
     **options: Any,
 ) -> Any:
     """issue_lint.lint on an issue as the tracker port reads it (its title, body, labels and comments; `title` and
@@ -3136,7 +3816,14 @@ def lint_node(
     if created is not None and since is not None and created < since:
         options["exempt"] = f"since:{policy['since']}"
     elif policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
-        policy = policy | {"public_repo_hygiene": repo_settings().get("private") is False}
+        if fail_open_visibility:
+            try:
+                is_public = repo_settings().get("private") is False
+            except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+                is_public = False
+        else:
+            is_public = repo_settings().get("private") is False
+        policy = policy | {"public_repo_hygiene": is_public}
     return issue_lint.lint(
         str(node.get("title") or "") if title is None else title,
         node.get("body") or "",
@@ -3160,7 +3847,13 @@ def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | Non
     found: list[str] = []
     for issue in issues:
         where = f"#{issue['number']}"
-        result = lint_node(issue, policy=policy, stage="spec", tracker_labels=known)
+        result = lint_node(
+            issue,
+            policy=policy,
+            fail_open_visibility=policy["mode"] == "warn",
+            stage="spec",
+            tracker_labels=known,
+        )
         if (result.exempt or "").startswith("since:"):
             print(
                 f"{where}: issue_lint grandfathers it: created {issue.get('createdAt')}, before"
@@ -3168,12 +3861,10 @@ def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | Non
                 file=sys.stderr,
             )
             continue
-        refused = []
-        for line in issue_lint.report_lines(result):
-            if policy["mode"] == "enforce" and line.startswith(f"{issue_lint.ERROR} "):
-                refused.append(f"{where}: issue_lint {line}")
-            else:
-                print(f"{where}: issue_lint {line}", file=sys.stderr)
+        held, noted = lint_core.gated(result, policy["mode"])
+        for violation in noted:
+            print(f"{where}: issue_lint {lint_core.line_of(violation)}", file=sys.stderr)
+        refused = [f"{where}: issue_lint {lint_core.line_of(violation)}" for violation in held]
         if refused:
             recheck = (
                 f"{where}: fix each issue_lint error in its spec, then `gatekeeper.py lint-issue {issue['number']}`"
@@ -3183,22 +3874,93 @@ def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | Non
     return found
 
 
-def lint_sticky(number: int, node: dict[str, Any], result: Any, digest: str) -> str:
-    """Keep lint-issue's one sticky comment (issue_lint.STICKY) on the issue: posted when it has none and the lint
-    found something, edited in place when its text changed (a clean pass included, once the violations clear), left
-    alone when it says the same; what was done."""
-    body = issue_lint.format_comment(result, digest)
-    found = [note for note in notes(node) if issue_lint.is_sticky(note.get("body") or "")]
+def lint_sticky(number: int, node: dict[str, Any], linter: Any, body: str, dirty: bool) -> str:
+    """Keep one sticky comment of a linter (issue_lint, pr_lint: its is_sticky finds it) on the item: posted when it
+    has none and the lint found something (`dirty`), edited in place when its text changed (a clean pass included, once
+    the violations clear), left alone when it says the same; what was done."""
+    found = [note for note in notes(node) if linter.is_sticky(note.get("body") or "")]
     if found:
         # as stored: CRLF, a banner a tool added, or public()'s masking changes no text this would post
-        if issue_lint.strip_banner(found[-1].get("body") or "").strip() == public(body).strip():
+        if lint_core.strip_banner(found[-1].get("body") or "").strip() == public(body).strip():
             return "unchanged"
         edit_comment(number, found[-1]["id"], body)
         return "updated"
-    if not result.violations:
+    if not dirty:
         return "not posted (clean)"
     comment(number, body)
     return "posted"
+
+
+def lint_pr(args: argparse.Namespace) -> int:
+    """`lint-pr`: lint a PR's text (its number, read through the forge port, under its base's policy) or a body (--file,
+    --stdin) with pr_lint.py, by the function `check merge` and `land` ask (pr_text), one line per violation, or a JSON
+    document with --json. --post-comment keeps one sticky comment on the PR (lint_sticky). Exit 1 on what the gate
+    would refuse under `pr_lint.mode`, or on any violation under --strict; 0 otherwise. An exempt PR owes this verb
+    nothing, though the merge still asks its evidence. A body outside a checkout is linted under the defaults."""
+    if sum((args.number is not None, args.file is not None, args.stdin)) != 1:
+        raise Refused("lint-pr takes one of a PR number, --file <path> or --stdin")
+    if args.post_comment and args.number is None:
+        raise Refused("lint-pr --post-comment needs a PR number: a file has no PR to comment on")
+    pull: dict[str, Any] | None = None
+    if args.number is None:
+        loop = None
+        try:
+            toplevel()
+        except Refused:
+            pass  # no checkout: the defaults
+        else:
+            loop = project()[1]
+        text = Path(args.file).read_text() if args.file is not None else sys.stdin.read()
+        off = pr_lint_settings(loop)["mode"] == "off"
+        result = pr_lint.lint(
+            text,
+            exempt="`pr_lint.mode` is `off`" if off else None,
+            evidence=not off,
+            deviations=not spec_exempt(loop),
+        )
+        item: Any = args.file if args.file is not None else "-"
+        said = str(item)
+    else:
+        one_repo()
+        pull = pull_request(args.number)
+        with policy_from(pull["baseRefName"]):
+            loop = project()[1]
+            exempt = pr_lint_exempt(pull, loop) is not None
+            issues = [] if exempt else closing_issues(pull)
+            waived = (
+                {"evidence"} if exempt else text_waivers(pull, loop, write=False, issues=issues)
+            )
+            result = pr_text(pull, loop, waived, issues=issues)
+        item, said = args.number, f"#{args.number}"
+    if args.json:
+        print(json.dumps(pr_lint.payload(result, item), indent=2))
+    else:
+        for line in lint_core.report_lines(result):
+            print(line)
+        state = f"{len(result.errors)} error(s), {len(result.warnings)} warning(s)"
+        print(f"lint-pr {said}: {f'exempt ({result.exempt})' if result.exempt else state}")
+    if args.post_comment and pull is not None:
+        body = pr_lint.format_comment(result)
+        done = lint_sticky(args.number, pull, pr_lint, body, bool(result.violations))
+        print(
+            f"lint-pr {said}: sticky comment {done}", file=sys.stderr if args.json else sys.stdout
+        )
+    refused, _ = lint_core.gated(result, pr_lint_settings(loop)["mode"], always=(pr_lint.EVIDENCE,))
+    return 1 if refused or (args.strict and result.violations) else 0
+
+
+def text_waivers(
+    pull: dict[str, Any],
+    loop: str | None,
+    *,
+    write: bool,
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> set[str]:
+    """What the PR owes no proof of before its verifier runs (`check ready`, lint-pr): an incubating PR's waivers and its
+    bot lane's. Without `write`, no approval record is written on the way."""
+    loaded = list(closing_issues(pull) if issues is None else issues)
+    adopted = adopting(loaded, loop, record=write)
+    return incubation(pull, adopted, loop)[0] | bot_waives(pull, loop)
 
 
 def graduate(epic: int, pr: int) -> int:
@@ -3414,6 +4176,15 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
+def _has_refused_status(lines: Iterable[str]) -> bool:
+    """Whether any `Status:` line in `lines` has a value other than `approved` (#5420)."""
+    for line in lines:
+        key, sep, value = line.partition(":")
+        if sep and key.strip().lower() == "status" and value.strip().lower() != "approved":
+            return True
+    return False
+
+
 def record_lines(body: str, *headings: str) -> list[str]:
     """A record's lines as a parser reads them, from the one of `headings` it opens with; none for any other comment.
     At most one line may stand atop the heading: VOICED's, or a plain sentence (LEADING), whose words decide nothing
@@ -3421,18 +4192,25 @@ def record_lines(body: str, *headings: str) -> list[str]:
     what stands between them: longer prose that folds a record quotes it."""
     lines = machine(body).strip().splitlines()
     if lines and lines[0].strip() not in headings:
-        if lines[0].strip() not in VOICED.values():
-            folded = machine(body) != body
-            top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
-            if len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
+        folded = machine(body) != body
+        top = body.split("<details>")[0].strip().splitlines() if folded else lines[:1]
+        if lines[0].strip() in VOICED.values():
+            if folded and (
+                len(top) > 2 or (len(top) == 2 and not LEADING.fullmatch(top[1].strip()))
+            ):
                 return []
+        elif len(top) > 2 or not all(LEADING.fullmatch(line.strip()) for line in top):
+            return []
         lines = lines[1:]
     return lines if lines and lines[0].strip() in headings else []
 
 
 def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
-    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment, or for an `Approved:`
+    record whose `Status:` field is present and not `approved` (#5420)."""
     if not (lines := record_lines(body, f"{kind}: {point}")):
+        return None
+    if kind == "Approved" and _has_refused_status(lines[1:]):
         return None
     return {
         key.strip().lower(): value.strip()
@@ -3638,14 +4416,15 @@ def row_gap(
 
 
 def policy_covers(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> bool:
-    """Whether `spec.auto` approves the issue's spec: `true` where spec_hold() finds nothing that leaves it to the
-    owner, or a kind it names (spec_policy) where the rating doesn't (spec_owned)."""
-    return bool(
-        spec_auto(loop)
-        and spec_hold(pull, issue, loop) is None
-        or spec_policy(issue, spec_kinds(loop))
-        and spec_owned(pull, issue, loop) is None
-    )
+    """Whether the policy approves the issue's spec (spec_grants): `auto` where spec_hold() finds nothing that leaves it
+    to the owner, or a kind a list names (spec_listed) where the rating doesn't (spec_owned)."""
+    if not spec_policed(loop):
+        return False
+    grants = spec_grants(pull, issue, loop)
+    if all(grant is True for grant in grants):
+        return spec_hold(pull, issue, loop) is None
+    held = spec_hold if any(grant is True for grant in grants) else spec_owned
+    return spec_listed(issue, grants) and held(pull, issue, loop) is None
 
 
 ROW_COVERED = ": covered by #"
@@ -3764,25 +4543,29 @@ def holds(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) 
     if spec_exempt(loop):  # no spec is anyone's to approve (proofs)
         return []
     credited = credits(pull, issues, loop)
-    issues = [issue for issue in issues if issue["number"] not in credited]
-    if not spec_auto(loop):
-        kinds = spec_kinds(loop)
-        return list(credited.values()) + [
-            f"#{issue['number']}: its spec is the owner's to approve, though `spec.auto` names its kind, since {why}"
-            + spec_state(pull, issue, loop)
-            for issue in issues
-            if kinds
-            and not any(label.startswith("wayfinder:") for label in names(issue))
-            and (why := spec_owned(pull, issue, loop))
-            and spec_policy(issue, kinds)
-        ]
-    return list(credited.values()) + [
-        f"#{issue['number']}: its spec is the owner's to approve under `spec.auto: true`, since {why}"
-        + spec_state(pull, issue, loop)
-        for issue in issues
-        if not any(label.startswith("wayfinder:") for label in names(issue))
-        and (why := spec_hold(pull, issue, loop))
-    ]
+    lines = list(credited.values())
+    if not spec_policed(loop):
+        return lines
+    for issue in issues:
+        if issue["number"] in credited or any(
+            label.startswith("wayfinder:") for label in names(issue)
+        ):
+            continue
+        grants = spec_grants(pull, issue, loop)
+        if all(grant is True for grant in grants):
+            said = " under `spec.auto: true`"
+            why = spec_hold(pull, issue, loop)
+        else:
+            said = ", though `spec.auto` names its kind"
+            held = spec_hold if any(grant is True for grant in grants) else spec_owned
+            why = held(pull, issue, loop)
+            why = why if why and spec_listed(issue, grants) else None
+        if why:
+            lines.append(
+                f"#{issue['number']}: its spec is the owner's to approve{said}, since {why}"
+                + spec_state(pull, issue, loop)
+            )
+    return lines
 
 
 def missing_holds(lines: list[str]) -> list[str]:
@@ -3989,32 +4772,215 @@ def problems(issues: list[dict[str, Any]], kinds: dict[str, set[str]] | None) ->
 IMPL = re.compile(r"^[ \t]*Impl:[^\n]*", re.MULTILINE)
 
 
-def no_evidence(pull: dict[str, Any]) -> list[str]:
-    """A line when the PR's body has no `## Evidence` section with content: `check merge`'s proof and `check ready`'s."""
-    if section(pull["body"] or "", "Evidence").strip():
+# pr_lint's settings where .gatekeeper.yml leaves them unset (policy.md, `pr_lint`)
+PR_LINT_DEFAULTS: dict[str, Any] = {
+    "mode": "enforce",
+    # None: every bot's PR is exempt; a list exempts only the bots it names
+    "exempt_bots": None,
+}
+
+
+def pr_lint_settings(loop: str | None) -> dict[str, Any]:
+    """.gatekeeper.yml's `pr_lint` with each unset key at its default."""
+    return PR_LINT_DEFAULTS | settings(loop).get("pr_lint", {})
+
+
+def branch_lane(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
+    """The `bot_lanes` section with a `branch` whose prefix the PR's own-repository branch has and whose `paths` cover
+    every path it touches (touched(): a moved file's old name too), or None: automation that opens its PRs under a
+    person's login. Unlike laning(), which exempts from review, it proves nothing of the commits or a tag's bytes, which
+    takes minutes: it only says that no person wrote the PR's text."""
+    files = touched(pull)
+    if pull["isCrossRepository"] or not files:
+        return None
+    return next(
+        (
+            bot
+            for bot in bot_lanes_of(loop)
+            if "branch" in bot
+            and pull["headRefName"].startswith(bot["branch"])
+            and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
+        ),
+        None,
+    )
+
+
+def pr_lint_exempt(pull: dict[str, Any], loop: str | None) -> str | None:
+    """Why the PR's text is held to no `pr_lint` rule, or None: the mode is `off`, a bot opened it (`exempt_bots`), or
+    it is a `bot_lanes` branch's (branch_lane)."""
+    policy = pr_lint_settings(loop)
+    if policy["mode"] == "off":
+        return "`pr_lint.mode` is `off`"
+    author = pull.get("author") or {}
+    if is_bot(author):
+        login = str(author.get("login") or "").removesuffix("[bot]").lower()
+        listed = policy["exempt_bots"]
+        if listed is None or login in {name.removesuffix("[bot]").lower() for name in listed}:
+            return f"`{login}` is a bot"
+    if (lane := branch_lane(pull, loop)) is not None:
+        return f"the bot lane `{lane['login']}` names it"
+    return None
+
+
+_HYGIENE_MODULE: ModuleType | None = None
+
+
+def _hygiene() -> ModuleType:
+    """Load sibling `hygiene_report.py` lazily to avoid circular import at startup."""
+    global _HYGIENE_MODULE
+    if _HYGIENE_MODULE is None:
+        _HYGIENE_MODULE = sibling("hygiene_report")
+    return _HYGIENE_MODULE
+
+
+def _hygiene_issue(issue: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a gatekeeper GraphQL issue node for `hygiene_report.check_closing_issue_parent`."""
+    parent = issue.get("parent")
+    issue_type = issue.get("issueType")
+    return {
+        "number": issue["number"],
+        "labels": sorted(names(issue)),
+        "issue_type": issue_type.get("name") if isinstance(issue_type, dict) else None,
+        "parent_number": parent["number"] if isinstance(parent, dict) else None,
+    }
+
+
+def closing_parent_gaps(
+    pull: dict[str, Any], issues: Sequence[dict[str, Any]], loop: str | None
+) -> list[str]:
+    """One violation message per closing issue lacking a native parent (or hierarchy root), via hygiene_report.
+
+    Only issues the PR actually closes (`Closes`/`Fixes`/`Resolves` or GitHub's own closing references) are checked;
+    `Part of #n` and `Implements #n` links do not close the issue and are excluded.
+    """
+    kinds = links(pull.get("body") or "")
+    closing = [issue for issue in issues if kinds.get(issue["number"], CLOSES) == CLOSES]
+    if not closing:
         return []
-    return [f"PR #{pull['number']}: its body has no `## Evidence` section with content"]
+    hr = _hygiene()
+    cfg = hygiene_settings(loop)
+    inbox_label = str(cfg.get("triage_inbox_label") or "triage:inbox")
+    configured_inboxes = hr._parse_issue_numbers(cfg.get("triage_inbox") or ())
+    configured_goals = hr._parse_issue_numbers(cfg.get("goals") or ())
+    gaps: list[str] = []
+    for item in closing:
+        msg = hr.check_closing_issue_parent(
+            _hygiene_issue(item),
+            inbox_label=inbox_label,
+            configured_inboxes=configured_inboxes,
+            configured_goals=configured_goals,
+        )
+        if msg is not None:
+            gaps.append(msg)
+    return gaps
+
+
+def pr_text(
+    pull: dict[str, Any],
+    loop: str | None,
+    waived: set[str],
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> Any:
+    """pr_lint.lint on a PR as the forge port reads it, the one reading of a PR body's fields: lint-pr, `check ready`,
+    `check merge` and `land` all ask here. `waived` is what the PR owes no proof of (incubation, bot_waives); a base
+    whose specs need no approval (spec_exempt) has none to deviate from."""
+    exempt = pr_lint_exempt(pull, loop)
+    parent_gaps: list[str] = []
+    if exempt is None:
+        loaded = closing_issues(pull) if issues is None else issues
+        parent_gaps = closing_parent_gaps(pull, loaded, loop)
+    return pr_lint.lint(
+        pull.get("body"),
+        exempt=exempt,
+        evidence="evidence" not in waived,
+        deviations=not spec_exempt(loop),
+        parent_gaps=parent_gaps,
+    )
+
+
+def pr_text_gaps(
+    pull: dict[str, Any],
+    loop: str | None,
+    waived: set[str],
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> list[str]:
+    """One line per pr_text() violation that holds the PR, under the base's `pr_lint.mode`, the rest on stderr. The
+    evidence is held whatever the mode or exemption, as it was before the linter."""
+    refused, noted = lint_core.gated(
+        pr_text(pull, loop, waived, issues=issues),
+        pr_lint_settings(loop)["mode"],
+        always=(pr_lint.EVIDENCE,),
+    )
+    for violation in noted:
+        print(f"PR #{pull['number']}: pr_lint {lint_core.line_of(violation)}", file=sys.stderr)
+    return [f"PR #{pull['number']}: {violation.message}" for violation in refused]
+
+
+def demo_blob_exists(repo: str, sha: str, path: str) -> bool:
+    """Whether `path` is a file at commit `sha` of `repo`, via one GitHub contents API call."""
+    encoded = urllib.parse.quote(urllib.parse.unquote(path), safe="")
+    try:
+        body = github.gh(
+            "api",
+            "-H",
+            "Accept: application/vnd.github.object+json",
+            f"repos/{repo}/contents/{encoded}?ref={sha}",
+        )
+    except subprocess.CalledProcessError as exc:
+        err = exc.stderr or ""
+        if "HTTP 404" in err or "Not Found" in err or "No commit found" in err:
+            return False
+        raise
+    found = json.loads(body)
+    return isinstance(found, dict) and found.get("type") == "file"
 
 
 def demo_form(pull: dict[str, Any]) -> list[str]:
     """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
-    screenshot (a release asset, any URL but a user-attachments one) instead of embedding it, or embeds none; a PR
-    with no demo has none. A stranger's demo neither holds nor clears the merge."""
+    screenshot instead of embedding it, embeds none, or references a blob link that does not exist at that commit;
+    a PR with no demo has none. Embedded is a user-attachments URL, or the form `demo.sh` posts from a cloud session,
+    where nothing can be attached: a GIF, PNG or JPG of the PR's own repo at a commit sha, `blob/<sha>/<file>?raw=true`.
+    A stranger's demo neither holds nor clears the merge."""
     shown = lambda note: not note.get("isMinimized") and trusted(pull, note)
     demo = headed(pull, "## Demo", shown) if "comments" in pull else None
     if demo is None:
         return []
-    urls = URL.findall(demo["body"])
-    linked = [url for url in urls if not url.startswith(ATTACHMENT)]
-    if not linked and urls:
-        return []
-    what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
-    return [
-        (
-            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
-            " `scripts/demo.sh`, which embeds each video or screenshot as an attachment that plays inline"
-        )
-    ]
+    urls = URL.findall(FOOTER.sub("", demo["body"]))
+    repo = pull["baseRepository"]["nameWithOwner"]
+    committed = re.compile(
+        rf"https://github\.com/(?i:{re.escape(repo)})"
+        r"/blob/(?P<sha>[0-9a-f]{40})/(?P<path>[^/?#]+\.(?:gif|png|jpg|jpeg))\?raw=true"
+    )
+    linked: list[str] = []
+    blobs: list[tuple[str, str, str]] = []
+    for url in urls:
+        if url.startswith(ATTACHMENT):
+            continue
+        if match := committed.fullmatch(url):
+            blobs.append((url, match.group("sha"), match.group("path")))
+        else:
+            linked.append(url)
+    if linked or not urls:
+        what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
+        return [
+            (
+                f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
+                " `scripts/demo.sh`, which embeds each video or screenshot inline, as a `https://github.com/user-attachments/`"
+                " attachment or, from a cloud session, a `blob/<commit sha>/<file>.gif|png|jpg|jpeg?raw=true` link to this repo"
+            )
+        ]
+    seen: set[tuple[str, str]] = set()
+    missing: list[str] = []
+    for url, sha, path in blobs:
+        decoded = urllib.parse.unquote(path)
+        if (sha, decoded) in seen:
+            continue
+        seen.add((sha, decoded))
+        if not demo_blob_exists(repo, sha, path):
+            missing.append(
+                f"PR #{pull['number']}: its `## Demo` comment links {url}, but `{decoded}` does not exist at commit `{sha}` in `{repo}`"
+            )
+    return missing
 
 
 def proofs(
@@ -4096,8 +5062,7 @@ def proofs(
     if point != "merge":
         return found
     where = f"PR #{pull['number']}"
-    if "evidence" not in waived:
-        found += no_evidence(pull)
+    found += pr_text_gaps(pull, loop, waived, issues=issues)
     if loop is not None:
         found += linked(pull, issues, loop)
     if not unowed(pull, loop, revert, waived):
@@ -4263,11 +5228,16 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     anyone can review a public repo, and a colleague (or their agent) verifying someone else's PR posts as themself.
     A verifier's newest review on a commit and pass replaces its earlier ones there (kin), since one that parked on a
     question rewrites its verdict in the same pass; a mixed PR's two families both stay. A string names why none can
-    be read."""
+    be read. `Door` is the last `Door:` field of the review's visible part, read by pr_lint's parser (doors)."""
     reviews = pull["reviews"]
     if (reviews.get("totalCount") or 0) > len(reviews["nodes"]):
         return f"has more than {len(reviews['nodes'])} reviews: the gate reads one page"
-    found = [review for review in reviews["nodes"] if PASS.match(review.get("body") or "")]
+    found = [
+        review
+        for review in reviews["nodes"]
+        # a review its author has not submitted is theirs alone to see, and no verdict yet
+        if review.get("state") != "PENDING" and PASS.match(review.get("body") or "")
+    ]
     # the lines read, plus the heading's family
     trusted = {(pull.get("author") or {}).get("login"), viewer() if found else None} - {None}
     others = {(review.get("author") or {}).get("login") for review in found} - trusted - {None}
@@ -4290,6 +5260,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                     if key.strip() in ("VERDICT", "SATISFIED", "Risk", LOGIC, RERUN_LINE)
                 },
                 **({NOT_RUN: "\n".join(unrun)} if (unrun := not_run(review["body"])) else {}),
+                **({DOOR: door} if (door := said_door(review["body"])) is not None else {}),
                 **{
                     key.strip(): value.strip()
                     for key, _, value in (
@@ -4598,6 +5569,40 @@ def tag_source(virtual: str, deployed: str) -> str | None:
     return None
 
 
+def is_skill_license(path: str) -> bool:
+    """Whether `path` is a LICENSE apm copies directly into a vendored skill folder (`.claude/skills/<skill>/LICENSE`)."""
+    found = VENDORED.fullmatch(path)
+    return bool(found and found[1].count("/") == 1 and found[1].endswith("/LICENSE"))
+
+
+REGULAR_MODES = frozenset({"100644", "100755"})
+
+
+def tag_matches(
+    want: str,
+    path: str,
+    blob: str | None,
+    tagged: dict[str, tuple[str, str]],
+    mode: str | None = None,
+) -> bool:
+    """Whether `path` (with blob SHA `blob` and optional git tree `mode`) equals its source `want` in `tagged`
+    (both blob SHA and regular file mode `100644`/`100755`), or the tag's root LICENSE when `path` is a LICENSE apm
+    copied directly into a skill folder and `want` is absent from the tag (#5023)."""
+    if mode is not None and mode not in REGULAR_MODES:
+        return False
+    source = (
+        want
+        if want in tagged
+        else ("LICENSE" if is_skill_license(path) and "LICENSE" in tagged else None)
+    )
+    if source is None:
+        return False
+    want_mode, want_blob = tagged[source]
+    if want_mode not in REGULAR_MODES or want_blob != blob:
+        return False
+    return mode is None or mode == want_mode
+
+
 def harness_word(name: str | None) -> str:
     """The concrete harness (`claude`, `codex`, `agy`) a candidate record entry or verdict heading names by its first
     word (`cc` and `claude-cloud` are Claude Code's, the agent runner's `antigravity-native` agy's), else ''."""
@@ -4799,44 +5804,150 @@ def same_family(
     )
 
 
-def pin_target(pull: dict[str, Any]) -> str | None:
-    """The released pack tag (PACK_TAG of PACK_REPO) the PR pins, when its diff touches only the pin (PIN_FILES) and
-    the pack's vendored skill files, and every vendored file in it equals the tag's byte for byte (by blob SHA, a hash
-    of the bytes; a removed one is one the tag lacks, and one main's own lock lists), and so does every file the head's
-    lock deploys, in the diff or not, with every skill the tag ships deployed and all its files present (deployed_is_tag); else None. The lock at the head names the target: its pack
-    dependency's `resolved_ref`, whose `resolved_commit` must be the tag's commit, with apm.yml pinning that ref; a
-    `resolved_ref` that is a full commit SHA names the release tag at that commit (sha_tag); a
-    vendored file is one either side's lock lists among the pack's `deployed_files`. The tag is read from the pack's
-    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
-    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
-    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
+# why the tag-pin proof under way failed, the first cause first; None for one pack_read() has already said
+PIN_WHY: list[str | None] = []
+
+
+def no_pin(why: str) -> bool:
+    """False, with `why` kept for pin_target() to say: a tag-pin condition that failed (#5650)."""
+    PIN_WHY.append(why)
+    return False
+
+
+def say_no_pin(number: int, why: str) -> None:
+    """One stderr line per PR and failed condition: the refusal that follows names only the missing review. `why`
+    quotes the PR's own files, so the line is one short line of printable characters."""
+    text = " ".join(why.split())
+    line = f"no tag-pin proof for PR #{number}: " + "".join(
+        c if c.isprintable() else "?" for c in text[:300]
+    )
+    if line not in DEPRECATED:
+        DEPRECATED.add(line)
+        print(line, file=sys.stderr)
+
+
+def some_of(found: Iterable[Any]) -> str:
+    """The first three of `found`, sorted, for a diagnostic line. A PR's YAML may hold keys that are no string."""
+    every = sorted(map(str, found))
+    return ", ".join(every[:3]) + (f" and {len(every) - 3} more" if len(every) > 3 else "")
+
+
+def differing(base: dict[Any, Any], head: dict[Any, Any]) -> str:
+    """The keys two mappings don't hold type-strictly alike, for a diagnostic line."""
+    return some_of(
+        k
+        for k in base.keys() | head.keys()
+        if k not in base or k not in head or not _strict_equal(base[k], head[k])
+    )
+
+
+def pack_read(what: str, read: Callable[[], Any]) -> Any:
+    """read(), a read of PACK_REPO that a tag-pin proof needs. One that fails or finds nothing is said once on stderr
+    and then goes on as it would (raised, or None, so no proof): the refusal that follows names only the missing
+    review, never the read behind it (#5626)."""
+
+    def say(why: str) -> None:
+        PIN_WHY.append(None)
+        line = f"no tag-pin proof: reading {what} of {PACK_REPO} failed: {why}"
+        if line not in DEPRECATED:
+            DEPRECATED.add(line)
+            print(line, file=sys.stderr)
+
+    try:
+        found = read()
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError) as exc:
+        say(stderr_of(exc))
+        raise
+    if found is None:
+        say("nothing readable there (absent, truncated, or no access)")
+    return found
+
+
+def _pin_target(pull: dict[str, Any], *, allow_subset: bool = True) -> str | None:
+    """Core tag-pin proof for `pin_target()`. When `allow_subset` is False, any package restricting its skill set via
+    `skills:` or a `<pkg>/skills/<name>` subpath is refused (preserving pre-#5479 full-package semantics outside
+    `verifier: tag-pin` lanes)."""
+    PIN_WHY.clear()
+
+    def refuse(why: str) -> None:
+        no_pin(why)
+
     shaped = touched(pull)
-    if shaped is not None and (
-        not shaped
-        or any(
-            path not in PIN_FILES + MERGED_HOOKS
-            and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
+    if shaped is not None:
+        # most PRs, and one changing nothing: no call beyond the PR node
+        if not shaped:
+            return refuse("the PR changes no file")
+        if other := [
+            path
             for path in shaped
-        )
-    ):
-        return None  # most PRs, and one changing nothing: no call beyond the PR node
+            if path not in PIN_FILES + MERGED_HOOKS
+            and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
+        ]:
+            return refuse(f"non-pack files in the diff: {some_of(other)}")
     try:
         changes = pr_changes(pull["number"])
         total = pull["files"].get("totalCount") or 0
-        head = pinned_pack(file_at(pull["headRefOid"], "apm.lock.yaml"))
-        if head is None or total > len(changes):
-            return None
+        head_lock = file_at(pull["headRefOid"], "apm.lock.yaml")
+        head = pinned_pack(head_lock)
+        if head is None:
+            return refuse(
+                f"the head's apm.lock.yaml has no `engineering` dependency on {PACK_REPO} with a"
+                " resolved_ref and resolved_commit"
+            )
+        if total > len(changes):
+            return refuse(f"the PR's {total} files are more than the {len(changes)} read")
         ref, commit, packages, deployed = head
         tag = sha_tag(ref) if COMMIT_SHA.fullmatch(ref) else ref
         if tag is None or not PACK_TAG.fullmatch(tag):
+            return refuse(f"the lock's resolved_ref {ref} names no released tag of {PACK_REPO}")
+        head_manifest = file_at(pull["headRefOid"], "apm.yml")
+        if head_manifest is None or not pins(head_manifest, ref):
+            return refuse(
+                f"apm.yml vs apm.lock.yaml pin mismatch: the head's apm.yml does not pin `engineering` at {ref}"
+            )
+        base_manifest = file_at(pull["baseRefOid"], "apm.yml")
+        head_selected = selected_skills(head_manifest)
+        has_subset = any(wanted is not None for wanted in head_selected.values())
+        if has_subset and not allow_subset:
+            return refuse(
+                "subset selection mismatch: only a `verifier: tag-pin` lane takes a subset"
+            )
+        if base_manifest is not None:
+            base_selected = selected_skills(base_manifest)
+            if base_selected != head_selected:
+                # skill or package selection changed; not a pure pin bump (#5479)
+                return refuse(
+                    "subset selection mismatch: apm.yml selects other packages or skills than the base's in "
+                    + differing(base_selected, head_selected)
+                )
+            selected: dict[str, set[str] | None] | None = base_selected
+        elif has_subset:
+            # subset selection requires a base apm.yml proving it was already selected (#5479)
+            return refuse(
+                "subset selection mismatch: the base has no apm.yml selecting that subset"
+            )
+        else:
+            selected = None
+        if not set(head_selected).issubset(packages):
+            return refuse(
+                f"apm.yml selects {some_of(set(head_selected) - set(packages))}, which the head's apm.lock.yaml"
+                f" does not resolve at commit {commit}"
+            )
+        base_lock = file_at(pull["baseRefOid"], "apm.lock.yaml")
+        base = pinned_pack(base_lock)
+        base_pack_packages, base_all_deployed = _all_pack_lock_entries(base_lock)
+        if not set(packages).issubset(set(head_selected) | base_pack_packages):
+            added = set(packages) - set(head_selected) - base_pack_packages
+            return refuse(f"apm.lock.yaml adds {some_of(added)}, which apm.yml does not select")
+        if not _manifest_only_bumps_pack(base_manifest, head_manifest, ref, tag):
             return None
-        if not pins(file_at(pull["headRefOid"], "apm.yml"), ref):
-            return None
-        base = pinned_pack(file_at(pull["baseRefOid"], "apm.lock.yaml"))
-        released = tag_tree(PACK_REPO, tag)
+        released = pack_read(f"tag {tag}", lambda: tag_tree(PACK_REPO, tag))
         placed = tree(
             pull["headRefOid"]
         )  # one read of the head's tree, for deployed_is_tag() below
+        base_placed = tree(
+            pull["baseRefOid"]
+        )  # base tree, so uncommitted packs absent from both are skipped (#5024)
     except (
         subprocess.CalledProcessError,
         OSError,
@@ -4844,35 +5955,68 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         KeyError,
         TypeError,
         yaml.YAMLError,
+    ) as exc:
+        return refuse(f"reading the PR's pin failed: {stderr_of(exc)}")
+    if released is None:
+        return None  # pack_read() said why
+    if placed is None or base_placed is None:
+        return refuse(
+            f"the {'head' if placed is None else 'base'}'s tree could not be read in full"
+        )
+    if released[0].lower() != str(commit).lower():
+        return refuse(
+            f"the lock's resolved_commit {commit} is not tag {tag}'s commit {released[0]}"
+        )
+    files = released[1]
+    if not deployed_is_tag(
+        deployed,
+        packages,
+        files,
+        placed,
+        base_placed,
+        selected=selected,
+        base_deployed=base_all_deployed or None,
     ):
         return None
-    if released is None or placed is None or released[0].lower() != str(commit).lower():
-        return None
-    files = released[1]
-    if not deployed_is_tag(deployed, packages, files, placed):
-        return None
+    try:
+        if not _lock_only_bumps_pack(
+            base_lock, head_lock or "", commit, ref, tag, files, set(head_selected)
+        ):
+            return None
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        yaml.YAMLError,
+    ) as exc:
+        return refuse(f"reading the lockfiles failed: {stderr_of(exc)}")
     merged = [change for change in changes if change["filename"] in MERGED_HOOKS]
     if merged:
         # a package main's lock lists still counts: a release that retires one may take its hooks out, and a head
         # can't drop hooks the tag still ships by dropping their package from its lock
         shipping = dict.fromkeys([*packages, *(base[2] if base else ())])
         # a removed or renamed one, or a symlink, is no merge apm made
-        if any(
-            change.get("status") not in ("added", "modified")
-            or placed.get(change["filename"], ("",))[0] != "100644"
-            for change in merged
-        ) or not merged_hooks_are_tag(
+        for change in merged:
+            if (
+                change.get("status") not in ("added", "modified")
+                or placed.get(change["filename"], ("",))[0] != "100644"
+            ):
+                return refuse(f"{change['filename']} is removed, renamed or no regular file")
+        if not merged_hooks_are_tag(
             pull["baseRefOid"], pull["headRefOid"], list(shipping), released[0], files
         ):
             return None
-    owned = {
+    base_owned = {
         path: v for v, path in (base[3] if base else ())
     }  # main's lock alone controls what a PR may remove
-    # deployed path -> the package folder (virtual_path) that ships it; the head's package wins a skill that moved
-    vendored = owned | {path: v for v, path in deployed}
+    head_owned = {
+        path: v for v, path in deployed
+    }  # head's verified selected deployment alone controls what a PR may add, modify, or rename onto
 
     def source(path: str, removed: bool = False) -> str | None:
-        virtual = (owned if removed else vendored).get(path)
+        virtual = (base_owned if removed else head_owned).get(path)
         return tag_source(virtual, path) if virtual else None
 
     for change in changes:
@@ -4880,17 +6024,59 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         # a rename removes its old path, which must be a vendored file the tag lacks (a pin file is none)
         old = change.get("previous_filename")
         if old and status == "renamed" and ((was := source(old, True)) is None or was in files):
-            return None
-        if path in PIN_FILES + MERGED_HOOKS:
+            return refuse(
+                f"{old} is renamed away, and it is no vendored file that tag {tag} dropped"
+            )
+        if path in PIN_FILES:
+            if status not in ("added", "modified"):
+                return refuse(f"pin file {path} is {status}")
+            if path in placed and placed[path][0] not in REGULAR_MODES:
+                return refuse(f"pin file {path} is no regular file")
+            continue
+        if path in MERGED_HOOKS:
             continue
         if (want := source(path, status == "removed")) is None:
-            return None
+            return refuse(f"the lock deploys no pack file at {path}")
         if status == "removed":
             if want in files:
-                return None
-        elif want not in files or files[want][1] != change.get("sha"):
-            return None
+                return refuse(f"{path} is removed, but tag {tag} still ships {want}")
+        elif status in ("added", "modified", "renamed"):
+            entry = placed.get(path)
+            if (
+                entry is None
+                or entry[1] != change.get("sha")
+                or not tag_matches(want, path, change.get("sha"), files, mode=entry[0])
+            ):
+                return refuse(
+                    f"file hash mismatch: {path} is not tag {tag}'s {want}, byte and mode"
+                )
+        else:
+            return refuse(f"{path} has status {status}")
     return tag
+
+
+def pin_target(pull: dict[str, Any]) -> str | None:
+    """The released pack tag (PACK_TAG of PACK_REPO) the PR pins, when its diff touches only the pin (PIN_FILES) and
+    the pack's vendored skill/hook files, `apm.yml` and `apm.lock.yaml` contain no duplicate YAML keys and change only
+    the bumped `PACK_REPO` pin entries, every package selected in `apm.yml` is resolved at the tag's commit in the head
+    lock, every vendored file in the diff matches the tag's blob SHA and regular git mode (removals allowed only for
+    base-lock-owned paths absent from the tag; additions/modifications/renames allowed only for verified selected head
+    deployments), and every file the head lock deploys matches the tag with full-package or unchanged base-selected
+    subset completeness (deployed_is_tag); else None. The lock at the head names the target: its pack dependency's
+    `resolved_ref`, whose `resolved_commit` must be the tag's commit, with `apm.yml` pinning that ref; a `resolved_ref`
+    that is a full commit SHA names the release tag at that commit (sha_tag). The tag is read from the pack's
+    repository, never from the PR's tree, which its author controls. The diff may also change the files apm merges
+    hooks into (MERGED_HOOKS) when they hold exactly the tag's hooks and the base's own part (merged_hooks_are_tag).
+    Any read that fails, or a file list past the one REST gives: None, so main's rule judges, as before."""
+    tag = _pin_target(pull, allow_subset=True)
+    if tag is None and PIN_WHY[:1] != [None]:
+        say_no_pin(pull["number"], PIN_WHY[0] if PIN_WHY else "a read it needs gave nothing")  # type: ignore[arg-type]
+    return tag
+
+
+def full_pin_target(pull: dict[str, Any]) -> str | None:
+    """Full-package pin_target proof (disallowing subset selection outside `verifier: tag-pin` lanes)."""
+    return _pin_target(pull, allow_subset=False)
 
 
 def deployed_is_tag(
@@ -4898,30 +6084,72 @@ def deployed_is_tag(
     packages: list[str],
     tagged: dict[str, tuple[str, str]],
     placed: dict[str, tuple[str, str]],
+    base_placed: dict[str, tuple[str, str]] | None = None,
+    *,
+    selected: dict[str, set[str] | None] | None = None,
+    base_deployed: list[tuple[str, str]] | None = None,
 ) -> bool:
-    """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
-    entry that maps to the pack (VENDORED) is in the tag at the same blob SHA, each such entry names a file in the
-    head's tree, and every file the tag ships for those skills is in the head's tree under the entry's root and
-    covered by an entry (a skill the tag ships that no entry deploys fails; a `skills/<name>/` folder with no SKILL.md,
-    such as a package's script-only forwarders, is no skill, so apm deploys none of it and the lock need not:
-    #4445). `deployed` is pinned_pack()'s
-    (package folder, entry) pairs and `packages` its resolved package folders, each checked for completeness even
-    when it has no entries (a lock that empties a package's `deployed_files` fails): the pack's skills live in the tag under the folder of the package that deploys
-    them (`engineering/`, `loop/`, `gatekeeper/`...), so each entry is read against its own package's folder, and a
-    package the lock does not list is none of the check's concern. `tagged` is tag_tree()'s files, `placed` tree()'s.
-    A package-namespaced entry (PACKAGED: a hooks-only package's `.claude/hooks/<package>/...`, which has no SKILL.md)
-    is read the same way against `<package>/` in the tag (tag_source), with no completeness check, since apm
-    deploys only the files its manifests name there (#4419). Any other entry is none of the pack's files and is
-    skipped."""
+    """Whether the head's deployed pack files, in the diff or not, are the tag's: every entry in `deployed` must map
+    to a pack path (VENDORED or PACKAGED via `tag_source`; unmapped paths are refused), every file under it must be in
+    the tag with the same blob SHA and regular git file mode (`100644` or `100755`; or equal the tag's root LICENSE
+    when it is a LICENSE apm copies directly into a skill folder: #5023), each such entry names a file in the head's
+    tree (or is skipped when `base_placed` is given and neither the head lock roots nor `base_deployed` roots have
+    tracked files in either tree: #5024), and completeness holds for every package in `packages`:
+    - For a full package (`selected` is None or `selected.get(virtual)` is None), every skill with a `SKILL.md` that
+      the tag ships under `<virtual>/skills/` must be deployed with all its files present (a `skills/<name>/` folder
+      with no `SKILL.md`, such as script-only forwarders, is no skill and need not be deployed: #4445).
+    - For a base-selected subset (`selected.get(virtual)` is a `set[str]`), every package in `selected` must appear in
+      `packages`, no unselected skill may be deployed, every selected skill must have `<virtual>/skills/<skill>/SKILL.md`
+      in the target release and deployed in the head tree, and every file the tag ships for those selected skills must
+      be deployed and present (#5479).
+    `deployed` is pinned_pack()'s (package folder, entry) pairs and `packages` its resolved package folders, each
+    checked for completeness even when it has no entries (a lock that empties a package's `deployed_files` fails).
+    `tagged` is tag_tree()'s files, `placed` tree()'s. A package-namespaced entry (PACKAGED: a hooks-only package's
+    `.claude/hooks/<package>/...`, which has no SKILL.md) is read the same way against `<package>/` in the tag
+    (tag_source), verifying both regular file mode and blob SHA, with no completeness check (#4419)."""
+
+    def in_tree(tree_files: dict[str, tuple[str, str]], entry: str) -> bool:
+        return any(p == entry or p.startswith(f"{entry}/") for p in tree_files)
+
+    def in_tag(virtual: str, entry: str) -> bool:
+        if (want := tag_source(virtual, entry)) is None:
+            return False
+        if want in tagged or any(p.startswith(f"{want}/") for p in tagged):
+            return True
+        return is_skill_license(entry) and "LICENSE" in tagged
+
+    if unmapped := [entry for virtual, entry in deployed if tag_source(virtual, entry) is None]:
+        return no_pin(f"the lock deploys paths that map to no pack file: {some_of(unmapped)}")
+    base_mapped = [
+        (virtual, entry)
+        for virtual, entry in (base_deployed or ())
+        if tag_source(virtual, entry) is not None
+    ]
+    uncommitted = (
+        base_placed is not None
+        and bool(deployed)
+        and not any(
+            in_tree(placed, entry) or in_tree(base_placed, entry)
+            for _, entry in [*deployed, *base_mapped]
+        )
+    )
     for virtual, entry in deployed:
-        if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is None:
+        if VENDORED.fullmatch(entry):
             continue
         here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
-        if not here or any(
-            (want := tag_source(virtual, path)) not in tagged or tagged[want][1] != placed[path][1]
-            for path in here
-        ):
-            return False
+        if not here:
+            if uncommitted and in_tag(virtual, entry):
+                continue  # uncommitted in both base and head (#5024)
+            return no_pin(f"the head lacks the deployed file {entry}")
+        for path in here:
+            if (
+                (want := tag_source(virtual, path)) not in tagged
+                or placed[path][0] not in REGULAR_MODES
+                or tagged[want] != placed[path]
+            ):
+                return no_pin(
+                    f"file hash mismatch: {path} is not the released tag's, byte and mode"
+                )
     entries = [(v, d, found) for v, d in deployed if (found := VENDORED.fullmatch(d))]
     roots: dict[
         tuple[str, str], set[str]
@@ -4931,12 +6159,51 @@ def deployed_is_tag(
         roots.setdefault((virtual, found[1].split("/")[0]), set()).add(root)
         here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
         if not here:
-            return False
+            if uncommitted and in_tag(virtual, entry):
+                continue  # uncommitted in both base and head (#5024)
+            return no_pin(f"the head lacks the deployed file {entry}")
         for path in here:
             want = f"{virtual}/skills/{path[len(root) + len('/skills/') :]}"
-            if want not in tagged or tagged[want][1] != placed[path][1]:
-                return False
+            if not tag_matches(want, path, placed[path][1], tagged, mode=placed[path][0]):
+                return no_pin(
+                    f"file hash mismatch: {path} is not the released tag's {want}, byte and mode"
+                )
+    if selected is not None:
+        if not set(selected).issubset(packages):
+            # a package selected in apm.yml is missing from head lock or at another commit
+            return no_pin(
+                f"apm.yml selects {some_of(set(selected) - set(packages))}, which the lock does not resolve"
+            )
+        for virtual, skill in roots:
+            wanted = selected.get(virtual)
+            if wanted is not None and skill not in wanted:
+                # extra skill deployed outside the base's selected subset (#5479)
+                return no_pin(
+                    f"subset selection mismatch: {virtual}/skills/{skill} is deployed but not selected"
+                )
+        for virtual, wanted in selected.items():
+            if wanted is None:
+                continue
+            for skill in wanted:
+                if (virtual, skill) not in roots:
+                    # a selected skill is missing from deployed files (#5479)
+                    return no_pin(
+                        f"subset selection mismatch: selected {virtual}/skills/{skill} is not deployed"
+                    )
+                if f"{virtual}/skills/{skill}/SKILL.md" not in tagged:
+                    # a selected skill lacks a SKILL.md entry point in the target release
+                    return no_pin(
+                        f"subset selection mismatch: the tag has no {virtual}/skills/{skill}/SKILL.md"
+                    )
+                for root in roots[virtual, skill]:
+                    skill_md = f"{root}/skills/{skill}/SKILL.md"
+                    covered = any(
+                        skill_md == d or skill_md.startswith(f"{d}/") for _, d, _ in entries
+                    )
+                    if not covered or (skill_md not in placed and not uncommitted):
+                        return no_pin(f"subset selection mismatch: {skill_md} is not deployed")
     for virtual in dict.fromkeys(packages):
+        wanted = selected.get(virtual) if selected is not None else None
         prefix = f"{virtual}/skills/"
         for want in tagged:
             if not want.startswith(prefix):
@@ -4944,15 +6211,19 @@ def deployed_is_tag(
             skill, _, rest = want.removeprefix(prefix).partition("/")
             if not rest:
                 continue
+            if wanted is not None and skill not in wanted:
+                continue  # skill is intentionally omitted by the base's subset selection (#5479)
             if (virtual, skill) not in roots:
                 if f"{prefix}{skill}/SKILL.md" not in tagged:
                     continue  # a folder with no SKILL.md is no skill, so apm deploys none of it (#4445)
-                return False  # a skill the tag ships and the lock does not deploy
+                return no_pin(f"the tag ships {prefix}{skill}, which the lock does not deploy")
             for root in roots[virtual, skill]:
                 path = f"{root}/skills/{skill}/{rest}"
                 covered = any(path == d or path.startswith(f"{d}/") for _, d, _ in entries)
-                if path not in placed or not covered:
-                    return False
+                if not covered:
+                    return no_pin(f"the tag ships {want}, which the lock does not deploy to {path}")
+                if path not in placed and not uncommitted:
+                    return no_pin(f"the head lacks the deployed file {path}")
     return True
 
 
@@ -5012,9 +6283,9 @@ def merged_hooks_are_tag(
                 folder, _, name = path.partition("/")
                 if folder != virtual or not HOOK_DOCUMENT.fullmatch(name):
                     continue
-                text = file_at(commit, path, repo=PACK_REPO)
+                text = pack_read(path, functools.partial(file_at, commit, path, repo=PACK_REPO))
                 if text is None:
-                    return False
+                    return False  # pack_read() said why
                 text = text.replace(
                     "${CLAUDE_PLUGIN_ROOT}/",
                     f"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{virtual}/",
@@ -5022,7 +6293,11 @@ def merged_hooks_are_tag(
                 for event, entries in events(document(text)["hooks"]).items():
                     shipped.setdefault((source, event), []).extend(canon(e) for e in entries)
         pack, own = split(head)
-        return pack == shipped and own == split(base)[1]
+        if pack != shipped:
+            return no_pin(f"{some_of(MERGED_HOOKS)} do not hold exactly the released tag's hooks")
+        if own != split(base)[1]:
+            return no_pin(f"{some_of(MERGED_HOOKS)} change the project's own part")
+        return True
     except (
         subprocess.CalledProcessError,
         OSError,
@@ -5030,8 +6305,8 @@ def merged_hooks_are_tag(
         KeyError,
         TypeError,
         AttributeError,
-    ):
-        return False
+    ) as exc:
+        return no_pin(f"reading {some_of(MERGED_HOOKS)} failed: {stderr_of(exc)}")
 
 
 def sha_tag(sha: str) -> str | None:
@@ -5043,10 +6318,94 @@ def sha_tag(sha: str) -> str | None:
             not name.endswith(("-dev", "-next")),
             name,
         )
-        for name, commit in repo_tags(PACK_REPO).items()
+        for name, commit in pack_read("the tags", lambda: repo_tags(PACK_REPO)).items()
         if (match := PACK_TAG.fullmatch(name)) and commit.lower() == sha.lower()
     ]
     return max(found)[2] if found else None
+
+
+class _StrictSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects duplicate mapping keys."""
+
+
+def _construct_strict_mapping(
+    loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            seen = key in mapping
+        except TypeError as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found unhashable key",
+                key_node.start_mark,
+            ) from exc
+        if seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_StrictSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_strict_mapping,
+)
+
+
+def _load_yaml_strict(text: str | None) -> Any:
+    return yaml.load(text, Loader=_StrictSafeLoader) if text else None
+
+
+def _strict_equal(left: Any, right: Any) -> bool:
+    """Type-strict recursive equality (`True` != `1`, `0` != `False`)."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return (
+            len(left) == len(right)
+            and left.keys() == right.keys()
+            and all(_strict_equal(left[k], right[k]) for k in left)
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _strict_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
+def _is_pack_lock_dep(dep: Any) -> bool:
+    return (
+        isinstance(dep, dict)
+        and dep.get("repo_url") == PACK_REPO
+        and dep.get("host", "github.com") == "github.com"
+        and isinstance(dep.get("virtual_path"), str)
+    )
+
+
+def _all_pack_lock_entries(
+    lock: str | None,
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """All `PACK_REPO` `(package_names, deployed_pairs)` in `apm.lock.yaml` across every commit, not only
+    `engineering`'s commit."""
+    data = _load_yaml_strict(lock)
+    if data is None:
+        return set(), []
+    if not isinstance(data, dict):
+        raise TypeError("apm.lock.yaml is not a mapping")
+    deps = [dep for dep in data.get("dependencies") or [] if _is_pack_lock_dep(dep)]
+    pkgs = {dep["virtual_path"] for dep in deps}
+    deployed = [
+        (dep["virtual_path"], str(path)) for dep in deps for path in dep.get("deployed_files") or []
+    ]
+    return pkgs, deployed
 
 
 def pinned_pack(
@@ -5058,17 +6417,10 @@ def pinned_pack(
     resolves at that same commit (`loop`, `gatekeeper`, `github`... deploy their skills through their own
     entries, never `engineering`'s), since the tag's tree holds each under its own folder. A package at another
     commit is another pin's, and is left out."""
-    data = yaml.safe_load(lock) if lock else None
+    data = _load_yaml_strict(lock)
     if data is not None and not isinstance(data, dict):
         raise ValueError("apm.lock.yaml is not a mapping")
-    deps = [
-        dep
-        for dep in (data or {}).get("dependencies") or []
-        if isinstance(dep, dict)
-        and dep.get("repo_url") == PACK_REPO
-        and dep.get("host", "github.com") == "github.com"
-        and isinstance(dep.get("virtual_path"), str)
-    ]
+    deps = [dep for dep in (data or {}).get("dependencies") or [] if _is_pack_lock_dep(dep)]
     for dep in deps:
         if dep["virtual_path"] != "engineering":
             continue
@@ -5088,20 +6440,565 @@ def pinned_pack(
     return None
 
 
+def _parse_pack_entry(entry: Any) -> tuple[str, set[str] | None, str | None] | None:
+    """Normalize a string or mapping `dependencies.apm` entry for `PACK_REPO` into `(package, skills, ref)`, or None
+    if the entry is not for `PACK_REPO`. Validates the one- (`<pkg>`) or three-component (`<pkg>/skills/<name>`) path
+    shape once for both forms, and raises `ValueError` on malformed entries."""
+    prefix = f"{PACK_REPO}/"
+    if isinstance(entry, str):
+        raw_target, sep, raw_ref = entry.partition("#")
+        target = raw_target.removesuffix(".git")
+        if not target.startswith(prefix):
+            return None
+        ref: str | None = raw_ref if sep else None
+        chosen: set[str] | None = None
+    elif isinstance(entry, dict):
+        raw_git = entry.get("git")
+        if not isinstance(raw_git, str):
+            return None
+        target = raw_git.removesuffix(".git")
+        if not target.startswith(prefix):
+            return None
+        raw_ref = entry.get("ref")
+        ref = raw_ref if isinstance(raw_ref, str) else None
+        raw_skills = entry.get("skills")
+        if raw_skills is not None:
+            if not isinstance(raw_skills, list) or not all(
+                isinstance(s, str) and s and "/" not in s for s in raw_skills
+            ):
+                raise ValueError(f"malformed skills list for {target}")
+            chosen = set(raw_skills)
+        else:
+            chosen = None
+    else:
+        return None
+    parts = target.removeprefix(prefix).split("/")
+    if len(parts) == 1 and parts[0]:
+        return parts[0], chosen, ref
+    if len(parts) == 3 and parts[1] == "skills" and parts[0] and parts[2]:
+        if chosen is not None:
+            raise ValueError(f"subpath entry {target} cannot also set skills:")
+        return parts[0], {parts[2]}, ref
+    raise ValueError(f"unsupported apm.yml pack path: {target}")
+
+
+def selected_skills(manifest: str | None) -> dict[str, set[str] | None]:
+    """Per-package skill selection declared in `apm.yml` for `PACK_REPO` dependencies (#5479): maps `virtual_path`
+    (`engineering`, `resources`, ...) to `None` when the full package is selected (no `skills:` filter) or a `set[str]`
+    of selected skill names when restricted by `skills: [...]` or a `<pkg>/skills/<name>` subpath. Raises `ValueError`
+    or `TypeError` on malformed entries or duplicate YAML keys."""
+    data = _load_yaml_strict(manifest)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise TypeError("apm.yml is not a mapping")
+    deps = data.get("dependencies")
+    if deps is None:
+        return {}
+    if not isinstance(deps, dict):
+        raise TypeError("apm.yml dependencies is not a mapping")
+    raw_entries = deps.get("apm")
+    entries = [] if raw_entries is None else raw_entries
+    if not isinstance(entries, list):
+        raise TypeError("apm.yml dependencies.apm is not a list")
+    selected: dict[str, set[str] | None] = {}
+
+    def record(pkg: str, skills: set[str] | None) -> None:
+        if skills is None or (pkg in selected and selected[pkg] is None):
+            selected[pkg] = None
+        elif pkg in selected:
+            selected[pkg] = selected[pkg] | skills  # type: ignore[operator]
+        else:
+            selected[pkg] = set(skills)
+
+    for entry in entries:
+        parsed = _parse_pack_entry(entry)
+        if parsed is not None:
+            pkg, skills, _ = parsed
+            record(pkg, skills)
+    return selected
+
+
 def pins(manifest: str | None, tag: str) -> bool:
-    """Whether an apm.yml's text pins the pack at `tag`: `{git: <repo>/engineering, ref: <tag>}` or
-    `<repo>/engineering#<tag>` among its apm dependencies."""
-    data = yaml.safe_load(manifest) if manifest else None
+    """Whether an `apm.yml`'s text pins the pack's `engineering` dependency (full package or `engineering/skills/<name>`
+    subpath, string `#<tag>` or `{git: ..., ref: <tag>}`) at `tag`, with every `engineering` entry matching `tag`."""
+    data = _load_yaml_strict(manifest)
     deps = data.get("dependencies") if isinstance(data, dict) else data
     if deps is not None and not isinstance(deps, dict):
         raise ValueError("apm.yml is not a mapping")
-    entries = (deps or {}).get("apm") or []
-    want = f"{PACK_REPO}/engineering"
-    return any(
-        entry == f"{want}#{tag}"
-        or (isinstance(entry, dict) and entry.get("git") == want and entry.get("ref") == tag)
-        for entry in entries
+    raw_entries = (deps or {}).get("apm")
+    entries = [] if raw_entries is None else raw_entries
+    if not isinstance(entries, list):
+        raise TypeError("apm.yml dependencies.apm is not a list")
+    eng_refs: list[str | None] = []
+    for entry in entries:
+        parsed = _parse_pack_entry(entry)
+        if parsed is not None and parsed[0] == "engineering":
+            eng_refs.append(parsed[2])
+    return bool(eng_refs) and all(entry_ref == tag for entry_ref in eng_refs)
+
+
+def _allowed_pack_refs(pkg: str, ref: str, tag: str) -> set[str]:
+    allowed = {f"{pkg}-{tag.removeprefix('engineering-')}"}
+    if COMMIT_SHA.fullmatch(ref):
+        allowed.add(ref)
+    return allowed
+
+
+def _manifest_only_bumps_pack(
+    base_manifest: str | None, head_manifest: str, ref: str, tag: str
+) -> bool:
+    """Whether `head_manifest` differs from `base_manifest` ONLY in the version/tag pin (`#<ref>` or `ref:`) of
+    `PACK_REPO` dependencies (each changed pin moving to the target release's tag or commit). Rejects any edit to
+    `scripts:`, unrelated dependencies, top-level keys, or non-pin fields."""
+    head_data = _load_yaml_strict(head_manifest)
+    if not isinstance(head_data, dict):
+        return no_pin("apm.yml changes more than the pack's pin refs: it is not a mapping")
+    head_deps = head_data.get("dependencies")
+    if not isinstance(head_deps, dict):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: `dependencies` is not a mapping"
+        )
+    head_apm = head_deps.get("apm")
+    if not isinstance(head_apm, list):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: `dependencies.apm` is not a list"
+        )
+    if base_manifest is None:
+        if set(head_data) != {"dependencies"} or set(head_deps) != {"apm"}:
+            return no_pin(
+                "apm.yml changes more than the pack's pin refs: a manifest new at the head holds more than `dependencies.apm`"
+            )
+        for entry in head_apm:
+            if isinstance(entry, dict) and not set(entry).issubset({"git", "ref", "skills"}):
+                return no_pin(
+                    "apm.yml changes more than the pack's pin refs: an entry holds keys other than git, ref, skills"
+                )
+            parsed = _parse_pack_entry(entry)
+            if parsed is None:
+                return no_pin(
+                    "apm.yml changes more than the pack's pin refs: an entry names no pack of the pinned repository"
+                )
+            pkg, _, head_ref = parsed
+            if head_ref not in _allowed_pack_refs(pkg, ref, tag):
+                return no_pin(f"apm.yml pins {pkg} at {head_ref}, not the target release {tag}")
+        return True
+    base_data = _load_yaml_strict(base_manifest)
+    if not isinstance(base_data, dict):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: the base's apm.yml is not a mapping"
+        )
+    if not _strict_equal(
+        {k: v for k, v in base_data.items() if k != "dependencies"},
+        {k: v for k, v in head_data.items() if k != "dependencies"},
+    ):
+        return no_pin("apm.yml changes more than the pack's pin refs: its top-level keys differ")
+    base_deps = base_data.get("dependencies")
+    if not isinstance(base_deps, dict):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: the base's `dependencies` is not a mapping"
+        )
+    if not _strict_equal(
+        {k: v for k, v in base_deps.items() if k != "apm"},
+        {k: v for k, v in head_deps.items() if k != "apm"},
+    ):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: `dependencies` differs outside `apm`"
+        )
+    base_apm = base_deps.get("apm")
+    if not isinstance(base_apm, list) or len(base_apm) != len(head_apm):
+        return no_pin(
+            "apm.yml changes more than the pack's pin refs: the number of `dependencies.apm` entries differs"
+        )
+    for base_entry, head_entry in zip(base_apm, head_apm, strict=True):
+        base_parsed = _parse_pack_entry(base_entry)
+        head_parsed = _parse_pack_entry(head_entry)
+        if base_parsed is None:
+            if head_parsed is not None or not _strict_equal(base_entry, head_entry):
+                return no_pin(
+                    "apm.yml changes more than the pack's pin refs: an entry that is not the pack's differs"
+                )
+            continue
+        if head_parsed is None:
+            return no_pin(
+                "apm.yml changes more than the pack's pin refs: a pack entry is no longer the pack's"
+            )
+        pkg, _, head_ref = head_parsed
+        allowed = _allowed_pack_refs(pkg, ref, tag)
+        if isinstance(base_entry, str) and isinstance(head_entry, str):
+            base_target, _, _ = base_entry.partition("#")
+            head_target, head_sep, _ = head_entry.partition("#")
+            if base_target != head_target:
+                return no_pin(
+                    "apm.yml changes more than the pack's pin refs: a pack entry's target differs"
+                )
+            if not head_sep or head_ref not in allowed:
+                return no_pin(f"apm.yml pins {pkg} at {head_ref}, not the target release {tag}")
+        elif isinstance(base_entry, dict) and isinstance(head_entry, dict):
+            base_rest = {k: v for k, v in base_entry.items() if k != "ref"}
+            head_rest = {k: v for k, v in head_entry.items() if k != "ref"}
+            if not _strict_equal(base_rest, head_rest):
+                return no_pin(
+                    "apm.yml changes more than the pack's pin refs: a pack entry differs outside `ref`"
+                )
+            if not isinstance(head_entry.get("ref"), str) or head_ref not in allowed:
+                return no_pin(f"apm.yml pins {pkg} at {head_ref}, not the target release {tag}")
+        else:
+            return no_pin(
+                "apm.yml changes more than the pack's pin refs: a pack entry changes form"
+            )
+    return True
+
+
+LOCK_GENERATED_KEYS = frozenset({"apm_version", "generated_at"})
+LOCK_DEP_IDENTITY_KEYS = frozenset(
+    {
+        "repo_url",
+        "name",
+        "host",
+        "virtual_path",
+        "is_virtual",
+        "package_type",
+        "package_targets",
+        "skill_subset",
+        # apm writes both on an indirect package only; compared base to head like the rest (#5626)
+        "depth",
+        "resolved_by",
+    }
+)
+LOCK_DEP_GENERATED_KEYS = frozenset(
+    {
+        "resolved_commit",
+        "resolved_ref",
+        "resolved_at",
+        "version",
+        "content_hash",
+        "carried_licenses",
+        "deployed_files",
+        "deployed_file_hashes",
+    }
+)
+LOCK_DEP_ALLOWED_KEYS = LOCK_DEP_IDENTITY_KEYS | LOCK_DEP_GENERATED_KEYS
+DEPLOYMENT_RECORD_KEYS = frozenset(
+    {"kind", "target", "value", "runtime", "scope", "owners", "active_owner", "content_hash"}
+)
+DEPLOYMENT_TARGET_ROOTS: dict[str, frozenset[str]] = {
+    ".agents": frozenset({"agents", "antigravity", "codex", "copilot", "opencode"}),
+    ".claude": frozenset({"claude"}),
+    ".codex": frozenset({"codex"}),
+    ".cursor": frozenset({"cursor"}),
+    ".gemini": frozenset({"gemini"}),
+    ".github": frozenset({"copilot", "github"}),
+    ".opencode": frozenset({"opencode"}),
+    ".windsurf": frozenset({"windsurf"}),
+}
+
+
+def _hash_source_path(virtual: str, path: str, tagged: dict[str, tuple[str, str]]) -> str | None:
+    if (want := tag_source(virtual, path)) is None:
+        return None
+    if want in tagged:
+        return want
+    if is_skill_license(path) and "LICENSE" in tagged:
+        return "LICENSE"
+    return None
+
+
+def _is_pack_deployment(rec: dict[str, Any]) -> bool:
+    prefix = f"{PACK_REPO}/"
+    owners = rec.get("owners")
+    active_owner = rec.get("active_owner")
+    return (
+        isinstance(owners, list)
+        and bool(owners)
+        and all(isinstance(o, str) and o.startswith(prefix) for o in owners)
+        and isinstance(active_owner, str)
+        and active_owner.startswith(prefix)
     )
+
+
+def _deployments_only_bump_pack(
+    base_deploys: list[dict[str, Any]],
+    head_deploys: list[dict[str, Any]],
+    verified_pkg_files: dict[str, set[str]],
+    verified_pkg_hashes: dict[str, dict[str, str] | None],
+    stale_pack_vps: set[str],
+    tagged: dict[str, tuple[str, str]],
+) -> bool:
+    """Validate APM v4 top-level `deployments` records: non-`PACK_REPO` records stay strictly identical between base
+    and head, stale `PACK_REPO` records stay verbatim from base, and bumped `PACK_REPO` records must match the
+    verified head lock's `deployed_files`, `deployed_file_hashes`, target root prefix, and full coverage with no extra
+    keys."""
+    prefix = f"{PACK_REPO}/"
+    base_pack = [r for r in base_deploys if _is_pack_deployment(r)]
+    base_other = [r for r in base_deploys if not _is_pack_deployment(r)]
+    head_pack = [r for r in head_deploys if _is_pack_deployment(r)]
+    head_other = [r for r in head_deploys if not _is_pack_deployment(r)]
+    if not _strict_equal(base_other, head_other):
+        return no_pin(
+            "apm.lock.yaml `deployments`: a record that is not the pack's differs from the base's"
+        )
+    base_stale_pack = [
+        r for r in base_pack if all(o.removeprefix(prefix) in stale_pack_vps for o in r["owners"])
+    ]
+    head_stale_pack: list[dict[str, Any]] = []
+    seen_bumped: set[tuple[str, str]] = set()
+    for rec in head_pack:
+        rec_pkgs = [o.removeprefix(prefix) for o in rec["owners"]]
+        if all(pkg in stale_pack_vps for pkg in rec_pkgs):
+            head_stale_pack.append(rec)
+            continue
+        if not set(rec).issubset(DEPLOYMENT_RECORD_KEYS):
+            return no_pin(
+                f"apm.lock.yaml `deployments`: disallowed key(s) {some_of(set(rec) - DEPLOYMENT_RECORD_KEYS)}"
+            )
+        if rec.get("kind") != "project-relative":
+            return no_pin("apm.lock.yaml `deployments`: `kind` is not project-relative")
+        if rec["active_owner"] not in rec["owners"]:
+            return no_pin("apm.lock.yaml `deployments`: `active_owner` is not among `owners`")
+        value = rec.get("value")
+        if not isinstance(value, str):
+            return no_pin("apm.lock.yaml `deployments`: `value` is not a string")
+        root_prefix = value.split("/", 1)[0]
+        target = rec.get("target")
+        if not isinstance(target, str) or target not in DEPLOYMENT_TARGET_ROOTS.get(
+            root_prefix, ()
+        ):
+            return no_pin(f"apm.lock.yaml `deployments`: `target` {target} does not match {value}")
+        content_hash = rec.get("content_hash")
+        if content_hash is not None and not isinstance(content_hash, str):
+            return no_pin(f"apm.lock.yaml `deployments`: `content_hash` of {value} is not a string")
+        for pkg in rec_pkgs:
+            if pkg not in verified_pkg_files or value not in verified_pkg_files[pkg]:
+                return no_pin(
+                    f"apm.lock.yaml `deployments`: {value} is not in the {pkg} dependency's deployed_files"
+                )
+            pair = (pkg, value)
+            if pair in seen_bumped:
+                return no_pin(f"apm.lock.yaml `deployments`: {value} is recorded twice for {pkg}")
+            seen_bumped.add(pair)
+            is_file = _hash_source_path(pkg, value, tagged) is not None
+            pkg_hashes = verified_pkg_hashes.get(pkg)
+            if is_file:
+                if (
+                    not isinstance(content_hash, str)
+                    or not content_hash
+                    or pkg_hashes is None
+                    or pkg_hashes.get(value) != content_hash
+                ):
+                    return no_pin(
+                        f"apm.lock.yaml `deployments`: file hash mismatch: `content_hash` of {value}"
+                    )
+            else:
+                if content_hash is not None:
+                    return no_pin(
+                        f"apm.lock.yaml `deployments`: directory {value} has a `content_hash`"
+                    )
+                if pkg_hashes is not None and value in pkg_hashes:
+                    return no_pin(f"apm.lock.yaml `deployments`: directory {value} has a file hash")
+    if not _strict_equal(base_stale_pack, head_stale_pack):
+        return no_pin("apm.lock.yaml `deployments`: a stale pack record differs from the base's")
+    expected_bumped: set[tuple[str, str]] = set()
+    for vp, entries in verified_pkg_files.items():
+        for entry in entries:
+            expected_bumped.add((vp, entry))
+            src = tag_source(vp, entry)
+            if src is not None:
+                prefix_src = f"{src}/"
+                for tag_path in tagged:
+                    if tag_path.startswith(prefix_src):
+                        expected_bumped.add((vp, f"{entry}/{tag_path.removeprefix(prefix_src)}"))
+        pkg_hashes = verified_pkg_hashes.get(vp)
+        if pkg_hashes is not None:
+            for path in pkg_hashes:
+                expected_bumped.add((vp, path))
+    if seen_bumped != expected_bumped:
+        missing = {value for _, value in expected_bumped ^ seen_bumped}
+        return no_pin(
+            f"apm.lock.yaml `deployments` do not match the deployed files: {some_of(missing)}"
+        )
+    return True
+
+
+def _lock_only_bumps_pack(
+    base_lock: str | None,
+    head_lock: str,
+    commit: str,
+    ref: str,
+    tag: str,
+    tagged: dict[str, tuple[str, str]],
+    selected_pkgs: set[str] | None = None,
+) -> bool:
+    """Whether `head_lock` differs from `base_lock` ONLY in generated metadata (`apm_version`, `generated_at`),
+    bumped `PACK_REPO` entries resolved at `commit` (with verified `resolved_ref`, allowed keys, unchanged non-generated
+    fields, and verified `deployed_files`/`deployed_file_hashes`), and verified `PACK_REPO` entries in APM v4's
+    top-level `deployments` list. Every non-`PACK_REPO` dependency, deployment record, and top-level non-generated
+    field must be strictly unchanged, and no unrelated, duplicate, or stale-commit lock dependency may be added or
+    modified."""
+    head_data = _load_yaml_strict(head_lock)
+    if not isinstance(head_data, dict):
+        return no_pin("apm.lock.yaml: the head's is not a mapping")
+    raw_head_deps = head_data.get("dependencies")
+    head_deps = [] if raw_head_deps is None else raw_head_deps
+    if not isinstance(head_deps, list) or not all(isinstance(d, dict) for d in head_deps):
+        return no_pin("apm.lock.yaml: the head's `dependencies` is not a list of mappings")
+
+    head_pack = [d for d in head_deps if _is_pack_lock_dep(d)]
+    if len({d["virtual_path"] for d in head_pack}) != len(head_pack):
+        return no_pin("apm.lock.yaml: a pack package is listed twice")
+
+    source_hashes: dict[str, str] = {}
+
+    def expected_file_hash(virtual: str, path: str) -> str | None:
+        src = _hash_source_path(virtual, path, tagged)
+        if src is None:
+            return None
+        if src not in source_hashes:
+            text = pack_read(src, lambda: file_at(commit, src, repo=PACK_REPO))
+            if text is None:
+                return None
+            source_hashes[src] = f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
+        return source_hashes[src]
+
+    verified_pkg_files: dict[str, set[str]] = {}
+    verified_pkg_hashes: dict[str, dict[str, str] | None] = {}
+    head_matched = [d for d in head_pack if str(d.get("resolved_commit")).lower() == commit.lower()]
+    for dep in head_matched:
+        vp = dep["virtual_path"]
+        if not set(dep).issubset(LOCK_DEP_ALLOWED_KEYS):
+            return no_pin(
+                f"apm.lock.yaml: disallowed key(s) in {vp}: {some_of(set(dep) - LOCK_DEP_ALLOWED_KEYS)}"
+            )
+        # an indirect pack package: at least two levels down, and brought in by the pack itself
+        depth = dep.get("depth", 2)
+        if type(depth) is not int or depth < 2 or dep.get("resolved_by", PACK_REPO) != PACK_REPO:
+            return no_pin(f"apm.lock.yaml: disallowed `depth` or `resolved_by` value in {vp}")
+        dep_ref = dep.get("resolved_ref")
+        if (selected_pkgs is None or vp in selected_pkgs) and (
+            not isinstance(dep_ref, str)
+            or not dep_ref
+            or dep_ref not in _allowed_pack_refs(vp, ref, tag)
+        ):
+            return no_pin(
+                f"apm.lock.yaml: {vp}'s resolved_ref {dep_ref} is not the target release {tag}'s"
+            )
+        raw_files = dep.get("deployed_files")
+        if raw_files is not None and (
+            not isinstance(raw_files, list) or not all(isinstance(p, str) for p in raw_files)
+        ):
+            return no_pin(f"apm.lock.yaml: {vp}'s `deployed_files` is not a list of strings")
+        dep_files = list(raw_files or [])
+        if len(set(dep_files)) != len(dep_files):
+            return no_pin(f"apm.lock.yaml: {vp}'s `deployed_files` repeats a path")
+        if any(tag_source(vp, p) is None for p in dep_files):
+            return no_pin(
+                f"apm.lock.yaml: {vp}'s `deployed_files` holds a path that maps to no pack file"
+            )
+        raw_hashes = dep.get("deployed_file_hashes")
+        if raw_hashes is not None:
+            if not isinstance(raw_hashes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in raw_hashes.items()
+            ):
+                return no_pin(
+                    f"apm.lock.yaml: {vp}'s `deployed_file_hashes` is not a mapping of strings"
+                )
+            for path, digest in raw_hashes.items():
+                if not any(path == entry or path.startswith(f"{entry}/") for entry in dep_files):
+                    return no_pin(f"apm.lock.yaml: {vp} hashes {path}, which it does not deploy")
+                expected = expected_file_hash(vp, path)
+                if expected is None or digest != expected:
+                    return no_pin(
+                        f"apm.lock.yaml: file hash mismatch: {vp}'s hash of {path} is not the released tag's"
+                    )
+        verified_pkg_files[vp] = set(dep_files)
+        verified_pkg_hashes[vp] = dict(raw_hashes) if raw_hashes is not None else None
+
+    if base_lock is None:
+        allowed = {
+            "lockfile_version",
+            "manifest_targets",
+            "dependencies",
+            "deployments",
+            *LOCK_GENERATED_KEYS,
+        }
+        if not set(head_data).issubset(allowed):
+            return no_pin(
+                f"apm.lock.yaml: disallowed top-level key(s) with no base lock: {some_of(set(head_data) - allowed)}"
+            )
+        if len(head_matched) != len(head_deps):
+            return no_pin(
+                f"apm.lock.yaml: with no base lock, a dependency is not the pack's at commit {commit}"
+            )
+        if "deployments" in head_data:
+            raw_head_deploys = head_data.get("deployments")
+            if raw_head_deploys is not None and not (
+                isinstance(raw_head_deploys, list)
+                and all(isinstance(r, dict) for r in raw_head_deploys)
+            ):
+                return no_pin("apm.lock.yaml: `deployments` is not a list of mappings")
+            if not _deployments_only_bump_pack(
+                [], raw_head_deploys or [], verified_pkg_files, verified_pkg_hashes, set(), tagged
+            ):
+                return False
+        return True
+    base_data = _load_yaml_strict(base_lock)
+    if not isinstance(base_data, dict):
+        return no_pin("apm.lock.yaml: the base's is not a mapping")
+    raw_base_deps = base_data.get("dependencies")
+    base_deps = [] if raw_base_deps is None else raw_base_deps
+    if not isinstance(base_deps, list) or not all(isinstance(d, dict) for d in base_deps):
+        return no_pin("apm.lock.yaml: the base's `dependencies` is not a list of mappings")
+    ignored_top = {"dependencies", "deployments", *LOCK_GENERATED_KEYS}
+    base_top = {k: v for k, v in base_data.items() if k not in ignored_top}
+    head_top = {k: v for k, v in head_data.items() if k not in ignored_top}
+    if not _strict_equal(base_top, head_top):
+        return no_pin(
+            f"apm.lock.yaml: mismatched top-level key(s): {differing(base_top, head_top)}"
+        )
+    base_other = [d for d in base_deps if not _is_pack_lock_dep(d)]
+    head_other = [d for d in head_deps if not _is_pack_lock_dep(d)]
+    if not _strict_equal(base_other, head_other):
+        return no_pin("apm.lock.yaml: a dependency that is not the pack's differs from the base's")
+    base_pack = [d for d in base_deps if _is_pack_lock_dep(d)]
+    base_pack_by_vp = {d["virtual_path"]: d for d in base_pack}
+    for dep in head_matched:
+        if dep["virtual_path"] in base_pack_by_vp:
+            bd = base_pack_by_vp[dep["virtual_path"]]
+            base_rest = {k: v for k, v in bd.items() if k not in LOCK_DEP_GENERATED_KEYS}
+            head_rest = {k: v for k, v in dep.items() if k not in LOCK_DEP_GENERATED_KEYS}
+            if not _strict_equal(base_rest, head_rest):
+                return no_pin(
+                    f"apm.lock.yaml: mismatched value(s) in {dep['virtual_path']}: {differing(base_rest, head_rest)}"
+                )
+    head_stale = [d for d in head_pack if str(d.get("resolved_commit")).lower() != commit.lower()]
+    if not all(any(_strict_equal(d, bd) for bd in base_pack) for d in head_stale):
+        return no_pin(
+            f"apm.lock.yaml: a pack dependency at another commit than {commit} differs from the base's"
+        )
+    if "deployments" in base_data or "deployments" in head_data:
+        raw_base_deploys = base_data.get("deployments")
+        raw_head_deploys = head_data.get("deployments")
+        if raw_base_deploys is not None and not (
+            isinstance(raw_base_deploys, list)
+            and all(isinstance(r, dict) for r in raw_base_deploys)
+        ):
+            return no_pin("apm.lock.yaml: the base's `deployments` is not a list of mappings")
+        if raw_head_deploys is not None and not (
+            isinstance(raw_head_deploys, list)
+            and all(isinstance(r, dict) for r in raw_head_deploys)
+        ):
+            return no_pin("apm.lock.yaml: the head's `deployments` is not a list of mappings")
+        stale_pack_vps = {d["virtual_path"] for d in head_stale}
+        if not _deployments_only_bump_pack(
+            raw_base_deploys or [],
+            raw_head_deploys or [],
+            verified_pkg_files,
+            verified_pkg_hashes,
+            stale_pack_vps,
+            tagged,
+        ):
+            return False
+    return True
 
 
 def counts(lines: dict[str, str]) -> tuple[int, int] | None:
@@ -5545,7 +7442,9 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     if not opted_out(loop):
         return None
     found = passes(pull)
-    if (isinstance(found, str) or found) or laning(pull, loop) is not None:
+    if (isinstance(found, str) or found) or (
+        "bot" in settings(loop) and laning(pull, loop) is not None
+    ):
         return None
     body = QUOTED.sub("", pull["body"] or "")
     if REVERTS.search(body) or IMPL.search(body):
@@ -5570,8 +7469,25 @@ def outside_holds(pull: dict[str, Any], loop: str | None) -> list[str]:
     """What holds a PR outside the loop (outside) at `check merge`: a risk term (terms: `risk:high`, a risk rule's
     `paths`, `labels` or `always`, a critical path) until a person adds `approved:merge` after the head's last push
     (merge_label_gap), since the team's risk rules hold a person's PR too and people don't run `approve merge`.
-    None: `check merge` exits OUTSIDE."""
-    term = next(terms(pull, closing_issues(pull), loop), None)
+    A one-way change waits for its explicit yes instead (one_way_waits), which no label is. None: `check merge` exits
+    OUTSIDE. When `.gatekeeper.yml` omits `risk.levels`, built-in default `when` rules do not hold opted-out PRs
+    (#5776), while explicit `risk` labels and explicit `risk.levels` rules still do."""
+    if waiting := one_way_waits(pull, loop):
+        return waiting
+    door = one_way(pull)
+    term = next(
+        (
+            t
+            for t in terms(
+                pull,
+                closing_issues(pull),
+                loop,
+                include_rules=bool(settings(loop).get("risk", {}).get("levels")),
+            )
+            if t[2] != door
+        ),
+        None,
+    )
     if term is None:
         return []
     held = (
@@ -5881,24 +7797,14 @@ def pipeline_down(run: int) -> bool:
     )
 
 
-def superseded(run: dict[str, Any], runs: Iterable[dict[str, Any]]) -> bool:
-    """Whether a newer run of the same workflow as `run` is still going or ended not red."""
-    return any(
-        other["workflow_id"] == run["workflow_id"]
-        and other["run_number"] > run["run_number"]
-        and (other["status"] != "completed" or (other["conclusion"] or "").upper() not in RED)
-        for other in runs
-    )
-
-
 def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). Every
     failing required check (or any failing check when `base` requires none) is advice, with the run's link — including
     when its jobs show the pipeline down (cancelled, timed out, startup failure or no steps) — because hard merge
-    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Actions
-    runs of any event but `push` are ignored (#4861); a cancelled push run is ignored only when superseded(), and a
-    cancelled check outside Actions always (#5050). The tip's runs are listed once, and only when an Actions check is
-    red. A forge read that fails is one advice line saying so, never silence."""
+    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). Only a
+    MAIN_FAULT conclusion is failing: a cancelled or skipped check failed nothing (#5153). Actions runs of any event
+    but `push` are ignored (#4861). The tip's runs are listed once, and only when an Actions check is red. A forge
+    read that fails is one advice line saying so, never silence."""
     advice: list[str] = []
     try:
         checks = commit_checks(base)
@@ -5910,15 +7816,12 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
     runs: dict[int, dict[str, Any]] | None = None
     unlisted: Exception | None = None
     for name, check in sorted(checks.items()):
-        if check["conclusion"] not in RED or name in OWN or (wanted and name not in wanted):
+        if check["conclusion"] not in MAIN_FAULT or name in OWN or (wanted and name not in wanted):
             continue
         where = f"{base} is red: its latest push run failed `{name}`: {run_link(check['url'])}"
         number = re.search(r"/actions/runs/(\d+)", check["url"])
-        cancelled = check["conclusion"] == "CANCELLED"
         if number is None:
-            # outside Actions a cancelled check says nothing of the base's health (#4861)
-            if not cancelled:
-                advice.append(f"{where}; fix it or stop before landing more onto it")
+            advice.append(f"{where}; fix it or stop before landing more onto it")
             continue
         if runs is None and unlisted is None:
             try:
@@ -5931,7 +7834,7 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
             advice.append(f"{where}; its workflow run could not be read ({why})")
             continue
         # only a push run speaks for the base: an `issues` or `schedule` run on its tip is no push (#4861)
-        if run["event"] != "push" or (cancelled and superseded(run, runs.values())):
+        if run["event"] != "push":
             continue
         try:
             down = pipeline_down(int(number[1]))
@@ -6056,7 +7959,10 @@ def go_waits(
     into a feature branch the `approved:merge` label, added by an approver after the head's push, counts too.
     `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `approval`, by
     default a path the top `risk.levels` rule names, takes an approver's go on the head, into any branch, and no label.
+    A one-way change takes an approver's explicit yes on exactly this head, and nothing in its place (one_way_waits).
     """
+    if one_way(pull):
+        return one_way_waits(pull, loop)
     where, found = f"PR #{pull['number']}", []
     rated = rating(pull, issues, loop)
     if rated.merge == "gates":
@@ -6215,8 +8121,10 @@ def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
 # the first line of the record `approve merge --withdraw` writes, beside `Approved: merge`
 WITHDRAWN = "Withdrawn: merge"
 # the line an `Approved: merge` record carries when GitHub refused its `owner` status (unwritten), which lets it stand
-# as the go alone (recorded_go); a record without it still needs its status
-UNSTATUSED = "Status: refused"
+# as the go alone (recorded_go); a record without it still needs its status. Named `Commit-status:` rather than
+# `Status:` so a record carrying `Status: refused` is never read as an approval (#1816, #5420)
+UNSTATUSED = "Commit-status: refused"
+UNSTATUSED_KEY, UNSTATUSED_VALUE = (part.lower() for part in UNSTATUSED.split(": ", 1))
 
 
 def recorded_go(
@@ -6226,23 +8134,24 @@ def recorded_go(
     (#1816): the newest `Approved: merge` record that says its status was refused (UNSTATUSED), or `Withdrawn: merge`
     record, naming `head` and written by an approver (a comment is anyone's to write in a public repo, so its author is
     what counts: approver_note), decides: `owner` for a go, '' for a withdrawal, None with no such record. An `Approved: merge` record without the line, as a host
-    writes beside its status, is still no go alone. With `after` (an ISO 8601 UTC time, a status's), only records
-    written after it count."""
+    writes beside its status, is still no go alone, and any `Approved: merge` record carrying a `Status:` other than
+    `approved` is refused (#5420). With `after` (an ISO 8601 UTC time, a status's), only records written after it count."""
     for note in reversed(notes(pull)):
         if after is not None and not (note.get("createdAt") or "") > after:
             continue
         if not (lines := record_lines(note["body"], "Approved: merge", WITHDRAWN)):
             continue
         found = fields("\n".join(lines))
+        is_withdrawn = lines[0].strip() == WITHDRAWN
         if (
             found.get("head", "").lower() != head.lower()
             or found.get("by") not in VOICED
-            or lines[0].strip() != WITHDRAWN
-            and found.get("status") != UNSTATUSED.split(": ", 1)[1].lower()
+            or (not is_withdrawn and _has_refused_status(lines[1:]))
+            or (not is_withdrawn and found.get(UNSTATUSED_KEY, "").lower() != UNSTATUSED_VALUE)
             or not approver_note(note)
         ):
             continue
-        return "" if lines[0].strip() == WITHDRAWN else found["by"]
+        return "" if is_withdrawn else found["by"]
     return None
 
 
@@ -6308,22 +8217,60 @@ def refused_carry(context: str) -> str:
     return ""
 
 
+# host names that resolve only inside a private network: a tailnet's MagicDNS, mDNS and the reserved local zones
+PRIVATE_SUFFIXES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".home.arpa")
+
+
+def private_link(name: str) -> bool:
+    """Whether a session's name is a link to a host that is not on the public internet: a loopback, RFC 1918,
+    link-local or shared (tailnet) address, a private zone's name, or a bare host with no dot. A bare id is no link."""
+    if not any(mark in name for mark in "./:"):
+        return False
+    host = (urllib.parse.urlsplit(name if "://" in name else f"//{name}").hostname or "").rstrip(
+        "."
+    )
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." not in host or host.endswith(PRIVATE_SUFFIXES)
+
+
+def public_repo() -> bool:
+    """Whether what is posted to the repository may be read by anyone: True unless the forge says it is private, since
+    a session named on a public one stays in GitHub's edit history (#5680)."""
+    try:
+        return repo_settings().get("private") is not True
+    except (subprocess.CalledProcessError, OSError, ValueError, Refused) as exc:
+        print(f"repository visibility not read, so no session is named: {exc}", file=sys.stderr)
+        return True
+
+
 class Provenance(NamedTuple):
     """How an approval was given: `voice`, the sentence a person reads atop its record, and `given`, the record's
-    `Given:` value. It informs a reader and decides nothing: `By: owner` and the comment's author do."""
+    `Given:` value. It informs a reader and decides nothing, but for the id a one-way approval names (approval_id):
+    `By: owner` and the comment's author do."""
 
     voice: str
     given: str
 
 
-def provenance(question_id: str | None = None) -> Provenance:
-    """How the approval being recorded was given, read from what this process can see (#5304): a question card, an agent
-    session, else a person's terminal. A card counts as verified only when the ask store's adapter reads it
-    `answered`; any other status it reads is refused, and a card nothing here can read is said to be unverified. An
-    agent session is never said to act on a delegation, which nothing here can tell from the person's own word."""
+# an id that names itself a chat message's
+MESSAGE_ID = re.compile(r"(?:msg|message)(?![A-Za-z])", re.IGNORECASE)
+
+
+def provenance(question_id: str | None = None, answer: bool = False) -> Provenance:
+    """How the approval being recorded was given, read from what this process can see (#5304): the id of the question,
+    card or message it was given on, the person's quoted `answer`, an agent session, else a person's terminal. How a
+    question is shown is the asking tool's own choice, so none of the four is required (#5774). An id is verified, and
+    called a card, only when the ask store's adapter reads that card `answered`; any other status it reads is refused,
+    and an id nothing here can read is recorded as given in a session, unverified: both count. An
+    agent session is never said to act on a delegation, which nothing here can tell from the person's own word. A
+    session is named only on a private repository, and never by a link to a private host (#5680)."""
     if question_id is not None:
         if not QUESTION_ID.fullmatch(question_id):
-            raise Refused(f"--question-id {question_id!r} is no question card's id")
+            raise Refused(
+                f"--question-id {question_id!r} is no id: letters, digits, `.`, `_` and `-`, at most 128"
+            )
         card = ask_py("card", question_id)
         status = "unchecked" if card is None else str(card.get("status") or "unknown")
         if status not in ("answered", "unchecked"):
@@ -6331,20 +8278,248 @@ def provenance(question_id: str | None = None) -> Provenance:
                 f"question card {question_id} is `{status}`, not `answered`: only the owner's own answer on it is their"
                 " word, so nothing is recorded"
             )
-        checked = "verified" if status == "answered" else "unverified"
-        return Provenance("Approved by the owner on a card.", f"card {question_id} ({checked})")
+        if status == "answered":
+            return Provenance("Approved by the owner on a card.", f"card {question_id} (verified)")
+        kind, voice = (
+            ("message", "Approved by the owner in a message.")
+            if MESSAGE_ID.match(question_id)
+            else ("answer", "Approved by the owner in an answer.")
+        )
+        return Provenance(voice, f"{kind} {question_id} (given in a session, unverified)")
     runner = ask_py("session") or {}
     if runner.get("agent") or any(os.environ.get(name) for name in AGENT_ENVS):
         named = [os.environ.get("LOOP_SESSION_URL", ""), str(runner.get("name") or "")]
         named += [os.environ.get(name, "") for name in AGENT_NAMES]
-        session = next((name for name in named if AGENT_NAME.fullmatch(name)), "")
+        session = next(
+            (name for name in named if AGENT_NAME.fullmatch(name) and not private_link(name)), ""
+        )
+        if session and public_repo():
+            session = ""
+        tail = f" ({session})" if session else ""
+        if answer:
+            return Provenance(
+                "Approved by the owner in an answer.",
+                f"answer, given in a session, unverified{tail}",
+            )
         return Provenance(
-            "Recorded by an agent session, with no card.",
-            "agent, no card" + (f" ({session})" if session else ""),
+            "Recorded by an agent session, with no answer quoted.",
+            f"agent, no answer quoted{tail}",
         )
     if login := viewer():
         return Provenance(f"Approved by {login}.", f"terminal ({login})")
     return Provenance("Approved from a terminal.", "terminal (login unknown)")
+
+
+def given_line(given: str, reason: str | None) -> str:
+    """A record's `Given:` value: how the approval was given (provenance), then `reason`, what the recorder says it
+    rests on (the approver's words or a link to them, #5619). No check reads it. One line with no `</details>`, since
+    either would put more lines in the record than this script wrote."""
+    if reason is None:
+        return given
+    text = reason.strip()
+    if len(text.splitlines()) != 1 or "</details>" in text.lower():  # empty is no line either
+        raise Refused(
+            "--reason is one line, the approver's words or a link to them, with no `</details>`"
+        )
+    return f"{given} — {text}"
+
+
+def one_line(flag: str, text: str) -> str:
+    """`text`, what `flag` quotes, as one record line: its white space collapsed, line ends included, since the person's
+    words may span lines. Refused when it says nothing, is still a `<placeholder>`, or would end or hide the record."""
+    said = " ".join(text.split())
+    if not said or re.fullmatch(r"<[^<>]*>", said):
+        raise Refused(f"{flag} quotes nothing: write the words themselves")
+    if "</details>" in said.lower() or "<!--" in said:
+        raise Refused(f"{flag} holds `</details>` or `<!--`, which would end or hide the record")
+    return said
+
+
+def asked_lines(
+    question: str | None, answer: str | None, answered_by: str | None, asked: str = ""
+) -> str:
+    """A record's `Question:`, `Answer:` and `Answered-by:` lines (#5774): what the person was asked, their own words
+    and whose they are, `answered_by`, else the account running this. Nothing without an answer. `asked` are the lines
+    that stand before them. Refused for an answer that plainly says no, and for one by an account that may not approve
+    (is_approver), a bot's first of all."""
+    if answer is None:
+        return ""
+    said = one_line("--answer", answer)
+    if says_no(said):
+        raise Refused("--answer quotes a no or a question, so there is no approval to record")
+    who = answered_by.removeprefix("@") if answered_by else viewer()
+    if who and not is_approver({"login": who}):
+        raise Refused(
+            f"--answer is {who}'s: only a person who can write to the repository approves, never a bot"
+            " (`--answered-by <login>` names who answered)"
+        )
+    return (
+        asked
+        + (f"Question: {one_line('--question', question)}\n" if question is not None else "")
+        + f"Answer: {said}\n"
+        + (f"Answered-by: {who}\n" if who else "")
+    )
+
+
+# words by which an approval says it rests on another one, or on someone else's: never a person's own yes to this change
+DELEGATED = re.compile(
+    r"\bdelegat\w*|\bcovered by\b|\binherit\w*|\bon behalf of\b"
+    r"|\b(?:standing|blanket) (?:instruction|order|permission|approval|authori[sz]ation|go)s?\b",
+    re.IGNORECASE,
+)
+# how a no opens; `no objections` and `not a problem` are a yes
+NO = re.compile(
+    r"\W*(?:(?:no|nope|nah|not|never|don'?t|do not)\b"
+    r"(?!\s+(?:an? )?(?:objections?|problems?|concerns?|issues?|worries)\b)"
+    r"|(?:cancel(?:led)?|declined?|deny|denied|reject(?:ed)?|refused?|stop|wait|hold)\b"
+    r"(?=\s*(?:$|[^\w\s]|(?:it|this|that|off|on|for|until|till|please|merg\w+)\b)))",
+    re.IGNORECASE,
+)
+# a no further in: `I don't approve`, `yes, but do not merge yet`, `absolutely not`
+NO_INSIDE = re.compile(
+    r"\b(?:do not|don'?t|not|never) (?:approved?|merge|land|ship|delete|proceed)\b"
+    r"|^\W*(?:absolutely|definitely|certainly|please|sorry,?) (?:not|no|don'?t|do not)\b",
+    re.IGNORECASE,
+)
+# how an answer that ends in a question may still open with the yes
+YES = re.compile(r"\W*(?:yes|yep|yeah|yup|ok|okay|sure|approved?|go|merge|lgtm)\b", re.IGNORECASE)
+# what points at an answer without being one: a link, an issue or PR, a commit, and the words around them
+POINTER = re.compile(
+    r"https?://\S+|\bwww\.\S+|(?:[\w.-]+/[\w.-]+)?#\d+|\b[0-9a-f]{7,40}\b"
+    r"|\b(?:see|here|link|at|in|on|the|my|their|this|that|via|per|from|comment|message|thread|answer|reply|card|issue"
+    r"|pr|above|below|approval)\b",
+    re.IGNORECASE,
+)
+# a character that says something: a letter, a digit or an emoji, not a space, punctuation or a dash
+SAYS = re.compile(r"[^\s!-/:-@\[-`{-~‐-—‘-”•·…]")
+
+
+def plainly(text: str) -> str:
+    """`text` as DELEGATED and NO read it: no markup or invisible character, straight quotes, a dash inside a word a
+    space, and single spaces, so no spelling of a phrase hides it."""
+    text = unicodedata.normalize("NFKC", text).replace("’", "'")
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(re.sub(r"(?<=\w)[-‐‑](?=\w)", " ", re.sub(r"[*_`~]", "", text)).split())
+
+
+def says_no(answer: str) -> bool:
+    """Whether the answer is plainly no yes: a no (NO, NO_INSIDE), or a question that opens with no yes."""
+    text = plainly(answer)
+    asks = text.endswith("?") and not YES.match(text)
+    return asks or NO.match(text) is not None or NO_INSIDE.search(text) is not None
+
+
+def points_only(text: str) -> bool:
+    """Whether `text` only points elsewhere (POINTER), as a bare link does."""
+    return SAYS.search(POINTER.sub("", text)) is None
+
+
+def approval_id(record: dict[str, str]) -> str | None:
+    """The id an approval's record names on its `Given:` line, whatever it calls it (provenance), or None."""
+    found = re.match(
+        rf"(?:card|message|answer) ({QUESTION_ID.pattern}) \(", record.get("given", "")
+    )
+    return found[1] if found else None
+
+
+def used_before(
+    pull: dict[str, Any], loop: str | None, ident: str, before: str | None
+) -> str | None:
+    """Why the id a one-way approval names can't stand for this head, or None: an approver's record on another issue or
+    PR names it on its `Given:` line (any point; the issues this PR closes are free), or one on an earlier head of this
+    PR does, since that question was about something else. Only records no later than `before` (a one-way approval's own
+    time) count, so the first use stands; None counts every one. A search GitHub doesn't answer whole is a why."""
+    number, head = pull["number"], pull["headRefOid"].lower()
+    points = (*POINTS, "merge", BREAKGLASS)
+    token = re.compile(rf"(?<![\w.-]){re.escape(ident)}(?![\w-]|\.\w)")
+
+    def names_it(note: dict[str, Any]) -> list[dict[str, str]]:
+        when = note.get("createdAt")
+        if before is not None and when and when > before:  # ISO 8601 in UTC, so it orders as text
+            return []
+        found = [record for point in points if (record := parsed(note["body"], point)) is not None]
+        found = [record for record in found if token.search(record.get("given", ""))]
+        return found if found and approver_note(note) else []
+
+    for note in notes(pull):
+        if any((record.get("head") or head).lower() != head for record in names_it(note)):
+            return f"`{ident}` already approved an earlier head of this PR, so it is no answer about this one"
+    free = closed(pull, pull["baseRepository"]["nameWithOwner"], loop) | {number}
+    try:
+        held = comments_holding(ident)
+    except (subprocess.CalledProcessError, OSError, ValueError, LookupError) as exc:
+        return f"whether `{ident}` already approved something else can't be read from the forge ({exc})"
+    for other, note in held:
+        if other not in free and names_it(note):
+            return f"`{ident}` already approved #{other}, so it is no answer about this PR"
+    return None
+
+
+def one_way_gap(
+    pull: dict[str, Any], loop: str | None, record: dict[str, str], before: str | None = None
+) -> str | None:
+    """Why an `Approved: merge` record that names the PR's head is no explicit yes to a one-way change, or None: it quotes the person's own
+    answer (no delegation, no other approval's cover, no bare link, no no) and the question it answers, rests on no
+    delegation, names who answered, a person who may approve (is_approver), and this PR, and any id it names
+    approved nothing else (used_before). `approve merge` asks it of the record it is about to write, the gate of the one
+    it reads, so the two agree. No id is ever required."""
+    answer, question = record.get("answer", ""), record.get("question", "")
+    who = record.get("answered-by", "")
+    if not answer:
+        return "the approval quotes no answer"
+    if DELEGATED.search(plainly(answer)) or DELEGATED.search(plainly(record.get("given", ""))):
+        return "the approval rests on a delegation or on another approval, and a one-way change takes neither"
+    if points_only(answer):
+        return "the approval's answer is a link alone, not the person's words"
+    if says_no(answer):
+        return "the approval's answer is a no or a question"
+    if not question or points_only(question):
+        return "the approval doesn't quote the question that was asked"
+    if not who or not is_approver({"login": who}):
+        return "the approval doesn't name who answered, a person who can write to the repository"
+    if record.get("pr") != f"#{pull['number']}":
+        return f"the approval doesn't name PR #{pull['number']}"
+    ident = approval_id(record)
+    return used_before(pull, loop, ident, before) if ident else None
+
+
+def one_way_fix(pull: dict[str, Any]) -> str:
+    """How to record a one-way change's explicit yes: both forms, the one every tool can use first."""
+    return (
+        "ask them in your tool's own way, then record their words with no id: "
+        f'`approve merge {pull["number"]} --head {pull["headRefOid"]} --question "<what you asked>"'
+        ' --answer "<their own words>"`; or, where your tool gives the question, card or message an id, the same with'
+        " `--question-id <id>`"
+    )
+
+
+def one_way_waits(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """A line while a one-way change (one_way) lacks an approver's explicit yes on exactly its head; none for any other
+    change, or once it has one. The go must stand on the head itself (go_on: an approver's, never withdrawn), never one
+    carried from another head, a label or a GitHub review, which quote no answer; and the newest record of it must be
+    such a yes (one_way_gap), since an older one may have been taken back in between."""
+    if (why := one_way(pull)) is None:
+        return []
+    head, gap = pull["headRefOid"], "no approval is on this head"
+    if go_on(pull, head, loop) == "owner":
+        gap = "no approval by a person who can write to the repository is on this head"
+        for note in reversed(notes(pull)):
+            record = parsed(note["body"], "merge")
+            if (
+                record is not None
+                and record.get("by") in VOICED
+                and record.get("head", "").lower() == head.lower()
+                and approver_note(note)
+            ):
+                if (found := one_way_gap(pull, loop, record, note.get("createdAt"))) is None:
+                    return []
+                gap = found
+                break
+    line = (
+        f"PR #{pull['number']} waits for an approver's explicit yes on its exact head {head}, since {why}, and {gap}:"
+        f" {one_way_fix(pull)}"
+    )
+    return [line]
 
 
 def go(
@@ -6353,14 +8528,21 @@ def go(
     withdraw: bool = False,
     waive: list[str] | None = None,
     question_id: str | None = None,
+    reason: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
     head that moved is refused, since the approver saw the one they were asked about. `waive` names the verifier angles
-    they waive on it (waived_angles), and `question_id` the card they gave it on (provenance). Whether the go counts is
-    decided where it is read (go_on): by who wrote it (is_approver)."""
+    they waive on it (waived_angles), `question_id` the question, card or message they gave it on (provenance), `question`, `answer` and
+    `answered_by` what they were asked and said (asked_lines), and `reason` what it rests on. A one-way change (one_way)
+    is refused anything but an explicit yes (one_way_gap), before a status is written. Whether the go counts is
+    decided where it is read (go_on, one_way_waits): by who wrote it (is_approver)."""
     pull = pull_request(number)
+    readable_policy(pull["baseRefName"])
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
     if pull["headRefOid"].lower() != head.lower():
@@ -6383,7 +8565,27 @@ def go(
         print(f"PR #{number}: the approver's go on {head} is withdrawn")
         refresh_own(number)  # a green status from before must not outlive the go
         return 0
-    given = provenance(question_id).given
+    # before the status, so a refused reason leaves no go behind
+    given = given_line(provenance(question_id, answer is not None).given, reason)
+    said = asked_lines(question, answer, answered_by, asked=f"PR: #{number}\n")
+
+    def written(unstatused: bool) -> str:
+        return (
+            f"Approved: merge\nBy: owner\nHead: {head}\n"
+            + (f"{WAIVES}: {', '.join(waive)}\n" if waive else "")
+            + (f"{UNSTATUSED}\n" if unstatused else "")
+            + f"{said}Given: {given}"
+        )
+
+    if why := one_way(pull):
+        with policy_from(pull["baseRefName"]):
+            loop = project()[1]
+        if gap := one_way_gap(pull, loop, parsed(written(False), "merge") or {}):
+            raise Refused(
+                f"PR #{number} can't be walked back ({why}), so its merge takes an approver's explicit yes on this exact"
+                f" head, and {gap}: {one_way_fix(pull)}"
+            )
+    denied(written(False))
     refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
@@ -6391,10 +8593,7 @@ def go(
             # not the provenance's own sentence yet: a gatekeeper before #5304 reads a merge record only under this one
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
-            f"Approved: merge\nBy: owner\nHead: {head}"
-            + (f"\n{WAIVES}: {', '.join(waive)}" if waive else "")
-            + (f"\n{UNSTATUSED}" if refused is not None else "")
-            + f"\nGiven: {given}",
+            written(refused is not None),
         ),
     )
     if refused is not None:
@@ -6496,6 +8695,7 @@ def proof_hash(note: dict[str, Any]) -> str:
 def breakglass_post(number: int, head: str) -> dict[str, Any]:
     """PR #number as the break-glass verbs may act on it: open, at `head`, which is then the full SHA."""
     pull = pull_request(number)
+    readable_policy(pull["baseRefName"])
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
     if pull["headRefOid"].lower() != head.lower():
@@ -6512,6 +8712,9 @@ def breakglass(
     expires: str | None = None,
     withdraw: bool = False,
     question_id: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """approve breakglass: the owner's word that this exact head may land with a red or missing required check, once
     land verifies the proof (breakglass_verify): the status BREAKGLASS on the commit and a record naming the head, the
@@ -6546,7 +8749,9 @@ def breakglass(
     until = parse_time(expires) if expires else utcnow() + timedelta(hours=BREAKGLASS_HOURS)
     if until is None or until <= utcnow():
         raise Refused(f"--expires {expires!r} is no future ISO 8601 time")
-    given = provenance(question_id).given
+    given = provenance(question_id, answer is not None).given
+    said = asked_lines(question, answer, answered_by, asked=f"PR: #{number}\n")
+    denied(said)
     post_status(head, BREAKGLASS, f"The owner's break-glass on {head[:12]}")
     comment(
         number,
@@ -6555,7 +8760,7 @@ def breakglass(
             f"Break-glass for {head[:7]}.",
             f"Approved: {BREAKGLASS}\nBy: owner\nHead: {head}\nProof: {proof_hash(found[-1])}\n"
             f"Expires: {until.astimezone(timezone.utc).strftime(ISO)}\nReason: {reason.strip()}\n"
-            f"Given: {given}",
+            f"{said}Given: {given}",
         ),
     )
     print(f"PR #{number}: the owner's break-glass is on {head}, until {until.strftime(ISO)}")
@@ -7338,8 +9543,11 @@ PORTS = {
         "flaky_issue_ids",  # () -> the test ids of the open issues titled `Flaky: <test id>`
         "commit_tree",  # (sha) -> the commit's tree SHA
         "repo_tags",  # (repo) -> {name: commit} of every tag of `repo`
+        "pull_times",  # (number) -> (opened, merged or None), the times a landed PR's timing entry holds
         "tag_tree",  # (repo, tag) -> (commit, {path: (mode, blob)}) of tag `tag` of `repo`, or None when it has none
         "file_at",  # (ref, path, repo=None) -> the file's text at ref, of `repo` or this one, or None when absent
+        "comments_holding",  # (text) -> [(number, comment)] of every comment on the repo's issues and PRs that holds it;
+        # raises when the forge can't answer for all of them
         "pusher",  # (ref) -> {after, login, app} of the newest push to the branch `ref`, `app` true for an app's account, or None
     ),
     # a commit's statuses, newest first, each with its context, state, description, creator and creation time
@@ -7372,10 +9580,19 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 verdict_otel = sibling("verdict_otel")
+landing_timing = sibling("landing_timing")
+# the PRs of the combined run going on (run_combined), whose step runs each of their timing entries counts (#5659)
+BATCH_PULLS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "BATCH_PULLS", default=()
+)
 gatekeeper_otel = sibling("gatekeeper_otel")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
 issue_lint = sibling("issue_lint")
+# the linter of a PR's text, the one parser of its body's fields (pr_text), and what it shares with the issue's
+pr_lint = sibling("pr_lint")
+lint_core = pr_lint.core
+FOOTER, section = pr_lint.FOOTER, pr_lint.section
 # owned by issue_lint.py, so the linter and the gate read a spec alike: a migration row's claim, the line its
 # sub-issue's body opens with, `Part of #<parent> (row <name>)`, a row of the parent's approved table, which then
 # covers its spec (row_gap); the spec's sign-off record, a line of its own, `Sign-off: owner` or `Sign-off: none`
@@ -7446,6 +9663,8 @@ pull_status = through("forge", "pull_status")
 pr_changes, merged_pull = through("forge", "pr_changes"), through("forge", "merged_pull")
 tag_tree, file_at = through("forge", "tag_tree"), through("forge", "file_at")
 repo_tags = through("forge", "repo_tags")
+comments_holding = through("forge", "comments_holding")
+pull_times = through("forge", "pull_times")
 merge_base, diff_lines = through("forge", "merge_base"), through("forge", "diff_lines")
 tree, head_pushed = through("forge", "tree"), through("forge", "head_pushed")
 required_checks = through("forge", "required_checks")
@@ -7626,6 +9845,14 @@ def project(*, base: str | None = None) -> tuple[str | None, str | None]:
     root, base = toplevel(), base or POLICY_BASE.get()
     text = policy_file(root, POLICY, base)
     return split_policy(targeted(text, lambda: base or default_base(str(root))))
+
+
+def readable_policy(base: str | None = None) -> None:
+    """Refuse, before a proof is written, a policy this gatekeeper can't read whole (project()): of `base`, the branch
+    the PR merges onto, else the default branch's. A record written by a gatekeeper too old for the policy would be read
+    as a proof under rules it never saw (#5246)."""
+    with policy_from(base):
+        project()
 
 
 def split_policy(text: str | None) -> tuple[str | None, str | None]:
@@ -7896,12 +10123,17 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
 
 
 def gated(
-    point: str, pull: dict[str, Any], tracker: str | None, loop: str | None
+    point: str,
+    pull: dict[str, Any],
+    tracker: str | None,
+    loop: str | None,
+    *,
+    record: bool = True,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Every missing proof at `point`, and the issues the PR names (none for an exact revert, which needs no spec: risk()
     reads its issues from `named` and the reverted PR's risk from `reverted` instead). At merge, a PR that itself carries
     `needs-owner` waits for the owner, and one that carries `loop:hold` is held by its lead or another coordinator, so no
-    batch takes either."""
+    batch takes either. Without `record`, `adopting` writes nothing (for a judge-only `check merge --no-write`)."""
     held = (
         [f"#{pull['number']} waits for the owner ({NEEDS_OWNER})"]
         if point == "merge" and NEEDS_OWNER in names(pull)
@@ -7919,7 +10151,11 @@ def gated(
     if revert:
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
-    issues = adopted(closing_issues(pull), loop)
+    issues = (
+        adopted(closing_issues(pull), loop)
+        if record
+        else adopting(closing_issues(pull), loop, record=False)
+    )
     found += asked([issue["number"] for issue in issues], repo)
     # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from;
     # nor does a PR into a base that requires none (spec_exempt)
@@ -7934,10 +10170,11 @@ def gated(
 def machine_made(pull: dict[str, Any], loop: str | None) -> bool:
     """Whether the PR is a mechanical bump the gate itself proves (#2040): a pack bump (mechanical: a `bot` section's
     `branch` PR whose `apm.yml` moves only the pack's `ref:` line, the rest its lock and generated files) or a pin to a
-    released pack tag byte for byte (pin_target). Such a PR names no issue and needs none. A `branch` section alone
-    is not enough, since it vouches only for the paths, not the change; and the release fold, which only CI's
-    `release-verify` checks, still names its issue. Read only when the PR names no issue, since both read the forge."""
-    return mechanical(pull, loop) is None or pin_target(pull) is not None
+    released pack tag byte for byte (full-package pin_target; subset tag-pin waivers apply only on `verifier: tag-pin`
+    lanes via `bot_waives`). Such a PR names no issue and needs none. A `branch` section alone is not enough, since it
+    vouches only for the paths, not the change; and the release fold, which only CI's `release-verify` checks, still
+    names its issue. Read only when the PR names no issue, since both read the forge."""
+    return mechanical(pull, loop) is None or full_pin_target(pull) is not None
 
 
 def closes_nothing(
@@ -7955,7 +10192,9 @@ def closes_nothing(
     live = {"OPEN", "CLOSED"} if pull.get("state") == "MERGED" else {"OPEN"}
     if any(i["number"] in mine and str(i.get("state", "OPEN")).upper() in live for i in issues):
         return []
-    if pin_target(pull) is not None:  # a verified release pin bump has no issue to close
+    if (
+        full_pin_target(pull) is not None
+    ):  # a verified full-package release pin bump has no issue to close
         return []
     # a bot's PR, the release fold among them, finishes no issue of its own
     if laning(pull, loop) is not None:
@@ -8392,45 +10631,47 @@ def setup() -> int:
     return 1 if problems else 0
 
 
-def check(point: str, pr: int | None, issue: int | None = None) -> int:
+def check(point: str, pr: int | None, issue: int | None = None, *, write: bool = True) -> int:
     """`check <point>`: with a PR, under the policy of the base it merges onto (policy_from), else the default
-    branch's."""
+    branch's. Without `write`, `check merge` judges read-only and writes no approval record, label, comment or board
+    field."""
     toplevel()  # outside a checkout, refused before GitHub is asked
-    if point == "stalled":
-        return stalled()
-    if point == "rerun":
-        if pr is None:
-            raise Refused("check rerun needs a PR: it reads that PR's rating")
-        pull = pull_request(pr)
-        with policy_from(pull["baseRefName"]):
-            return rerun_state(pull)
-    if point == "build":
-        full_check_line()
-        precommit_hook_line()
-    if issue is not None:
-        return unbuilt(issue, *project())
-    if pr is None and (pr := current_pr()) is None:
-        project()  # a policy off its schema is refused here too
+    with record_listing_scope():
+        if point == "stalled":
+            return stalled()
+        if point == "rerun":
+            if pr is None:
+                raise Refused("check rerun needs a PR: it reads that PR's rating")
+            pull = pull_request(pr)
+            with policy_from(pull["baseRefName"]):
+                return rerun_state(pull)
         if point == "build":
-            if (issue := branch_issue()) is None:
-                print(
-                    "no PR for this branch yet, and its name holds no issue number: pass --issue <n>, since a build"
-                    " needs an approved spec"
-                )
-                return 1
+            full_check_line()
+            precommit_hook_line()
+        if issue is not None:
             return unbuilt(issue, *project())
-        print("no PR for this branch yet: nothing to gate")
-        return 0
-    try:
-        pull = pull_request(pr)
-    except subprocess.CalledProcessError as exc:
-        if point == "build" and any(text in (exc.stderr or "") for text in NO_PULL):
-            return unbuilt(
-                pr, *project()
-            )  # a number no PR has is the issue's, as `--issue` reads it
-        raise
-    with policy_from(pull["baseRefName"]):
-        return checked(point, pull, command=True)
+        if pr is None and (pr := current_pr()) is None:
+            project()  # a policy off its schema is refused here too
+            if point == "build":
+                if (issue := branch_issue()) is None:
+                    print(
+                        "no PR for this branch yet, and its name holds no issue number: pass --issue <n>, since a build"
+                        " needs an approved spec"
+                    )
+                    return 1
+                return unbuilt(issue, *project())
+            print("no PR for this branch yet: nothing to gate")
+            return 0
+        try:
+            pull = pull_request(pr)
+        except subprocess.CalledProcessError as exc:
+            if point == "build" and any(text in (exc.stderr or "") for text in NO_PULL):
+                return unbuilt(
+                    pr, *project()
+                )  # a number no PR has is the issue's, as `--issue` reads it
+            raise
+        with policy_from(pull["baseRefName"]):
+            return checked(point, pull, command=True, write=write)
 
 
 JSON_POINTS = ("build", "merge")
@@ -8499,36 +10740,89 @@ def full_check_line() -> None:
 
 
 PRECOMMIT_INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
+PRECOMMIT_INSTALL_DEFAULT = "pre-commit install"
+PRECOMMIT_HOOK_TYPES = frozenset(
+    {
+        "pre-commit",
+        "pre-merge-commit",
+        "pre-push",
+        "pre-rebase",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-checkout",
+        "post-merge",
+        "post-rewrite",
+    }
+)
+
+
+def _precommit_hook_types(config: Path) -> list[str] | None:
+    """Return `default_install_hook_types` from `.pre-commit-config.yaml` when it is a non-empty list of supported
+    pre-commit install hook types, else None."""
+    try:
+        data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("default_install_hook_types")
+    if not isinstance(raw, list) or not raw:
+        return None
+    if not all(isinstance(h, str) and h in PRECOMMIT_HOOK_TYPES for h in raw):
+        return None
+    return raw
 
 
 def precommit_hook_line() -> None:
-    """`check build`'s self-healing hook check (#2422): a repo with a `.pre-commit-config.yaml` whose checkout has no
-    pre-commit hook (a fresh cloud clone or a linked worktree, whose hooks dir `git rev-parse --git-path` resolves)
+    """`check build`'s self-healing hook check (#2422): a repo with a `.pre-commit-config.yaml` whose checkout lacks
+    a required hook (a fresh cloud clone or a linked worktree, whose hooks dir `git rev-parse --git-path` resolves)
     gets the hooks installed when `pre-commit` is on PATH, one informational line; else one warning naming the
-    install command. Never fatal, so an absent `pre-commit` or no network never fails `check build`."""
+    install command. Honors `default_install_hook_types` when declared in `.pre-commit-config.yaml` (#5471), else
+    checks `hooks/pre-commit` and runs `PRECOMMIT_INSTALL`. Never fatal, so an absent `pre-commit` or no network
+    never fails `check build`."""
     try:
         root = toplevel()
-        if not (root / ".pre-commit-config.yaml").is_file():
+        config = root / ".pre-commit-config.yaml"
+        if not config.is_file():
             return
-        hook = Path(git("-C", str(root), "rev-parse", "--git-path", "hooks/pre-commit").strip())
-        if not hook.is_absolute():
-            hook = root / hook
-        if hook.exists():
+        configured = _precommit_hook_types(config)
+        hook_types = configured if configured is not None else ["pre-commit"]
+        install_cmd = PRECOMMIT_INSTALL_DEFAULT if configured is not None else PRECOMMIT_INSTALL
+        missing_hooks: list[str] = []
+        for hook_type in dict.fromkeys(hook_types):
+            hook = Path(
+                git("-C", str(root), "rev-parse", "--git-path", f"hooks/{hook_type}").strip()
+            )
+            if not hook.is_absolute():
+                hook = root / hook
+            if not hook.exists():
+                missing_hooks.append(hook_type)
+        if not missing_hooks:
             return
         if shutil.which("pre-commit") is None:
-            print(
-                f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{PRECOMMIT_INSTALL}`",
-                file=sys.stderr,
-            )
+            if configured is None:
+                print(
+                    f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{install_cmd}`",
+                    file=sys.stderr,
+                )
+            else:
+                names = ", ".join(missing_hooks)
+                noun = "hook is" if len(missing_hooks) == 1 else "hooks are"
+                print(
+                    f"warning: configured git {noun} missing ({names}) and `pre-commit` is not on PATH:"
+                    f" run `{install_cmd}`",
+                    file=sys.stderr,
+                )
             return
         done = subprocess.run(
-            PRECOMMIT_INSTALL.split(), cwd=root, capture_output=True, text=True, check=False
+            install_cmd.split(), cwd=root, capture_output=True, text=True, check=False
         )
         if done.returncode == 0:
-            print(f"installed the git hooks: `{PRECOMMIT_INSTALL}`", file=sys.stderr)
+            print(f"installed the git hooks: `{install_cmd}`", file=sys.stderr)
         else:
             print(
-                f"warning: `{PRECOMMIT_INSTALL}` failed (exit {done.returncode}): run it by hand",
+                f"warning: `{install_cmd}` failed (exit {done.returncode}): run it by hand",
                 file=sys.stderr,
             )
     except (Refused, OSError, subprocess.CalledProcessError):
@@ -8539,22 +10833,50 @@ def precommit_hook_line() -> None:
 JSON_STATE: dict[str, Any] = {}
 
 
-def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
-    """`check <point>` on the PR as read. `command`: the `check` command itself, whose merge output is shaped for a
-    status description (#4962); `record verdict`, `approve merge` (hand_over) and `auto-land` print it as it comes."""
+def every_proof_holds(number: int) -> str:
+    """The line `check merge` prints for a PR it passes, where a status description needs one (checked)."""
+    return f"PR #{number}: every proof holds"
+
+
+class Aside:
+    """stderr, keeping what is written to it, so hand_over can print it again on stdout."""
+
+    def __init__(self) -> None:
+        self.said = io.StringIO()
+
+    def write(self, text: str) -> int:
+        self.said.write(text)
+        return sys.stderr.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys.stderr, name)
+
+
+def checked(
+    point: str,
+    pull: dict[str, Any],
+    command: bool = False,
+    *,
+    write: bool = True,
+    aside: Aside | None = None,
+) -> int:
+    """`check <point>` on the PR as read. `command`: its merge output is shaped for a status description (#4962), as the
+    `check` command and refresh_own ask, with what the gate did on the way on stderr, or on `aside`; `auto-land` prints
+    it as it comes, and hand_over puts the two back together.
+    `write`: when False, judge read-only (no approval record, label, comment or board field)."""
     JSON_STATE["pr"] = pull["number"]
     tracker, loop = project()
     if (
         point == "ready"
     ):  # the PR body alone: the author's step before the verifier, when no verdict or gate exists yet
-        waived = incubation(pull, adopted(closing_issues(pull), loop), loop)[0] | bot_waives(
-            pull, loop
-        )
-        found = [] if "evidence" in waived else no_evidence(pull) + demo_form(pull)
+        issues = closing_issues(pull)
+        waived = text_waivers(pull, loop, write=write, issues=issues)
+        found = pr_text_gaps(pull, loop, waived, issues=issues)
+        found += [] if "evidence" in waived else demo_form(pull)
         print(
             "\n".join(found)
             if found
-            else f"PR #{pull['number']}: its body holds the evidence proof"
+            else f"PR #{pull['number']}: its body holds the evidence proof and passes pr_lint"
         )
         return 1 if found else 0
     if point == "merge" and (early := early_gaps(pull, loop)):
@@ -8569,11 +10891,12 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
     quoted = command and point == "merge"
     # `check merge`'s first stdout line is its result, since a CI step puts that line in the status description
     # (#4962): what the gate does on the way (a record, a board field, a label) goes to stderr
-    on_the_way = contextlib.redirect_stdout(sys.stderr) if quoted else contextlib.nullcontext()
+    err: Any = aside or sys.stderr
+    on_the_way = contextlib.redirect_stdout(err) if quoted else contextlib.nullcontext()
     with on_the_way:
         if point == "merge":
             judge_with_base(pull["baseRefName"], fetch=True)
-        found, issues = gated(point, pull, tracker, loop)
+        found, issues = gated(point, pull, tracker, loop, record=write)
         if (
             point == "merge" and not found
         ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
@@ -8581,7 +10904,7 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
         if point == "build":
             found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
         # flag() first, since a `risk:high` it takes off no longer holds the merge
-        after = flag(pull, issues, loop) if point == "merge" else []
+        after = flag(pull, issues, loop) if point == "merge" and write else []
         covered = (
             breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
         )
@@ -8611,13 +10934,13 @@ def checked(point: str, pull: dict[str, Any], command: bool = False) -> int:
     if quoted:
         # flag()'s lines and a row's credit say what the gate did or read, not what holds the merge
         for line in after + [line for line in held if ROW_COVERED in line]:
-            print(line, file=sys.stderr)
+            print(line, file=err)
         held, after = [line for line in held if ROW_COVERED not in line], []
     code = 1 if found or red else WAITING if waiting else 0
     # a red base refuses the merge, so it comes before what the PR only waits for, and before any advice
     lines = held + found + red + waiting + after + used
     if quoted and not code and not lines:
-        lines = [f"PR #{pull['number']}: every proof holds"]
+        lines = [every_proof_holds(pull["number"])]
     for line in lines + advice:
         print(line)
     return code
@@ -8933,14 +11256,17 @@ def land(
     only: bool = False,
     as_json: bool = False,
 ) -> int:
-    """`land_run`, then with `as_json` one JSON line per PR it judged (print_outcomes), whatever ended it."""
+    """`land_run`, then with `as_json` one JSON line per PR it judged (print_outcomes), whatever ended it. Each pass
+    record is judged once in the invocation, a `--wait`'s rounds included (gate_record_scope)."""
     if not as_json:
-        return land_run(pr, wait, only)
+        with gate_record_scope():
+            return land_run(pr, wait, only)
     WANT_JSON[0] = True
     OUTCOMES.clear()
     JUDGED.clear()
     try:
-        code = land_run(pr, wait, only)
+        with gate_record_scope():
+            code = land_run(pr, wait, only)
     except Refused as exc:  # said as main says it, before the lines
         print(exc)
         code = 1
@@ -8970,7 +11296,7 @@ def auto_land(pr: int, dry_run: bool = False) -> int:
     if pull.get("isDraft"):
         print(f"PR #{pr}: draft; skipping auto-land")
         return 0
-    with policy_from(pull["baseRefName"]):
+    with policy_from(pull["baseRefName"]), record_listing_scope():
         _, loop = project()
         land_cfg = settings(loop).get("land", {})
         if not land_cfg.get("auto_land", False):
@@ -9694,23 +12020,24 @@ RECORDS_DROPPED: list[bool] = [False]
 
 
 def landing(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int, bool]:
-    """landing_run(), then the record sweep of every land, whatever path it took (a local merge, a hand-over to
-    Mergify or GitHub's queue, a refusal): the record branches no open PR's head needs, and those of each named PR
-    that is merged by now, are deleted from origin (#1869). A failed delete or read is one warning line, never a
+    """landing_run(), then the record and upgrade sweeps of every successful land (a local merge, a hand-over to
+    Mergify or GitHub's queue): the record branches no open PR's head needs, and those of each named PR
+    that is merged by now, are deleted from origin (#1869). Refused lands (non-zero return or raised
+    exception) skip the post-land sweeps (#5556). A failed delete or read is one warning line, never a
     failure of the land."""
     RECORDS_DROPPED[0] = False
     merged_heads.clear()
     OUTCOMES.clear()  # a wait's last round alone says where each PR stands
-    JUDGED.clear()
-    try:
+    with record_listing_scope():
+        JUDGED.clear()
         code, again = landing_run(pr, only)
-    except Exception:
-        sweep_records()
-        raise
-    if not again:  # a round a wait will repeat sweeps once, at its end, not on every poll
-        sweep_records()
-        sweep_upgrade()
-    return code, again
+        if (
+            code == 0 and not again
+        ):  # a round a wait will repeat sweeps once, at its end; refusals skip sweeps (#5556)
+            sys.stdout.flush()
+            sweep_records()
+            sweep_upgrade()
+        return code, again
 
 
 def sweep_upgrade() -> None:
@@ -9934,9 +12261,15 @@ def landing_here(
         if held and taken is not False:
             released = unlock(base, held[-1])
             if released.returncode and taken:
-                print(
-                    f"the landing lock {lock_name(base)} was not released: {' '.join(released.stderr.split())}"
-                )
+                # another land may take a lock whose PR merged, or a stale one, so its tip there is no fault (#1080)
+                if (tip := lock_tip(base)) and tip not in held:
+                    print(
+                        f"the landing lock {lock_name(base)} was already taken by another land: nothing to release"
+                    )
+                else:
+                    print(
+                        f"the landing lock {lock_name(base)} was not released: {' '.join(released.stderr.split())}"
+                    )
         for sig, handler in previous.items():
             if handler is not None:  # None: a handler set outside Python, which can't be put back
                 signal.signal(sig, handler)
@@ -9955,6 +12288,16 @@ RUNNING = tuple(dict.fromkeys((__file__, str(Path(__file__).with_name("gatekeepe
 
 
 PACK_LOCK = ("apm.lock.yaml", "apm.yml")  # what decides an ignored APM install's code
+
+
+# a deployed skill's file, by its skills folder: the first `skills/`, whatever folders the skill itself holds
+SKILL_FILE = re.compile(r"((?:.*?/)?skills)/[^/]+/.")
+# one an install puts in a harness's own folder, unlike a clone of the pack kept in some other ignored folder
+AGENT_SKILL = re.compile(r"\.(?:agents|claude|codex)/(?:plugins/[^/]+/)?skills/")
+RESYNC = (
+    "Nothing was judged or recorded: run `apm install` (or the repo's own agent sync, such as `mise run agent:sync`)"
+    " in this checkout, then run this again"
+)
 
 
 def ignored_install(root: Path, path: Path) -> bool:
@@ -10025,6 +12368,102 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
         if ours != shown_at(root, ref, Path(lock)):
             differ.append(lock)
     return differ
+
+
+def deployed_digest(path: Path) -> str:
+    """A file's hash as APM writes it to `deployed_file_hashes`: UTF-8 text with no NUL byte is hashed with CRLF as LF,
+    so a checkout's line endings are no difference; anything else is hashed as it is."""
+    data = path.read_bytes()
+    try:
+        data.decode()
+    except UnicodeDecodeError:
+        pass
+    else:
+        if b"\0" not in data:
+            data = data.replace(b"\r\n", b"\n")
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def locked_skills(text: bytes) -> dict[str, dict[str, str]]:
+    """The pack's skill files an apm.lock.yaml's text names, `{skills folder: {path: hash}}` (a hash is empty where the
+    lock has none). The pack's packages are PACK_REPO's and, for a mirror or a fork, those of whichever repository
+    deploys the `gatekeeper` skill. Another package's skills and the pack's hooks decide no gate, so they are left out."""
+    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if data is None:  # an empty lock pins nothing, as pinned_pack reads it
+        return {}
+    if not isinstance(data, dict):
+        raise TypeError("it is not a mapping")
+    deps = []
+    for dep in data.get("dependencies") or []:
+        paths, hashes = dep.get("deployed_files") or [], dep.get("deployed_file_hashes") or {}
+        # a skill's folder is listed beside its files, with no hash: SKILL_FILE passes it over
+        files = {path: hashes.get(path) or "" for path in sorted({*paths, *hashes})}
+        deps.append((dep.get("repo_url"), files))
+    ours = {PACK_REPO} | {
+        repo for repo, files in deps if any("/skills/gatekeeper/" in path for path in files)
+    }
+    found: dict[str, dict[str, str]] = {}
+    for repo, files in deps:
+        for path, digest in files.items():
+            if repo in ours and (skill := SKILL_FILE.match(path)):
+                found.setdefault(skill[1], {})[path] = digest
+    return found
+
+
+def judges_by_pack(args: argparse.Namespace) -> bool:
+    """Whether the verb judges a change or records a proof of one, so it must not run on another branch's pack."""
+    if args.command == "check":
+        return args.point in ("build", "merge")
+    if args.command == "affected-tests":
+        return bool(args.record)
+    return args.command in ("land", "auto-land", *RECORDS.values())
+
+
+def match_lock() -> None:
+    """Refuse when the pack's skill files installed in this checkout are not the ones its apm.lock.yaml names (#5281). An
+    install is usually git-ignored, so switching branches changes the lock and leaves the other branch's files behind,
+    and base_drift, which compares the lock with the base's, sees nothing wrong. Compared by the hash the lock records
+    for each file, never by a version marker, which an install can leave behind.
+
+    Nothing to compare, so no refusal: no apm.lock.yaml, the pack's own repo (its skills are the source, whatever its
+    lock pins), and a skills folder holding none of the lock's files, which is not installed here (a fresh worktree or
+    a CI checkout that runs the gatekeeper from elsewhere). The one exception is the running script itself: a
+    git-ignored copy in this checkout's agent folder that the lock doesn't name is another branch's install."""
+    root = toplevel()
+    lock = root / PACK_LOCK[0]
+    if (root / GATEKEEPER_COPIES[0]).is_file() or not lock.exists():
+        return
+    try:
+        folders = locked_skills(lock.read_bytes())
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        raise Refused(
+            f"{lock.name} can't be read ({' '.join(str(exc).split())}), so the installed packs can't be matched"
+            f" with it: {RESYNC}"
+        ) from exc
+    wrong = []
+    for _, files in sorted(folders.items()):
+        present = {path for path in files if (root / path).is_file()}
+        for path, digest in files.items() if present else ():
+            if path not in present:
+                wrong.append(f"{path} (missing)")
+            elif not digest:
+                wrong.append(f"{path} (the lock records no hash of it)")
+            elif deployed_digest(root / path) != digest:
+                wrong.append(path)
+    named = {path for files in folders.values() for path in files}
+    for path in judge_paths(root):
+        if (
+            path.as_posix() not in named
+            and AGENT_SKILL.match(path.as_posix())
+            and ignored_install(root, path)
+        ):
+            wrong.append(f"{path.as_posix()} (not in the lock)")
+    if wrong:
+        more = f" and {len(wrong) - 3} more" if len(wrong) > 3 else ""
+        raise Refused(
+            f"the packs installed here are not the ones {lock.name} pins, as after a branch switch with no re-sync:"
+            f" {', '.join(wrong[:3])}{more}. {RESYNC}"
+        )
 
 
 def judge_with_base(base: str, fetch: bool = False, rules: bool = True) -> None:
@@ -10245,9 +12684,11 @@ def lock_commit(title: str, parent: str | None, pr: int | None = None) -> str:
 def leased(base: str, ours: str, tip: str | None, **kw: Any) -> subprocess.CompletedProcess[str]:
     """Push `ours`, a child of `tip` (None: the branch is missing), to the base's lock branch, leased on `tip`, so of
     two lands pushing from one tip one wins and nothing is ever rewritten. --no-verify, since a lock commit holds the
-    empty tree and a project's pre-push checks have nothing of it to check."""
+    empty tree and a project's pre-push checks have nothing of it to check. A push reported as refused whose commit is
+    origin's tip did land, and is success: a cloud session's proxy can answer `Cannot update this protected ref` to a
+    push that went through (#950)."""
     ref = LOCK.format(base)
-    return subprocess.run(
+    pushed = subprocess.run(
         [
             "git",
             "push",
@@ -10262,6 +12703,9 @@ def leased(base: str, ours: str, tip: str | None, **kw: Any) -> subprocess.Compl
         check=False,
         **kw,
     )
+    if pushed.returncode and lock_tip(base) == ours:
+        pushed.returncode = 0
+    return pushed
 
 
 def heartbeat(base: str, held: list[str], stop: threading.Event) -> None:
@@ -10774,6 +13218,11 @@ def landable(
     if required and (lines := ci(where, pull, required)):
         covered = breakglass_cover(pull, loop, lines)
         if covered.said:  # the owner's own merge: land verifies it and leaves it
+            if asking := one_way_waits(pull, loop):  # a red check excused says nothing of the door
+                for line in asking:
+                    say(line)
+                asks_owner(pull, asking, named)
+                return Verdict((WAITING, False), issues=issues, outcome=("needs-owner", "go"))
             return breakglass_held(pull, covered, issues, named, loop)
         lines = covered.lines
         for line in lines:
@@ -10997,11 +13446,17 @@ def local_queue(
     the proof, beside the checks the base requires green on it (landable), so nothing reruns at land (#1872). With no
     queue run to test the merge, a candidate whose head has no pass record (head_recorded) is refused (R6)."""
     candidates, waits, issues = candidates_of(named, base, tracker, loop, required, only)
-    recorded = [pull for pull in candidates if head_recorded(pull)]
-    for pull in candidates:
-        if pull not in recorded:
-            mark(pull, "refused", "proof")
-    candidates = recorded
+    # each PR proved only by a combined run, and the runs that hold it
+    batched: dict[int, list[dict[str, Any]]] = {}
+
+    def proved_pulls(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        found = [pull for pull in pulls if head_recorded(pull, batched)]
+        for pull in pulls:
+            if pull not in found:
+                mark(pull, "refused", "proof")
+        return found
+
+    candidates = proved_pulls(candidates)
     waited = ""
     if (
         candidates
@@ -11009,7 +13464,11 @@ def local_queue(
         and (seconds := settings(loop).get("land", {}).get("batch_wait_seconds", 0))
     ):
         pulls = {pull["number"]: pull for pull in named}
+        before = list(candidates)
         waited = batch_wait(seconds, pulls, issues, candidates, waits, tracker, loop, required)
+        joined = [pull for pull in candidates if pull not in before]
+        candidates = sorted(before + proved_pulls(joined), key=lambda pull: pull["number"])
+    candidates = landing_together(candidates, batched, base)
     failed: set[int] = set()
     # each PR to land, and the tree it lands
     landed: list[tuple[dict[str, Any], str]] = []
@@ -11021,7 +13480,9 @@ def local_queue(
                 " land where the files are checked out"
             )
         tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
-        landed = merged_trees(candidates, base, tip, failed)
+        landed = merged_together(
+            candidates, lambda group: merged_trees(group, base, tip, failed), batched, base
+        )
         # []: a lock the heartbeat lost, which repointed() refuses; None: no lock
         if landed and held is not None:
             repointed(base, held, landed[-1][0]["number"])
@@ -11031,7 +13492,12 @@ def local_queue(
         with batch_tree(base) as work:
             tip = run_in(work, "rev-parse", "HEAD")
             candidates = [pull for pull in candidates if pre_landed(pull, base, work, loop, failed)]
-            landed = merge_batch(candidates, base, work, failed)
+
+            def merge(group: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+                reset(work, tip)
+                return merge_batch(group, base, work, failed)
+
+            landed = merged_together(candidates, merge, batched, base)
             # []: a lock the heartbeat lost, which repointed() refuses; None: no lock
             if landed and held is not None:
                 repointed(base, held, landed[-1][0]["number"])
@@ -11125,14 +13591,334 @@ def ci_judged_by_pr(point: str, head: str) -> list[str]:
     return [f for f in files if f in words or any(fnmatch.fnmatch(f, glob) for glob in globs)]
 
 
-def head_recorded(pull: dict[str, Any]) -> bool:
+# the refs that name, per member head, the combined commit a `batch-run` passed on (and the branch form a cloud
+# session's push falls back to), each `<head>-<combined commit's first 12>`
+BATCH_REF = "refs/loop/batch/{}"
+BATCH_BRANCH = "refs/heads/loop-batch/{}"
+# the subject of each merge commit a combined commit is made of, on its first-parent chain down to the base's tip
+COMBINED = re.compile(r"Combined run: merge PR #(\d+)")
+
+
+def is_ancestor(commit: str, of: str) -> bool:
+    ran = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, of], capture_output=True, check=False
+    )
+    return ran.returncode == 0
+
+
+def combine(
+    members: list[tuple[int, str]], tip: str
+) -> tuple[str, list[tuple[int, str]], dict[int, list[str]]]:
+    """`tip` with each member head merged onto it in order, in objects alone, so no branch or checkout changes: the
+    combined commit, the members it holds and, for each one left out, the files it conflicts in. The commits' author,
+    committer and dates are fixed, so the same heads on the same tip make the same commit on every host."""
+    dated = git("log", "-1", "--format=%cI", tip).strip()
+    env = os.environ | RECORDER | {"GIT_AUTHOR_DATE": dated, "GIT_COMMITTER_DATE": dated}
+    commit, held, conflicting = tip, [], {}
+    for number, head in members:
+        if files := merge_conflicts(commit, head, f"PR #{number}"):
+            conflicting[number] = files
+            continue
+        tree = git("merge-tree", "--write-tree", "--no-messages", commit, head).split()[0]
+        commit = subprocess.run(
+            [
+                "git",
+                *SIGNING,
+                "commit-tree",
+                tree,
+                "-p",
+                commit,
+                "-p",
+                head,
+                "-m",
+                f"Combined run: merge PR #{number}",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        ).stdout.strip()
+        held.append((number, head))
+    return commit, held, conflicting
+
+
+def combination(commit: str, base: str) -> tuple[str, list[tuple[int, str]]] | None:
+    """What a combined commit holds, read off the commit itself: the base tip it was built on and the ordered
+    (PR number, head) members; None unless its first-parent chain is clean merges of named PRs (each commit's tree
+    the one git makes of its two parents) down to a commit origin's `base` holds."""
+    members: list[tuple[int, str]] = []
+    on_base = f"{forge()}/{base}"
+    while not is_ancestor(commit, on_base):
+        try:
+            tree, parents, subject = git("log", "-1", "--format=%T%n%P%n%s", commit).split("\n")[:3]
+        except (subprocess.CalledProcessError, ValueError):
+            return None
+        named = COMBINED.fullmatch(subject)
+        if not named or len(parents.split()) != 2:
+            return None
+        first, head = parents.split()
+        made = merged(first, head)
+        if isinstance(made, str) or made[0] != tree:
+            return None
+        members.insert(0, (int(named[1]), head))
+        commit = first
+    return (commit, members) if members else None
+
+
+def combinations(head: str, base: str) -> list[dict[str, Any]]:
+    """The newest combined run origin names for `head` (BATCH_REF, BATCH_BRANCH) whose pass records hold, as its
+    `commit`, `tip` and `members`, in a list; empty when none holds. Newest first by the combined commit's date (its
+    base tip's, combine), then by how much history it has, and nothing past the first that holds is judged (#5734).
+    Its records are read as any head's are (gate_record), on the combined commit's tree, a narrowed one keyed by the
+    tip it was selected against. Origin unreachable: none."""
+    patterns = [form.format(f"{head}-*") for form in (BATCH_REF, BATCH_BRANCH)]
+    try:
+        listed = git("ls-remote", forge(), *patterns).split()
+    except (subprocess.CalledProcessError, OSError):
+        return []
+    fetched_commits = []
+    for commit, ref in dict(zip(listed[0::2], listed[1::2])).items():
+        if not _has_local_commit(commit):
+            try:
+                git("fetch", "-q", "--no-tags", forge(), ref)
+            except subprocess.CalledProcessError:
+                continue
+        fetched_commits.append(commit)
+
+    def recency(commit: str) -> tuple[int, int]:
+        dated = git("log", "-1", "--format=%ct", commit)
+        return int(dated), int(git("rev-list", "--count", commit))
+
+    for commit in sorted(fetched_commits, key=recency, reverse=True):
+        held = combination(commit, base)
+        if held is None or head not in [sha for _, sha in held[1]]:
+            continue
+        tip, members = held
+        words: list[str] = []
+        if narrowing() is not None and (narrowed := tests_record_words(tip, commit)) is not None:
+            words = narrowed
+        if gate_record_once(commit, words)[0] == 0:
+            return [{"commit": commit, "tip": tip, "members": members}]
+    return []
+
+
+def left_behind(combined: dict[str, Any], batch: dict[int, str], base: str) -> list[str]:
+    """The members of a combined run that neither land in this batch at the recorded head nor are on the base already
+    (an ancestor of it, or a PR merged into it at that head, as a squash leaves it), each named with why."""
+    missing = []
+    for number, head in combined["members"]:
+        if batch.get(number) == head or is_ancestor(head, f"{forge()}/{base}"):
+            continue
+        pull = pull_request(number)
+        now = pull["headRefOid"]
+        if now != head:
+            missing.append(
+                f"#{number} (its head moved from {head[:12]} to {now[:12]} after the run)"
+            )
+        elif not (pull["state"] == "MERGED" and pull["baseRefName"] == base):
+            missing.append(f"#{number}")
+    return missing
+
+
+def landing_together(
+    pulls: list[dict[str, Any]], batched: dict[int, list[dict[str, Any]]], base: str
+) -> list[dict[str, Any]]:
+    """`pulls` without each one whose only record is a combined run's (`batched`) with a member left behind
+    (left_behind), so the tree that lands is the tree that was tested. One pass is enough: a PR left out is a member
+    of no run that is complete, since that run would have counted for it too."""
+    batch = {pull["number"]: pull["headRefOid"] for pull in pulls}
+    kept = []
+    for pull in pulls:
+        runs = batched.get(pull["number"])
+        missing = [left_behind(run, batch, base) for run in runs or []]
+        if runs and all(missing):
+            print(
+                f"PR #{pull['number']}: not landed: its pass record is a combined run's, which counts only when"
+                f" every PR in it lands together: missing {', '.join(min(missing, key=len))}; land them in one"
+                " `land`, or run `batch-run` again on the PRs that will land"
+            )
+            mark(pull, "refused", "proof")
+        else:
+            kept.append(pull)
+    return kept
+
+
+def merged_together(
+    candidates: list[dict[str, Any]],
+    merge: Callable[[list[dict[str, Any]]], list[tuple[dict[str, Any], str]]],
+    batched: dict[int, list[dict[str, Any]]],
+    base: str,
+) -> list[tuple[dict[str, Any], str]]:
+    """`merge` the candidates, again without any whose combined run lost a member to a conflict there
+    (landing_together)."""
+    while True:
+        landed = merge(candidates)
+        candidates = landing_together([pull for pull, _ in landed], batched, base)
+        if len(candidates) == len(landed):
+            return landed
+
+
+def publish_members(commit: str, members: list[tuple[int, str]]) -> None:
+    """Name the combined `commit` on origin once per member head, which is how `land` finds the run from a head."""
+    for _, head in members:
+        name = f"{head}-{commit[:12]}"
+        try:
+            git("push", "-q", "--no-verify", forge(), f"{commit}:{BATCH_REF.format(name)}")
+        except subprocess.CalledProcessError:  # a cloud session's proxy takes branches only (#2821)
+            try:
+                git("push", "-q", "--no-verify", forge(), f"{commit}:{BATCH_BRANCH.format(name)}")
+            except subprocess.CalledProcessError as exc:
+                raise Refused(
+                    f"the combined run's members were not pushed to origin, so `land` can't use it:"
+                    f" {' '.join(exc.stderr.split())}"
+                ) from None
+
+
+def prune_replaced(commit: str, members: list[tuple[int, str]]) -> None:
+    """Delete from origin each member head's refs that name a combined commit other than `commit`, which replaced it
+    (#5734); a refused delete (a cloud session's) leaves them, and `land` reads the newest first (combinations)."""
+    patterns = [
+        form.format(f"{head}-*") for _, head in members for form in (BATCH_REF, BATCH_BRANCH)
+    ]
+    try:
+        listed = git("ls-remote", forge(), *patterns).split()
+        if stale := [ref for sha, ref in zip(listed[0::2], listed[1::2]) if sha != commit]:
+            git("push", "-q", "--no-verify", forge(), "--delete", *stale)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+
+
+def drop_members(heads: list[str]) -> None:
+    """Delete from origin the member refs of landed heads; a refused delete (a cloud session's) leaves them, which
+    only costs a listing."""
+    patterns = [form.format(f"{head}-*") for head in heads for form in (BATCH_REF, BATCH_BRANCH)]
+    try:
+        refs = git("ls-remote", forge(), *patterns).split()[1::2]
+        if refs:
+            git("push", "-q", "--no-verify", forge(), "--delete", *refs)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+
+
+def run_combined(commit: str, base: str, tip: str, members: list[tuple[int, str]]) -> bool | None:
+    """Run the gate's steps once on the combined `commit`, in a throwaway worktree: the `checks.changed` run against
+    `tip` where `land` reads that one (head_recorded), else the gate's steps. Green: the records are pushed and the
+    members named (publish_members); True. Red: nothing is pushed; False. None: a step was left for another place
+    (`where`), so the passes are pushed and the run is incomplete."""
+    caller = Path.cwd()
+    with batch_tree(base) as work:
+        ensure_batch_packs(work)
+        run_in(work, "checkout", "-q", "--detach", commit)
+        os.chdir(work)
+        try:
+            before = checkout_state()
+            tree = git("rev-parse", "HEAD^{tree}").strip()
+
+            def changes() -> str:
+                now = checkout_state()
+                return head_moved(
+                    commit, tree, now[0], git("rev-parse", "HEAD^{tree}").strip()
+                ) or ("" if now == before else now[1])
+
+            narrowed = narrowing() is not None and not unnarrowed_steps(project()[1])
+            batched = BATCH_PULLS.set(tuple(number for number, _ in members))
+            try:
+                with narrowed_to(tip if narrowed else None):
+                    done = run_steps(commit, tree, changes, cwd=work)
+            finally:
+                BATCH_PULLS.reset(batched)
+            if step := done["step"]:
+                if done["code"] and done["code"] == settings(project()[1]).get("machine_exit"):
+                    raise Refused(
+                        f"{step['command']} hit a machine fault (exit {done['code']}, .gatekeeper.yml's"
+                        " `checks.not_ready_exit`): fix the machine, then run `batch-run` again"
+                    )
+                why = f"exited {done['code']}" if done["code"] else "changed the checkout"
+                print(f"batch-run: red: `{step['command']}` {why}: no record for this combination")
+                return False
+            records = [one for one in done["records"] if not one.get("published")]
+            publish(commit, {"steps": records}, show=False)
+            publish_members(commit, members)
+            if done["left"]:
+                print(
+                    f"batch-run: incomplete: {runs_only(done['left'])}; run `batch-run` with the same PRs there, which"
+                    " reuses the passes recorded here"
+                )
+                return None
+            prune_replaced(commit, members)
+            return True
+        finally:
+            os.chdir(caller)
+
+
+def batch_run(numbers: list[int]) -> int:
+    """`batch-run <pr>...`: one run that proves several waiting PRs which then land together. It merges their heads
+    onto the base's tip in number order, the order `land` merges in (combine), leaving out by name one that conflicts,
+    selects and runs the gate once on that commit (run_combined), and on a red run splits the PRs in two halves and
+    runs each, down to single PRs. Exit 0 when every named PR is recorded, else 1."""
+    pulls = [pull_request(number) for number in sorted(set(numbers))]
+    for pull in pulls:
+        if pull["state"] != "OPEN":
+            raise Refused(f"PR #{pull['number']} is {pull['state'].lower()}: nothing to run")
+    base = pulls[0]["baseRefName"]
+    if other := [p["number"] for p in pulls if p["baseRefName"] != base]:
+        raise Refused(
+            f"PR #{other[0]} does not target {base} like #{pulls[0]['number']}: one base at a time"
+        )
+    with policy_from(base):
+        fetch_for_merge(base, [])
+        tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
+        members = [(pull["number"], pull["headRefOid"]) for pull in pulls]
+        deepened_for_batch(base, tip, members)
+        for number, head in members:
+            if not fetched(head):
+                raise Refused(f"PR #{number}: its head {head} is not on origin")
+        recorded_prs: set[int] = set()
+        reported: set[int] = set()
+
+        def prove(group: list[tuple[int, str]]) -> None:
+            commit, held, conflicting = combine(group, tip)
+            for number, files in conflicting.items():
+                if number not in reported:
+                    reported.add(number)
+                    print(
+                        f"batch-run: PR #{number} conflicts with {base} or a PR merged before it, in"
+                        f" {', '.join(files)}: left out"
+                    )
+            if not held:
+                return
+            said = ", ".join(f"#{number}" for number, _ in held)
+            print(f"batch-run: running {said} on {base} {tip[:12]} as {commit[:12]}")
+            green = run_combined(commit, base, tip, held)
+            if green:
+                recorded_prs.update(number for number, _ in held)
+                print(
+                    f"batch-run: recorded {said}: land them together (`land {said.replace('#', '').replace(',', '')}`)"
+                )
+            elif green is False:
+                if len(held) == 1:
+                    print(f"batch-run: PR #{held[0][0]} is red on {base}: not recorded")
+                    return
+                half = (len(held) + 1) // 2
+                prove(held[:half])
+                prove(held[half:])
+
+        prove(members)
+    return 0 if recorded_prs == {number for number, _ in members} else 1
+
+
+def head_recorded(
+    pull: dict[str, Any], batched: dict[int, list[dict[str, Any]]] | None = None
+) -> bool:
     """Whether origin holds the record of a run of the PR's tests on its head (gate_record): the local queue runs no
     test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
     lands nothing. A project with no narrowed run (no `checks.changed`, unnarrowed_steps) has no such
     record, and its gate is the run that tests the PR, so there the gate's record (`local-ci --record`) is read, as
-    before. A break-glass PR never gets here: landable holds it for the owner's own merge."""
+    before. A break-glass PR never gets here: landable holds it for the owner's own merge. With `batched` (land's
+    batch), a head with no record of its own counts by a combined run that holds it (combinations), noted there for
+    landing_together to judge once the batch is known."""
     head = pull["headRefOid"]
     where = f"PR #{pull['number']}: not landed: no pass record on its head {head[:12]}"
     words, writer = [], "local-ci --record"
@@ -11144,10 +13930,11 @@ def head_recorded(pull: dict[str, Any]) -> bool:
             return False
         if (narrowed := tests_record_words(point, head)) is not None:
             words, writer = narrowed, "affected-tests --record"
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        code = gate_record(head, words)
+    code, said = gate_record_once(head, words)
     if code == 0:
+        return True
+    if batched is not None and (runs := combinations(head, pull["baseRefName"])):
+        batched[pull["number"]] = runs
         return True
     ci = ""
     if writer == "affected-tests --record":
@@ -11162,7 +13949,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
         else:
             ci = f", or have CI's `{job}` job ({workflow}) pass on that exact head"
     print(
-        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one{ci},"
+        f"{where} ({' '.join(said.split())}); run `approvals.py {writer}` on that head, which records one{ci},"
         " then land again"
     )
     return False
@@ -11215,6 +14002,7 @@ def batch_wait(
     while near and time.monotonic() < deadline:
         time.sleep(min(QUEUE_POLL, max(0.0, deadline - time.monotonic())))
         github.read_afresh()  # the next read is GitHub's, not this run's memory (#2016)
+        invalidate_record_listing_cache()  # and origin's, since a PR's record may have come meanwhile
         for number in sorted(near):
             pull = pull_request(number)
             with contextlib.redirect_stdout(
@@ -11406,6 +14194,413 @@ class PreLand(NamedTuple):
         return "".join(f"\n  {line}" for line in self.output.rstrip("\n").splitlines()[-LOG_TAIL:])
 
 
+BATCH_INSTALL_SCRIPTS = (".agents/scripts/_install_packs.sh", "scripts/_install_packs.sh")
+
+
+def _safe_lock_relpath(raw: Any) -> Path:
+    """Validate a relative path from `apm.lock.yaml` (`deployed_files` / `deployed_file_hashes`), refusing absolute
+    paths, backslashes, NUL bytes, and parent/dot segments so nothing can escape the worktree."""
+    if not isinstance(raw, str):
+        raise Refused(f"{PACK_LOCK[0]} lists non-string deployed path {raw!r}")
+    cleaned = raw.rstrip("/")
+    if not cleaned or "\x00" in cleaned or "\\" in cleaned or cleaned.startswith("/"):
+        raise Refused(f"{PACK_LOCK[0]} lists unsafe deployed path {raw!r}")
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise Refused(f"{PACK_LOCK[0]} lists unsafe deployed path {raw!r}")
+    rel = Path(*parts)
+    if rel.is_absolute():
+        raise Refused(f"{PACK_LOCK[0]} lists unsafe deployed path {raw!r}")
+    return rel
+
+
+def _lock_deployed_entries(text: bytes) -> tuple[list[Path], dict[Path, str]]:
+    """All validated `(deployed_paths, file_hashes)` declared in an `apm.lock.yaml`'s package `dependencies`
+    (`dependencies[].deployed_files` and `dependencies[].deployed_file_hashes`). Unrelated `local_deployed_files`
+    are excluded so committed-skills repos are not forced to install packs over missing local entries."""
+    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if data is None:
+        return [], {}
+    if not isinstance(data, dict):
+        raise Refused(f"{PACK_LOCK[0]} is not a mapping")
+    if "dependencies" in data:
+        raw_deps = data["dependencies"]
+        if not isinstance(raw_deps, list):
+            raise Refused(f"{PACK_LOCK[0]} has non-list `dependencies`")
+        deps: list[Any] = raw_deps
+    else:
+        deps = []
+    paths: dict[Path, None] = {}
+    hashes: dict[Path, str] = {}
+    for dep in deps:
+        if not isinstance(dep, dict):
+            raise Refused(f"{PACK_LOCK[0]} has non-mapping entry in `dependencies`")
+        if "deployed_files" in dep:
+            raw_files = dep["deployed_files"]
+            if not isinstance(raw_files, list):
+                raise Refused(f"{PACK_LOCK[0]} has non-list `deployed_files`")
+            for raw in raw_files:
+                paths[_safe_lock_relpath(raw)] = None
+        if "deployed_file_hashes" in dep:
+            raw_hashes = dep["deployed_file_hashes"]
+            if not isinstance(raw_hashes, dict):
+                raise Refused(f"{PACK_LOCK[0]} has non-mapping `deployed_file_hashes`")
+            for raw, digest in raw_hashes.items():
+                rel = _safe_lock_relpath(raw)
+                if not isinstance(digest, str):
+                    raise Refused(
+                        f"{PACK_LOCK[0]} has non-string value in `deployed_file_hashes` for {raw!r}"
+                    )
+                paths[rel] = None
+                if digest:
+                    hashes[rel] = digest
+    return list(paths), hashes
+
+
+def _no_symlink_components(root: Path, rel: Path) -> bool:
+    """True when `root / rel` and every existing parent down to `root` is not a symlink and resolves within `root`."""
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return False
+    try:
+        cur.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _collect_safe_tree(src_root: Path, rel_dir: Path) -> tuple[list[Path], list[Path]] | None:
+    """Walk `src_root / rel_dir` without following symlinks; returns `(dirs, files)` relative to `src_root`, or None
+    if any symlink, unreadable entry, or path escaping `src_root` is encountered."""
+    src_dir = src_root / rel_dir
+    if not _no_symlink_components(src_root, rel_dir) or not src_dir.is_dir():
+        return None
+    dirs_to_make: list[Path] = [rel_dir]
+    files_to_copy: list[Path] = []
+    walk_error = False
+
+    def _on_walk_error(_exc: OSError) -> None:
+        nonlocal walk_error
+        walk_error = True
+
+    for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False, onerror=_on_walk_error):
+        if walk_error:
+            return None
+        cur_rel = Path(dirpath).relative_to(src_root)
+        for name in dirnames:
+            child_rel = cur_rel / name
+            if (src_root / child_rel).is_symlink() or not _no_symlink_components(
+                src_root, child_rel
+            ):
+                return None
+            dirs_to_make.append(child_rel)
+        for name in filenames:
+            child_rel = cur_rel / name
+            child_path = src_root / child_rel
+            if child_path.is_symlink() or not _no_symlink_components(src_root, child_rel):
+                return None
+            try:
+                with child_path.open("rb"):
+                    pass
+            except OSError:
+                return None
+            files_to_copy.append(child_rel)
+    if walk_error:
+        return None
+    return dirs_to_make, files_to_copy
+
+
+def _validate_dst_tree(dst_root: Path, collected: tuple[list[Path], list[Path]]) -> None:
+    """Refuse if any directory or file target in `collected` traverses a symlink in `dst_root`."""
+    dirs_to_make, files_to_copy = collected
+    for d in dirs_to_make:
+        if not _no_symlink_components(dst_root, d):
+            raise Refused(
+                f"{PACK_LOCK[0]} target {d.as_posix()!r} traverses a symlink in batch worktree"
+            )
+    for f in files_to_copy:
+        if not _no_symlink_components(dst_root, f):
+            raise Refused(
+                f"{PACK_LOCK[0]} target {f.as_posix()!r} traverses a symlink in batch worktree"
+            )
+
+
+def _mkdir_tracked(root: Path, rel: Path, created_dirs: list[Path]) -> None:
+    """Create `root / rel` and any missing parents, appending each newly created directory to `created_dirs`."""
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if not cur.exists():
+            cur.mkdir()
+            created_dirs.append(cur)
+
+
+def _write_safe_tree(
+    src_root: Path,
+    dst_root: Path,
+    collected: tuple[list[Path], list[Path]],
+    created_dirs: list[Path],
+    created_files: list[Path],
+) -> None:
+    """Write a pre-validated `(dirs_to_make, files_to_copy)` tree from `src_root` into `dst_root`, tracking every
+    created directory and file for clean rollback on `OSError`."""
+    dirs_to_make, files_to_copy = collected
+    for d in dirs_to_make:
+        _mkdir_tracked(dst_root, d, created_dirs)
+    for f in files_to_copy:
+        dst_file = dst_root / f
+        if not dst_file.exists():
+            created_files.append(dst_file)
+        shutil.copy2(src_root / f, dst_file)
+
+
+def _copy_batch_packs(
+    caller: Path,
+    work: Path,
+    work_lock: bytes,
+    paths: list[Path],
+    hashes: dict[Path, str],
+    missing: list[Path],
+) -> bool:
+    """Copy missing deployed pack files (and `apm_modules` when present) from `caller` into `work` when `caller`'s
+    `apm.lock.yaml` matches `work_lock` byte-for-byte and every missing file is present, symlink-free, readable, and
+    matches its locked digest. Returns True when copied, False (after rolling back any partial writes) to fall back to
+    a clean install."""
+    if caller.resolve() == work.resolve():
+        return False
+    caller_lock_path = caller / PACK_LOCK[0]
+    if not caller_lock_path.is_file() or caller_lock_path.is_symlink():
+        return False
+    try:
+        if caller_lock_path.read_bytes() != work_lock:
+            return False
+    except OSError:
+        return False
+    has_children = {parent for p in paths for parent in p.parents if parent != Path(".")}
+    dir_trees: dict[Path, tuple[list[Path], list[Path]]] = {}
+    for rel in missing:
+        if not _no_symlink_components(caller, rel):
+            return False
+        if not _no_symlink_components(work, rel):
+            raise Refused(
+                f"{PACK_LOCK[0]} target {rel.as_posix()!r} traverses a symlink in batch worktree"
+            )
+        src = caller / rel
+        if not src.exists():
+            return False
+        if rel in hashes:
+            if not src.is_file() or src.is_symlink():
+                return False
+            try:
+                if deployed_digest(src) != hashes[rel]:
+                    return False
+            except OSError:
+                return False
+        elif src.is_file() and not src.is_symlink():
+            try:
+                with src.open("rb"):
+                    pass
+            except OSError:
+                return False
+        elif src.is_dir() and not src.is_symlink():
+            if rel not in has_children:
+                collected = _collect_safe_tree(caller, rel)
+                if collected is None:
+                    return False
+                _validate_dst_tree(work, collected)
+                dir_trees[rel] = collected
+        else:
+            return False
+    apm_modules = Path("apm_modules")
+    caller_apm = caller / apm_modules
+    apm_tree: tuple[list[Path], list[Path]] | None = None
+    if (caller_apm.exists() or caller_apm.is_symlink()) and not (work / apm_modules).exists():
+        apm_tree = _collect_safe_tree(caller, apm_modules)
+        if apm_tree is None:
+            return False
+        _validate_dst_tree(work, apm_tree)
+    created_dirs: list[Path] = []
+    created_files: list[Path] = []
+    try:
+        for rel in missing:
+            src, dst = caller / rel, work / rel
+            if src.is_dir():
+                if rel in has_children:
+                    _mkdir_tracked(work, rel, created_dirs)
+                else:
+                    _write_safe_tree(caller, work, dir_trees[rel], created_dirs, created_files)
+            else:
+                if rel.parent != Path("."):
+                    _mkdir_tracked(work, rel.parent, created_dirs)
+                if not dst.exists():
+                    created_files.append(dst)
+                shutil.copy2(src, dst)
+        if apm_tree is not None:
+            _write_safe_tree(caller, work, apm_tree, created_dirs, created_files)
+    except OSError:
+        for f in reversed(created_files):
+            with contextlib.suppress(OSError):
+                f.unlink()
+        for d in reversed(created_dirs):
+            with contextlib.suppress(OSError):
+                d.rmdir()
+        return False
+    return True
+
+
+def _batch_pack_script_command(work: Path) -> list[str] | None:
+    """Repo pack-install script command in `work` if present and symlink-free, else None."""
+    for rel_str in BATCH_INSTALL_SCRIPTS:
+        rel = Path(rel_str)
+        script = work / rel
+        if script.is_file() and _no_symlink_components(work, rel):
+            return [str(script)] if os.access(script, os.X_OK) else ["bash", str(script)]
+    return None
+
+
+def _batch_pack_apm_command() -> list[str] | None:
+    """Frozen APM install command (`apm install --frozen` or `mise exec -- apm install --frozen`), else None."""
+    if shutil.which("apm"):
+        return ["apm", "install", "--frozen"]
+    if shutil.which("mise"):
+        return ["mise", "exec", "--", "apm", "install", "--frozen"]
+    return None
+
+
+def _run_batch_pack_command(work: Path, cmd: list[str]) -> None:
+    try:
+        ran = subprocess.run(
+            cmd,
+            cwd=work,
+            env=os.environ,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise Refused(
+            f"installing pinned packs in batch worktree ({shlex.join(cmd)}) failed: {exc}"
+        ) from None
+    if ran.returncode:
+        tail = "".join(
+            f"\n  {line}" for line in (ran.stdout or "").rstrip("\n").splitlines()[-LOG_TAIL:]
+        )
+        raise Refused(
+            f"installing pinned packs in batch worktree ({shlex.join(cmd)}) exited {ran.returncode}{tail}"
+        )
+
+
+def _check_batch_packs(
+    work: Path, paths: list[Path], hashes: dict[Path, str]
+) -> tuple[list[str], list[str]]:
+    """Validate deployed entries in `work` against the original base lock's `(paths, hashes)`.
+    Returns `(missing, invalid)` human-readable descriptions."""
+    missing: list[str] = []
+    invalid: list[str] = []
+    for rel in paths:
+        if not _no_symlink_components(work, rel):
+            invalid.append(f"{rel.as_posix()} (traverses a symlink)")
+            continue
+        target = work / rel
+        if not target.exists():
+            missing.append(rel.as_posix())
+            continue
+        if rel in hashes:
+            if not target.is_file() or target.is_symlink():
+                invalid.append(f"{rel.as_posix()} (not a regular file)")
+            elif deployed_digest(target) != hashes[rel]:
+                invalid.append(f"{rel.as_posix()} (digest mismatch)")
+        elif target.is_symlink() or not (target.is_file() or target.is_dir()):
+            invalid.append(f"{rel.as_posix()} (not a regular file or directory)")
+    return missing, invalid
+
+
+def _install_batch_packs(work: Path, paths: list[Path], hashes: dict[Path, str]) -> None:
+    script_cmd = _batch_pack_script_command(work)
+    apm_cmd = _batch_pack_apm_command()
+    if script_cmd is None and apm_cmd is None:
+        raise Refused(
+            f"batch worktree is missing deployed pack files listed in {PACK_LOCK[0]}, and neither a pack install"
+            " script nor `apm` / `mise` is available to install them"
+        )
+    if script_cmd is not None:
+        _run_batch_pack_command(work, script_cmd)
+        missing, invalid = _check_batch_packs(work, paths, hashes)
+        if not missing and not invalid:
+            return
+        if invalid:
+            raise Refused(
+                f"installing pinned packs in batch worktree ({shlex.join(script_cmd)}) did not satisfy"
+                f" {PACK_LOCK[0]} (invalid: {', '.join(invalid)})"
+            )
+        if apm_cmd is None:
+            raise Refused(
+                f"installing pinned packs in batch worktree ({shlex.join(script_cmd)}) left required"
+                f" {PACK_LOCK[0]} entries missing ({', '.join(missing)}), and neither `apm` nor `mise` is"
+                " available to install them"
+            )
+        _run_batch_pack_command(work, apm_cmd)
+        last_cmd = apm_cmd
+    else:
+        assert apm_cmd is not None
+        _run_batch_pack_command(work, apm_cmd)
+        last_cmd = apm_cmd
+    missing, invalid = _check_batch_packs(work, paths, hashes)
+    if missing or invalid:
+        details: list[str] = []
+        if missing:
+            details.append(f"missing: {', '.join(missing)}")
+        if invalid:
+            details.append(f"invalid: {', '.join(invalid)}")
+        raise Refused(
+            f"installing pinned packs in batch worktree ({shlex.join(last_cmd)}) did not satisfy"
+            f" {PACK_LOCK[0]} ({'; '.join(details)})"
+        )
+
+
+def ensure_batch_packs(work: Path, caller: Path | None = None) -> None:
+    """Ensure `work` (a throwaway `batch_tree` checkout of the base branch) has the deployed pack files pinned by its
+    `apm.lock.yaml` before `land.pre_land` runs (#5474). In a repo using `skills: installed`, `post-checkout` skips
+    installing packs under `CI=true`, leaving `work` without installed pack scripts. Copies matching pinned files from
+    the caller's checkout when `apm.lock.yaml` matches (fast, offline, safe), else installs them cleanly via the repo's
+    install script or `apm install --frozen`. Repos without `apm.lock.yaml` or with committed skills are unaffected."""
+    lock_path = work / PACK_LOCK[0]
+    if not lock_path.is_file() or lock_path.is_symlink():
+        return
+    try:
+        work_lock = lock_path.read_bytes()
+        paths, hashes = _lock_deployed_entries(work_lock)
+    except (OSError, yaml.YAMLError) as exc:
+        raise Refused(
+            f"{PACK_LOCK[0]} in batch worktree can't be read ({' '.join(str(exc).split())})"
+        ) from exc
+    if not paths:
+        return
+    missing: list[Path] = []
+    for rel in paths:
+        if not _no_symlink_components(work, rel):
+            raise Refused(
+                f"{PACK_LOCK[0]} target {rel.as_posix()!r} traverses a symlink in batch worktree"
+            )
+        if not (work / rel).exists():
+            missing.append(rel)
+    if not missing:
+        return
+    apm_modules = Path("apm_modules")
+    if not _no_symlink_components(work, apm_modules):
+        raise Refused(
+            f"{PACK_LOCK[0]} target {apm_modules.as_posix()!r} traverses a symlink in batch worktree"
+        )
+    src = caller if caller is not None else toplevel()
+    if _copy_batch_packs(src, work, work_lock, paths, hashes, missing):
+        return
+    _install_batch_packs(work, paths, hashes)
+
+
 def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand | None:
     """Run .gatekeeper.yml's `pre_land` on the PR in `work`, a checkout of the base's tip, with LAND_HEAD (the PR's head) and
     LAND_BASE (that tip) set, so the base's tree holds the check that judges a PR, never the PR's own. None when .gatekeeper.yml
@@ -11418,6 +14613,7 @@ def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand 
     # so the check can read the head
     if not fetched(head):
         return None
+    ensure_batch_packs(work)
     try:
         code, output = traced_check(
             "pre_land",
@@ -11750,12 +14946,25 @@ def own_statuses(head: str) -> dict[str, dict[str, Any]]:
     return found
 
 
-def refresh_own(number: int, stale_only: bool = False) -> bool:
+class Judged(NamedTuple):
+    """`check merge`'s answer on a PR as refresh_own read it: the head and base it judged, its exit, and what it said,
+    with no pass line."""
+
+    head: str
+    base: str
+    code: int
+    said: str
+
+
+def refresh_own(
+    number: int, stale_only: bool = False, judged: Callable[[Judged], None] | None = None
+) -> bool:
     """Make the gate's own statuses on PR #number's head say what `check merge` says now, since the run of the
     project's workflow that wrote them may be from before the proof just recorded (#2163). True unless the head is
     left with a status only that workflow can refresh: GitHub refused the write, or this checkout may not judge the
     PR (judge_with_base: a PR's own code never writes its status). The proof is already recorded, so nothing here
-    raises. `stale_only`: a head whose statuses are all green is left as it is, without judging it."""
+    raises. `stale_only`: a head whose statuses are all green is left as it is, without judging it. `judged` is given
+    the answer once the PR was judged, whether or not GitHub then takes the statuses."""
     try:
         pull = pull_request(number)
         if pull["state"] != "OPEN" or pull["isDraft"]:
@@ -11771,8 +14980,16 @@ def refresh_own(number: int, stale_only: bool = False) -> bool:
                 and all(before.get(name, {}).get("state") == "success" for name in wanted)
             ):
                 return True
-            with contextlib.redirect_stdout(io.StringIO()) as said:
-                code = checked("merge", pull, command=True)
+            aside = Aside()
+            with contextlib.redirect_stdout(io.StringIO()) as said, record_listing_scope():
+                code = checked("merge", pull, command=True, aside=aside)
+            if judged is not None:
+                shown = said.getvalue().removeprefix(every_proof_holds(number) + "\n")
+                judged(
+                    Judged(
+                        pull["headRefOid"], pull["baseRefName"], code, aside.said.getvalue() + shown
+                    )
+                )
             return post_own(pull, wanted, before, code, said.getvalue())
     except (Refused, subprocess.CalledProcessError, OSError, ValueError) as exc:
         why = " ".join(str(getattr(exc, "stderr", None) or exc).split())
@@ -11858,15 +15075,23 @@ def hand_over(number: int) -> None:
     under `land.queue: mergify`, when `check merge` passes on the PR's head, the PR lands (`land --only`, so the
     hand-over is mergify_step's, and a PR already queued at its head is left alone); when something is still missing,
     print what it is (checked) and queue nothing. A draft, a closed PR and a base with another queue are left to
-    `land`, as before. The record is already written, so a refusal here changes no exit code."""
-    refresh_own(number)
+    `land`, as before. The record is already written, so a refusal here changes no exit code. The PR is judged once: the
+    answer refresh_own got is reused (#5747), unless it judged nothing or the PR's head or base moved since."""
+    answers: list[Judged] = []
+    refresh_own(number, judged=answers.append)
     pull = pull_request(number)
     if pull["state"] != "OPEN" or pull["isDraft"]:
         return
     with policy_from(pull["baseRefName"]):
         if not mergify(project()[1]):
             return
-        if checked("merge", pull):
+        if answers and answers[0][:2] == (pull["headRefOid"], pull["baseRefName"]):
+            code = answers[0].code
+            print(answers[0].said, end="")
+        else:
+            with record_listing_scope():
+                code = checked("merge", pull)
+        if code:
             print(f"PR #{number} is not queued: what is missing is above")
             return
         if landing([number], only=True)[0]:
@@ -12133,6 +15358,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     f"{where}: Mergify dequeued it at {head} on a timeout ({timeout}): queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             if ours and unreachable_dequeue(pull):
                 comment(number, REQUEUE + "\n")
@@ -12155,6 +15381,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     + ": queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             stale = stale_dequeue(pull) if ours else ""
             if stale == "manual":
@@ -12170,6 +15397,7 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
                     f"{where}: Mergify's dequeue at {head} is older than land's hand-over: queued again, not evicted"
                 )
                 mark(pull, "queued")
+                land_event(pull, "waiting")
                 return 0
             if ours:
                 mergify_evict(pull, labels)
@@ -12211,6 +15439,8 @@ def mergify_step(pull: dict[str, Any], loop: str | None) -> int:
         mark(pull, "refused", "github")
         return 1
     mark(pull, "queued")
+    if not queued:
+        land_event(pull, "waiting")
     print(
         f"{where} is queued for Mergify at {head}"
         if queued
@@ -12892,6 +16122,7 @@ def enqueue(pull: dict[str, Any], method: str) -> tuple[int, bool]:
         return 1, False
     print(f"{where} enqueued at {head}, position {position}")
     mark(pull, "queued")
+    land_event(pull, "waiting")
     return 0, True
 
 
@@ -12936,6 +16167,8 @@ def queue_landed(pull: dict[str, Any]) -> str:
     if pull["state"] == "MERGED":
         breakglass_landed(pull)
     link = ""
+    if pull["state"] == "MERGED" and (merged or queued):
+        drop_runs(keep_timing(pull))
     if not any(note["body"].startswith(f"{LANDED}\n") for note in notes(pull)):
         if merged:
             link = landed_comment(pull, merged[-1])
@@ -13129,7 +16362,10 @@ def merges(
         done
     ):  # before drop_records deletes the record, the status that outlives it names it (#2310)
         unwritten(pull["headRefOid"], LAND, landed_record(pull["headRefOid"]))
+    timed = [ref for pull, _ in done for ref in keep_timing(pull)]
+    drop_runs(timed)
     drop_records([pull["headRefOid"] for pull, _ in done])
+    drop_members([pull["headRefOid"] for pull, _ in done])
     numbers = ", ".join(f"#{pull['number']}" for pull, _ in done)
     for pull, tree in done:
         posted = comment(
@@ -13174,6 +16410,10 @@ def approve(
     withdraw: bool = False,
     question_id: str | None = None,
     given: Provenance | None = None,
+    reason: str | None = None,
+    question: str | None = None,
+    answer: str | None = None,
+    answered_by: str | None = None,
 ) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
     format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
@@ -13182,7 +16422,8 @@ def approve(
     (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
     also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
     reads (closing) in place of a new verifier pass. The record says how the approval was given: `given`, else what
-    provenance reads, with `question_id` the card it was given on."""
+    provenance reads, with `question_id` the question, card or message it was given on, followed by `reason`, what it
+    rests on (given_line); `question`, `answer` and `answered_by` quote what was asked and answered (asked_lines)."""
     if closing and (point != "spec" or withdraw):
         raise Refused(
             "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
@@ -13251,11 +16492,13 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
-    given = given or provenance(question_id)
+    given = given or provenance(question_id, answer is not None)
+    basis = given_line(given.given, reason)
+    record += asked_lines(question, answer, answered_by)
     comment(
         number,
         # the heading stays the comment's first line, which every reader finds it by; the sentence is the one under it
-        fold(f"Approved: {point}", given.voice, f"By: owner\n{record}Given: {given.given}\n"),
+        fold(f"Approved: {point}", given.voice, f"By: owner\n{record}Given: {basis}\n"),
     )
     for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
@@ -13455,8 +16698,8 @@ def parse_report(
     prior_mutants: list[str] | None = None,
 ) -> tuple[str, str, list[tuple[str, str, str, str, str, str]], list[str], str]:
     """A verifier report as `verdict` posts it: its review heading, the head it reviewed, its findings, its closing
-    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Behaviour change:`, `Scope:` and `Rerun:` lines (the last
-    three read after the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
+    `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Door:`, `Behaviour change:`, `Scope:` and `Rerun:` lines
+    (the last four read after the `Head:` line), and the qualifier its `Verifier:` line has after the pass number ('' for
     none). Refused, naming the fix, when `verdict` couldn't post it whole."""
     text = read(report)
     lines = [line.strip() for line in text.splitlines()]
@@ -13573,6 +16816,17 @@ def parse_report(
             f"{report}: `{behaviour[-1]}`: write `{BEHAVIOUR}: no (<test>)`, the existing end-to-end test that covers"
             " the change, as the head proof's status names it"
         )
+    # a door the gate couldn't read would hold the PR as one-way until the next pass
+    doors = [line for line in lines[last_head:] if line.startswith(f"{DOOR}:")]
+    if not doors and any(
+        line.startswith(f"{DOOR}:") for line, fenced in zip(lines, _fenced(lines)) if not fenced
+    ):
+        raise Refused(f"{report}: move the `{DOOR}:` line under the `Head:` line, beside `Risk:`")
+    if doors and not DOOR_SAID.fullmatch(doors[-1].partition(":")[2].strip()):
+        raise Refused(
+            f"{report}: `{doors[-1]}`: write `{DOOR}: two-way — <reason>` when a revert walks the merge back, or"
+            f" `{DOOR}: one-way — <reason>` when nothing does"
+        )
     # the rerun a fresh session the verifier started pushed, which the gate reads from the posted review (passes)
     reruns_named = [line for line in lines[last_head:] if line.startswith(f"{RERUN_LINE}:")]
     if reruns_named and not re.fullmatch(
@@ -13597,6 +16851,7 @@ def parse_report(
         verdicts[-1],
         satisfied[-1],
         judgments[-1],
+        *doors[-1:],
         *logic[-1:],
         *behaviour[-1:],
         *scope[-1:],
@@ -13656,6 +16911,7 @@ def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
     assert risk  # the same
     logic = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{LOGIC}:")]
     scope = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith("Scope:")]
+    doors = [line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{DOOR}:")]
     rerun = [
         line.partition(":")[2].split()[0].lower()
         for line in closing[3:]
@@ -13682,6 +16938,7 @@ def report_facts(report: Path, angle: str | None = None) -> dict[str, Any]:
         ),
         "satisfied": closing[1].lower().split()[1:2] == ["yes"],
         "risk": {"level": risk[1].lower(), "reason": risk[2].strip()},
+        **({"door": DOOR_SAID.fullmatch(doors[0])[1].lower() + "-way"} if doors else {}),  # type: ignore[index]
         "logic_change": logic[0] if logic else None,
         "scope": scope[0] if scope else None,
         "rerun": rerun[0] if rerun else None,
@@ -13750,6 +17007,7 @@ def verdict(pr: int, report: Path, force: bool = False, angle: str | None = None
     angle = report_angle(report, angle)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
+    readable_policy(pull["baseRefName"])
     family, number = PASS.fullmatch(heading)[1], int(PASS.fullmatch(heading)[2])  # type: ignore[index]
     seen = for_angle(pull, angle)
     titled = heading if angle == FUNCTIONAL else f"Angle: {angle} · {heading}"
@@ -13890,7 +17148,13 @@ def gate_plan(
     written = loop.get("gate_steps")
     unkeyed = set(loop.get("select", {}).get("unkeyed", []))
     if not written:
-        command, words, sets = gate(passed)
+        narrowed = narrowed_gate(passed)
+        if narrowed is not None:
+            command, words, sets = narrowed
+            unkeyed_names = {command, narrowing()}
+        else:
+            command, words, sets = gate(passed)
+            unkeyed_names = {command, loop.get("gate")}
         return [
             {
                 "name": WHOLE,
@@ -13901,7 +17165,7 @@ def gate_plan(
                 "legacy": True,
                 "paths": None,
                 "setting": None,
-                "unkeyed": bool({command, loop.get("gate")} & unkeyed),
+                "unkeyed": bool(unkeyed_names & unkeyed),
                 "on_demand": False,
                 "select": None,
             }
@@ -13969,6 +17233,42 @@ def skipped(step: dict[str, Any]) -> str:
     )
 
 
+def _tree_entries(tree: str) -> list[tuple[str, str]] | None:
+    """List `(raw_entry, path)` pairs of `tree` via one `git ls-tree -r -z --full-tree` call, or None if unreadable."""
+    try:
+        listed = git("ls-tree", "-r", "-z", "--full-tree", tree)
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return [(entry, entry.split("\t", 1)[1]) for entry in listed.split("\0") if "\t" in entry]
+
+
+def _split_step_paths(globs: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split `checks.steps[].paths` into `(includes, excludes)` (`!<glob>` entries without the leading `!`)."""
+    includes = [glob for glob in globs if not glob.startswith("!")]
+    excludes = [glob[1:] for glob in globs if glob.startswith("!")]
+    return includes, excludes
+
+
+def _inputs_key_from_entries(entries: list[tuple[str, str]], step: dict[str, Any]) -> str | None:
+    """Compute a gate step's inputs key from pre-listed `(raw_entry, path)` tree entries (#5556, #5776)."""
+    globs = step.get("paths")
+    if not globs:
+        return None
+    includes, excludes = _split_step_paths(globs)
+    read = [
+        entry
+        for entry, path in entries
+        if (not includes or under(path, includes)) and not (excludes and under(path, excludes))
+    ]
+    if not read:
+        return None
+    digest = hashlib.sha256()
+    runs = {field: step[field] for field in ("command", "where")}
+    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
+        digest.update(part.encode() + b"\0")
+    return digest.hexdigest()
+
+
 def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     """A gate step's inputs key on `tree` (#963): a digest of how this step runs (its command, which holds the variables
     it sets, and its `where`) and the mode, object id and path of each file under the step's `paths` in `tree` (globs
@@ -13978,26 +17278,12 @@ def inputs_key(tree: str, step: dict[str, Any]) -> str | None:
     recorded) and this key, so any tree with the same key reuses it. A change outside the step's paths, to another step,
     or to its globs that matches the same files runs nothing again, while a change to how the step runs, the command a
     head proof runs (gate) or a file the step reads gives another."""
-    globs = step.get("paths")
-    if not globs:
+    if not step.get("paths"):
         return None
-    try:
-        listed = git("ls-tree", "-r", "-z", "--full-tree", tree)
-    except (subprocess.CalledProcessError, OSError):
+    entries = _tree_entries(tree)
+    if entries is None:
         return None
-    read = [
-        entry
-        for entry in listed.split("\0")
-        if "\t" in entry
-        and any(fnmatch.fnmatchcase(entry.split("\t", 1)[1], glob) for glob in globs)
-    ]
-    if not read:
-        return None
-    digest = hashlib.sha256()
-    runs = {field: step[field] for field in ("command", "where")}
-    for part in (json.dumps(runs, sort_keys=True), *sorted(read)):
-        digest.update(part.encode() + b"\0")
-    return digest.hexdigest()
+    return _inputs_key_from_entries(entries, step)
 
 
 def here(step: dict[str, Any]) -> bool:
@@ -15022,6 +18308,7 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
             "exit": 0,
             "env": env,
             "time": now(),
+            "runner": current_runner(),
             "seconds": round(time.monotonic() - began),
         }
     )
@@ -15537,16 +18824,146 @@ def ran_step(
     where = {"cwd": cwd, "stdout": out, "stderr": subprocess.STDOUT} if cwd else {}
     if load is not None:
         load.update(host_load())
-    began = time.monotonic()
+    env = gate_env(step)
+    with tempfile.TemporaryDirectory() as scratch:
+        waited = Path(scratch) / "waited"
+        env[landing_timing.WAIT_FILE] = str(waited)
+        began = time.monotonic()
+        try:
+            with repeating(beat) if beat else contextlib.nullcontext():
+                if beat:
+                    beat()
+                code = traced_check(step["name"], step["words"], env=env, **where)[0]
+        except OSError as exc:
+            what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
+            raise Refused(
+                f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}"
+            ) from None
+        seconds = round(time.monotonic() - began)
+        if load is not None:
+            load["slot_wait"] = landing_timing.read_wait(waited, bool(run_prefix()))
+    return code, seconds
+
+
+def run_logged(
+    commit: str,
+    tree: str,
+    step: dict[str, Any],
+    code: int,
+    seconds: int,
+    slot_wait: int | None,
+    changed: str,
+) -> None:
+    """Keep this run of `step`, passed or not, on origin (landing_timing.push_run) for the PR's timing entry. It is
+    no proof and reads as none, so a failure to push it is said and changes nothing."""
+    if KEEP.get():
+        return
+    machine = code and code == settings(project()[1]).get("machine_exit")
+    run = {
+        "head": commit,
+        "branch": gate_branch(),
+        "step": step["name"],
+        "runner": current_runner(),
+        "host": landing_timing.host_id(socket.gethostname()),
+        "seconds": seconds,
+        "slot_wait": slot_wait,
+        "result": "machine"
+        if machine
+        else "failed"
+        if code
+        else "changed"
+        if changed
+        else "passed",
+        "at": now(),
+    }
+    if pulls := BATCH_PULLS.get():
+        run["pulls"] = list(pulls)
     try:
-        with repeating(beat) if beat else contextlib.nullcontext():
-            if beat:
-                beat()
-            code = traced_check(step["name"], step["words"], env=gate_env(step), **where)[0]
-    except OSError as exc:
-        what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
-        raise Refused(f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}") from None
-    return code, round(time.monotonic() - began)
+        landing_timing.push_run(git, forge(), run, tree, RECORDER)
+    except (subprocess.CalledProcessError, OSError, Refused) as exc:
+        why = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+        print(f"warning: this run is not in the PR's landing timing: {why}", file=sys.stderr)
+
+
+def keep_timing(pull: dict[str, Any]) -> list[str]:
+    """Post the landed PR's timing entry (landing_timing.entry) as a comment, once, before its records are deleted;
+    the run refs the entry now holds, which may be deleted. It never fails a land."""
+    number = pull["number"]
+    try:
+        if any(note["body"].startswith(landing_timing.MARKER) for note in notes(pull)):
+            return []
+        opened, merged_at = pull_times(number)
+        merged = merged_at or now()  # a signed squash GitHub has not marked merged yet
+        head = pull["headRefOid"]
+        heads, trees = [head], [tree_of(head) or ""]
+        commits: list[str] | None = None  # None: unreadable, so `fixing` can't be told
+        tree_of(
+            pull["baseRefOid"]
+        )  # fetches a base this clone lacks: a queue merged since its last fetch
+        with contextlib.suppress(subprocess.CalledProcessError):
+            listed = git("log", "--format=%H %T %ct", f"{pull['baseRefOid']}..{head}")
+            commits = []
+            for line in listed.splitlines():
+                commit, tree, when = line.split()
+                heads.append(commit)
+                trees.append(tree)
+                commits.append(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(when))))
+        verdicts = passes(pull)
+        read = (
+            None
+            if isinstance(verdicts, str)
+            else [
+                {
+                    "head": commit,
+                    "at": lines["At"],
+                    "pass": pass_number,
+                    "satisfied": lines.get("SATISFIED", "").lower().startswith("yes"),
+                }
+                for commit, pass_number, lines in verdicts
+            ]
+        )
+        mine: list[tuple[str, int, dict[str, Any]]] = []
+        try:
+            mine = landing_timing.of_pull(
+                landing_timing.read_runs(git, forge()),
+                heads,
+                trees,
+                pull.get("headRefName") or "",
+                opened,
+                number,
+            )
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(f"PR #{number}: its step runs could not be read: {exc}")
+        proofs: list[str] = []
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            listed_records = record_listing(f"{trees[0]}-*") if trees[0] else []
+            _fetch_missing_records(listed_records)
+            for commit, _ in listed_records:
+                when = int(git("log", "-1", "--format=%ct", commit))
+                proofs.append(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)))
+        kept = landing_timing.entry(
+            opened, merged, read, commits, [run for _, _, run in mine], proofs
+        )
+        comment(number, landing_timing.comment_body(kept))
+        return [ref for ref, _, run in mine if not run.get("pulls")]
+    except Exception as exc:  # noqa: BLE001 - a measurement must never fail or mask a land
+        print(f"PR #{number}: land could not write its timing entry: {' '.join(str(exc).split())}")
+        return []
+
+
+def drop_runs(refs: list[str]) -> None:
+    """Delete from origin the run refs `refs` (now in a timing entry) and the ones too old to land (landing_timing.aged).
+    A session that may not delete leaves them for a later land."""
+    try:
+        remote = forge()
+        refs = list(
+            dict.fromkeys([*refs, *landing_timing.aged(landing_timing.read_runs(git, remote))])
+        )
+        for start in range(0, len(refs), DELETE_BATCH_SIZE):
+            chunk = refs[start : start + DELETE_BATCH_SIZE]
+            git("push", "-q", "--no-verify", remote, *(f":{ref}" for ref in chunk))
+    except (subprocess.CalledProcessError, OSError, Refused):
+        return
 
 
 def host_load() -> dict[str, Any]:
@@ -15903,7 +19320,11 @@ def run_check(
     GATEKEEPER_RUN_PREFIX (run_prefix), with `popen` as Popen's other arguments: its exit code and what communicate()
     read from its stdout (None unless piped). Tracks the process group and any `setsid`-detached descendants through
     `job.py`, so it returns only once every process of the job has exited, and on timeout (`budget`), stop or
-    exception stops the whole group and tracked descendants before returning or raising. The prefix's own exit is the
+    exception stops the whole group and tracked descendants before returning or raising. `budget` limits the command:
+    once it has exited its exit code stands, and what it left running gets LEFTOVER_GRACE_SECONDS to end, then is named
+    on stderr and killed, since a leak can't be told from a service meant to stay (start one outside the gate). With stdout piped, a leftover
+    holding the pipe still keeps communicate() waiting. Where the processes can't
+    be listed, completion means the check's group is empty, and a descendant that left the group isn't seen. The prefix's own exit is the
     check's, and one that can't be started at all (an OSError launching it) is refused, the check not run. The check's
     environment carries no GATEKEEPER_RUN_PREFIX, so a check nested in it runs behind none of its own."""
     if rule := host_forbids(words):
@@ -15914,13 +19335,56 @@ def run_check(
     base = os.environ if env is None else env
     prefix = run_prefix(base)
     job_id = job_helper.make_job_id()
-    run_env = {**base, job_helper.JOB_ID_ENV: job_id}
+    run_env = {**job_helper.nested_env(base), job_helper.JOB_ID_ENV: job_id}
     run_env.pop(RUN_PREFIX, None)
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget
     with stops_raise():
         step = None
         record: dict[str, Any] | None = None
+
+        def reaped() -> bool:
+            """Reap the check after a kill; False where it runs on, as a signal it was refused leaves it, since a
+            wait without a limit would then never return."""
+            try:
+                step.wait(job_helper.KILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return False
+            return True
+
+        def may_run(why: str) -> Refused:
+            return Refused(f"`{shlex.join(words)}`: processes it started may still run, {why}")
+
+        def stop_step() -> None:
+            """Kill all of the check, or say that what it left may still run."""
+            try:
+                left = job_helper.stop_job_processes(record, kill_only=True)
+            except job_helper.ListingError as exc:
+                why = f"since they can't be listed: {exc}"
+                if step.returncode is None:  # unreaped, so the group number is still the check's
+                    job_helper.kill_child_group(step.pid)
+                    if not reaped():
+                        why += f"; the check itself (pid {step.pid}) did not end"
+                raise may_run(why) from None
+            if left:
+                raise may_run(f"after SIGKILL: pid {', '.join(str(p.pid) for p in left)}")
+
+        def name_leftovers() -> None:
+            """Say what the exited check left running; where it can't be listed, stop_step says so."""
+            with contextlib.suppress(job_helper.ListingError):
+                if left := job_helper.find_job_processes(record):
+                    # one line each, a `python -c` script's newlines included
+                    named = ", ".join(
+                        f"pid {p.pid} ({' '.join(p.command.split())[:200]})" for p in left
+                    )
+                    print(
+                        f"`{shlex.join(words)}` exited {step.returncode} and left processes running for"
+                        f" {LEFTOVER_GRACE_SECONDS:g} s, stopped now: {named}; start a service meant to outlive"
+                        " the check outside the gate",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
         try:
             try:
                 step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
@@ -15945,20 +19409,26 @@ def run_check(
                 remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 output, _ = step.communicate(timeout=remaining)
             except subprocess.TimeoutExpired:
-                job_helper.stop_job_processes(record, kill_only=True)
-                step.wait()
+                stop_step()
+                if not reaped():
+                    raise may_run(f"the check itself (pid {step.pid}) did not end") from None
                 return TIMED_OUT, SPENT
-            if not job_helper.wait_for_group_exit(record, deadline=deadline, reap=False):
-                job_helper.stop_job_processes(record, kill_only=True)
-                return TIMED_OUT, SPENT
-        except BaseException:
+            grace = time.monotonic() + LEFTOVER_GRACE_SECONDS
+            if not job_helper.wait_for_group_exit(record, deadline=grace, reap=False):
+                name_leftovers()
+                stop_step()
+        except BaseException as failed:
             if record is not None:
-                job_helper.stop_job_processes(record, kill_only=True)
+                try:
+                    stop_step()
+                except Refused as left:  # the error on its way out stays the one raised
+                    if str(left) != str(failed):
+                        print(left, file=sys.stderr)
             elif step is not None:
                 with contextlib.suppress(OSError):
                     os.killpg(step.pid, signal.SIGKILL)
-            if step is not None:
-                step.wait()
+            if step is not None and not reaped():
+                print(may_run(f"the check itself (pid {step.pid}) did not end"), file=sys.stderr)
             raise
     return step.returncode, output
 
@@ -16111,11 +19581,31 @@ def deepened(pr: int | None) -> None:
         )
         return
     ref = f"{forge()}/{base}"
-    spec = f"+refs/heads/{base}:refs/remotes/{ref}"
+
+    def found() -> bool:
+        return related(ref, "HEAD")
+
+    if not deepen_until(found, base, "local-ci"):
+        print(f"local-ci: no merge base of {ref} and HEAD after deepening", file=sys.stderr)
+
+
+def related(first: str, second: str) -> bool:
+    """Whether `git merge-base first second` answers here: both commits are present and their histories meet."""
+    done = subprocess.run(["git", "merge-base", first, second], capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def deepen_until(found: Callable[[], bool], base: str, who: str, prs: Sequence[int] = ()) -> bool:
+    """In a shallow clone, fetch `base` into `refs/remotes/origin/<base>`, and each of `prs`' heads, then deepen all of
+    them until `found` (`--deepen 50` up to DEEPEN_STEPS times, then `--unshallow`); each step's outcome is a line on
+    stderr, opening with `who`. False when `found` never held."""
+    specs = [f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"]
+    specs += [f"refs/pull/{pr}/head" for pr in prs]
+    what_of = " ".join([base, *(f"#{pr}" for pr in prs)])
 
     def fetch(*flags: str) -> bool:
         done = subprocess.run(
-            ["git", "fetch", "--quiet", *flags, forge(), spec],
+            ["git", "fetch", "--quiet", *flags, forge(), *specs],
             capture_output=True,
             text=True,
             check=False,
@@ -16125,26 +19615,31 @@ def deepened(pr: int | None) -> None:
             "ok" if done.returncode == 0 else f"failed: {done.stderr.strip() or done.returncode}"
         )
         print(
-            f"local-ci: shallow clone, git fetch {what} origin {base}: {outcome}", file=sys.stderr
+            f"{who}: shallow clone, git fetch {what} origin {what_of}: {outcome}", file=sys.stderr
         )
         return done.returncode == 0
 
-    def found() -> bool:
-        return (
-            subprocess.run(
-                ["git", "merge-base", ref, "HEAD"], capture_output=True, check=False
-            ).returncode
-            == 0
-        )
-
     if fetch() and found():
-        return
+        return True
     for _ in range(DEEPEN_STEPS):
         if fetch("--deepen", str(DEEPEN_BY)) and found():
-            return
-    if fetch("--unshallow") and found():
+            return True
+    return fetch("--unshallow") and found()
+
+
+def deepened_for_batch(base: str, tip: str, members: list[tuple[int, str]]) -> None:
+    """In a shallow clone, deepen until every two of the base's `tip` and the member heads have a merge base, which
+    `combine`'s `git merge-tree` needs: the checkout's own HEAD reaching the base (deepened) says nothing about a head
+    forked further back (#5665). A full clone runs nothing."""
+    if git("rev-parse", "--is-shallow-repository").strip() != "true":
         return
-    print(f"local-ci: no merge base of {ref} and HEAD after deepening", file=sys.stderr)
+    pairs = list(itertools.combinations([tip, *(head for _, head in members)], 2))
+
+    def found() -> bool:
+        return all(related(first, second) for first, second in pairs)
+
+    if not deepen_until(found, base, "batch-run", [number for number, _ in members]):
+        print("batch-run: heads with no common history after deepening", file=sys.stderr)
 
 
 loop_events = sibling("events")
@@ -16228,9 +19723,10 @@ def run_local_ci(
             else ""
         )
         if machine:
+            stale = format_stale_builds()
             raise Refused(
                 f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.not_ready_exit`): {nothing}; fix the machine,"
-                f" then run it again{told}"
+                f" then run it again{stale}{told}"
             )
         if code:
             raise Refused(f"{command} exited {code}: {nothing}{told}")
@@ -16245,6 +19741,224 @@ def run_local_ci(
     else:
         gate_event(branch, "ok", lambda: gate_url(result))
     return result | ({"left": done["left"]} if done["left"] else {})
+
+
+# Regenerable build/cache directory names and Cache Directory Tagging signature for low-disk hints (#952).
+BUILD_OUTPUT_DIRS = frozenset(
+    {
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        ".gradle",
+        ".kotlin",
+        ".cxx",
+        ".next",
+        ".turbo",
+        "target",
+        "DerivedData",
+        "coverage",
+        ".build",
+        ".terraform",
+        "test-results",
+        "playwright-report",
+        "snapshot_failures",
+        ".apm-local",
+    }
+)
+CACHE_DIR_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
+STALE_BUILD_AGE_SECONDS = 24 * 3600
+STALE_BUILD_MAX_DEPTH = 4
+STALE_BUILD_LIMIT = 5
+
+
+def _is_build_output_dir(path: Path) -> bool:
+    if path.name in BUILD_OUTPUT_DIRS or path.parts[-2:] == ("static", "web-ui"):
+        return True
+    tag = path / "CACHEDIR.TAG"
+    try:
+        if tag.is_file() and not tag.is_symlink():
+            with tag.open("rb") as fh:
+                return fh.read(len(CACHE_DIR_TAG)) == CACHE_DIR_TAG
+    except OSError:
+        return False
+    return False
+
+
+def _dir_size_and_mtime(path: Path, max_entries: int = 100_000) -> tuple[int, float]:
+    total = 0
+    try:
+        newest = path.lstat().st_mtime
+    except OSError:
+        return 0, 0.0
+    stack = [path]
+    seen = 0
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    newest = max(newest, info.st_mtime)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        total += info.st_size
+                    if seen >= max_entries:
+                        break
+        except OSError:
+            continue
+    return total, newest
+
+
+def _ignored_in_repo(repo: Path, paths: list[Path]) -> set[Path]:
+    rels: list[tuple[str, Path]] = []
+    for p in paths:
+        try:
+            rels.append((p.relative_to(repo).as_posix() + "/", p))
+        except ValueError:
+            continue
+    if not rels:
+        return set()
+    by_rel = dict(rels)
+    payload = ("\0".join(by_rel) + "\0").encode("utf-8", errors="surrogateescape")
+    try:
+        done = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), "check-ignore", "-z", "--stdin"],
+            input=payload,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, TypeError):
+        return set()
+    if done.returncode not in (0, 1):
+        return set()
+    ignored: set[Path] = set()
+    for raw in done.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if raw and (found := by_rel.get(raw) or by_rel.get(raw.rstrip("/") + "/")):
+            ignored.add(found)
+    return ignored
+
+
+def _stale_build_roots() -> list[Path]:
+    found: list[Path] = []
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                if line.startswith("worktree "):
+                    found.append(Path(line.removeprefix("worktree ")))
+    except (OSError, subprocess.SubprocessError, TypeError):
+        pass
+    dev = Path.home() / "dev"
+    if dev.is_dir():
+        found.append(dev)
+    unique: list[Path] = []
+    for candidate in sorted({p.resolve() for p in found if p.is_dir()}, key=lambda p: len(p.parts)):
+        if not any(candidate.is_relative_to(parent) for parent in unique):
+            unique.append(candidate)
+    return unique
+
+
+def stale_build_dirs(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> list[tuple[int, float, Path]]:
+    """Return up to ``limit`` largest stale ignored build/cache directories as ``(bytes, mtime, path)`` (#952)."""
+    now = time.time()
+    cutoff = now - min_age_seconds
+    by_repo: dict[Path, list[Path]] = {}
+    loose: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for root in _stale_build_roots() if roots is None else roots:
+        if not root.is_dir():
+            continue
+        root_resolved = root.resolve()
+        stack: list[tuple[Path, int, Path | None]] = [(root_resolved, 0, None)]
+        while stack:
+            cur, depth, repo = stack.pop()
+            if cur in seen_dirs:
+                continue
+            seen_dirs.add(cur)
+            if (cur / ".git").exists():
+                repo = cur
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
+                    continue
+                child = Path(entry.path)
+                if _is_build_output_dir(child):
+                    if repo is not None:
+                        by_repo.setdefault(repo, []).append(child)
+                    else:
+                        loose.append(child)
+                elif depth + 1 < STALE_BUILD_MAX_DEPTH:
+                    stack.append((child, depth + 1, repo))
+    candidates = list(loose)
+    for repo, paths in by_repo.items():
+        candidates.extend(_ignored_in_repo(repo, paths))
+    found: list[tuple[int, float, Path]] = []
+    for path in dict.fromkeys(candidates):
+        size, newest = _dir_size_and_mtime(path)
+        if size > 0 and newest <= cutoff:
+            found.append((size, newest, path))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found[:limit]
+
+
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1_000_000_000:
+        return f"{size_bytes / 1_000_000_000:.1f} GB"
+    if size_bytes >= 1_000_000:
+        return f"{size_bytes / 1_000_000:.1f} MB"
+    if size_bytes >= 1_000:
+        return f"{size_bytes / 1_000:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def format_stale_builds(
+    roots: list[Path] | None = None,
+    min_age_seconds: float = STALE_BUILD_AGE_SECONDS,
+    limit: int = STALE_BUILD_LIMIT,
+) -> str:
+    """Format the largest stale build directories for a machine-fault refusal (#952); ``""`` when none are found."""
+    try:
+        items = stale_build_dirs(roots=roots, min_age_seconds=min_age_seconds, limit=limit)
+    except OSError:
+        return ""
+    if not items:
+        return ""
+    now = time.time()
+    free_note = ""
+    try:
+        free_note = f" ({_format_size(shutil.disk_usage(Path.cwd()).free)} free)"
+    except OSError:
+        pass
+    lines = [f"stale build output{free_note}:"]
+    for size, newest, path in items:
+        days = max(0, int((now - newest) // 86400))
+        lines.append(f"  {_format_size(size)}  {path}  (idle {days}d)")
+    return "\n" + "\n".join(lines)
 
 
 def run_steps(
@@ -16305,7 +20019,9 @@ def run_steps(
         load: dict[str, Any] = {}
         code, seconds = ran_step(step, cwd, out, load, **({"beat": beat} if beat else {}))
         done["ran"].append(step["name"])
-        if code or (changed := changes()):
+        changed = "" if code else changes()
+        run_logged(commit, tree, step, code, seconds, load.pop("slot_wait", None), changed)
+        if code or changed:
             return done | {"code": code, "step": step, "changed": "" if code else changed}
         record = (
             {
@@ -16316,6 +20032,7 @@ def run_steps(
                 "env": step["sets"],
                 "time": now(),
                 "host": socket.gethostname(),
+                "runner": current_runner(),
                 "seconds": seconds,
                 **{key: load.get(key) for key in LOADED},
             }
@@ -16452,7 +20169,8 @@ def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620). `Zl` is no zombie: only its
+    main thread ended, and the others run on."""
     shown = subprocess.run(
         ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
@@ -16464,7 +20182,7 @@ def since(pid: int) -> str | None:
     if not line:
         return None
     parts = line.split(None, 1)
-    if len(parts) < 2 or parts[0].startswith("Z"):
+    if len(parts) < 2 or parts[0].startswith("Z") and "l" not in parts[0]:
         return None
     return parts[1].strip() or None
 
@@ -16650,13 +20368,18 @@ def gate_refused(why: str) -> bool:
 
 def origin_pass(held: str, step: dict[str, Any]) -> dict[str, Any] | None:
     """Gate step `step`'s pass on tree `held` as origin's record branch holds it, or None: never this clone's own record
-    (step_pass reads that first), since a status is written only for what origin proves."""
+    (step_pass reads that first), since a status is written only for what origin proves. For a step with `paths`
+    (inputs_key), a direct exact-tree pass on `held` (no `Reused from:` line) that satisfies `step["where"]` counts
+    even when its `Inputs:` line was written by an older formula; `inputs_key` governs cross-tree reuse (#5473)."""
     if step.get("unkeyed"):
         return None
+    found = None
     if (key := inputs_key(held, step)) is not None:
         found = origin_input_pass(key, step)
-    else:
-        found = record_ref(held, step["command"], step["sets"])
+    if found is None:
+        found = record_ref(
+            held, step["command"], step["sets"], direct_only=True, where=step["where"]
+        )
     return found | step_field(step) if found is not None else None
 
 
@@ -16724,7 +20447,22 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
     return 0
 
 
+def extend_unique(target: list[str] | None, lines: Sequence[str] | None) -> None:
+    """Append each line of `lines` not already present in `target`."""
+    if target is None or not lines:
+        return
+    for line in lines:
+        if line not in target:
+            target.append(line)
+
+
 def gate_record(head: str, words: list[str]) -> int:
+    """gate_record_lines, on one listing of origin's records (shared_listing_scope), its caller's where one is open."""
+    with shared_listing_scope():
+        return gate_record_lines(head, words)
+
+
+def gate_record_lines(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
     `checks.changed`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
@@ -16733,8 +20471,9 @@ def gate_record(head: str, words: list[str]) -> int:
     Exit 0 names each record branch; exit 1 names each command with
     no record and why, which the verifier then runs. A record is keyed by the tree and the command's digest
     (record_name), so another tree, another command or another test list in it is another record and never reused;
-    a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree instead, naming the tree
-    and key it was found by (origin_input_pass). Only origin counts, the branch `local-ci --record` pushes: never this clone's own record file, which a worker
+    a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree (origin_input_pass),
+    else by a direct exact-tree pass on `head`'s tree (no `Reused from:` line) that satisfies `step["where"]`
+    (#5473). A step `select.unkeyed` lists is never reused. Only origin counts, the branch `local-ci --record` pushes: never this clone's own record file, which a worker
     sharing the clone may have written, and never a worker's log or report."""
     # tree_of fetches a head this clone lacks from origin, as reusable() does
     if (held := tree_of(head)) is None:
@@ -16761,27 +20500,51 @@ def gate_record(head: str, words: list[str]) -> int:
     for command in commands:
         why: list[str] = []
         step = steps.get(command)
+        if step is None and (point := narrowed_base(command)) is not None:
+            with narrowed_to(point, head):
+                step = {s["command"]: s for s in gate_plan(every=True)}.get(command)
+        if step is not None and step.get("unkeyed"):
+            missing += 1
+            print(
+                f"no record of `{command}` on tree {held}: run it"
+                f" (`select.unkeyed` lists `{step['name']}`, so its pass is never reused)"
+            )
+            continue
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
-            if record is None and origin_skip(head, held, step):
-                continue
-            if record is None:
-                missing += 1
-                reason = (
-                    "; ".join(why)
-                    or f"origin holds no record branch of it with the inputs key {key}"
-                )
-                print(
-                    f"no record of `{command}` with inputs {key} on tree {held}: run it ({reason})"
-                )
-            else:
+            if record is not None:
                 print(
                     f"recorded by inputs: {described(record['tree'], record['head'], command)}, as {record['ref']}"
                     f" at {record['time']}, reused on tree {held}, inputs key {key}"
                 )
+                continue
+            exact_why: list[str] = []
+            exact = record_ref(
+                held, command, step["sets"], exact_why, direct_only=True, where=step["where"]
+            )
+            if exact is not None:
+                print(
+                    f"recorded: {described(held, exact['head'], command)}, as {exact['ref']} at {exact['time']}"
+                )
+                continue
+            extend_unique(why, exact_why)
+            if origin_skip(head, held, step):
+                continue
+            missing += 1
+            reason = (
+                "; ".join(why) or f"origin holds no record branch of it with the inputs key {key}"
+            )
+            print(f"no record of `{command}` with inputs {key} on tree {held}: run it ({reason})")
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
-        record = record_ref(held, command, command_line(written, "gate")[2], why)
+        record = record_ref(
+            held,
+            command,
+            command_line(written, "gate")[2],
+            why,
+            direct_only=step is not None,
+            where=step["where"] if step is not None else None,
+        )
         if record is None and step is not None and origin_skip(head, held, step):
             continue
         if record is None:
@@ -16796,6 +20559,36 @@ def gate_record(head: str, words: list[str]) -> int:
                 f"recorded: {described(held, record['head'], command)}, as {record['ref']} at {record['time']}"
             )
     return 1 if missing else 0
+
+
+# each `(commit, words)` gate_record answered during this `land`, as (exit, what it said); None outside one
+_GATE_RECORDS: contextvars.ContextVar[dict[tuple[str, tuple[str, ...]], tuple[int, str]] | None]
+_GATE_RECORDS = contextvars.ContextVar("GATE_RECORDS", default=None)
+
+
+@contextlib.contextmanager
+def gate_record_scope() -> Iterator[None]:
+    """Judge each `(commit, words)` once until the exit (#5734). In memory alone, so no run reads another's answer."""
+    token = _GATE_RECORDS.set({})
+    try:
+        yield
+    finally:
+        _GATE_RECORDS.reset(token)
+
+
+def gate_record_once(commit: str, words: list[str]) -> tuple[int, str]:
+    """gate_record's exit and what it said, from this scope's cache where it has them. An answer whose record could not
+    be read (UNREADABLE) is asked again, since the next read may succeed."""
+    cache, key = _GATE_RECORDS.get(), (commit, tuple(words))
+    if cache is not None and key in cache:
+        return cache[key]
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = gate_record(commit, words)
+    answer = (code, said.getvalue())
+    if cache is not None and UNREADABLE not in answer[1]:
+        cache[key] = answer
+    return answer
 
 
 def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
@@ -16922,7 +20715,8 @@ def step_pass(
     `env` (0.23.1 wrote none) never matches, since nothing says what tier it ran; nor does a failed one, which is never
     recorded. With `why`, the reason origin's record branch, found, was rejected is appended to it (record_ref).
     Without `show`, origin's record is read without writing the `gate` status on `head` (published). A step whose
-    `paths` give it an inputs key on `held` (inputs_key) is found by that key alone (input_pass), on any tree. A step
+    `paths` give it an inputs key on `held` (inputs_key) is found by that key (input_pass) on any tree, else by a
+    direct exact-tree pass on `held` (no `Reused from:` line) that satisfies `step["where"]` (#5473). A step
     `select.unkeyed` lists has none: it reads what no key covers (a live service, a rotating credential, the host), so
     the same tree can give another result, and every run decision (run_steps, reusable) runs it again. Nor does any
     step under FRESH (`local-ci --record --rerun`), which runs every step afresh. With no pass of a run, a step whose
@@ -16936,9 +20730,14 @@ def step_pass(
 def ran_pass(
     head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
 ) -> dict[str, Any] | None:
-    """step_pass's pass of a run of the step, never a skip record (skip_pass)."""
-    if (key := inputs_key(held, step)) is not None:
-        return input_pass(head, key, step, why, show)
+    """step_pass's pass of a run of the step, never a skip record (skip_pass). For a step with `paths` (inputs_key),
+    tries `input_pass` first and falls back to a direct exact-tree pass on `held` (no `Reused from:` line) that
+    satisfies `step["where"]`, so a direct exact-tree record counts even if its `Inputs:` line was written by an
+    older formula (#5473)."""
+    if (key := inputs_key(held, step)) is not None and (
+        found := input_pass(head, key, step, why, show)
+    ) is not None:
+        return found
     command, env = step["command"], step["sets"]
     try:
         record = json.loads(recorded(held, command).read_text())
@@ -16947,14 +20746,21 @@ def ran_pass(
     # the posting path reads the commit and time too: a record without them is a miss, not a crash
     if (
         isinstance(record, dict)
-        and all(isinstance(record.get(key), str) for key in ("head", "time"))
+        and all(isinstance(record.get(field), str) for field in ("head", "time"))
         and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
         == (held, command, 0, env)
+        and not record.get("reused_from")
+        and runner_satisfies(record, step["where"])
     ):
         return record | step_field(step)
+    exact_why: list[str] | None = [] if why is not None else None
     found = (
-        published(head, held, command, env, why) if show else record_ref(held, command, env, why)
+        published(head, held, command, env, exact_why, direct_only=True, where=step["where"])
+        if show
+        else record_ref(held, command, env, exact_why, direct_only=True, where=step["where"])
     )
+    if found is None:
+        extend_unique(why, exact_why)
     return found | step_field(step) if found is not None else None
 
 
@@ -17021,48 +20827,94 @@ def skip_pass(
     return None if record is None else record | step_field(step) | {"skipped": base}
 
 
+_SELECT_WORKTREES: dict[tuple[str, str], tuple[Path, Path]] = {}
+_SELECT_ATEXIT_REGISTERED = False
+
+
+def _remove_select_worktree(common_dir: str, scratch: Path, where: Path) -> None:
+    """Remove one cached selection worktree and its scratch directory."""
+    with contextlib.suppress(subprocess.CalledProcessError, OSError):
+        subprocess.run(
+            ["git", f"--git-dir={common_dir}", "worktree", "remove", "--force", str(where)],
+            capture_output=True,
+            check=False,
+        )
+    shutil.rmtree(scratch, ignore_errors=True)
+    with contextlib.suppress(subprocess.CalledProcessError, OSError):
+        subprocess.run(
+            ["git", f"--git-dir={common_dir}", "worktree", "prune"],
+            capture_output=True,
+            check=False,
+        )
+
+
+def clear_select_worktrees() -> None:
+    """Remove all cached selection worktrees."""
+    items = list(_SELECT_WORKTREES.items())
+    _SELECT_WORKTREES.clear()
+    for (common_dir, _base), (scratch, where) in items:
+        _remove_select_worktree(common_dir, scratch, where)
+
+
+def _select_worktree(base: str) -> Path:
+    """Return a cached detached worktree of `base` for the current repo, created with hooks disabled.
+    Assumes selectors are read-only."""
+    global _SELECT_ATEXIT_REGISTERED
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    key = (str(common), base)
+    cached = _SELECT_WORKTREES.get(key)
+    if cached is not None:
+        scratch, where = cached
+        if where.is_dir():
+            return where
+        _SELECT_WORKTREES.pop(key, None)
+        _remove_select_worktree(str(common), scratch, where)
+    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
+    root = common / "approvals" / "select"
+    root.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="gate-select-", dir=root))
+    where = scratch / "base"
+    try:
+        git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(where), base)
+    except (subprocess.CalledProcessError, OSError):
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    _SELECT_WORKTREES[key] = (scratch, where)
+    if not _SELECT_ATEXIT_REGISTERED:
+        atexit.register(clear_select_worktrees)
+        _SELECT_ATEXIT_REGISTERED = True
+    return where
+
+
 def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, str]:
     """Whether gate step `step`'s `select` picks `commit` against `base`, and the line that says why. The selector
     runs from a detached worktree of `base`, never from the head, so a PR can't pick its own judge, with no shell,
     `GATE_BASE`, `GATE_HEAD` and `GATE_STEP` set; exit 0 picks the step, SELECT_SKIP_EXIT does not, and anything
     else (another exit, no worktree, no start, over SELECT_SECONDS) picks it, since the step's inputs may have
-    changed."""
+    changed. Hooks are disabled in selection worktrees and one worktree is reused per (git_common_dir, base) until
+    cleared at process exit."""
     name = step["name"]
     _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
-    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
-    root = (
-        Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-        / "approvals"
-        / "select"
-    )
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="gate-select-", dir=root) as scratch:
-        where = Path(scratch) / "base"
-        try:
-            git("worktree", "add", "-q", "--detach", str(where), base)
-        except (subprocess.CalledProcessError, OSError) as exc:
-            cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
-            return (
-                True,
-                f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
-            )
-        try:
-            ran = subprocess.run(
-                words,
-                cwd=where,
-                env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
-                capture_output=True,
-                text=True,
-                timeout=SELECT_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
-        finally:
-            with contextlib.suppress(subprocess.CalledProcessError, OSError):
-                git("worktree", "remove", "--force", str(where))
-            with contextlib.suppress(subprocess.CalledProcessError, OSError):
-                git("worktree", "prune")
+    try:
+        where = _select_worktree(base)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+        return (
+            True,
+            f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
+        )
+    try:
+        ran = subprocess.run(
+            words,
+            cwd=where,
+            env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
+            capture_output=True,
+            text=True,
+            timeout=SELECT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
     said = " ".join((ran.stdout + ran.stderr).split())[:300]
     said = f": {said}" if said else ""
     if ran.returncode == SELECT_SKIP_EXIT:
@@ -17162,20 +21014,15 @@ def input_candidates(command: str, key: str, why: list[str] | None = None) -> li
     try:
         # an inputs-keyed pass a cloud session pushed holds `-<inputs>` after the key (fallback_name, #4373)
         key_of = gate_key(command)
-        listed = [[commit, ref] for commit, ref in record_listing(f"*-{key_of}", f"*-{key_of}-*")]
+        listed = record_listing(f"*-{key_of}", f"*-{key_of}-*")
         if not listed:
             return []
-        names = {ref: ref.rsplit("/", 1)[1] for _, ref in listed}
-        git(
-            "fetch",
-            "-q",
-            "--no-tags",
-            forge(),
-            *(f"+{ref}:refs/loop/records/{name}" for ref, name in names.items()),
-        )
-        for commit, ref in listed:
-            message = git("cat-file", "commit", commit).partition("\n\n")[2]
-            tree = names[ref].split("-", 1)[0]
+        _fetch_missing_records(listed)
+        with commit_reader():
+            texts = [(ref, commit_text(commit)) for commit, ref in listed]
+        for ref, text in texts:
+            message = text.partition("\n\n")[2]
+            tree = ref.rsplit("/", 1)[1].split("-", 1)[0]
             if f"{INPUTS}{key}" in message.splitlines()[1:] and tree not in trees:
                 trees.append(tree)
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
@@ -17203,12 +21050,21 @@ def published(
     command: str,
     env: dict[str, str] | None = None,
     why: list[str] | None = None,
+    direct_only: bool = False,
+    where: str | None = None,
 ) -> dict[str, Any] | None:
     """A pass of `command` (setting `env`, default the gate's) on `head`'s tree `held` that a clone pushed to origin
     as its record branch (publish, record_ref), as a record, or None. It is the one route another clone's pass is read
     by: a `gate` status is only shown, never read, since anyone who can write one may type it. A reader that finds the
     record writes the `gate` status on `head`, so the PR shows the pass, where the token allows."""
-    record = record_ref(held, command, env if env is not None else gate()[2], why)
+    record = record_ref(
+        held,
+        command,
+        env if env is not None else gate()[2],
+        why,
+        direct_only=direct_only,
+        where=where,
+    )
     if record is not None:
         shown(head, record)
     return record
@@ -17225,8 +21081,45 @@ TIMED = {"seconds": "Seconds: "}
 # its inputs key (inputs_key)
 LOADED = {"load_1m": "Load 1m: ", "swap_used_mb": "Swap used MB: "}
 INPUTS = "Inputs: "
+# a pushed record's line for where the pass ran (`cloud/linux`, `host/linux`, `host/non-linux`)
+RUNNER = "Runner: "
 # a pushed record's line for the tree and commit a pass reused by its inputs ran on (rehomed)
 REUSED_FROM = "Reused from: "
+
+
+def current_runner() -> str:
+    """Where this process runs: `cloud` in a cloud session (in_cloud), else `host`, paired with the platform
+    (`linux` or `non-linux`), so a record says whether it satisfies `where: host` and `where: linux`."""
+    place = "cloud" if in_cloud() else "host"
+    os_kind = "linux" if sys.platform.startswith("linux") else "non-linux"
+    return f"{place}/{os_kind}"
+
+
+def runner_satisfies(record: dict[str, Any], where: str) -> bool:
+    """Whether `record` ran in an environment allowed by `where` (`STEP_PLACES`: `any`, `host`, `linux`).
+    - `any`: any record satisfies it.
+    - `host`: requires a non-cloud run. Records with `Runner:` starting with `cloud` (or legacy records pushed
+      under a cloud-only inputs-tailed fallback ref `<tree>-<key>-<inputs12>`) are rejected; legacy records
+      without `Runner:` on a normal host ref still satisfy `where: host`.
+    - `linux`: requires explicit Linux (`Runner:` ending in `/linux`, e.g. `cloud/linux` or `host/linux`);
+      legacy records without `Runner:` do not satisfy `where: linux`."""
+    if where == "any":
+        return True
+    runner = record.get("runner")
+    if isinstance(runner, str) and runner:
+        place, _, os_kind = runner.partition("/")
+        if where == "host":
+            return place != "cloud"
+        if where == "linux":
+            return os_kind == "linux" or place == "linux"
+        return False
+    # Legacy record without `Runner:` line: only cloud fallback (`fallback_name`, #4373) writes an inputs tail.
+    if where == "host":
+        ref = record.get("ref") or ""
+        tail = ref.rsplit("/", 1)[-1]
+        name = record_name(record["tree"], record["command"])
+        return not (tail.startswith(name) and INPUTS_TAIL.fullmatch(tail[len(name) :]))
+    return False
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -17242,10 +21135,11 @@ def record_message(record: dict[str, Any]) -> str:
         if type(record.get(key)) in (int, float)
     )
     inputs = f"{INPUTS}{record['inputs']}\n" if record.get("inputs") else ""
+    runner = f"{RUNNER}{record['runner']}\n" if record.get("runner") else ""
     source = f"{REUSED_FROM}{record['reused_from']}\n" if record.get("reused_from") else ""
     return (
         f"{described(record['tree'], record['head'], record['command'])}\n\n"
-        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{source}"
+        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{runner}{source}"
     )
 
 
@@ -17255,6 +21149,8 @@ def record_ref(
     env: dict[str, str],
     why: list[str] | None = None,
     inputs: str | None = None,
+    direct_only: bool = False,
+    where: str | None = None,
 ) -> dict[str, Any] | None:
     """A pass of `command` under `env` on tree `held` pushed to origin as its record branch (push_record), as a
     record, or None. Only origin is read, the repo `land` pushes its lock to, so a branch on a PR's fork never counts:
@@ -17268,11 +21164,8 @@ def record_ref(
     Of the sound ones, the newest; with `inputs`, the newest whose `Inputs:` line says it, so a newer pass of the
     command on `held` with other inputs does not hide it."""
     name = record_name(held, command)
-    patterns = [
-        form.format(tail) for tail in (name, f"{name}-*") for form in (RECORD_REF, RECORD_BRANCH)
-    ]
     try:
-        listed = git("ls-remote", forge(), *patterns).split()
+        held_refs = {ref: commit for commit, ref in gate_refs(name, f"{name}-*")}
     except (subprocess.CalledProcessError, OSError) as exc:
         if why is not None:
             cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
@@ -17280,7 +21173,6 @@ def record_ref(
                 f"origin's record branch {RECORD_REF.format(name)} could not be read: {cause}"
             )
         return None
-    held_refs = dict(zip(listed[1::2], listed[0::2]))
     # the exact names first, as before #4373, then the inputs-tailed ones; a rerun's tail is not this pass
     candidates = [form.format(name) for form in (RECORD_REF, RECORD_BRANCH)]
     candidates += sorted(
@@ -17295,6 +21187,19 @@ def record_ref(
         if record is not None and inputs is not None and record.get("inputs") != inputs:
             rejected.append(
                 f"origin holds the record branch {ref}, but its inputs key is not {inputs}"
+            )
+        elif record is not None and direct_only and record.get("reused_from"):
+            rejected.append(
+                f"origin holds the record branch {ref}, but it was reused from"
+                f" {record['reused_from']}, not run directly on tree {held}"
+            )
+        elif record is not None and where is not None and not runner_satisfies(record, where):
+            who = record.get("runner") or (
+                "cloud fallback" if where == "host" else "an unknown runner"
+            )
+            rejected.append(
+                f"origin holds the record branch {ref}, but it ran on"
+                f" {who}, which does not satisfy `where: {where}`"
             )
         elif record is not None:
             found.append(record)
@@ -17314,8 +21219,9 @@ def read_record(
     this pass of `command` under `env` on `held` (or that it could not be read)."""
     tail = ref.rsplit("/", 1)[1]
     try:
-        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{tail}")
-        body = git("cat-file", "commit", commit)
+        if not _has_local_commit(commit):
+            _fetch_records([ref])
+        body = commit_text(commit)
     except (subprocess.CalledProcessError, OSError) as exc:
         cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
         return None, f"origin's record branch {ref} could not be read: {cause}"
@@ -17340,6 +21246,8 @@ def read_record(
     else:
         rejected = ""
     inputs = [line[len(INPUTS) :] for line in lines[1:] if line.startswith(INPUTS)]
+    runner = [line[len(RUNNER) :] for line in lines[1:] if line.startswith(RUNNER)]
+    reused = [line[len(REUSED_FROM) :] for line in lines[1:] if line.startswith(REUSED_FROM)]
     inputs_tail = tail[len(record_name(held, command)) + 1 :]
     if not rejected and inputs_tail and not (inputs and inputs[0].startswith(inputs_tail)):
         rejected = (
@@ -17372,6 +21280,8 @@ def read_record(
         **timed,
         **loaded,
         **({"inputs": inputs[0]} if inputs else {}),
+        **({"runner": runner[0]} if runner else {}),
+        **({"reused_from": reused[0]} if reused else {}),
         "published": True,
         "ref": ref,
     }, ""
@@ -17426,8 +21336,10 @@ def record_held(ref: str, record: dict[str, Any]) -> bool:
         listed = git("ls-remote", forge(), ref).split()
         if ref not in listed[1::2]:
             return False
-        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
-        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+        commit = listed[listed.index(ref) - 1]
+        if not _has_local_commit(commit):
+            git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
+        body = git("cat-file", "commit", commit)
     except (subprocess.CalledProcessError, OSError):
         return False
     header, _, message = body.partition("\n\n")
@@ -17443,6 +21355,8 @@ def record_held(ref: str, record: dict[str, Any]) -> bool:
         # a pass with other inputs on the same tree and head is another record (#4373)
         and [line for line in lines[1:] if line.startswith(INPUTS)]
         == [line for line in wanted[1:] if line.startswith(INPUTS)]
+        and [line for line in lines[1:] if line.startswith(RUNNER)]
+        == [line for line in wanted[1:] if line.startswith(RUNNER)]
     )
 
 
@@ -17462,26 +21376,29 @@ def push_record(record: dict[str, Any]) -> str:
     commit = record_commit(record)
     ref = RECORD_REF.format(name)
     try:
-        git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
-        if RERUN_VAR in (record.get("env") or {}):
-            mirror_rerun(commit, name)
-    except (
-        subprocess.CalledProcessError
-    ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
-        if record_held(ref, record):
-            print(f"record already in origin as {ref}: nothing to push")
-            return ref
-        fallback = fallback_name(name, record)
-        if fallback == name and ref in git("ls-remote", forge(), ref).split()[1::2]:
-            raise  # origin holds the ref with other content and the branch has its name: no way round it
-        ref = RECORD_BRANCH.format(fallback)
         try:
             git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
-        except subprocess.CalledProcessError:
+            if RERUN_VAR in (record.get("env") or {}):
+                mirror_rerun(commit, name)
+        except (
+            subprocess.CalledProcessError
+        ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
             if record_held(ref, record):
                 print(f"record already in origin as {ref}: nothing to push")
                 return ref
-            raise
+            fallback = fallback_name(name, record)
+            if fallback == name and ref in git("ls-remote", forge(), ref).split()[1::2]:
+                raise  # origin holds the ref with other content and the branch has its name: no way round it
+            ref = RECORD_BRANCH.format(fallback)
+            try:
+                git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+            except subprocess.CalledProcessError:
+                if record_held(ref, record):
+                    print(f"record already in origin as {ref}: nothing to push")
+                    return ref
+                raise
+    finally:
+        invalidate_record_listing_cache()
     return ref
 
 
@@ -17498,6 +21415,8 @@ def mirror_rerun(commit: str, name: str) -> None:
             f"warning: the rerun record is in origin as {RECORD_REF.format(name)} but could not be mirrored to {branch},"
             f" which a base branch on an older gatekeeper reads: run `git push {forge()} {commit}:{branch}` to bridge it"
         )
+    finally:
+        invalidate_record_listing_cache()
 
 
 def fallback_name(name: str, record: dict[str, Any]) -> str:
@@ -17555,6 +21474,10 @@ SWEPT = "refs/loop/swept"
 EVENT_BRANCHES = ("refs/heads/loop-event/", "refs/heads/claude/loop-event/")
 
 
+# how many remote refs one `git push` deletes at a time in sweeps (#5556)
+DELETE_BATCH_SIZE = 50
+
+
 def upgrade_sweep(force: bool = False) -> None:
     """The one sweep an existing repo needs after the move of records and events off `refs/heads/` (#2821), run by the
     first `land` that finds no `SWEPT` marker on origin, and by `prune-records` at any time (`force`):
@@ -17564,11 +21487,19 @@ def upgrade_sweep(force: bool = False) -> None:
        deleted. A branch that never had a PR may be unlanded work: it stays, and the line says how many.
     Only a host deletes: a refusal is said and the branch stays for the next sweep, which the marker is not written
     before. Origin or GitHub unreadable: nothing is done, silently, since a land must never fail on it."""
+    remote = forge()
+    if not force:
+        # Check the single SWEPT marker ref first so already-swept repos skip listing hundreds of refs (#5556).
+        try:
+            if SWEPT in sha_by_ref_of(git("ls-remote", remote, SWEPT)):
+                return
+        except (subprocess.CalledProcessError, OSError):
+            return
     try:
         listed = sha_by_ref_of(
             git(
                 "ls-remote",
-                forge(),
+                remote,
                 SWEPT,
                 "refs/heads/loop-gate/*",
                 *(f"{p}*" for p in EVENT_BRANCHES),
@@ -17587,7 +21518,7 @@ def upgrade_sweep(force: bool = False) -> None:
     held_open: set[str | None] | None = None
     if any(ref.startswith("refs/heads/loop-gate/") for ref in listed):
         try:
-            held_open = {tree_of(head) for head in open_heads()}
+            held_open = {tree_of(head) for head in dict.fromkeys(open_heads())}
         except (subprocess.CalledProcessError, OSError, ValueError):
             held_open = None
     for ref in listed:
@@ -17601,16 +21532,23 @@ def upgrade_sweep(force: bool = False) -> None:
                 moves[ref] = f"refs/loop/{ref.removeprefix(prefix)}"
     gone: list[str] = []
     refused = False
-    for ref, dest in sorted(moves.items()):
-        try:
-            if dest not in listed:
-                git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/upgrading")
-                git("push", "-q", "--no-verify", forge(), f"refs/loop/upgrading:{dest}")
-            git("push", "-q", "--no-verify", forge(), f":{ref}")
-            gone.append(ref)
-        except subprocess.CalledProcessError as exc:
-            refused = True
-            print(f"{ref} was not moved to {dest}: {' '.join((exc.stderr or '').split())}")
+    try:
+        for ref, dest in sorted(moves.items()):
+            try:
+                if dest not in listed:
+                    git("fetch", "-q", "--no-tags", remote, f"+{ref}:refs/loop/upgrading")
+                    git("push", "-q", "--no-verify", remote, f"refs/loop/upgrading:{dest}")
+                git("push", "-q", "--no-verify", remote, f":{ref}")
+                gone.append(ref)
+            except subprocess.CalledProcessError as exc:
+                refused = True
+                why = " ".join((exc.stderr or "").split())
+                print(f"{ref} was not moved to {dest}: {why}")
+                if DELETE_REFUSED.search(why):
+                    break
+    finally:
+        if moves:
+            invalidate_record_listing_cache()
     with contextlib.suppress(subprocess.CalledProcessError):
         git("update-ref", "-d", "refs/loop/upgrading")
     branches = sorted(
@@ -17631,17 +21569,43 @@ def upgrade_sweep(force: bool = False) -> None:
             return  # whether a PR is open is unknown: no claude/ branch is touched
         opened = {p["ref"] for p in pulls if p["state"] == "open"}
         done = {p["ref"] for p in pulls if p["state"] != "open"} - opened
+        to_delete: list[str] = []
         for ref in branches:
             name = ref.removeprefix("refs/heads/")
             if name not in done:
                 kept += name not in opened
                 continue
+            to_delete.append(ref)
+        stop_deletes = False
+        for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
+            if stop_deletes:
+                break
+            chunk = to_delete[start : start + DELETE_BATCH_SIZE]
             try:
-                git("push", "-q", "--no-verify", forge(), f":{ref}")
-                deleted += 1
+                git("push", "-q", "--no-verify", remote, *(f":{ref}" for ref in chunk))
+                deleted += len(chunk)
+                continue
             except subprocess.CalledProcessError as exc:
-                refused = True
-                print(f"{ref} was not deleted: {' '.join((exc.stderr or '').split())}")
+                why = " ".join((exc.stderr or "").split())
+                if DELETE_REFUSED.search(why):
+                    refused = True
+                    print(f"{chunk[0]} was not deleted: {why}")
+                    break
+                if len(chunk) == 1:
+                    refused = True
+                    print(f"{chunk[0]} was not deleted: {why}")
+                    continue
+            for ref in chunk:
+                try:
+                    git("push", "-q", "--no-verify", remote, f":{ref}")
+                    deleted += 1
+                except subprocess.CalledProcessError as exc:
+                    refused = True
+                    why = " ".join((exc.stderr or "").split())
+                    print(f"{ref} was not deleted: {why}")
+                    if DELETE_REFUSED.search(why):
+                        stop_deletes = True
+                        break
     if gone or deleted or kept:
         print(
             f"upgrade sweep: {len(gone)} loop-gate/loop-event branches moved, {deleted} merged or closed claude/ "
@@ -17662,7 +21626,7 @@ def upgrade_sweep(force: bool = False) -> None:
                 text=True,
                 env=os.environ | RECORDER,
             ).stdout.strip()
-            git("push", "-q", "--no-verify", forge(), f"{marker}:{SWEPT}")
+            git("push", "-q", "--no-verify", remote, f"{marker}:{SWEPT}")
 
 
 def sha_by_ref_of(listing: str) -> dict[str, str]:
@@ -17674,7 +21638,9 @@ def sha_by_ref_of(listing: str) -> dict[str, str]:
     }
 
 
-def live_input_keys(open_trees: set[str | None] | None) -> set[str] | None:
+def live_input_keys(
+    open_trees: Iterable[str | None] | None, *, remote: str | None = None
+) -> set[str] | None:
     """The `inputs_key` values of every gate step declaring `paths` across the default branch and readable open PRs
     (#4162, #4176): a record carrying one of these `Inputs:` keys remains reusable while within INPUTS_RECORD_AGE.
     Returns None (fail closed) whenever `gate_plan()`, `origin/<default_branch>`, or its `inputs_key` cannot be read
@@ -17686,18 +21652,44 @@ def live_input_keys(open_trees: set[str | None] | None) -> set[str] | None:
     if not steps:
         return set()
     try:
-        base_tree = tree_of(f"{forge()}/{default_branch()}")
+        base_tree = tree_of(f"{remote or forge()}/{default_branch()}")
     except (subprocess.CalledProcessError, OSError, ValueError):
         return None
     if not base_tree:
         return None
     trees: set[str] = {base_tree} | {tree for tree in (open_trees or set()) if tree}
     try:
-        return {
-            key for tree in trees for step in steps if (key := inputs_key(tree, step)) is not None
-        }
+        keys: set[str] = set()
+        # List each unique tree once and match all paths-bearing steps against it (#5556).
+        for tree in trees:
+            entries = _tree_entries(tree)
+            if entries is None:
+                continue
+            for step in steps:
+                if (key := _inputs_key_from_entries(entries, step)) is not None:
+                    keys.add(key)
+        return keys
     except (subprocess.CalledProcessError, OSError, ValueError):
         return None
+
+
+def _parse_record_meta(msg: str, rest: str) -> tuple[bool, str | None, bool]:
+    """Parse a record commit message's `(is_rerun, inputs_key, readable)` (#4176, #5556)."""
+    if "-" in rest and not INPUTS_TAIL.fullmatch(rest[rest.index("-") :]):
+        return (
+            True,
+            None,
+            True,
+        )  # a rerun's name ends in a run id; an inputs tail (#4373) is no rerun
+    lines = msg.splitlines()[1:]
+    for line in lines:
+        if line.startswith("Env: "):
+            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                env = json.loads(line[5:])
+                if isinstance(env, dict) and RERUN_VAR in env:
+                    return True, None, True
+    rec_inputs = [line[len(INPUTS) :] for line in lines if line.startswith(INPUTS)]
+    return False, (rec_inputs[0] if rec_inputs else None), True
 
 
 def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
@@ -17713,15 +21705,7 @@ def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
         msg = git("show", "-s", "--format=%B", mirror)
     except (subprocess.CalledProcessError, OSError):
         return False, None, False
-    lines = msg.splitlines()[1:]
-    for line in lines:
-        if line.startswith("Env: "):
-            with contextlib.suppress(json.JSONDecodeError, TypeError):
-                env = json.loads(line[5:])
-                if isinstance(env, dict) and RERUN_VAR in env:
-                    return True, None, True
-    rec_inputs = [line[len(INPUTS) :] for line in lines if line.startswith(INPUTS)]
-    return False, (rec_inputs[0] if rec_inputs else None), True
+    return _parse_record_meta(msg, rest)
 
 
 # a ref delete refused for want of permission, as a cloud session's GitHub proxy answers it, not a race or a hook's
@@ -17741,14 +21725,19 @@ def drop_records(heads: list[str]) -> None:
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
     RECORDS_DROPPED[0] = True
-    landed = {held for head in heads if (held := tree_of(head))}
+    remote = forge()
+    landed = {held for head in dict.fromkeys(heads) if (held := tree_of(head))}
+    known_open: set[str] = set()
+    open_complete = True
     try:
-        open_trees: set[str | None] | None = {tree_of(head) for head in open_heads()}
+        for head in dict.fromkeys(open_heads()):
+            if (held := tree_of(head)) is None:
+                open_complete = False
+            else:
+                known_open.add(held)
     except (subprocess.CalledProcessError, OSError, ValueError):
-        open_trees = None
-    if open_trees is not None and None in open_trees:
-        open_trees = None
-    live_inputs = live_input_keys(open_trees)
+        open_complete = False
+    live_inputs = live_input_keys(known_open, remote=remote)
     if live_inputs is None:
         return  # fail closed when origin/<default_branch> or gate_plan cannot be read (#4176)
     try:
@@ -17758,16 +21747,37 @@ def drop_records(heads: list[str]) -> None:
             "-q",
             "--prune",
             "--no-tags",
-            forge(),
+            remote,
             f"+{RECORD_BRANCH.format('*')}:refs/loop/records/*",
             f"+{RECORD_REF.format('*')}:refs/loop/records-ref/*",
         )
-        listed = git(
-            "for-each-ref",
-            "--format=%(refname) %(committerdate:unix)",
-            "refs/loop/records/",
-            "refs/loop/records-ref/",
-        )
+        # When inputs-keyed retention is active, read all commit bodies in one for-each-ref call instead of
+        # spawning one `git show` subprocess per record ref (#5556).
+        listed_rows: list[tuple[str, str, str | None]] = []
+        if live_inputs:
+            raw = git(
+                "for-each-ref",
+                "--format=%(refname)%00%(committerdate:unix)%00%(contents)%00",
+                "refs/loop/records/",
+                "refs/loop/records-ref/",
+            )
+            parts = raw.split("\0")
+            for idx in range(0, len(parts) - 2, 3):
+                mirror = parts[idx].lstrip("\n")
+                when_s = parts[idx + 1]
+                if mirror and when_s.isdigit():
+                    listed_rows.append((mirror, when_s, parts[idx + 2]))
+        else:
+            listed = git(
+                "for-each-ref",
+                "--format=%(refname) %(committerdate:unix)",
+                "refs/loop/records/",
+                "refs/loop/records-ref/",
+            )
+            for line in listed.splitlines():
+                cols = line.split()
+                if len(cols) == 2 and cols[1].isdigit():
+                    listed_rows.append((cols[0], cols[1], None))
     except (subprocess.CalledProcessError, OSError):
         return
     now = time.time()
@@ -17775,7 +21785,7 @@ def drop_records(heads: list[str]) -> None:
     inputs_cutoff = now - INPUTS_RECORD_AGE
     entries: list[tuple[str, str, str, str, int, bool, str | None, bool]] = []
     newest_by_key: dict[tuple[str, str], tuple[int, str]] = {}
-    for mirror, when_s in (line.split() for line in listed.splitlines() if len(line.split()) == 2):
+    for mirror, when_s, body in listed_rows:
         by_ref = mirror.startswith("refs/loop/records-ref/")
         name = mirror.removeprefix("refs/loop/records-ref/" if by_ref else "refs/loop/records/")
         if by_ref and not RECORD_NAME.fullmatch(name):
@@ -17785,7 +21795,7 @@ def drop_records(heads: list[str]) -> None:
         step_key = rest.split("-", 1)[0]
         when = int(when_s)
         is_rerun, rec_input, readable = (
-            _record_meta(mirror, rest) if live_inputs else (False, None, True)
+            _parse_record_meta(body, rest) if body is not None else (False, None, True)
         )
         if not is_rerun and rec_input and rec_input in live_inputs and when >= inputs_cutoff:
             slot = (step_key, rec_input)
@@ -17793,8 +21803,11 @@ def drop_records(heads: list[str]) -> None:
             if slot not in newest_by_key or candidate > newest_by_key[slot]:
                 newest_by_key[slot] = candidate
         entries.append((mirror, target, held, step_key, when, is_rerun, rec_input, readable))
+    to_delete: list[str] = []
     for mirror, target, held, step_key, when, is_rerun, rec_input, readable in entries:
-        stale = open_trees is not None and held not in open_trees and when < old
+        if held in known_open:
+            continue
+        stale = open_complete and held not in known_open and when < old
         if held not in landed and not stale:
             continue
         if not readable:
@@ -17805,19 +21818,41 @@ def drop_records(heads: list[str]) -> None:
             and newest_by_key.get((step_key, rec_input)) == (when, mirror)
         ):
             continue
-        try:
-            git("push", "-q", "--no-verify", forge(), f":{target}")
-        except subprocess.CalledProcessError as exc:
-            why = " ".join((exc.stderr or "").split())
-            if DELETE_REFUSED.search(why):
-                # a cloud session's proxy refuses every ref delete (#4204): one line naming the host fallback, and no
-                # push per branch that would fail the same way
-                print(
-                    f"the record branches were not deleted, origin refused this session the delete ({why}): they"
-                    f" stay for {PRUNE_RECORDS}"
-                )
-                return
-            print(f"the record branch {target} was not deleted: {why}")
+        to_delete.append(target)
+    try:
+        for start in range(0, len(to_delete), DELETE_BATCH_SIZE):
+            chunk = to_delete[start : start + DELETE_BATCH_SIZE]
+            try:
+                git("push", "-q", "--no-verify", remote, *(f":{target}" for target in chunk))
+                continue
+            except subprocess.CalledProcessError as exc:
+                why = " ".join((exc.stderr or "").split())
+                if DELETE_REFUSED.search(why):
+                    # a cloud session's proxy refuses every ref delete (#4204): one line naming the host fallback, and no
+                    # push per branch that would fail the same way
+                    print(
+                        f"the record branches were not deleted, origin refused this session the delete ({why}): they"
+                        f" stay for {PRUNE_RECORDS}"
+                    )
+                    return
+                if len(chunk) == 1:
+                    print(f"the record branch {chunk[0]} was not deleted: {why}")
+                    continue
+            for target in chunk:
+                try:
+                    git("push", "-q", "--no-verify", remote, f":{target}")
+                except subprocess.CalledProcessError as exc:
+                    why = " ".join((exc.stderr or "").split())
+                    if DELETE_REFUSED.search(why):
+                        print(
+                            f"the record branches were not deleted, origin refused this session the delete ({why}): they"
+                            f" stay for {PRUNE_RECORDS}"
+                        )
+                        return
+                    print(f"the record branch {target} was not deleted: {why}")
+    finally:
+        if to_delete:
+            invalidate_record_listing_cache()
 
 
 def stated(
@@ -18414,6 +22449,11 @@ MOVED = {
 
 
 def main(argv: list[str]) -> int:
+    # Line-buffer redirected stdout/stderr so refusal and verdict lines appear immediately (#5556).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                stream.reconfigure(line_buffering=True)
     if argv[:1] and argv[0] in MOVED:
         print(MOVED[argv[0]])
         return 1
@@ -18436,6 +22476,11 @@ def main(argv: list[str]) -> int:
         "--json",
         action="store_true",
         help="build and merge only: print one JSON document instead of the lines, with the same exit code",
+    )
+    checking.add_argument(
+        "--no-write",
+        action="store_true",
+        help="merge only: judge read-only, writing no approval record, label, comment or board field",
     )
     checking.add_argument(
         "--stalled-after-hours",
@@ -18467,6 +22512,17 @@ def main(argv: list[str]) -> int:
     linting.add_argument("--title")
     linting.add_argument("--labels", metavar="L1,L2")
     linting.add_argument("--creating", action="store_true")
+    pr_linting = commands.add_parser(
+        "lint-pr",
+        help="Lint a PR's text (pr_lint.py): one line per violation; exit 1 on what the merge would refuse.",
+        description="Lint a PR's body by number (under its base's policy), or a body from --file or --stdin, with pr_lint.py's rules (DOOR, EVD, DEV), by the function `check merge` and `land` run. Exits 1 on a violation the merge would refuse under .gatekeeper.yml's `pr_lint.mode`; --strict makes any violation fail. --json prints one document with the door read. --post-comment keeps one sticky `<!-- pr-lint -->` comment on the PR.",
+    )
+    pr_linting.add_argument("number", type=int, nargs="?")
+    pr_linting.add_argument("--file", metavar="PATH")
+    pr_linting.add_argument("--stdin", action="store_true")
+    pr_linting.add_argument("--json", action="store_true")
+    pr_linting.add_argument("--strict", action="store_true")
+    pr_linting.add_argument("--post-comment", action="store_true")
     # `record`: the evidence the gate reads, written: an approval, a verdict, a check pass
     records = commands.add_parser(
         "record",
@@ -18475,11 +22531,11 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan, merge or breakglass. An agent never approves on its own judgment: the record is a person's word (the label is the approval). --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An approval is the owner's word, given for one change or in advance for many (a standing instruction); --reason says what it rests on. How the person was asked is your tool's choice: --answer quotes their own words and needs no id; --question-id names the question, card or message where the tool gives it one. A one-way change (the PR's or the verifier's `Door: one-way`) takes only --question and --answer on its exact head, never a standing instruction. --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
-    # an agent never approves: a record is a person's word, written as `By: owner`
+    # a record is the owner's word, written as `By: owner` whoever records it
     # gone (#3181): the record is always written the same (`By: owner` stays its wire format); a script still passing it
     # is refused, naming the fix
     approving.add_argument("--by", help=argparse.SUPPRESS)
@@ -18489,14 +22545,30 @@ def main(argv: list[str]) -> int:
     approving.add_argument(
         "--question-id",
         metavar="ID",
-        help="the question card the owner approved on, which the record then names",
+        help="the id of the question, card or message the approval was given on, where the tool has one: checked where an adapter can read it, else recorded as given in a session; never required",
+    )
+    approving.add_argument(
+        "--question", metavar="TEXT", help="what the person was asked, with --answer"
+    )
+    approving.add_argument(
+        "--answer",
+        metavar="TEXT",
+        help="the person's own answer, quoted: their words or the option they clicked, in any tool; needs no id",
+    )
+    approving.add_argument(
+        "--answered-by",
+        metavar="LOGIN",
+        help="who answered, with --answer (default: the account running this)",
     )
     # merge only: a verifier angle the approver waives on that head (waived_angles)
     approving.add_argument("--waive-angle", action="append", default=[], metavar="NAME")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
     approving.add_argument("--closes")
-    # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
-    approving.add_argument("--reason")
+    approving.add_argument(
+        "--reason",
+        help="what the approval rests on, in one line: the approver's words or a link to them (breakglass: why)",
+    )
+    # breakglass only: when the approval lapses (ISO 8601; default two days on)
     approving.add_argument("--expires")
     proving = commands.add_parser(
         "breakglass-proof",
@@ -18592,6 +22664,12 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="evaluate gates and print what would merge without merging",
     )
+    combining = commands.add_parser(
+        "batch-run",
+        help="Prove several waiting PRs with one run on their combination, so they land together.",
+        description="Merge the named PRs' heads onto the base's tip (one that conflicts is left out by name), run the gate's steps and affected tests once on that commit, and record the pass with the heads it holds; `land` takes it only when all of them land together or are on the base. A red run records nothing and runs the two halves separately. Exit 0 when every named PR is recorded, else 1.",
+    )
+    combining.add_argument("pr", type=int, nargs="+")
     overlapping = commands.add_parser(
         "overlap",
         help="List other open PRs that change the same files, and whether the heads merge.",
@@ -18745,6 +22823,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         print(stale, file=sys.stderr)
         if refuses_stale():
             return 1
+    if judges_by_pack(args):
+        match_lock()
     if args.command == "report":  # reads a local file only, so no remote needs choosing
         if args.json:
             return report_json(args.report, args.angle)
@@ -18791,6 +22871,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         args.command == "lint-issue"
     ):  # a file needs no forge; an issue number reaches it itself (one_repo)
         return lint_issue(args)
+    if args.command == "lint-pr":  # as lint-issue
+        return lint_pr(args)
     one_repo()
     if args.command == "check":
         if args.point == "stalled" and (args.pr is not None or args.issue is not None):
@@ -18804,13 +22886,23 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             STALLED_GIVEN.append(args.stalled_after_hours)
         if args.issue is not None and (args.point != "build" or args.pr is not None):
             raise Refused("--issue goes with check build and no PR number")
+        if args.no_write and args.point != "merge":
+            raise Refused("--no-write goes with check merge")
         if args.json:
             if args.point not in JSON_POINTS:
                 raise Refused("check --json goes with the build and merge points")
-            return check(args.point, args.pr, args.issue)  # inside check_json's boundary
-        return check(args.point, args.pr, args.issue)
+            return check(
+                args.point, args.pr, args.issue, write=not args.no_write
+            )  # inside check_json's boundary
+        return check(args.point, args.pr, args.issue, write=not args.no_write)
     if args.command == "hold":
-        return hold_verb(args.number, args.release, args.why)
+        token = WARN_ONLY.set(True)
+        try:
+            return hold_verb(args.number, args.release, args.why)
+        finally:
+            WARN_ONLY.reset(token)
+    if args.command in ("approve", "verdict"):
+        readable_policy()
     if args.command == "breakglass-proof":
         return breakglass_proof(
             args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
@@ -18823,8 +22915,19 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         if args.question_id is not None and args.withdraw:
             raise Refused(
-                "--question-id names the card an approval was given on: not with --withdraw"
+                "--question-id names the question an approval was given on: not with --withdraw"
             )
+        quotes = {
+            "--question": args.question,
+            "--answer": args.answer,
+            "--answered-by": args.answered_by,
+        }
+        if args.withdraw and (given := [flag for flag, text in quotes.items() if text is not None]):
+            raise Refused(f"{given[0]} quotes an approval: not with --withdraw")
+        if args.answer is None and (
+            given := [flag for flag, text in quotes.items() if text is not None]
+        ):
+            raise Refused(f"{given[0]} goes with --answer, the person's own words")
         if args.point == BREAKGLASS:
             if not args.head:
                 raise Refused(
@@ -18839,7 +22942,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.expires,
                 args.withdraw,
                 args.question_id,
+                args.question,
+                args.answer,
+                args.answered_by,
             )
+        if args.reason is not None and args.withdraw:
+            raise Refused("--reason says what an approval rests on: not with --withdraw")
         if args.point != "merge" and args.head:
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
@@ -18851,7 +22959,17 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.withdraw, args.waive_angle, args.question_id)
+            go(
+                args.number,
+                args.head,
+                args.withdraw,
+                args.waive_angle,
+                args.question_id,
+                args.reason,
+                args.question,
+                args.answer,
+                args.answered_by,
+            )
             if args.point == "merge"
             else approve(
                 args.point,
@@ -18860,6 +22978,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 args.closes,
                 withdraw=args.withdraw,
                 question_id=args.question_id,
+                reason=args.reason,
+                question=args.question,
+                answer=args.answer,
+                answered_by=args.answered_by,
             )
         )
     if args.command == "write-pending":
@@ -18928,6 +23050,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return land(args.pr or None, args.wait, only, args.json)
     if args.command == "auto-land":
         return auto_land(args.pr, args.dry_run)
+    if args.command == "batch-run":
+        return batch_run(args.pr)
     if args.command == "overlap":
         if (args.pr is None) == (args.files is None):
             raise Refused("overlap takes a PR number, or --files <path>... for a story with no PR")
