@@ -641,3 +641,15 @@ def test_both_readers_accept_a_local_tracker() -> None:
         gk.settings(gk.Policy("tracker: api\n"))
     with pytest.raises(loop_config.ConfigError, match="tracker"):
         loop_config.validate_gatekeeper({"tracker": "api"}, ".gatekeeper.yml")
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["measurements_file", "wake_command", "restart_command", "team_sessions"],
+)
+def test_hygiene_charter_hook_keys_validate_in_loop_config(key: str) -> None:
+    """#5841: the 4 hygiene keys added in #5815 accept strings and reject non-strings in loop_config."""
+    loop_config.validate_gatekeeper({"hygiene": {key: "value"}}, ".gatekeeper.yml")
+    for bad in (123, True, ["a"], {"a": "b"}, ""):
+        with pytest.raises(loop_config.ConfigError, match=rf"hygiene\.{key}"):
+            loop_config.validate_gatekeeper({"hygiene": {key: bad}}, ".gatekeeper.yml")
