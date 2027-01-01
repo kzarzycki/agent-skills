@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.243 - 2027-01-01
+
+- **Every PR says its `Door`, and one linter reads a PR's text** (#5775): `gatekeeper.py lint-pr` (`pr_lint.py`) checks a
+  PR body beside `lint-issue`, and `check merge`, `land` and `check ready` ask the same function. A PR whose `**Door:**`
+  is missing, empty, the template's placeholder, contradictory or neither `two-way` nor `one-way` is refused, with the
+  line to write. **This is on by default on upgrade**: add `**Door:** two-way` or `**Door:** one-way` to open PRs, or set
+  `pr_lint: {mode: warn}` (or `off`) in `.gatekeeper.yml` once every pack that reads it is this release or newer, since
+  an older one refuses a section it doesn't know. Bots' PRs and PRs of a `bot_lanes` entry with `branch` are exempt;
+  `pr_lint.exempt_bots` narrows the bots. The `## Evidence` check moved there and now reads a body
+  GitHub's web editor saved with CRLF line ends, and a bad `Spec deviations:` line is now also a warning at merge.
+  `issue_lint`'s keys are unchanged.
+
 ## 0.37.242 - 2026-12-31
 
 - Reading an Actions job log no longer fails on a log holding terminal escape sequences under `gh` 2.108 and later: it passes `--allow-escape-sequences`, and drops it for an older `gh` that does not know it (#5768).
