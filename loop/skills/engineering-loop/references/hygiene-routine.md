@@ -19,7 +19,7 @@ Every creation tool works (`gh`, web form, Claude Desktop, `issue.py create [--p
 
 ## 3. Daily sorting from the nightly report
 
-Start each daily pass from the deterministic in-place report (`hygiene_report.py`), which never auto-closes issues or PRs:
+Start each daily pass from the deterministic in-place report (`uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --issue <n>`, run nightly or on demand; never auto-closes issues or PRs):
 - **Empty the triage inbox:** move each item to the right parent Goal/Epic and set priority.
 - **Duplicates:** code may suggest candidates, never decides or refuses on creation; the sorting agent judges and merges duplicates.
 - **Parents nearing 100 total sub-issues:** warn early at ~50–60 total (open + closed); split into sub-epics well before 100.

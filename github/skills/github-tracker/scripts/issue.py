@@ -248,20 +248,29 @@ def run(args: argparse.Namespace) -> int:
     if parent is not None:
         raw = gh(*calls[0]).strip()
         created = json.loads(raw)
+        url = str(created.get("html_url") or "").strip()
+        if url:
+            print(url)
         sub_id = created.get("id")
         if not isinstance(sub_id, int):
             raise Refused(f"created issue response lacked integer id for --parent #{parent}")
-        gh(
-            "api",
-            "-X",
-            "POST",
-            f"{REPO}/issues/{parent}/sub_issues",
-            "-F",
-            f"sub_issue_id={sub_id}",
-            "--silent",
-        )
-        if url := str(created.get("html_url") or "").strip():
-            print(url)
+        try:
+            gh(
+                "api",
+                "-X",
+                "POST",
+                f"{REPO}/issues/{parent}/sub_issues",
+                "-F",
+                f"sub_issue_id={sub_id}",
+                "--silent",
+            )
+        except subprocess.CalledProcessError as exc:
+            err = (exc.stderr or "").strip() or str(exc)
+            print(
+                f"issue.py: created {url or f'issue id {sub_id}'}, but linking to --parent #{parent} failed (only the parent link is missing): {err}",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     for call in calls:
         if out := gh(*call).strip():

@@ -35,6 +35,9 @@ from gatekeeper import HYGIENE_DEFAULTS, Refused, hygiene_settings, project, top
 REPO = "repos/{owner}/{repo}"
 REPORT_MARKER = "<!-- hygiene-report -->"
 GITHUB_SUB_ISSUE_LIMIT = 100
+GITHUB_ISSUE_BODY_LIMIT = 65_536
+MAX_ISSUE_BODY_CHARS = 60_000
+DEFAULT_MAX_SECTION_ITEMS = 50
 DEFAULT_TEAM_SOFT_LIMIT = 20
 
 # Extension point for #5781 (unowned Goals/Promises and measurement states)
@@ -43,18 +46,30 @@ MEASUREMENT_STATES = ("green", "near-limit", "red", "unknown")
 ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
 
-_GOAL_MEASURE_RE = re.compile(
-    r"(?im)(?:^#+\s*measure\b|\b(?:measure|metric|success\s+metric|measured\s+by|kpi)\s*:)"
+_HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+")
+_GOAL_MEASURE_HEADING_RE = re.compile(
+    r"(?i)^\s*#{1,6}\s*(?:measure|metric|success\s+metric|measured\s+by|kpi)\b"
 )
-_GOAL_END_RE = re.compile(
-    r"(?im)(?:^#+\s*(?:end|done|exit)\b|\b(?:end|done\s+when|closes?\s+when|target\s+date|exit\s+criteria)\s*:)"
+_GOAL_MEASURE_FIELD_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:measure|metric|success\s+metric|measured\s+by|kpi)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
 )
-_PROMISE_LIMIT_RE = re.compile(
-    r"(?im)(?:^#+\s*(?:limit|slo|threshold|budget)\b|\b(?:limit|slo|threshold|budget|ceiling)\s*:)"
+_GOAL_END_HEADING_RE = re.compile(
+    r"(?i)^\s*#{1,6}\s*(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)\b"
 )
-_PROMISE_MEASUREMENT_RE = re.compile(
-    r"(?im)(?:^#+\s*(?:measurement|measure|turns\s+red)\b|\b(?:measurement|measure|measured\s+by|turns\s+red)\s*:)"
+_GOAL_END_FIELD_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:end|done\s+when|closes?\s+when|target\s+date|exit\s+criteria)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
 )
+_PROMISE_LIMIT_HEADING_RE = re.compile(r"(?i)^\s*#{1,6}\s*(?:limit|slo|threshold|budget|ceiling)\b")
+_PROMISE_LIMIT_FIELD_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:limit|slo|threshold|budget|ceiling)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
+)
+_PROMISE_MEASUREMENT_HEADING_RE = re.compile(
+    r"(?i)^\s*#{1,6}\s*(?:measurement|measure|metric|measured\s+by|turns\s+red)\b"
+)
+_PROMISE_MEASUREMENT_FIELD_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(?:measurement|measure|metric|measured\s+by|turns\s+red)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*\S"
+)
+_PROMISE_TITLE_RE = re.compile(r"(?i)\bpromise\b")
 _EXEMPT_STALE_LABELS = frozenset(
     {
         "security",
@@ -67,8 +82,20 @@ _EXEMPT_STALE_LABELS = frozenset(
     }
 )
 _EXEMPT_STALE_TEXT_RE = re.compile(
-    r"(?i)\b(?:data[\s-]?loss|privacy|security|vulnerability|cve-\d{4}-\d+)\b"
+    r"(?i)(?:"
+    r"\b(?:data[\s-]?loss|privacy|security|vulnerability|cve-\d{4}-\d+|pii)\b"
+    r"|\b(?:token|secret|password|credential|api[\s-]?key|private[\s-]?key)s?\b[^\n]*\bleak(?:s|ed|ing)?\b"
+    r"|\bleak(?:s|ed|ing)?\b[^\n]*\b(?:token|secret|password|credential|api[\s-]?key|private[\s-]?key)s?\b"
+    r"|\b(?:deletes?|wipes?|corrupts?)\b[^\n]*\b(?:user(?:'s)?\s+)?(?:files?|data|records?|database)\b"
+    r")"
 )
+_QUOTED_RE = re.compile(
+    r"^[ \t>]*(`{3,})(?![^\n]*`).*?^[ \t>]*\1`*[ \t]*\r?$"
+    r"|^[ \t>]*(~{3,}).*?^[ \t>]*\2~*[ \t]*\r?$"
+    r"|`[^`\n]*`|<!--.*?-->",
+    re.DOTALL | re.MULTILINE,
+)
+_CLOSING_RE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d+)\b")
 
 
 @dataclass(frozen=True)
@@ -143,9 +170,13 @@ def is_root_issue(
     *,
     inbox_label: str = "triage:inbox",
     configured_inboxes: set[int] | None = None,
+    configured_goals: set[int] | None = None,
 ) -> bool:
     """Whether an issue is a hierarchy root (Goal, Standing Promise, or triage-inbox container)."""
-    if configured_inboxes and issue.get("number") in configured_inboxes:
+    num = issue.get("number")
+    if configured_inboxes and num in configured_inboxes:
+        return True
+    if configured_goals and num in configured_goals:
         return True
     labels = _labels_lower(issue)
     if labels & (ROOT_LABELS | {inbox_label.lower()}):
@@ -159,9 +190,15 @@ def check_closing_issue_parent(
     *,
     inbox_label: str = "triage:inbox",
     configured_inboxes: set[int] | None = None,
+    configured_goals: set[int] | None = None,
 ) -> str | None:
-    """Helper for `pr_lint` (#5775): verify a closing issue has a native parent (or is a root)."""
-    if is_root_issue(issue, inbox_label=inbox_label, configured_inboxes=configured_inboxes):
+    """Helper for `pr_lint` (#5775) and `--check-pr`: verify a closing issue has a native parent (or is a root)."""
+    if is_root_issue(
+        issue,
+        inbox_label=inbox_label,
+        configured_inboxes=configured_inboxes,
+        configured_goals=configured_goals,
+    ):
         return None
     parent = issue.get("parent_number")
     if isinstance(parent, int) and parent > 0:
@@ -175,13 +212,17 @@ def closing_issues_missing_parent(
     *,
     inbox_label: str = "triage:inbox",
     configured_inboxes: set[int] | None = None,
+    configured_goals: set[int] | None = None,
 ) -> list[int]:
     """Return sorted issue numbers from `issues` that lack a native parent."""
     missing = [
         int(item["number"])
         for item in issues
         if check_closing_issue_parent(
-            item, inbox_label=inbox_label, configured_inboxes=configured_inboxes
+            item,
+            inbox_label=inbox_label,
+            configured_inboxes=configured_inboxes,
+            configured_goals=configured_goals,
         )
         is not None
     ]
@@ -197,12 +238,36 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
     return bool(_EXEMPT_STALE_TEXT_RE.search(text))
 
 
+def _has_field(body: str, heading_re: re.Pattern[str], field_re: re.Pattern[str]) -> bool:
+    """Return True when body has a non-empty inline/bold field or a heading with non-empty content."""
+    if field_re.search(body):
+        return True
+    lines = body.splitlines()
+    for idx, line in enumerate(lines):
+        if heading_re.match(line):
+            for nxt in lines[idx + 1 :]:
+                if _HEADING_LINE_RE.match(nxt):
+                    break
+                if nxt.strip():
+                    return True
+    return False
+
+
 def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
     labels = _labels_lower(issue)
     issue_type = str(issue.get("issue_type") or "").strip().lower()
     if "kind:promise" in labels or issue_type == "promise":
         return "promise"
-    if "kind:goal" in labels or issue_type == "goal" or issue.get("number") in configured_goals:
+    if "kind:goal" in labels or issue_type == "goal":
+        return "goal"
+    if issue.get("number") in configured_goals:
+        title = str(issue.get("title") or "")
+        body = str(issue.get("body") or "")
+        if _PROMISE_TITLE_RE.search(title) or (
+            _has_field(body, _PROMISE_LIMIT_HEADING_RE, _PROMISE_LIMIT_FIELD_RE)
+            and not _has_field(body, _GOAL_END_HEADING_RE, _GOAL_END_FIELD_RE)
+        ):
+            return "promise"
         return "goal"
     return None
 
@@ -217,14 +282,14 @@ def evaluate_goal_governance(
     body = str(issue.get("body") or "")
     missing: list[str] = []
     if kind == "promise":
-        if not _PROMISE_LIMIT_RE.search(body):
+        if not _has_field(body, _PROMISE_LIMIT_HEADING_RE, _PROMISE_LIMIT_FIELD_RE):
             missing.append("limit/SLO")
-        if not _PROMISE_MEASUREMENT_RE.search(body):
+        if not _has_field(body, _PROMISE_MEASUREMENT_HEADING_RE, _PROMISE_MEASUREMENT_FIELD_RE):
             missing.append("measurement")
     else:
-        if not _GOAL_MEASURE_RE.search(body):
+        if not _has_field(body, _GOAL_MEASURE_HEADING_RE, _GOAL_MEASURE_FIELD_RE):
             missing.append("measure")
-        if not _GOAL_END_RE.search(body):
+        if not _has_field(body, _GOAL_END_HEADING_RE, _GOAL_END_FIELD_RE):
             missing.append("end")
 
     owner: str | None = issue.get("owner")
@@ -284,13 +349,15 @@ def evaluate_pr_readiness(pr: dict[str, Any], team: str, now: datetime) -> PrRea
         score += 15
     elif mergeable == "CONFLICTING":
         blockers.append("merge conflict")
+    else:
+        blockers.append("mergeability unknown")
 
     review = str(pr.get("review_decision") or "").upper()
     if review == "APPROVED":
         score += 20
     elif review == "CHANGES_REQUESTED":
         blockers.append("changes requested")
-    else:
+    elif review == "REVIEW_REQUIRED":
         blockers.append("awaiting review")
 
     if not blockers:
@@ -346,12 +413,20 @@ def analyze(
         if isinstance(parent_num, int) and parent_num > 0:
             children_by_parent.setdefault(parent_num, []).append(item)
 
-        if not is_root_issue(
-            item, inbox_label=inbox_label, configured_inboxes=inbox_numbers
-        ) and not (isinstance(parent_num, int) and parent_num > 0):
+    for item in open_issues:
+        parent_num = item.get("parent_number")
+        item_num = int(item["number"])
+        is_root = is_root_issue(
+            item,
+            inbox_label=inbox_label,
+            configured_inboxes=inbox_numbers,
+            configured_goals=configured_goals,
+        )
+
+        if not is_root and not (isinstance(parent_num, int) and parent_num > 0):
             unparented.append(
                 {
-                    "number": int(item["number"]),
+                    "number": item_num,
                     "title": str(item.get("title") or ""),
                     "labels": sorted(_labels_lower(item)),
                 }
@@ -361,7 +436,7 @@ def analyze(
             updated = _parse_iso(item.get("updated_at"))
             inbox_items.append(
                 {
-                    "number": int(item["number"]),
+                    "number": item_num,
                     "title": str(item.get("title") or ""),
                     "inbox": parent_num,
                     "age_days": max(0, (ref_now - updated).days) if updated else 0,
@@ -371,16 +446,20 @@ def analyze(
         if kind := _goal_kind(item, configured_goals):
             goal_records.append(evaluate_goal_governance(item, kind, evaluator=goal_evaluator))
 
+        has_open_children = item_num in children_by_parent or (
+            int(item.get("sub_issues_total") or 0) > int(item.get("sub_issues_completed") or 0)
+        )
         updated = _parse_iso(item.get("updated_at"))
         if (
             updated is not None
             and (ref_now - updated).days >= stale_issue_days
-            and not is_root_issue(item, inbox_label=inbox_label, configured_inboxes=inbox_numbers)
+            and not is_root
+            and not has_open_children
             and not is_stale_exempt(item)
         ):
             stale_issues.append(
                 {
-                    "number": int(item["number"]),
+                    "number": item_num,
                     "title": str(item.get("title") or ""),
                     "idle_days": (ref_now - updated).days,
                 }
@@ -476,8 +555,28 @@ def analyze(
     )
 
 
-def render_markdown(report: HygieneReport) -> str:
-    """Render the deterministic Markdown report suitable for in-place editing."""
+def _cap_rows(rows: Sequence[str], limit: int) -> list[str]:
+    """Return at most `limit` rows plus an accurate `... and N more` overflow line."""
+    if not rows:
+        return ["- None."]
+    if len(rows) <= limit:
+        return list(rows)
+    omitted = len(rows) - limit
+    return [*rows[:limit], f"- ... and {omitted} more"]
+
+
+def _clip_title(title: str, title_limit: int | None) -> str:
+    if title_limit is None or len(title) <= title_limit:
+        return title
+    return title[: max(1, title_limit - 3)].rstrip() + "..."
+
+
+def _render_with_limit(
+    report: HygieneReport, item_limit: int, title_limit: int | None = None
+) -> str:
+    def t(raw: str) -> str:
+        return _clip_title(raw, title_limit)
+
     lines = [
         REPORT_MARKER,
         "# Nightly Backlog & PR Hygiene Report",
@@ -486,66 +585,70 @@ def render_markdown(report: HygieneReport) -> str:
         "",
         f"## Unparented issues ({len(report.unparented_issues)})",
     ]
-    if report.unparented_issues:
-        lines += [f"- #{item['number']} {item['title']}" for item in report.unparented_issues]
-    else:
-        lines.append("- None.")
+    lines += _cap_rows(
+        [f"- #{item['number']} {t(item['title'])}" for item in report.unparented_issues],
+        item_limit,
+    )
 
     lines += ["", f"## Triage inbox items ({len(report.inbox_items)})"]
-    if report.inbox_items:
-        lines += [
-            f"- #{item['number']} {item['title']} (inbox #{item['inbox']}, {item['age_days']}d)"
+    lines += _cap_rows(
+        [
+            f"- #{item['number']} {t(item['title'])} (inbox #{item['inbox']}, {item['age_days']}d)"
             for item in report.inbox_items
-        ]
-    else:
-        lines.append("- None.")
+        ],
+        item_limit,
+    )
 
     lines += [
         "",
         f"## Parents nearing {GITHUB_SUB_ISSUE_LIMIT}-sub-issue ceiling ({len(report.parents_near_limit)})",
     ]
-    if report.parents_near_limit:
-        lines += [
-            f"- #{item['number']} {item['title']} — **{item['total']}/{GITHUB_SUB_ISSUE_LIMIT} total** "
+    lines += _cap_rows(
+        [
+            f"- #{item['number']} {t(item['title'])} — **{item['total']}/{GITHUB_SUB_ISSUE_LIMIT} total** "
             f"({item['open']} open, {item['closed']} closed)"
             for item in report.parents_near_limit
-        ]
-    else:
-        lines.append("- None.")
+        ],
+        item_limit,
+    )
 
     lines += [
         "",
         f"## Closed parents with open children ({len(report.closed_parents_with_open_children)})",
     ]
-    if report.closed_parents_with_open_children:
-        for item in report.closed_parents_with_open_children:
-            kids = ", ".join(f"#{n}" for n in item["open_children"])
-            lines.append(f"- #{item['number']} {item['title']} -> open children: {kids}")
-    else:
-        lines.append("- None.")
+    closed_rows: list[str] = []
+    for item in report.closed_parents_with_open_children:
+        kids = ", ".join(f"#{n}" for n in item["open_children"])
+        closed_rows.append(f"- #{item['number']} {t(item['title'])} -> open children: {kids}")
+    lines += _cap_rows(closed_rows, item_limit)
 
     lines += [
         "",
         f"## Goals missing measure/end or Promises missing limit/measurement ({len(report.incomplete_goals)})",
     ]
-    if report.incomplete_goals:
-        for rec in report.incomplete_goals:
-            missing = ", ".join(rec.missing)
-            lines.append(f"- #{rec.number} [{rec.kind}] {rec.title} — missing: {missing}")
-    else:
-        lines.append("- None.")
+    lines += _cap_rows(
+        [
+            f"- #{rec.number} [{rec.kind}] {t(rec.title)} — missing: {', '.join(rec.missing)}"
+            for rec in report.incomplete_goals
+        ],
+        item_limit,
+    )
 
     lines += [
         "",
         f"## Stale issues — propose to close ({len(report.stale_issues)})",
     ]
     if report.stale_issues:
-        lines += [
-            f"- #{item['number']} {item['title']} ({item['idle_days']}d untouched — propose close with reason; data-loss/privacy/security bugs exempt)"
+        lines.append(
+            "_Propose closing with a concrete reason; data-loss, privacy, and security bugs are exempt._"
+        )
+    lines += _cap_rows(
+        [
+            f"- #{item['number']} {t(item['title'])} ({item['idle_days']}d untouched)"
             for item in report.stale_issues
-        ]
-    else:
-        lines.append("- None.")
+        ],
+        item_limit,
+    )
 
     lines += ["", "## Open PRs per team (soft WIP — closest to done first)"]
     if report.team_prs:
@@ -555,12 +658,11 @@ def render_markdown(report: HygieneReport) -> str:
                 f"### Team `{team}`: {info['open_count']}/{info['soft_limit']} open{status}"
             )
             if info["closest_to_done"]:
-                for pr in info["closest_to_done"]:
-                    blockers = ", ".join(pr["blockers"])
-                    draft_tag = " [draft]" if pr["is_draft"] else ""
-                    lines.append(
-                        f"- #{pr['number']}{draft_tag} {pr['title']} — held by: {blockers}"
-                    )
+                pr_rows = [
+                    f"- #{pr['number']}{' [draft]' if pr['is_draft'] else ''} {t(pr['title'])} — held by: {', '.join(pr['blockers'])}"
+                    for pr in info["closest_to_done"]
+                ]
+                lines += _cap_rows(pr_rows, item_limit)
             else:
                 lines.append("- No open PRs.")
     else:
@@ -571,19 +673,47 @@ def render_markdown(report: HygieneReport) -> str:
         f"## Stale draft PRs — reminder only, never auto-closed ({len(report.stale_drafts)})",
     ]
     if report.stale_drafts:
-        for draft in report.stale_drafts:
-            branch = f", branch `{draft['head_ref']}`" if draft["head_ref"] else ""
-            lines.append(
-                f"- #{draft['number']} {draft['title']} ({draft['idle_days']}d unmoved{branch}) — "
-                "finish or close draft (keep linked issue and branch intact)"
-            )
-    else:
-        lines.append("- None.")
+        lines.append("_Finish or close draft (keep linked issue and branch intact)._")
+    stale_draft_rows: list[str] = []
+    for draft in report.stale_drafts:
+        branch = f", branch `{draft['head_ref']}`" if draft["head_ref"] else ""
+        stale_draft_rows.append(
+            f"- #{draft['number']} {t(draft['title'])} ({draft['idle_days']}d unmoved{branch})"
+        )
+    lines += _cap_rows(stale_draft_rows, item_limit)
 
     for heading, body_lines in report.extra_sections:
-        lines += ["", f"## {heading}", *(body_lines or ["- None."])]
+        lines += ["", f"## {heading}", *_cap_rows(body_lines, item_limit)]
 
     return "\n".join(lines) + "\n"
+
+
+def render_markdown(
+    report: HygieneReport,
+    *,
+    max_chars: int | None = MAX_ISSUE_BODY_CHARS,
+    max_section_items: int = DEFAULT_MAX_SECTION_ITEMS,
+) -> str:
+    """Render the deterministic Markdown report, capped strictly below GitHub's 65,536-char issue body limit."""
+    if max_chars is None:
+        return _render_with_limit(report, item_limit=10**9)
+
+    cap = min(max_chars, GITHUB_ISSUE_BODY_LIMIT - 1)
+    item_limit = max(1, max_section_items)
+    rendered = _render_with_limit(report, item_limit=item_limit)
+    while len(rendered) > cap and item_limit > 1:
+        item_limit = max(1, item_limit // 2)
+        rendered = _render_with_limit(report, item_limit=item_limit)
+
+    if len(rendered) > cap:
+        rendered = _render_with_limit(report, item_limit=item_limit, title_limit=80)
+    if len(rendered) > cap:
+        rendered = _render_with_limit(report, item_limit=0, title_limit=60)
+    if len(rendered) > cap:
+        notice = "\n\n_Report truncated to fit GitHub's issue body size limit._\n"
+        keep = max(0, cap - len(notice))
+        rendered = rendered[:keep].rstrip() + notice
+    return rendered
 
 
 def _gh(*args: str) -> str:
@@ -737,6 +867,66 @@ def update_report_issue(issue_number: int, markdown: str, runner: Any = _gh) -> 
     )
 
 
+def parse_closing_issue_numbers(body: str) -> list[int]:
+    """Return unique closing issue numbers referenced in a PR body outside code fences/spans/comments."""
+    cleaned = _QUOTED_RE.sub("", body or "")
+    seen: list[int] = []
+    for match in _CLOSING_RE.finditer(cleaned):
+        num = int(match.group(1))
+        if num > 0 and num not in seen:
+            seen.append(num)
+    return seen
+
+
+def fetch_pr_closing_issues(pr_number: int, runner: Any = _gh) -> list[dict[str, Any]]:
+    """Fetch a PR's closing issues and their native parent links via REST."""
+    pr_raw = json.loads(runner("api", f"{REPO}/pulls/{pr_number}"))
+    numbers = parse_closing_issue_numbers(str(pr_raw.get("body") or ""))
+    issues: list[dict[str, Any]] = []
+    for num in numbers:
+        raw = json.loads(runner("api", f"{REPO}/issues/{num}"))
+        parent_number: int | None = None
+        if "pull_request" not in raw:
+            try:
+                parent_raw = json.loads(runner("api", f"{REPO}/issues/{num}/parent"))
+                if isinstance(parent_raw, dict) and isinstance(parent_raw.get("number"), int):
+                    parent_number = parent_raw["number"]
+            except subprocess.CalledProcessError:
+                parent_number = None
+        issue_type = raw.get("type")
+        issues.append(
+            {
+                "number": int(raw["number"]),
+                "title": raw.get("title") or "",
+                "labels": [lbl["name"] for lbl in raw.get("labels") or [] if isinstance(lbl, dict)],
+                "issue_type": issue_type.get("name") if isinstance(issue_type, dict) else None,
+                "parent_number": parent_number,
+            }
+        )
+    return issues
+
+
+def check_pr_closing_parents(
+    pr_number: int, settings: dict[str, Any], runner: Any = _gh
+) -> list[str]:
+    """Verify every closing issue of `pr_number` has a native parent (or is a hierarchy root)."""
+    inbox_label = str(settings.get("triage_inbox_label") or "triage:inbox")
+    configured_inboxes = _parse_issue_numbers(settings.get("triage_inbox") or ())
+    configured_goals = _parse_issue_numbers(settings.get("goals") or ())
+    issues = fetch_pr_closing_issues(pr_number, runner=runner)
+    violations: list[str] = []
+    for item in issues:
+        err = check_closing_issue_parent(
+            item,
+            inbox_label=inbox_label,
+            configured_inboxes=configured_inboxes,
+            configured_goals=configured_goals,
+        )
+        if err is not None:
+            violations.append(err)
+    return violations
+
+
 def load_settings() -> dict[str, Any]:
     try:
         toplevel()
@@ -754,9 +944,30 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", type=Path, help="write rendered markdown to a file")
     parser.add_argument("--json", action="store_true", dest="as_json", help="emit JSON report")
     parser.add_argument("--now", help="override current UTC timestamp (ISO 8601) for determinism")
+    parser.add_argument(
+        "--check-pr",
+        type=int,
+        help="strictly check that every closing issue of PR <n> has a native parent (exit 1 if missing)",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_settings()
+    if args.check_pr is not None:
+        violations = check_pr_closing_parents(args.check_pr, cfg)
+        if args.as_json:
+            print(
+                json.dumps(
+                    {"pr": args.check_pr, "ok": not violations, "violations": violations},
+                    indent=2,
+                )
+            )
+        elif violations:
+            for msg in violations:
+                print(f"hygiene_report.py: {msg}", file=sys.stderr)
+        else:
+            print(f"PR #{args.check_pr}: closing issues have native parents")
+        return 1 if violations else 0
+
     now = _parse_iso(args.now) if args.now else None
     issues, prs = fetch_snapshot()
     report = analyze(issues, prs, cfg, now=now)

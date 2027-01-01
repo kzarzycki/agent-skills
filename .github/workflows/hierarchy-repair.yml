@@ -14,7 +14,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: hierarchy-repair-${{ github.event.issue.number }}
+  group: hierarchy-repair
   cancel-in-progress: false
 
 jobs:

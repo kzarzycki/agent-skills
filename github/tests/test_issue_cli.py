@@ -520,3 +520,27 @@ def test_create_rejects_non_positive_parent(repo: Repo, capsys: pytest.CaptureFi
     assert code == 1
     assert "--parent must be a positive issue number" in capsys.readouterr().err
     assert repo.writes == []
+
+
+def test_create_with_failed_parent_link_still_prints_created_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_gh(*args: str) -> str:
+        if args == ("api", "repos/{owner}/{repo}", "--jq", ".private"):
+            return "false\n"
+        if "-X" in args and args[3] == "repos/{owner}/{repo}/issues":
+            return json.dumps({"html_url": "https://github.com/o/r/issues/99", "id": 99001})
+        if "-X" in args and args[3].endswith("/sub_issues"):
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+        return ""
+
+    monkeypatch.setattr(issue, "gh", fake_gh)
+    monkeypatch.setattr(issue, "context", lambda: (TRACKER, None))
+    monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
+
+    code = issue.main(["create", *GOOD, *LABELS, "--parent", "99999"])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "https://github.com/o/r/issues/99" in captured.out
+    assert "only the parent link is missing" in captured.err
+    assert "HTTP 404" in captured.err

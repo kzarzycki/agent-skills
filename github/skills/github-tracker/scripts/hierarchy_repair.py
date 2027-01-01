@@ -39,7 +39,12 @@ DEFAULT_ROLLOVER_AT = 90
 ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
 
-_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_QUOTED_RE = re.compile(
+    r"^[ \t>]*(`{3,})(?![^\n]*`).*?^[ \t>]*\1`*[ \t]*\r?$"
+    r"|^[ \t>]*(~{3,}).*?^[ \t>]*\2~*[ \t]*\r?$"
+    r"|`[^`\n]*`|<!--.*?-->",
+    re.DOTALL | re.MULTILINE,
+)
 _PART_OF_RE = re.compile(r"(?i)\bpart\s+of\s+#(\d+)\b")
 
 
@@ -70,8 +75,8 @@ def parse_issue_numbers(raw: list[str] | tuple[str, ...]) -> set[int]:
 
 
 def parse_part_of(body: str, self_number: int | None = None) -> int | None:
-    """Return the first `Part of #<n>` reference outside fenced code blocks, ignoring self-links."""
-    stripped = _CODE_FENCE_RE.sub("", body or "")
+    """Return the first `Part of #<n>` reference outside code blocks/spans/comments, ignoring self-links."""
+    stripped = _QUOTED_RE.sub("", body or "")
     for match in _PART_OF_RE.finditer(stripped):
         num = int(match.group(1))
         if num > 0 and num != self_number:
@@ -79,9 +84,17 @@ def parse_part_of(body: str, self_number: int | None = None) -> int | None:
     return None
 
 
-def is_root_issue(issue: dict[str, Any], inbox_label: str, configured_inboxes: set[int]) -> bool:
+def is_root_issue(
+    issue: dict[str, Any],
+    inbox_label: str,
+    configured_inboxes: set[int],
+    configured_goals: set[int] | None = None,
+) -> bool:
     """Whether an issue is a hierarchy root (Goal, Standing Promise, or triage-inbox container)."""
-    if issue.get("number") in configured_inboxes:
+    num = issue.get("number")
+    if num in configured_inboxes:
+        return True
+    if configured_goals and num in configured_goals:
         return True
     labels = {str(lbl).lower() for lbl in issue.get("labels") or ()}
     if labels & (ROOT_LABELS | {inbox_label.lower()}):
@@ -123,9 +136,10 @@ def repair_issue(
 
     inbox_label = str(settings.get("triage_inbox_label") or "triage:inbox")
     configured_inboxes = parse_issue_numbers(settings.get("triage_inbox") or ())
+    configured_goals = parse_issue_numbers(settings.get("goals") or ())
     rollover_at = int(settings.get("sub_issue_rollover_at") or DEFAULT_ROLLOVER_AT)
 
-    if is_root_issue(issue, inbox_label, configured_inboxes):
+    if is_root_issue(issue, inbox_label, configured_inboxes, configured_goals):
         return RepairResult(action="skipped_root", issue=number)
 
     existing_parent = issue.get("parent_number")
@@ -142,9 +156,14 @@ def repair_issue(
             and str(parent.get("state") or "").upper() == "OPEN"
             and int(parent.get("sub_issues_total", 0)) < GITHUB_SUB_ISSUE_LIMIT
         ):
-            if not dry_run:
+            if dry_run:
+                return RepairResult(action="linked_part_of", issue=number, parent=part_of)
+            try:
                 client.link_sub_issue(part_of, child_id)
-            return RepairResult(action="linked_part_of", issue=number, parent=part_of)
+                return RepairResult(action="linked_part_of", issue=number, parent=part_of)
+            except subprocess.CalledProcessError:
+                # GitHub refused the link (e.g. nesting depth or parent just filled up): fall back to inbox
+                pass
 
     # Collect triage-inbox containers from config and label discovery, deduplicated by number
     by_number: dict[int, dict[str, Any]] = {}
@@ -232,22 +251,19 @@ class GhRestClient:
         return self._normalize(raw, parent_number)
 
     def list_inbox_issues(self, label: str) -> list[dict[str, Any]]:
-        try:
-            out = self._gh(
-                "api",
-                "--paginate",
-                "-X",
-                "GET",
-                f"{REPO}/issues",
-                "-f",
-                f"labels={label}",
-                "-f",
-                "state=open",
-                "-f",
-                "per_page=100",
-            )
-        except subprocess.CalledProcessError:
-            return []
+        out = self._gh(
+            "api",
+            "--paginate",
+            "-X",
+            "GET",
+            f"{REPO}/issues",
+            "-f",
+            f"labels={label}",
+            "-f",
+            "state=open",
+            "-f",
+            "per_page=100",
+        )
         items = json.loads(out) if out.strip() else []
         return [
             self._normalize(raw, None)
