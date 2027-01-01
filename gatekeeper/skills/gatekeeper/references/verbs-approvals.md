@@ -29,17 +29,31 @@ Approved: spec
 ```
 
 `--reason <line>` on a `spec`, `plan` or `merge` approval is written after that value, as
-`Given: agent, no card (<session>) — <reason>`: the owner's words or a link to them, and under a standing instruction
-the word `delegated` with that instruction. No check reads it. It is one line, refused with `--withdraw`, and on a
+`Given: agent, no answer quoted (<session>) — <reason>`: the owner's words or a link to them, and under a standing instruction
+the word `delegated` with that instruction. No check reads it but a one-way change's, which refuses a delegation there. It is one line, refused with `--withdraw`, and on a
 public repo it is public, so it quotes nothing private.
 
+`--answer <text>`, on every point (`spec`, `plan`, `merge`, `breakglass`), quotes the person's own answer: what they
+wrote, or the label of the option they clicked. `--question <text>` quotes what they were asked, and `--answered-by
+<login>` names who answered, by default the account running this; it must be a person who can write to the repository.
+The record then holds `Question:`, `Answer:` and `Answered-by:` lines, and a merge's or break-glass's `PR: #<n>`. An answer
+that plainly says no records nothing.
+
+**How the question is shown is the asking tool's decision**: a question card in a desktop app, an inbox card, an option
+to click, plain chat. The gatekeeper asks only what was asked, what the person answered, who they are, and for which
+change. No approval needs an agent runner, an adapter, a card or an id: `gatekeeper/tests/test_approvals_tool_agnostic_5774.py`
+runs every path with none of them. `--question-id <id>` names the question, card or message where the tool has an id for
+it; an adapter that can read it verifies it, and one nothing here can read counts as well.
+
 `Given:`, and the sentence under the heading, say how the approval was given (#5304). They inform a reader and decide
-nothing: what counts is `By: owner` and who wrote the comment.
+nothing (but for a one-way change, below): what counts is `By: owner` and who wrote the comment.
 
 | Recorded | Sentence | `Given:` |
 |---|---|---|
-| with `--question-id <id>` | `Approved by the owner on a card.` | `card <id> (verified)` when the ask store's adapter reads the card `answered`; `card <id> (unverified)` when nothing here can read it. Any other status is refused and nothing is posted |
-| by an agent session, no card named | `Recorded by an agent session, with no card.` | `agent, no card (<session link or id>)` on a private repo, else `agent, no card` |
+| with `--question-id <id>` the ask store's adapter reads `answered` | `Approved by the owner on a card.` | `card <id> (verified)`. Any other status it reads is refused and nothing is posted |
+| with an id nothing here can read | `Approved by the owner in an answer.`, or `in a message.` for an id that names itself one (`msg_…`, `message-…`) | `answer <id> (given in a session, unverified)`, or `message <id> (…)` |
+| by an agent session with `--answer` and no id | `Approved by the owner in an answer.` | `answer, given in a session, unverified`, then the session as below |
+| by an agent session, with neither | `Recorded by an agent session, with no answer quoted.` | `agent, no answer quoted (<session link or id>)` on a private repo, else `agent, no answer quoted` |
 | from a person's terminal | `Approved by <login>.` | `terminal (<login>)` |
 | from a person's own label | `Approved by <login>.` | `label (<login>)`, whoever labelled |
 
@@ -51,6 +65,35 @@ with no dot): a comment's edit history keeps what it once said.
 session is told by its environment (the harness's variables, and the runner's through `ask.py session`), so one that hides it reads as a terminal. A `merge` or `breakglass`
 record carries `Given:` too, still under `Approved by the owner.`, since an older gatekeeper finds the record only
 under that line. Readers take such a record under any one plain sentence.
+
+### A one-way change
+
+A PR is one-way when no revert walks its merge back (#5774): its body's `**Door:**` names `one-way` (pr_lint.py reads it;
+a bot's body is not asked), or the newest verifier report with a `Door:` line says anything but `two-way`, in a PR review
+or a comment by an account whose review would count. A review still pending, a later report with no `Door:` line, and a
+`Risk:` line that only mentions the rule change nothing. A body or a report that can't be read counts as one-way.
+
+Such a PR rates `critical` (the table's highest level where it names none) with no label put on by hand, and `check merge` and `land` wait for
+an approver's explicit yes, into any branch, whatever that level's `merge` says. Only a standing `Approved: merge` record
+on exactly the head counts, so a go carried from another head, `approved:merge` and a GitHub review do not. The newest
+such record must hold:
+
+- `Answer:`, the person's own words or the option they clicked: never a delegation (`under a delegation`, `covered by`, a
+  standing instruction, in the answer or the `--reason`), a link alone, or a no;
+- `Question:`, what they were asked;
+- `Answered-by:`, a person who can write to the repository, never a bot, with no list of owners to set up;
+- `PR:` and `Head:`, this PR and its exact head;
+- where it names an id, one that approved no other issue or PR before (the issues this PR closes are free) and no earlier
+  head of this one. The forge's search finds the uses, and one it can't answer holds the merge.
+
+`approve merge` asks the same of the record it is about to write, so it posts nothing the gate would refuse. Record it with
+no id, which every tool can do:
+
+```
+approve merge <pr> --head <sha> --question "<what you asked>" --answer "<their own words>"
+```
+
+or, where the tool gives the question, card or message an id, the same with `--question-id <id>`.
 
 A spec or plan is named by its text, the sha256 of the issue's or comment's body as GitHub stores it (line ends read
 as `

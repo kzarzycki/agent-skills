@@ -197,6 +197,9 @@ shape (anything else in it is prose the review carries):
 - at the end, `Head: <sha>`, the full commit reviewed, then `VERDICT: <n> blocker, <n>
   major, <n> minor`, `SATISFIED: yes|no` and `Risk: low — <reason>` or `Risk: high —
   <reason>`;
+- beside `Risk:`, `Door: two-way — <reason>` or `Door: one-way — <reason>`: whether a revert walks the merge back. A
+  `one-way` there, or in the PR body, rates the PR `critical` and holds it for an approver's explicit yes on its head
+  ([references/verbs-approvals.md](references/verbs-approvals.md), A one-way change). The last such line counts;
 - where it started the independent rerun a high-risk head needs, after the `Head:` line, a line `Rerun: <commit>`, the
   full commit of the record branch that rerun pushed ([references/policy-rerun.md](references/policy-rerun.md), Independent rerun), which the review
   carries;
@@ -204,7 +207,7 @@ shape (anything else in it is prose the review carries):
   verdict` carries that `Harnesses:` record (each candidate harness's availability) into the review's closing lines for
   `verifier.cross_family: preferred` ([policy.md](policy.md)); a repo that omits `cross_family` needs none.
 
-It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `### ` heading with a
+It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `Door:` line naming no one door or standing above `Head:`, a `### ` heading with a
 `(<severity>)` it can't read, and finding headings that don't add up to the `VERDICT:`
 counts. A question for the owner goes in `<report>.question` beside it, which `report --json`
 prints.
