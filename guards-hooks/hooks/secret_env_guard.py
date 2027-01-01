@@ -55,8 +55,18 @@ except (
     sys.exit(0)
 
 # a name holds a secret when one of its `_`-parts is, or ends in, one of these words (so GH_TOKEN,
-# GITHUBTOKEN, CODEX_AUTH_JSON and AWS_SECRET_ACCESS_KEY do; TOKENIZER, AUTHOR and SSH_AUTH_SOCK do not)
-SECRET_ENDINGS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "APIKEY")
+# GITHUBTOKEN, CODEX_AUTH_JSON, ANDROID_KEYSTORE_B64 and AWS_SECRET_ACCESS_KEY do; TOKENIZER,
+# AUTHOR and SSH_AUTH_SOCK do not)
+SECRET_ENDINGS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "APIKEY",
+    "KEYSTORE",
+)
 SECRET_PARTS = {"KEY", "AUTH", "AUTHORIZATION", "OAUTH"}
 NOT_SECRET = {"SSH_AUTH_SOCK"}
 # a command that reduces its input to a length or a digest, or only tests it: no value comes out
@@ -71,8 +81,18 @@ READERS |= {"cut", "paste", "sort", "uniq", "nl", "base64", "xargs", "awk", "gaw
 READERS |= {"cp", "dd", "tee", "grep", "egrep", "fgrep", "rg", "ag", "ack", "column", "fold"}
 # programs that run the rest of the line as a command, which strip_leading does not know
 EXTRA_WRAPPERS = {"nice", "ionice", "stdbuf", "busybox", "setsid", "builtin", "chrt", "taskset"}
+EXTRA_WRAPPER_VALUED = {
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "taskset": {"-c", "--cpu-list"},
+    "chrt": {"-p"},
+}
+STRIP_LEADING_WRAPPERS = {"env", "time", "sudo", "xargs", "timeout"}
 INTERPRETERS = re.compile(r"^(python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua)$")
 CODE_FLAGS = {"-c", "-e", "-p", "-r", "--eval", "--print", "-E"}
+IMPLICIT_PRINT_FLAGS = {"-p", "--print"}
+IMPLICIT_PRINT_INTERPS = {"node", "nodejs", "perl", "ruby"}
 # flags that consume the next argument as a module/option value rather than a script path
 INTERP_VALUED_FLAGS = {
     "-W",
@@ -133,15 +153,6 @@ CODE_EXEC = re.compile(
     r"|(?:env|set|export)(?:\s*['\"]\s*(?:[\])]|,(?!\s*[\['\"]))|\s+-[0p]\b|\s*(?:\d*[<>]|[;&|\n])))"
 )
 _JS_REGEX_EXEC = re.compile(r"/[^/\n]+/[a-z]*\.\s*exec\s*\(")
-# code that reduces a value to a length, a digest or a test, or only assigns the environment:
-# the parts that leave no value in the output
-CODE_REDUCED = re.compile(
-    r"\blen\(|hashlib|\bsha\d+|\bmd5\b|\bbool\(|\bis\s+(?:not\s+)?None\b|[!=]=\s*None\b"
-    r"|(?:['\"]\s*(?:not\s+)?|\bnot\s+)in\s+(?:(?:os\.)?environb?|process\.env)\b|\.length\b|\bhasOwnProperty\b"
-)
-CODE_ASSIGNED = re.compile(
-    r"(?:=|\*\*|\.\.\.)\s*(?:dict\(\s*)?(?:(?:os\.)?environb?|process\.env)(?:\.copy\(\))?"
-)
 # `from os import environ`: the bare name then is the whole environment (#2429)
 CODE_IMPORT_ENVIRON = re.compile(r"\bfrom\s+os\s+import\b[^\n;]*\benvironb?\b[^\n;]*")
 CODE_BARE_ENVIRON = re.compile(
@@ -489,13 +500,657 @@ def read_script(path_str: str, cwd: str | None) -> str:
         return ""
 
 
-def _stdin_sources(stdin: str) -> list[str]:
-    return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+_UNPARSED = object()
+_PY_HASH_MODULES = frozenset({"hashlib", "hmac", "zlib", "binascii"})
+_PY_HASH_METHODS = frozenset(
+    {
+        "md5",
+        "sha1",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha3_224",
+        "sha3_256",
+        "sha3_384",
+        "sha3_512",
+        "blake2b",
+        "blake2s",
+        "shake_128",
+        "shake_256",
+        "new",
+        "crc32",
+        "adler32",
+    }
+)
+_PY_SINK_NAMES = frozenset({"print", "pprint", "pp", "ic"})
+_PY_SINK_ATTRS = frozenset(
+    {
+        "print",
+        "pprint",
+        "pp",
+        "write",
+        "writelines",
+        "write_text",
+        "write_bytes",
+        "dump",
+        "info",
+        "warning",
+        "warn",
+        "error",
+        "debug",
+        "critical",
+        "log",
+        "echo",
+        "displayhook",
+    }
+)
+_PY_ENV_LOOKUP_ATTRS = frozenset({"get", "setdefault", "pop"})
+_PY_KEYS_ONLY_BUILTINS = frozenset({"sorted", "list", "set", "tuple"})
+
+# Non-Python (JS/Node, Ruby, Perl, PHP) safe in-place reductions and alias detection
+_NP_SAFE_PATTERNS = (
+    re.compile(r"\bObject\.keys\(\s*process\.env\s*\)"),
+    re.compile(r"\bENV\.keys\b"),
+    re.compile(r"\bkeys\s+%ENV\b"),
+    re.compile(r"\barray_keys\(\s*\$_(?:ENV|SERVER)\s*\)"),
+    re.compile(r"""['"][^'"\n]*['"]\s+in\s+process\.env\b"""),
+    re.compile(r"\bprocess\.env\.hasOwnProperty\(\s*[^)\n]{0,200}\)"),
+    re.compile(r"\bObject\.prototype\.hasOwnProperty\.call\(\s*process\.env\s*,[^)\n]{0,200}\)"),
+    re.compile(
+        r"""\bBoolean\(\s*process\.env(?:\.[A-Za-z0-9_]+|\[\s*['"][A-Za-z0-9_]+['"]\s*\])\s*\)"""
+    ),
+    re.compile(
+        r"""(?:\(\s*)?process\.env(?:\.[A-Za-z0-9_]+|\[\s*['"][A-Za-z0-9_]+['"]\s*\])"""
+        r"""(?:\s*\|\|\s*['"]['"]\s*\))?\??\.length\b"""
+    ),
+    re.compile(
+        r"""\.update\(\s*process\.env(?:\.[A-Za-z0-9_]+|\[\s*['"][A-Za-z0-9_]+['"]\s*\])"""
+        r"""(?:\s*\|\|\s*['"]['"]\s*)?\)"""
+    ),
+    re.compile(
+        r"\benv\s*:\s*(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\})"
+    ),
+)
+_JS_ENV_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+    r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}|"
+    r"Object\.(?:assign|entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
+)
+_JS_DYNAMIC_ENV_INDEX = re.compile(r"""\bprocess\.env\s*\[\s*(?!['"])""")
 
 
-def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None) -> list[str]:
-    """The code snippets an interpreter invocation executes (inline ``-c``/``-e``, stdin/heredoc,
-    or a small readable script file)."""
+def _target_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, (ast.Tuple, ast.List)):
+        out: list[str] = []
+        for elt in node.elts:
+            out.extend(_target_names(elt))
+        return out
+    if isinstance(node, ast.Starred):
+        return _target_names(node.value)
+    return []
+
+
+def _const_key(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes):
+            return node.value.decode("ascii", errors="ignore")
+    return None
+
+
+class _PyEnvAnalyzer:
+    """Default-deny AST analyzer for Python whole-env and secret-value output (#5780).
+
+    Tracks references to ``os.environ``/``os.environb`` (and aliases, copies, comprehensions,
+    generators, and loop variables derived from them) and refuses when tainted values reach an
+    output or serialization sink, unless only variable names are extracted (``.keys()``,
+    ``sorted(os.environ)``) or values are strictly reduced to length, hash, or presence checks.
+    """
+
+    def __init__(self, prog: str) -> None:
+        self.prog = prog
+        self.os_aliases: set[str] = {"os"}
+        self.env_imports: set[str] = set()
+        self.getenv_imports: set[str] = set()
+        self.hash_modules: set[str] = set(_PY_HASH_MODULES)
+        self.hash_funcs: set[str] = set()
+        self.sink_names: set[str] = set(_PY_SINK_NAMES)
+        self.reason: str | None = None
+
+    def _is_env_obj(self, node: ast.AST, env_objs: set[str]) -> bool:
+        if isinstance(node, ast.Attribute):
+            return (
+                isinstance(node.value, ast.Name)
+                and node.value.id in self.os_aliases
+                and node.attr in ("environ", "environb")
+            )
+        if isinstance(node, ast.Name):
+            return node.id in self.env_imports or node.id in env_objs
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in self.os_aliases
+            and _const_key(node.args[1]) in ("environ", "environb")
+        )
+
+    def _is_env_copy_expr(self, node: ast.AST, env_objs: set[str]) -> bool:
+        if self._is_env_obj(node, env_objs):
+            return True
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "copy"
+                and self._is_env_obj(node.func.value, env_objs)
+            ):
+                return True
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "dict"
+                and node.args
+                and self._is_env_obj(node.args[0], env_objs)
+            ):
+                return True
+        if isinstance(node, ast.Dict):
+            return any(
+                k is None and self._is_env_obj(v, env_objs) for k, v in zip(node.keys, node.values)
+            )
+        return False
+
+    def _is_env_items_call(self, node: ast.AST, env_objs: set[str]) -> bool:
+        while (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("sorted", "list", "tuple", "iter", "reversed")
+            and len(node.args) == 1
+        ):
+            node = node.args[0]
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "items"
+            and self._is_env_obj(node.func.value, env_objs)
+        )
+
+    def _is_hash_expr(self, node: ast.AST, depth: int = 0) -> bool:
+        if depth > 32:
+            return False
+        if isinstance(node, ast.Subscript):
+            return self._is_hash_expr(node.value, depth + 1)
+        if not isinstance(node, ast.Call):
+            return False
+        if isinstance(node.func, ast.Name) and node.func.id in self.hash_funcs:
+            return True
+        if isinstance(node.func, ast.Attribute):
+            if (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id in self.hash_modules
+                and node.func.attr in _PY_HASH_METHODS
+            ):
+                return True
+            if node.func.attr in ("hexdigest", "digest", "copy") and self._is_hash_expr(
+                node.func.value, depth + 1
+            ):
+                return True
+        return False
+
+    def _is_safe_reduction_call(
+        self,
+        call: ast.Call,
+        tainted: dict[str, str],
+        env_objs: set[str],
+        depth: int,
+    ) -> bool:
+        if self._is_hash_expr(call):
+            return True
+        if isinstance(call.func, ast.Name):
+            if call.func.id in ("len", "bool", "isinstance", "type"):
+                return True
+            if (
+                call.func.id in _PY_KEYS_ONLY_BUILTINS
+                and len(call.args) == 1
+                and self._is_env_obj(call.args[0], env_objs)
+            ):
+                key_kw = _kw_arg(call, ("key",))
+                if key_kw is None or self._expr_taint(key_kw, tainted, env_objs, depth + 1) is None:
+                    return True
+        return (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr == "keys"
+            and self._is_env_obj(call.func.value, env_objs)
+        )
+
+    def _is_sink_call(self, call: ast.Call) -> bool:
+        if isinstance(call.func, ast.Name):
+            return call.func.id in self.sink_names
+        if isinstance(call.func, ast.Attribute):
+            return call.func.attr in _PY_SINK_ATTRS
+        return False
+
+    def _record_taint(self, kind: str) -> None:
+        if self.reason is not None:
+            return
+        if kind == "secret":
+            self.reason = f"`{self.prog}` code prints a variable that looks like a secret"
+        else:
+            self.reason = f"`{self.prog}` code prints values from the whole environment"
+
+    def _expr_taint(
+        self,
+        node: ast.AST,
+        tainted: dict[str, str],
+        env_objs: set[str],
+        depth: int = 0,
+    ) -> str | None:
+        if depth > 64:
+            return None
+        if isinstance(node, ast.Constant):
+            return None
+        if isinstance(node, ast.Name):
+            if node.id in tainted:
+                return tainted[node.id]
+            if node.id in self.env_imports or node.id in env_objs:
+                return "whole"
+            return None
+        if isinstance(node, ast.Compare):
+            # Comparisons (in, not in, is None, ==, <, etc.) return a bool, never the env value.
+            # Still inspect subexpressions for side-effect sink calls.
+            self._check_expr_sinks(node.left, tainted, env_objs, depth + 1)
+            for comp in node.comparators:
+                self._check_expr_sinks(comp, tainted, env_objs, depth + 1)
+            return None
+        if isinstance(node, ast.UnaryOp):
+            self._check_expr_sinks(node.operand, tainted, env_objs, depth + 1)
+            if isinstance(node.op, ast.Not):
+                return None
+            return self._expr_taint(node.operand, tainted, env_objs, depth + 1)
+        if isinstance(node, ast.Subscript):
+            if self._is_hash_expr(node.value):
+                return None
+            if self._is_env_obj(node.value, env_objs):
+                key = _const_key(node.slice)
+                if key is not None:
+                    return "secret" if secret(key) else None
+                return "whole"
+            return self._expr_taint(node.value, tainted, env_objs, depth + 1) or self._expr_taint(
+                node.slice, tainted, env_objs, depth + 1
+            )
+        if isinstance(node, ast.Attribute):
+            if self._is_env_obj(node, env_objs):
+                return "whole"
+            if isinstance(node.value, ast.Call) and self._is_safe_reduction_call(
+                node.value, tainted, env_objs, depth + 1
+            ):
+                return None
+            return self._expr_taint(node.value, tainted, env_objs, depth + 1)
+        if isinstance(node, ast.Call):
+            if self._is_safe_reduction_call(node, tainted, env_objs, depth + 1):
+                return None
+            # Single-key env lookup: os.environ.get('HOME'), os.getenv('HOME')
+            is_env_get = (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in _PY_ENV_LOOKUP_ATTRS
+                and self._is_env_obj(node.func.value, env_objs)
+            )
+            is_getenv = (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in self.os_aliases
+                and node.func.attr == "getenv"
+            ) or (isinstance(node.func, ast.Name) and node.func.id in self.getenv_imports)
+            if is_env_get or is_getenv:
+                if not node.args:
+                    return "whole"
+                key = _const_key(node.args[0])
+                if key is not None:
+                    if secret(key):
+                        return "secret"
+                    for extra in node.args[1:]:
+                        if t := self._expr_taint(extra, tainted, env_objs, depth + 1):
+                            return t
+                    for kw in node.keywords:
+                        if t := self._expr_taint(kw.value, tainted, env_objs, depth + 1):
+                            return t
+                    return None
+                return "whole"
+            # Subprocess calls taking env=e do not taint their return value (e.g. .returncode)
+            attr = _call_attr(node.func)
+            is_subproc = attr in ARGV_CALLS or attr in SHELL_CALLS
+            if not is_subproc and (t := self._expr_taint(node.func, tainted, env_objs, depth + 1)):
+                return t
+            for arg in node.args:
+                if t := self._expr_taint(arg, tainted, env_objs, depth + 1):
+                    return t
+            for kw in node.keywords:
+                if is_subproc and kw.arg == "env":
+                    continue
+                if t := self._expr_taint(kw.value, tainted, env_objs, depth + 1):
+                    return t
+            return None
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            comp_tainted = dict(tainted)
+            comp_env_objs = set(env_objs)
+            for gen in node.generators:
+                self._check_expr_sinks(gen.iter, comp_tainted, comp_env_objs, depth + 1)
+                if (
+                    self._is_env_items_call(gen.iter, comp_env_objs)
+                    and isinstance(gen.target, (ast.Tuple, ast.List))
+                    and len(gen.target.elts) == 2
+                ):
+                    for name in _target_names(gen.target.elts[0]):
+                        comp_tainted.pop(name, None)
+                        comp_env_objs.discard(name)
+                    for name in _target_names(gen.target.elts[1]):
+                        comp_tainted[name] = "whole"
+                        comp_env_objs.discard(name)
+                else:
+                    it_taint = self._expr_taint(gen.iter, comp_tainted, comp_env_objs, depth + 1)
+                    for name in _target_names(gen.target):
+                        comp_env_objs.discard(name)
+                        if it_taint:
+                            comp_tainted[name] = it_taint
+                        else:
+                            comp_tainted.pop(name, None)
+                for cond in gen.ifs:
+                    self._check_expr_sinks(cond, comp_tainted, comp_env_objs, depth + 1)
+            if isinstance(node, ast.DictComp):
+                self._check_expr_sinks(node.key, comp_tainted, comp_env_objs, depth + 1)
+                self._check_expr_sinks(node.value, comp_tainted, comp_env_objs, depth + 1)
+                return self._expr_taint(
+                    node.key, comp_tainted, comp_env_objs, depth + 1
+                ) or self._expr_taint(node.value, comp_tainted, comp_env_objs, depth + 1)
+            self._check_expr_sinks(node.elt, comp_tainted, comp_env_objs, depth + 1)
+            return self._expr_taint(node.elt, comp_tainted, comp_env_objs, depth + 1)
+        if isinstance(node, ast.IfExp):
+            self._check_expr_sinks(node.test, tainted, env_objs, depth + 1)
+            return self._expr_taint(node.body, tainted, env_objs, depth + 1) or self._expr_taint(
+                node.orelse, tainted, env_objs, depth + 1
+            )
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if k is not None and (t := self._expr_taint(k, tainted, env_objs, depth + 1)):
+                    return t
+                if t := self._expr_taint(v, tainted, env_objs, depth + 1):
+                    return t
+            return None
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for elt in node.elts:
+                if t := self._expr_taint(elt, tainted, env_objs, depth + 1):
+                    return t
+            return None
+        if isinstance(node, ast.JoinedStr):
+            for v in node.values:
+                if t := self._expr_taint(v, tainted, env_objs, depth + 1):
+                    return t
+            return None
+        if isinstance(node, ast.FormattedValue):
+            return self._expr_taint(node.value, tainted, env_objs, depth + 1)
+        if isinstance(node, ast.BinOp):
+            return self._expr_taint(node.left, tainted, env_objs, depth + 1) or self._expr_taint(
+                node.right, tainted, env_objs, depth + 1
+            )
+        if isinstance(node, ast.BoolOp):
+            for v in node.values:
+                if t := self._expr_taint(v, tainted, env_objs, depth + 1):
+                    return t
+            return None
+        if isinstance(node, (ast.Starred, ast.Await, ast.Yield, ast.YieldFrom)):
+            if node.value is not None:
+                return self._expr_taint(node.value, tainted, env_objs, depth + 1)
+            return None
+        if isinstance(node, ast.NamedExpr):
+            t = self._expr_taint(node.value, tainted, env_objs, depth + 1)
+            if isinstance(node.target, ast.Name):
+                if t:
+                    tainted[node.target.id] = t
+                else:
+                    tainted.pop(node.target.id, None)
+            return t
+        return None
+
+    def _check_expr_sinks(
+        self,
+        node: ast.AST,
+        tainted: dict[str, str],
+        env_objs: set[str],
+        depth: int = 0,
+    ) -> None:
+        if self.reason is not None or depth > 64:
+            return
+        if isinstance(node, ast.Call):
+            if self._is_sink_call(node):
+                for arg in node.args:
+                    if t := self._expr_taint(arg, tainted, env_objs, depth + 1):
+                        self._record_taint(t)
+                        return
+                for kw in node.keywords:
+                    if t := self._expr_taint(kw.value, tainted, env_objs, depth + 1):
+                        self._record_taint(t)
+                        return
+            self._check_expr_sinks(node.func, tainted, env_objs, depth + 1)
+            for arg in node.args:
+                self._check_expr_sinks(arg, tainted, env_objs, depth + 1)
+            for kw in node.keywords:
+                self._check_expr_sinks(kw.value, tainted, env_objs, depth + 1)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            # _expr_taint already checks sinks inside comprehensions with their local scope
+            self._expr_taint(node, tainted, env_objs, depth + 1)
+            return
+        if isinstance(node, ast.NamedExpr):
+            self._expr_taint(node, tainted, env_objs, depth + 1)
+            self._check_expr_sinks(node.value, tainted, env_objs, depth + 1)
+            return
+        for child in ast.iter_child_nodes(node):
+            self._check_expr_sinks(child, tainted, env_objs, depth + 1)
+
+    def _walk_stmts(
+        self,
+        stmts: list[ast.stmt],
+        tainted: dict[str, str],
+        env_objs: set[str],
+        depth: int = 0,
+    ) -> None:
+        if self.reason is not None or depth > 64:
+            return
+        for stmt in stmts:
+            if self.reason is not None:
+                return
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if alias.name == "os":
+                        self.os_aliases.add(bound)
+                    elif alias.name in _PY_HASH_MODULES:
+                        self.hash_modules.add(bound)
+            elif isinstance(stmt, ast.ImportFrom):
+                mod = stmt.module or ""
+                for alias in stmt.names:
+                    bound = alias.asname or alias.name
+                    if mod == "os":
+                        if alias.name == "*":
+                            self.env_imports.update({"environ", "environb"})
+                            self.getenv_imports.add("getenv")
+                        elif alias.name in ("environ", "environb"):
+                            self.env_imports.add(bound)
+                        elif alias.name == "getenv":
+                            self.getenv_imports.add(bound)
+                    elif mod in _PY_HASH_MODULES:
+                        if alias.name in _PY_HASH_METHODS:
+                            self.hash_funcs.add(bound)
+                    elif mod == "pprint" and alias.name in ("pprint", "pp"):
+                        self.sink_names.add(bound)
+            elif isinstance(stmt, ast.Assign):
+                self._check_expr_sinks(stmt.value, tainted, env_objs, depth + 1)
+                is_copy = self._is_env_copy_expr(stmt.value, env_objs)
+                t = (
+                    "whole"
+                    if is_copy
+                    else self._expr_taint(stmt.value, tainted, env_objs, depth + 1)
+                )
+                for target in stmt.targets:
+                    for name in _target_names(target):
+                        if is_copy:
+                            env_objs.add(name)
+                            tainted[name] = "whole"
+                        elif t:
+                            env_objs.discard(name)
+                            tainted[name] = t
+                        else:
+                            env_objs.discard(name)
+                            tainted.pop(name, None)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                self._check_expr_sinks(stmt.value, tainted, env_objs, depth + 1)
+                is_copy = self._is_env_copy_expr(stmt.value, env_objs)
+                t = (
+                    "whole"
+                    if is_copy
+                    else self._expr_taint(stmt.value, tainted, env_objs, depth + 1)
+                )
+                for name in _target_names(stmt.target):
+                    if is_copy:
+                        env_objs.add(name)
+                        tainted[name] = "whole"
+                    elif t:
+                        env_objs.discard(name)
+                        tainted[name] = t
+                    else:
+                        env_objs.discard(name)
+                        tainted.pop(name, None)
+            elif isinstance(stmt, ast.AugAssign):
+                self._check_expr_sinks(stmt.value, tainted, env_objs, depth + 1)
+                if t := self._expr_taint(stmt.value, tainted, env_objs, depth + 1):
+                    for name in _target_names(stmt.target):
+                        tainted[name] = t
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                self._check_expr_sinks(stmt.iter, tainted, env_objs, depth + 1)
+                if (
+                    self._is_env_items_call(stmt.iter, env_objs)
+                    and isinstance(stmt.target, (ast.Tuple, ast.List))
+                    and len(stmt.target.elts) == 2
+                ):
+                    for name in _target_names(stmt.target.elts[0]):
+                        tainted.pop(name, None)
+                        env_objs.discard(name)
+                    for name in _target_names(stmt.target.elts[1]):
+                        tainted[name] = "whole"
+                        env_objs.discard(name)
+                else:
+                    it_taint = self._expr_taint(stmt.iter, tainted, env_objs, depth + 1)
+                    for name in _target_names(stmt.target):
+                        env_objs.discard(name)
+                        if it_taint:
+                            tainted[name] = it_taint
+                        else:
+                            tainted.pop(name, None)
+                self._walk_stmts(stmt.body, tainted, env_objs, depth + 1)
+                self._walk_stmts(stmt.orelse, tainted, env_objs, depth + 1)
+            elif isinstance(stmt, ast.Expr):
+                self._check_expr_sinks(stmt.value, tainted, env_objs, depth + 1)
+            elif isinstance(stmt, ast.Raise):
+                if stmt.exc is not None:
+                    self._check_expr_sinks(stmt.exc, tainted, env_objs, depth + 1)
+                    if t := self._expr_taint(stmt.exc, tainted, env_objs, depth + 1):
+                        self._record_taint(t)
+            elif isinstance(stmt, ast.Assert):
+                self._check_expr_sinks(stmt.test, tainted, env_objs, depth + 1)
+                if stmt.msg is not None:
+                    self._check_expr_sinks(stmt.msg, tainted, env_objs, depth + 1)
+                    if t := self._expr_taint(stmt.msg, tainted, env_objs, depth + 1):
+                        self._record_taint(t)
+            elif isinstance(stmt, (ast.If, ast.While)):
+                self._check_expr_sinks(stmt.test, tainted, env_objs, depth + 1)
+                self._walk_stmts(stmt.body, tainted, env_objs, depth + 1)
+                self._walk_stmts(stmt.orelse, tainted, env_objs, depth + 1)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    self._check_expr_sinks(item.context_expr, tainted, env_objs, depth + 1)
+                    if item.optional_vars is not None and (
+                        t := self._expr_taint(item.context_expr, tainted, env_objs, depth + 1)
+                    ):
+                        for name in _target_names(item.optional_vars):
+                            tainted[name] = t
+                self._walk_stmts(stmt.body, tainted, env_objs, depth + 1)
+            elif isinstance(stmt, ast.Try):
+                self._walk_stmts(stmt.body, tainted, env_objs, depth + 1)
+                for handler in stmt.handlers:
+                    self._walk_stmts(handler.body, tainted, env_objs, depth + 1)
+                self._walk_stmts(stmt.orelse, tainted, env_objs, depth + 1)
+                self._walk_stmts(stmt.finalbody, tainted, env_objs, depth + 1)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._walk_stmts(stmt.body, dict(tainted), set(env_objs), depth + 1)
+            elif isinstance(stmt, ast.Return) and stmt.value is not None:
+                self._check_expr_sinks(stmt.value, tainted, env_objs, depth + 1)
+
+    def check(self, tree: ast.Module) -> str | None:
+        self._walk_stmts(tree.body, {}, set())
+        return self.reason
+
+
+def _python_check_env(prog: str, code: str) -> object:
+    """Analyze Python ``code`` via AST for whole-env or secret-value output.
+
+    Returns a refusal reason string, ``None`` if clean, or ``_UNPARSED`` if ``code`` is not valid
+    Python (so the caller falls back to regex checks).
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(code))
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return _UNPARSED
+    return _PyEnvAnalyzer(prog).check(tree)
+
+
+def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) -> str | None:
+    """Default-deny check for non-Python snippets (Node/JS, Ruby, Perl, PHP) or unparseable code.
+
+    Only explicit in-place name-only extractions (``Object.keys(process.env)``, ``ENV.keys``),
+    presence checks, and length/hash reductions are exempted — never a global ``len``/``.length``
+    exemption over the whole snippet.
+    """
+    if not (implicit_print or CODE_PRINTS.search(code)):
+        return None
+    cleaned = code
+    for pat in _NP_SAFE_PATTERNS:
+        cleaned = pat.sub(" 0 ", cleaned)
+    # Track JS aliases of process.env (e.g. `const e = {...process.env}`): allow only if every
+    # subsequent use is `Object.keys(e)` or `env: e` (child_process option).
+    for m in reversed(list(_JS_ENV_ALIAS.finditer(cleaned))):
+        alias = m.group(1)
+        after = cleaned[m.end() :]
+        after_safe = re.sub(rf"\bObject\.keys\(\s*{re.escape(alias)}\s*\)", "[]", after)
+        after_safe = re.sub(rf"\benv\s*:\s*{re.escape(alias)}\b", "env: {}", after_safe)
+        if re.search(rf"\b{re.escape(alias)}\b", after_safe):
+            return f"`{prog}` code prints values from the whole environment"
+        cleaned = cleaned[: m.start()] + cleaned[m.end() :]
+    bare = CODE_STRING.sub("''", cleaned)
+    if CODE_IMPORT_ENVIRON.search(bare):
+        bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))
+    if CODE_WHOLE.search(bare) or _JS_DYNAMIC_ENV_INDEX.search(cleaned):
+        return f"`{prog}` code prints values from the whole environment"
+    named = CODE_NAMED.findall(cleaned) + CODE_GET.findall(cleaned)
+    if any(secret(n) for n in named):
+        return f"`{prog}` code prints a variable that looks like a secret"
+    return None
+
+
+def _stdin_sources(stdin: str) -> list[tuple[str, bool]]:
+    bodies = heredoc_bodies(stdin)
+    if bodies:
+        return [(b, False) for b in bodies]
+    return [(stdin, False)] if stdin else []
+
+
+def _interpreter_sources(
+    prog: str, args: list[str], stdin: str, cwd: str | None
+) -> list[tuple[str, bool]]:
+    """The ``(code, implicit_print)`` snippets an interpreter invocation executes (inline
+    ``-c``/``-e``/``-p``, stdin/heredoc, or a small readable script file)."""
     i = 0
     while i < len(args):
         a = args[i]
@@ -503,12 +1158,13 @@ def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None
             i += 2
             continue
         if a in CODE_FLAGS or re.fullmatch(r"-[a-zA-Z]*[ceE]", a):
+            implicit_print = a in IMPLICIT_PRINT_FLAGS and prog in IMPLICIT_PRINT_INTERPS
             rest = args[i + 1 :]
             if not rest:
                 return []
             if len(rest) == 1:
-                return [rest[0]]
-            return [rest[0], " ".join(rest)]
+                return [(rest[0], implicit_print)]
+            return [(rest[0], implicit_print), (" ".join(rest), implicit_print)]
         if a == "-":
             return _stdin_sources(stdin)
         if a == "-m":
@@ -522,30 +1178,38 @@ def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None
                 if nxt == "-":
                     return _stdin_sources(stdin)
                 text = read_script(nxt, cwd)
-                return [text] if text else []
+                return [(text, False)] if text else []
             return []
         if a.startswith("-"):
             i += 1
             continue
         text = read_script(a, cwd)
-        return [text] if text else []
+        return [(text, False)] if text else []
     return _stdin_sources(stdin)
 
 
-def check_code(prog: str, code: str, depth: int, tainted: frozenset, cwd: str | None) -> str | None:
+def check_code(
+    prog: str,
+    code: str,
+    depth: int,
+    tainted: frozenset,
+    cwd: str | None,
+    implicit_print: bool = False,
+) -> str | None:
     """Check one interpreter code snippet for direct env dumps, secret prints, or embedded
     shell/subprocess commands."""
     if ENV_RUN.search(code) or CODE_EXEC.search(_JS_REGEX_EXEC.sub("(", code)):
         return f"`{prog}` code reads or dumps the whole environment"
-    if CODE_PRINTS.search(code) and not CODE_REDUCED.search(code):
-        bare = CODE_ASSIGNED.sub("=", CODE_STRING.sub("''", code))
-        if CODE_IMPORT_ENVIRON.search(bare):
-            bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))
-        if CODE_WHOLE.search(bare):
-            return f"`{prog}` code prints the whole environment"
-        named = CODE_NAMED.findall(code) + CODE_GET.findall(code)
-        if any(secret(n) for n in named):
-            return f"`{prog}` code prints a variable that looks like a secret"
+    if prog.startswith("python"):
+        py_result = _python_check_env(prog, code)
+        if py_result is _UNPARSED:
+            if why := _non_python_check_env(prog, code, implicit_print):
+                return why
+        elif isinstance(py_result, str):
+            return py_result
+    else:
+        if why := _non_python_check_env(prog, code, implicit_print):
+            return why
     if depth < SHELL_DEPTH:
         for embedded in embedded_commands(prog, code):
             try:
@@ -615,22 +1279,40 @@ def judge_words(
     ):
         return "`curl` in verbose or trace mode prints the request headers, a secret included"
     if INTERPRETERS.match(prog) and not reduced:
-        for code in _interpreter_sources(prog, args, stdin, cwd):
-            if why := check_code(prog, code, depth, tainted, cwd):
+        for code, implicit_print in _interpreter_sources(prog, args, stdin, cwd):
+            if why := check_code(prog, code, depth, tainted, cwd, implicit_print):
                 return why
     return None
 
 
 def unwrap(rest: list[str]) -> list[str]:
-    """``rest`` without leading wrappers ``strip_leading`` does not know (``nice``, ``busybox``),
-    with their options."""
-    while rest and Path(rest[0]).name in EXTRA_WRAPPERS:
-        i = 1
-        while i < len(rest) and (rest[i].startswith("-") or rest[i].isdigit()):
-            i += 1
-        rest = rest[i:]
-        if rest and Path(rest[0]).name != "env":  # `nice env` is a dump, judged as `env`
-            rest, _, _ = strip_leading(rest, None)
+    """``rest`` without leading wrappers ``strip_leading`` does not know (``nice``, ``busybox``,
+    ``stdbuf``, path-qualified ``/usr/bin/timeout`` / ``/usr/bin/env``), with their options."""
+    while rest:
+        head = Path(rest[0]).name
+        if head in EXTRA_WRAPPERS:
+            valued = EXTRA_WRAPPER_VALUED.get(head, ())
+            i = 1
+            while i < len(rest):
+                if rest[i] == "--":
+                    i += 1
+                    break
+                if rest[i] in valued:
+                    i += 2
+                elif rest[i].startswith("-") or rest[i].isdigit():
+                    i += 1
+                else:
+                    break
+            rest = rest[i:]
+            continue
+        if head in STRIP_LEADING_WRAPPERS or ASSIGN_VALUE.fullmatch(rest[0]):
+            candidate = [head, *rest[1:]] if head in STRIP_LEADING_WRAPPERS else rest
+            stripped, _, _ = strip_leading(candidate, None)
+            if not stripped:
+                return ["env"] if head == "env" else []
+            rest = stripped
+            continue
+        break
     return rest
 
 

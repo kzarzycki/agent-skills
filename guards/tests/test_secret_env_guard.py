@@ -627,3 +627,196 @@ def test_the_hook_parses_on_the_oldest_python3_a_consumer_has() -> None:
     import ast
 
     ast.parse(SCRIPT.read_text(), feature_version=(3, 9))
+
+
+# #5780: default-deny whole-env value reads, wrappers/heredocs/scripts, KEYSTORE, safe allow cases
+_PY_DUMP_SNIPPETS = {
+    "dict_comp_filtered": (
+        "import os\nprint({k: v for k, v in os.environ.items() if k.startswith(('A', 'B'))})\n"
+    ),
+    "dict_comp_with_len_filter": (
+        "import os\nprint({k: v for k, v in os.environ.items() if len(v) > 0})\n"
+    ),
+    "list_comp": "import os\nprint([(k, v) for k, v in os.environ.items()])\n",
+    "generator": (
+        "import os\ngen = (f'{k}={v}' for k, v in os.environ.items())\nprint('\\n'.join(gen))\n"
+    ),
+    "loop_kv": "import os\nfor k, v in os.environ.items():\n    print(k, v)\n",
+    "loop_sorted_kv": "import os\nfor k, v in sorted(os.environ.items()):\n    print(k, v)\n",
+    "json_dumps": (
+        "import json, os\n"
+        "d = {k: v for k, v in os.environ.items() if k.startswith(('A', 'B'))}\n"
+        "print(json.dumps(d))\n"
+    ),
+    "pprint": (
+        "import os, pprint\n"
+        "pprint.pprint({k: v for k, v in os.environ.items() if k.startswith(('A', 'B'))})\n"
+    ),
+    "alias_copy": "import os\ne = os.environ.copy()\nprint(e)\n",
+}
+
+_NODE_DUMP_SNIPPETS = {
+    "object_entries": "console.log(Object.entries(process.env));\n",
+    "object_entries_filtered_len": (
+        "console.log(Object.entries(process.env).filter(([k, v]) => v.length > 0));\n"
+    ),
+    "json_stringify_entries": (
+        "console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env))));\n"
+    ),
+    "alias_entries": "const e = process.env;\nconsole.log(Object.entries(e));\n",
+    "spread_alias": "const e = {...process.env};\nconsole.log(e);\n",
+}
+
+_WRAPPER_PREFIXES = (
+    "",
+    "VAR= ",
+    "timeout 20 ",
+    "VAR= timeout 20 ",
+    "VAR= timeout -s TERM 20 ",
+    "nice -n 5 env FOO=1 timeout 20 ",
+    "/usr/bin/timeout 20 ",
+)
+
+
+@pytest.mark.parametrize("name,snippet", list(_PY_DUMP_SNIPPETS.items()))
+@pytest.mark.parametrize("prefix", _WRAPPER_PREFIXES)
+def test_5780_python_env_value_dumps_refused_across_inline_heredoc_and_script(
+    tmp_path: Path, name: str, snippet: str, prefix: str
+) -> None:
+    # 1. inline -c
+    inline_cmd = f'{prefix}python3 -c "{snippet.strip()}"'
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": inline_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, inline_cmd)
+
+    # 2. heredoc (<<'EOF')
+    heredoc_cmd = f"{prefix}python3 - <<'EOF'\n{snippet}EOF"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": heredoc_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, heredoc_cmd)
+
+    # 3. script file
+    script = tmp_path / f"{name}.py"
+    script.write_text(snippet)
+    script_cmd = f"{prefix}python3 {script}"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": script_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, script_cmd)
+
+
+@pytest.mark.parametrize("name,snippet", list(_NODE_DUMP_SNIPPETS.items()))
+@pytest.mark.parametrize("prefix", _WRAPPER_PREFIXES)
+def test_5780_node_env_value_dumps_refused_across_inline_heredoc_and_script(
+    tmp_path: Path, name: str, snippet: str, prefix: str
+) -> None:
+    # 1. inline -e
+    inline_cmd = f'{prefix}node -e "{snippet.strip()}"'
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": inline_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, inline_cmd)
+
+    # 2. heredoc (<<'EOF')
+    heredoc_cmd = f"{prefix}node - <<'EOF'\n{snippet}EOF"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": heredoc_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, heredoc_cmd)
+
+    # 3. script file
+    script = tmp_path / f"{name}.js"
+    script.write_text(snippet)
+    script_cmd = f"{prefix}node {script}"
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": script_cmd}})
+    assert code == 2 and "secret_env_guard" in line, (name, script_cmd)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # KEYSTORE secret-name keyword
+        "printenv KEYSTORE",
+        "printenv ANDROID_KEYSTORE_B64",
+        'echo "$RELEASE_KEYSTORE"',
+        "declare -p KEYSTORE_DATA",
+        "python3 -c \"import os; print(os.environ['ANDROID_KEYSTORE_B64'])\"",
+        "python3 -c \"import os; print(os.environ.get('KEYSTORE_PASS'))\"",
+        "node -e 'console.log(process.env.ANDROID_KEYSTORE_B64)'",
+        # node -p implicit print
+        "node -p 'Object.entries(process.env)'",
+        "VAR= timeout 20 node --print 'process.env'",
+        # mixed safe + unsafe print
+        "python3 -c \"import os; v = os.environ['ANDROID_KEYSTORE_B64']; print(len(v), v)\"",
+        # side-effect print inside comprehension
+        "python3 -c 'import os; [print(k, v) for k, v in os.environ.items()]'",
+        # dynamic lookup on keys
+        "python3 -c 'import os\nfor k in sorted(os.environ): print(k, os.environ[k])'",
+        "node -e 'const k = \"HOME\"; console.log(process.env[k])'",
+        # nice env with no command still refused
+        "nice env FOO=1",
+    ],
+)
+def test_5780_keystore_and_extra_bypass_cases_refused(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert code == 2 and "secret_env_guard" in line, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Python name-only extraction
+        "python3 -c 'import os; print(list(os.environ.keys()))'",
+        "python3 -c 'import os; print(sorted(os.environ))'",
+        "python3 -c 'import os; print(sorted(os.environ.keys()))'",
+        "python3 -c \"import os; print([k for k in sorted(os.environ) if k.startswith('A')])\"",
+        "VAR= timeout 20 python3 - <<'EOF'\nimport os\nfor k in sorted(os.environ):\n    print(k)\nEOF",
+        "VAR= timeout 20 python3 - <<'EOF'\nimport os\nfor k in os.environ.keys():\n    print(k)\nEOF",
+        # Python length / hash / presence reductions
+        "python3 -c 'import os; print({k: len(v) for k, v in os.environ.items()})'",
+        (
+            "python3 -c 'import hashlib, os; "
+            "print({k: hashlib.sha256(v.encode()).hexdigest()[:8] for k, v in os.environ.items()})'"
+        ),
+        "python3 -c 'import os\nfor k, v in sorted(os.environ.items()): print(k, len(v))'",
+        "python3 -c \"import os; print('ANDROID_KEYSTORE_B64' in os.environ)\"",
+        "python3 -c \"import os; print(len(os.environ.get('ANDROID_KEYSTORE_B64', '')))\"",
+        "python3 -c \"import os; v = os.environ['ANDROID_KEYSTORE_B64']; print(bool(v), len(v), v is not None)\"",
+        # Node name-only / length / presence
+        "node -e 'console.log(Object.keys(process.env))'",
+        "node -e 'console.log(Object.keys(process.env).sort())'",
+        "VAR= timeout 20 node -e \"console.log((process.env.ANDROID_KEYSTORE_B64 || '').length)\"",
+        "node -e \"console.log('ANDROID_KEYSTORE_B64' in process.env)\"",
+        # Shell KEYSTORE safe forms & non-secret PUBLIC_KEYSTORE
+        "printenv ANDROID_KEYSTORE_B64 | wc -c",
+        "printenv ANDROID_KEYSTORE_B64 | sha256sum | cut -c1-8",
+        'echo "$PUBLIC_KEYSTORE"',
+        # Normal non-env command under VAR= timeout wrapper
+        "VAR= timeout 20 python3 - <<'EOF'\nprint('hello world')\nEOF",
+    ],
+)
+def test_5780_safe_name_only_length_hash_and_presence_cases_allowed(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert (code, line) == (0, ""), command
+
+
+def test_5780_dispatch_e2e_refuses_heredoc_dump_and_allows_name_only() -> None:
+    """Exercise the real hooks dispatcher (dispatch.py PreToolUse Bash) end-to-end."""
+    dispatch = HOOKS / "dispatch.py"
+    dump_cmd = (
+        "VAR= timeout 20 python3 - <<'EOF'\n"
+        "import json, os\n"
+        "d = {k: v for k, v in os.environ.items() if k.startswith(('A', 'B'))}\n"
+        "print(json.dumps(d))\n"
+        "EOF"
+    )
+    done = subprocess.run(
+        [sys.executable, str(dispatch), "PreToolUse", "Bash"],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": dump_cmd}}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 2 and "secret_env_guard" in done.stderr
+
+    safe_cmd = "VAR= timeout 20 python3 -c 'import os; print(sorted(os.environ))'"
+    done_ok = subprocess.run(
+        [sys.executable, str(dispatch), "PreToolUse", "Bash"],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": safe_cmd}}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done_ok.returncode == 0
