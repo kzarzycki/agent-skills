@@ -243,19 +243,25 @@ def secret(name: str) -> bool:
     return any(p.endswith(SECRET_ENDINGS) or p in SECRET_PARTS for p in name.split("_"))
 
 
-def _join_line_continuations(text: str, *, drop_comments: bool = True) -> str:
+def _scan_shell_text(
+    text: str,
+    *,
+    drop_comments: bool = True,
+    stack: list[str] | None = None,
+    in_backtick: bool = False,
+) -> tuple[str, list[str], bool]:
     """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
     parameter expansions (``${...}``), and escaped characters, preserving each comment's
-    terminating newline so ``shlex`` still splits the following command line (#5812)."""
+    terminating newline so ``shlex`` still splits the following command line (#5812). Returns
+    ``(text, stack, in_backtick)`` so multi-line scanners can carry quote state across lines."""
     out: list[str] = []
     i = 0
     n = len(text)
     in_comment = False
-    in_backtick = False
     word_start = True
     # Nesting stack of '"', "'", "$(", "${" so nested quotes in "$(... "...")" and
     # `#` inside ${x# #} do not falsely trigger comment mode (#5812).
-    stack: list[str] = []
+    stack = list(stack) if stack is not None else []
     while i < n:
         ch = text[i]
         if in_comment:
@@ -363,7 +369,72 @@ def _join_line_continuations(text: str, *, drop_comments: bool = True) -> str:
             i += 1
             continue
         out.append(ch)
-        word_start = ch in (" ", "\t", "\r", "\n", ";", "|", "&", "(")
+        word_start = ch in (" ", "\t", "\r", "\n", ";", "|", "&", "(", ")")
+        i += 1
+    return "".join(out), stack, in_backtick
+
+
+def _join_line_continuations(text: str, *, drop_comments: bool = True) -> str:
+    """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
+    parameter expansions (``${...}``), and escaped characters (#5812)."""
+    return _scan_shell_text(text, drop_comments=drop_comments)[0]
+
+
+def _join_line_continuations_legacy(text: str) -> str:
+    """Pre-#5812 line-continuation joiner keeping ``#`` comments intact for the additive legacy
+    ``shlex`` parse floor (so nested ``#'`` quotes cannot hide lines ``main`` refused)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_single = False
+    in_double = False
+    in_comment = False
+    prev = ""
+    while i < n:
+        ch = text[i]
+        if in_comment:
+            out.append(ch)
+            if ch == "\n":
+                in_comment = False
+            prev = ch
+            i += 1
+            continue
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            prev = ch
+            i += 1
+            continue
+        if (
+            not in_double
+            and ch == "#"
+            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`")
+        ):
+            in_comment = True
+            out.append(ch)
+            prev = ch
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
+                i += 3
+                continue
+            if i + 1 < n:
+                out.append(ch)
+                out.append(text[i + 1])
+                prev = text[i + 1]
+                i += 2
+                continue
+        if ch == '"':
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = True
+        out.append(ch)
+        prev = ch
         i += 1
     return "".join(out)
 
@@ -372,13 +443,15 @@ def _drop_heredocs(command: str) -> str:
     """``command`` without its here-documents' bodies, ignoring ``<<WORD`` inside ``#`` comments (#5812)."""
     out: list[str] = []
     ending: str | None = None
+    stack: list[str] = []
+    in_backtick = False
     for line in command.split("\n"):
         if ending is not None:
             if line.strip() == ending:
                 ending = None
             continue
         out.append(line)
-        code = _join_line_continuations(line)
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
         if found := HEREDOC.search(code.replace("<<<", "   ")):
             ending = found.group(2)
     return "\n".join(out)
@@ -391,7 +464,12 @@ def pipelines(
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    text = _join_line_continuations(_drop_heredocs(command), drop_comments=not _hash_comments)
+    without_hd = _drop_heredocs(command)
+    text = (
+        _join_line_continuations_legacy(without_hd)
+        if _hash_comments
+        else _join_line_continuations(without_hd, drop_comments=True)
+    )
     text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
@@ -1613,6 +1691,8 @@ def heredoc_bodies(command: str) -> list[str]:
     """The bodies of ``command``'s here-documents (what ``_drop_heredocs`` removes)."""
     bodies: list[str] = []
     ending: str | None = None
+    stack: list[str] = []
+    in_backtick = False
     for line in command.split("\n"):
         if ending is not None:
             if line.strip() == ending:
@@ -1620,7 +1700,7 @@ def heredoc_bodies(command: str) -> list[str]:
             else:
                 bodies[-1] += line + "\n"
             continue
-        code = _join_line_continuations(line)
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
         if found := HEREDOC.search(code.replace("<<<", "   ")):
             ending = found.group(2)
             bodies.append("")
@@ -1652,6 +1732,8 @@ def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list
     ending: str | None = None
     cur_targets: list[str] = []
     cur_lines: list[str] = []
+    stack: list[str] = []
+    in_backtick = False
     for line in command.split("\n"):
         if ending is not None:
             if line.strip() == ending:
@@ -1664,7 +1746,8 @@ def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list
             else:
                 cur_lines.append(line + "\n")
             continue
-        cleaned_line = _join_line_continuations(line).replace("<<<", "   ")
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
+        cleaned_line = code.replace("<<<", "   ")
         if found := HEREDOC.search(cleaned_line):
             ending = found.group(2)
             cur_lines = []
@@ -1799,10 +1882,13 @@ def judge(
     depth: int = 0,
     tainted: frozenset = frozenset(),
     cwd: str | None = None,
+    *,
+    _legacy_comments: bool = False,
 ) -> str | None:
     """The reason ``command`` is refused, else None. ``tainted``: names assigned from a secret
     variable by an outer command line."""
-    items = pipelines(command)
+    items = pipelines(command, _hash_comments=_legacy_comments)
+    orig_tainted = tainted
     inline_files = inline_heredoc_files(command, cwd)
     cur_path: Path | None = Path(cwd) if cwd else Path.cwd()
     for i, (words, _sep, reads) in enumerate(items):
@@ -1873,6 +1959,11 @@ def judge(
             rest, reduced, command, tainted, depth, cur_cwd, reads, piped, inline_files
         ):
             return why
+    if not _legacy_comments and "#" in command:
+        try:
+            return judge(command, depth, orig_tainted, cwd, _legacy_comments=True)
+        except ValueError:
+            return None
     return None
 
 

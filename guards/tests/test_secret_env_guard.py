@@ -1864,3 +1864,100 @@ def test_5812_pass1_f4_non_comment_hash_preserved(tmp_path: Path) -> None:
             {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
         )
         assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5812_pass2_g1_additive_legacy_floor(tmp_path: Path) -> None:
+    """#5812 G1: paired nested `#'` quotes do not raise ValueError in shlex, so the legacy
+    `lex.commenters='#'` parse runs as an additive floor when the primary pass finds nothing."""
+    refused = [
+        'a="$(sed "s#\'##g" f)"\necho $GH_TOKEN\nb="$(sed "s#\'##g" f)"',
+        'a="$(sed "s#\'##" f)"\nenv\nb="$(sed "s#\'##" f)"',
+        'a="$(sed "s#\'##g" f)"\necho $GH_TOKEN\necho it\\\'s',
+        'a="$(sed "s#\'##g" f)" \\\nenv',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        "env |# c\nwc -l",
+        "echo $GH_TOKEN |# c\nsha256sum",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+
+def test_5812_pass2_g2_multiline_quote_state_for_heredocs(tmp_path: Path) -> None:
+    """#5812 G2: `#` inside a multi-line quoted string does not hide a following `<<EOF`
+    opener, and `<<EOF` in a `#` comment after closing a multi-line string is still ignored."""
+    refused = [
+        'echo "Title\n# Notes" && cat > g <<EOF\nit\'s done\nEOF\nenv',
+        "python3 -c 'import sys\nprint(sys.stdin.read()) # show' <<EOF\nit's\nEOF\necho $GH_TOKEN",
+        'echo "Title\n Notes" # <<EOF\nenv',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        'echo "Title\n# Notes" && cat <<EOF\nenv\nEOF',
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+    assert guard.heredoc_bodies('echo "Title\n# Notes" && cat <<EOF\nenv\nEOF') == ["env\n"]
+    assert guard.heredoc_bodies('echo "Title\n Notes" # <<EOF\nenv') == []
+    assert "out.py" in guard.inline_heredoc_files(
+        'echo "Title\n# Notes" && cat > out.py <<EOF\nprint(1)\nEOF'
+    )
+
+
+def test_5812_pass2_g3_hash_after_subshell_close_paren(tmp_path: Path) -> None:
+    """#5812 G3: `#` immediately after a subshell's closing `)` starts a comment."""
+    assert guard._join_line_continuations("(true)# don't\nenv") == "(true)\nenv"
+    refused = [
+        "(true)# don't\nenv\n(true)# don't",
+        "(true)# <<EOF\nenv",
+        "(true) # don't\nenv\n(true) # don't",
+        "(true)# don't\nenv",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5812_pass2_g4_g5_nesting_and_legacy_comment_handling(tmp_path: Path) -> None:
+    """#5812 G4 & G5: cover closing `$(` at `)`, quotes inside `${...}`, and legacy comment
+    handling keeping `#` comments intact for shlex when `_hash_comments=True`."""
+    refused = [
+        'echo "$(date)" # don\'t\nenv',
+        'echo ${x:-"}"} # don\'t\nenv',
+        "echo ${x:-'}'} # don't\nenv",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    assert guard._join_line_continuations('echo "$(date)" # don\'t\nenv') == 'echo "$(date)" \nenv'
+    assert guard._join_line_continuations('echo ${x:-"}"} # don\'t\nenv') == 'echo ${x:-"}"} \nenv'
+    assert guard._join_line_continuations("echo ${x:-'}'} # don't\nenv") == "echo ${x:-'}'} \nenv"
+    # G5: legacy floor keeps exact pre-#5812 comment/continuation behavior (kills mutating
+    # _hash_comments=True to drop comments).
+    assert guard.pipelines('a="$(sed "s#\'##g" f)" \\\nenv', _hash_comments=True) == [
+        (["a=$(sed s", "env"], "", [])
+    ]
+    assert guard.pipelines("ls # note\nenv", _hash_comments=True) == [(["ls", "env"], "", [])]
