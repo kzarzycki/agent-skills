@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.248 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.247 - 2027-01-01
 
 - Wired closing-issue parent checks (`PAR-001` warning via `hygiene_report.check_closing_issue_parent`) into `pr_lint.py`, `gatekeeper.py lint-pr`, and `check merge`, and fixed `hygiene_report.py` multi-word bold/underscore label stops, heading field stops, and `+` bullet coverage (#5796).
