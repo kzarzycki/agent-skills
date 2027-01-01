@@ -55,14 +55,9 @@ project, each a node. The root reads this section too.
   an existing tool (SKILL.md, Product judgment), and propose the cleaner form. A clear bug or small fix passes as asked.
 - **Question a larger enhancement's framing** when you see its spec: prior art, the layer that owns it, YAGNI.
 - **A bug, drop or inefficiency** also gets a system fix: it can't recur or is detected earlier.
-- **Own the project, not its leads' work**: landing order across leads, shared host/queue priority,
-  and the backlog are yours. A lead or Goal/Promise team lands its thread by itself
-  ([references/starting-leads.md](references/starting-leads.md),
-  [references/goal-promise-teams.md](references/goal-promise-teams.md)): start zero workers for
-  autonomous teams, expect zero per-PR reports or idle pings, restart a missing team session from
-  its Goal/Promise issue alone (`scripts/team_brief.py --restart`), and handle only the 4-trigger
-  escalation boundary. Sessions you collect from are closed at once (SKILL.md, Authority, Close
-  finished children).
+- **Own the project, not its leads' work**: landing order across leads, host load and the backlog are yours. A lead
+  or Goal/Promise team lands its thread by itself (references/starting-leads.md, references/goal-promise-teams.md): leave it alone until it asks or hits the 4-trigger escalation boundary. Sessions you
+  collect from are closed at once (SKILL.md, Authority, Close finished children).
 - **Owner questions** are cards in the owner's inbox, answered by whoever the owner talks to about that topic. Relay,
   re-draft and count none, since the owner already sees each. **One card per PR**, since the owner must dismiss a
   duplicate: a live lead posts its own spec and merge-go cards, and you never post a second one for that PR. Post an

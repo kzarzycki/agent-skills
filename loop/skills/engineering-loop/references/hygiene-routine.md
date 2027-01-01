@@ -53,9 +53,9 @@ Start each daily pass from the deterministic in-place report (`uv run <gatekeepe
 
 ## 7. Goal & Standing Promise teams (#5781)
 
-Long-running teams (ensembles) bind directly to Goal and Standing Promise issues (full operating contract in `chief-of-staff`'s `references/goal-promise-teams.md`):
+Long-running teams (ensembles) bind directly to Goal and Standing Promise issues:
 
-- **Single charter on the issue:** `Owner team`, `Outcome`, `Measure`, `Limit` + `Near-limit` (Standing Promises) or `End` (Goals), `Ratchet` (`target` | `kept`), and `Decision boundary`. No second charter file; a missing session restarts from the issue alone (`chief-of-staff`'s `scripts/team_brief.py --restart`).
+- **Single charter on the issue:** `Owner team`, `Outcome`, `Measure`, `Limit` + `Near-limit` (Standing Promises) or `End` (Goals), `Ratchet` (`target` | `kept`), and `Decision boundary`. No second charter file; a missing session restarts from the issue alone.
 - **Unowned visibility:** Goals/Promises with no owning team are surfaced in the nightly report as **`unowned / nobody holds this`** — visibility for conscious choice, never an error or block.
 - **Four explicit measurement states (`unknown` is NEVER `green`):** `green` (real, fresh, within limits -> Promise team sleeps), `near-limit` (crossed explicit `Near-limit` number), `red` (breached `Limit`), and **`unknown`** (missing, fake-only, stale, or errored check -> keeps the team awake to build/fix the real measurement).
 - **Code-driven wakes:** `hygiene_report.py` sends **one message** to the named owning team whenever state is `red`, `near-limit`, or `unknown` (nothing on `green`), handing off to coordinator restart from the issue alone when the session is gone.
