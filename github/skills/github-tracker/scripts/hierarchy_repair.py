@@ -215,7 +215,13 @@ def _gh(*args: str) -> str:
 
 def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
     text = f"{exc.stderr or ''}\n{exc.output or ''}"
-    return bool(re.search(r"\bHTTP 404\b|\b404\b|Not Found", text, re.IGNORECASE))
+    return bool(
+        re.search(
+            r'\bHTTP(?:/[\d.]+)?\s+(?:404|410)\b|"status"\s*:\s*"?(?:404|410)\b|\bNot Found\b|\bThis issue was deleted\b',
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 class GhRestClient:

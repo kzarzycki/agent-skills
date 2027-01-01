@@ -47,8 +47,8 @@ ROOT_LABELS = frozenset({"kind:goal", "kind:promise"})
 ROOT_ISSUE_TYPES = frozenset({"goal", "promise"})
 
 _HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+")
-_BARE_FIELD_LABEL_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?[A-Za-z][A-Za-z0-9 _/-]{0,30}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
+_FIELD_LABEL_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?[A-Za-z][A-Za-z0-9 _/-]{0,30}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
 )
 _TABLE_SEP_RE = re.compile(r"^[\s:-]+$")
 _GOAL_MEASURE_KEYS = r"(?:measurement|measure|metrics?|success\s+metrics?|measured\s+by|kpis?)"
@@ -56,7 +56,12 @@ _GOAL_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\
 _PROMISE_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
 _PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turns\s+red)"
 _PROMISE_TITLE_RE = re.compile(
-    r"(?i)(?:^\s*\[?(?:standing\s+)?promise\]?(?:\s*[:\-—]|$)|\bstanding\s+promise\b)"
+    r"(?i)(?:"
+    r"^\s*\[(?:standing\s+)?promise\]"
+    r"|^\s*(?:standing\s+)?promise(?:\s*[:—–]|\s+-\s+|$)"
+    r"|\bstanding\s+promise\b"
+    r"|\bpromise\s*$"
+    r")"
 )
 _STANDING_END_RE = re.compile(r"(?i)^(?:never|none|n/a|ongoing|standing|indefinite|no\s+end)\b")
 _EXEMPT_STALE_LABELS = frozenset(
@@ -261,7 +266,7 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
             for nxt in lines[idx + 1 :]:
                 if not nxt.strip():
                     continue
-                if _HEADING_LINE_RE.match(nxt) or _BARE_FIELD_LABEL_RE.match(nxt):
+                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
                     break
                 return nxt.strip()
     return None
@@ -889,7 +894,13 @@ def update_report_issue(issue_number: int, markdown: str, runner: Any = _gh) -> 
 
 def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
     text = f"{exc.stderr or ''}\n{exc.output or ''}"
-    return bool(re.search(r"\bHTTP 404\b|\b404\b|Not Found", text, re.IGNORECASE))
+    return bool(
+        re.search(
+            r'\bHTTP(?:/[\d.]+)?\s+(?:404|410)\b|"status"\s*:\s*"?(?:404|410)\b|\bNot Found\b|\bThis issue was deleted\b',
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def parse_closing_issue_numbers(body: str, *, repo: str | None = None) -> list[int]:

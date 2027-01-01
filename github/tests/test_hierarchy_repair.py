@@ -457,3 +457,52 @@ def test_gh_rest_client_propagates_non_404_errors_and_handles_404() -> None:
 
     with pytest.raises(subprocess.CalledProcessError):
         hr.GhRestClient(gh_502_parent).get_issue(10)
+
+
+def test_part_of_deleted_issue_410_falls_back_to_inbox_and_502_on_issue_404_raises() -> None:
+    import json
+    import subprocess
+
+    links: list[str] = []
+
+    def gh_410_parent(*args: str) -> str:
+        path = args[-1]
+        if "POST" in args:
+            links.append(args[3])
+            return ""
+        if path.endswith("issues/10"):
+            return json.dumps(
+                {"id": 1000, "number": 10, "state": "open", "body": "Part of #7", "labels": []}
+            )
+        if path.endswith("/parent"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", *args], stderr="gh: No parent issue found (HTTP 404)"
+            )
+        if path.endswith("issues/7"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", *args], stderr="gh: This issue was deleted (HTTP 410)"
+            )
+        return json.dumps(
+            [
+                {
+                    "id": 100,
+                    "number": 1,
+                    "state": "open",
+                    "labels": [{"name": "triage:inbox"}],
+                    "sub_issues_summary": {"total": 1, "completed": 0},
+                }
+            ]
+        )
+
+    res = hr.repair_issue(10, hr.GhRestClient(gh_410_parent), DEFAULT_SETTINGS)
+    assert res.action == "linked_inbox"
+    assert res.parent == 1
+    assert links == ["repos/{owner}/{repo}/issues/1/sub_issues"]
+
+    def gh_502_issue_404(*args: str) -> str:
+        raise subprocess.CalledProcessError(
+            1, ["gh", *args], stderr="gh: Bad Gateway (HTTP 502) fetching repos/o/r/issues/404"
+        )
+
+    with pytest.raises(subprocess.CalledProcessError):
+        hr.GhRestClient(gh_502_issue_404).get_issue(404)

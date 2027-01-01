@@ -676,6 +676,8 @@ def test_f2_and_f5_fetch_snapshot_pagination_patch_body_config_issue_and_check_p
 
 
 def test_nightly_hygiene_report_workflow_and_template() -> None:
+    import re
+
     import yaml
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -689,7 +691,13 @@ def test_nightly_hygiene_report_workflow_and_template() -> None:
         assert triggers["schedule"]
         assert "workflow_dispatch" in triggers
         assert data["permissions"]["issues"] == "write"
-        assert "hygiene_report.py" in text
+        assert data["permissions"]["checks"] == "read"
+        assert data["permissions"]["statuses"] == "read"
+        run_cmds = "\n".join(
+            str(step.get("run") or "") for step in data["jobs"]["report"]["steps"] if "run" in step
+        )
+        assert re.search(r'uv run [^\n]*hygiene_report\.py"? --out hygiene-report\.md', run_cmds)
+        assert re.search(r'cat hygiene-report\.md >> "\$GITHUB_STEP_SUMMARY"', run_cmds)
 
 
 def _issue(number: int, **overrides: object) -> dict[str, object]:
@@ -916,3 +924,95 @@ def test_f18_goal_and_promise_wording_and_configured_kind_inference() -> None:
         assert len(rep.goal_governance) == 1
         assert rep.goal_governance[0].kind == expected_kind
         assert rep.goal_governance[0].missing == expected_missing
+
+
+def test_f22_blank_field_stops_at_next_label_or_heading_and_skips_table_separator() -> None:
+    # Full report catches blank Measure followed by filled End
+    rep = hr.analyze(
+        [
+            _issue(
+                50,
+                labels=["kind:goal"],
+                title="Goal: faster CI",
+                body="Measure:\nEnd: 2027-06-30",
+            )
+        ],
+        [],
+        approvals.HYGIENE_DEFAULTS,
+        now=NOW,
+    )
+    assert [(g.number, g.missing) for g in rep.incomplete_goals] == [(50, ("measure",))]
+
+    # Blank field followed by filled Label: value, blank line + label, bulleted label, heading, or table separator
+    for kind, body, expected_missing in (
+        ("goal", "Measure:\nEnd: 2027-06-01", ("measure",)),
+        ("goal", "Measure:\n\nEnd: Q2", ("measure",)),
+        ("goal", "- Measure:\n- End: Q2", ("measure",)),
+        ("goal", "End:\nOwner: @alice\nMeasure: p95", ("end",)),
+        ("goal", "End:\nMeasure: p95", ("end",)),
+        ("promise", "Limit:\nMeasure: p95", ("limit/SLO",)),
+        ("promise", "Limit:\nMeasurement: probe", ("limit/SLO",)),
+        ("goal", "Measure:\n## End\n2027-06-30", ("measure",)),
+        ("goal", "| Measure | --- |\n| End | 2027-06-30 |", ("measure",)),
+        ("goal", "Measure:\nhttps://example.com/metrics\nEnd: 2027-06-30", ()),
+    ):
+        assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
+
+
+def test_f26_promise_title_edge_cases() -> None:
+    cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["51"]}
+    for title, body, expected_kind, expected_missing in (
+        ("[Promise] uptime", "Measurement: probe", "promise", ("limit/SLO",)),
+        ("Uptime promise", "Measurement: probe", "promise", ("limit/SLO",)),
+        ("Promise-based API rollout", "Measure: p95\nEnd: Q2", "goal", ()),
+    ):
+        rep = hr.analyze([_issue(51, title=title, body=body)], [], cfg, now=NOW)
+        assert len(rep.goal_governance) == 1
+        assert rep.goal_governance[0].kind == expected_kind
+        assert rep.goal_governance[0].missing == expected_missing
+
+
+def test_f24_and_f27_fetch_pr_closing_issues_base_repo_filter_and_410_parent() -> None:
+    import subprocess
+
+    fetched: list[str] = []
+
+    def runner(*args: str) -> str:
+        path = args[-1]
+        fetched.append(path)
+        if path.endswith("pulls/9"):
+            return json.dumps(
+                {
+                    "base": {"repo": {"full_name": "o/r"}},
+                    "body": "Closes #50\nCloses other/repo#99",
+                }
+            )
+        if path.endswith("issues/50"):
+            return json.dumps({"number": 50, "title": "Local issue", "labels": []})
+        if path.endswith("issues/50/parent"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", *args], stderr="gh: This issue was deleted (HTTP 410)"
+            )
+        raise AssertionError(f"unexpected call: {args}")
+
+    issues = hr.fetch_pr_closing_issues(9, runner=runner)
+    assert [i["number"] for i in issues] == [50]
+    assert issues[0]["parent_number"] is None
+    assert not any("issues/99" in p for p in fetched)
+
+    def runner_502_404(*args: str) -> str:
+        path = args[-1]
+        if path.endswith("pulls/10"):
+            return json.dumps({"body": "Closes #404"})
+        if path.endswith("issues/404"):
+            return json.dumps({"number": 404, "title": "Issue 404", "labels": []})
+        if path.endswith("issues/404/parent"):
+            raise subprocess.CalledProcessError(
+                1,
+                ["gh", *args],
+                stderr="gh: Bad Gateway (HTTP 502) fetching repos/o/r/issues/404/parent",
+            )
+        raise AssertionError(f"unexpected call: {args}")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        hr.fetch_pr_closing_issues(10, runner=runner_502_404)
