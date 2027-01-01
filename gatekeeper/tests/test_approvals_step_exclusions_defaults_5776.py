@@ -453,14 +453,16 @@ def test_opted_out_repo_with_explicit_risk_holds_outside_prs(
     assert any("approved:merge" in line for line in lines), lines
 
 
+@pytest.mark.parametrize("label", ["risk:high", "risk:critical"])
 def test_opted_out_repo_with_omitted_risk_still_holds_risk_high_label(
     landing: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
+    label: str,
 ) -> None:
-    """With `land.require_trail: false` and omitted `risk`, an explicit `risk:high` label still holds the outside PR."""
-    put_policy(Path(), OPTED)
+    """With `land.require_trail: false` and omitted `risk`, an explicit `risk:high`/`risk:critical` label still holds the outside PR."""
+    put_policy(Path(), gatekeeper_md("land:\n  require_trail: false\n"))
     mine = landing["pull"]
-    mine.update(pull(files=("src/app.py",), labels=("risk:high",)))
+    mine.update(pull(files=("src/app.py",), labels=(label,)))
     mine.update(
         headRefName="fix-app", body="Fix", author={"__typename": "User", "login": "maintainer"}
     )
@@ -469,7 +471,7 @@ def test_opted_out_repo_with_omitted_risk_still_holds_risk_high_label(
     mine["authored"] = {"nodes": [authored("maintainer")]}
     code, lines = gate(capsys, "check", "merge", "7")
     assert code == 1
-    assert any("risk:high" in line and "approved:merge" in line for line in lines), lines
+    assert any(label in line and "approved:merge" in line for line in lines), lines
 
 
 def test_default_issue_lint_mode_is_warn_and_overrides_cleanly() -> None:
