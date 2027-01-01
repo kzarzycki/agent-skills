@@ -657,7 +657,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
-    # hierarchy repair, nightly report and soft PR WIP hygiene (#5777, #5778)
+    # hierarchy repair, nightly report and soft PR WIP hygiene (#5777, #5778, #5781)
     "hygiene": {
         "triage_inbox": list,
         "triage_inbox_label": str,
@@ -667,6 +667,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "stale_issue_days": int,
         "stale_draft_days": int,
         "report_issue": int,
+        "measurements_file": str,
+        "wake_command": str,
+        "restart_command": str,
+        "team_sessions": str,
         "teams": Rows(name=str, max_open_prs=int, unique=("name",)),
     },
     # the PR text linter's settings (pr_lint.py, lint-pr; pr_lint_settings has the defaults: on for every person's PR)
@@ -3688,6 +3692,10 @@ HYGIENE_DEFAULTS: dict[str, Any] = {
     "stale_issue_days": 30,
     "stale_draft_days": 14,
     "report_issue": None,
+    "measurements_file": None,
+    "wake_command": None,
+    "restart_command": None,
+    "team_sessions": None,
     "teams": [],
 }
 

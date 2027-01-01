@@ -136,7 +136,7 @@ its epic or the epic's sub-issues.
   that ends, because two writers overwrite each other's tree.
 - **Goal & Standing Promise teams.** Long-running teams bind directly to their Goal or Standing
   Promise GitHub issue as their single charter (no second charter file; see
-  [references/goal-promise-teams.md](references/goal-promise-teams.md)). Generate startup and
+  [goal-promise-teams.md](goal-promise-teams.md)). Generate startup and
   restart briefs from the issue alone with `scripts/team_brief.py --repo <owner/repo> --issue <n>
   [--restart]`. If a team's session is gone when the nightly report wakes it (`red`, `near-limit`,
   or `unknown`), start a fresh session from the issue alone; leave internal work selection,

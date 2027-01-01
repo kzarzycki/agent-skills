@@ -75,21 +75,58 @@ def test_parse_goal_charter_extracts_all_fields_and_unowned_markers() -> None:
     lbl_issue = _promise_issue(owner_line="", labels=["kind:promise", "team:platform"])
     assert hr.parse_goal_charter(lbl_issue, "promise").owner == "platform"
 
-    # Explicit unowned markers normalize to None
-    for marker in ("Owner team: none", "Owner team: TBD", "Owner team: unowned", "Owner team: -"):
+    # Explicit unowned markers normalize to None (F7)
+    for marker in (
+        "Owner team: none",
+        "Owner team: TBD",
+        "Owner team: unowned",
+        "Owner team: -",
+        "Owner team: unowned / nobody holds this",
+        "Owner team: _No response_",
+        "Owner team: nobody holds this",
+        "Owner team: TBD (pick one)",
+    ):
         assert hr.parse_goal_charter(_promise_issue(owner_line=marker), "promise").owner is None
+
+    # Heading-style multi-line field preserves all lines (F9)
+    multiline = _promise_issue()
+    multiline["body"] = (
+        "Owner team: alpha\n"
+        "Outcome: fast\n"
+        "Measure: probe\n"
+        "Limit: <= 200ms\n"
+        "## Decision boundary\n"
+        "- Alone: tune caches\n"
+        "- Escalate: schema drops\n"
+    )
+    ml_charter = hr.parse_goal_charter(multiline, "promise")
+    assert "tune caches" in (ml_charter.autonomous_scope or "")
+    assert "schema drops" in (ml_charter.autonomous_scope or "")
 
 
 def test_parse_threshold_and_freshness_hours() -> None:
     assert hr.parse_threshold("<= 200ms") == ("<=", 200.0)
+    assert hr.parse_threshold("≤ 200ms") == ("<=", 200.0)
     assert hr.parse_threshold("< 5%") == ("<", 5.0)
     assert hr.parse_threshold(">= 99.5%") == (">=", 99.5)
+    assert hr.parse_threshold("≥ 99.5%") == (">=", 99.5)
     assert hr.parse_threshold("> 90") == (">", 90.0)
     assert hr.parse_threshold("max 1,500") == ("<=", 1500.0)
     assert hr.parse_threshold("at least 95%") == (">=", 95.0)
+    assert hr.parse_threshold("minimum 99.5%") == (">=", 99.5)
+    assert hr.parse_threshold("no less than 99.5%") == (">=", 99.5)
+    assert hr.parse_threshold("99.5% or higher") == (">=", 99.5)
     assert hr.parse_threshold("below 10") == ("<", 10.0)
     assert hr.parse_threshold("over 50") == (">", 50.0)
+    # Metric prefixes before operator must NOT steal the number (F3)
+    assert hr.parse_threshold("p99 availability >= 99.9%") == (">=", 99.9)
+    assert hr.parse_threshold("p95 <= 200ms") == ("<=", 200.0)
+    # Bare number without operator requires explicit default_op (Near-limit only)
+    assert hr.parse_threshold("99.5% uptime") is None
     assert hr.parse_threshold("160ms", default_op="<=") == ("<=", 160.0)
+    assert hr.parse_threshold("p95 160ms", default_op="<=") == ("<=", 160.0)
+    # Ambiguous multiple thresholds -> None
+    assert hr.parse_threshold(">= 90 and <= 100") is None
     assert hr.parse_threshold("no numbers here") is None
     assert hr.parse_threshold(None) is None
 
@@ -109,6 +146,14 @@ def test_parse_threshold_and_freshness_hours() -> None:
         ("Limit: <= 200ms", "Near-limit: 160ms", 160.0, "near-limit"),
         ("Limit: <= 200ms", "Near-limit: 160ms", 200.0, "near-limit"),
         ("Limit: <= 200ms", "Near-limit: 160ms", 200.1, "red"),
+        # Metric prefix + unicode operators (F3)
+        ("Limit: p95 <= 200ms", "Near-limit: p95 160ms", 120.0, "green"),
+        ("Limit: p99 availability >= 99.9%", "", 50.0, "red"),
+        ("Limit: ≥ 99.5%", "", 80.0, "red"),
+        ("Limit: 99.5% or higher", "", 80.0, "red"),
+        ("Limit: minimum 99.5%", "", 80.0, "red"),
+        ("Limit: no less than 99.5%", "", 80.0, "red"),
+        ("Limit: 99.5% uptime", "", 80.0, "unknown"),
         # Strict upper-bound <
         ("Limit: < 5%", "Near-limit: 4%", 3.9, "green"),
         ("Limit: < 5%", "Near-limit: 4%", 4.0, "near-limit"),
@@ -125,6 +170,8 @@ def test_parse_threshold_and_freshness_hours() -> None:
         # No Near-limit declared: goes straight from green to red
         ("Limit: <= 100", "", 100.0, "green"),
         ("Limit: <= 100", "", 101.0, "red"),
+        # Unparseable Near-limit never silently becomes green (F4)
+        ("Limit: <= 200ms", "Near-limit: soon", 199.0, "unknown"),
     ],
 )
 def test_classify_measurement_green_near_limit_and_red(
@@ -142,27 +189,58 @@ def test_classify_measurement_green_near_limit_and_red(
     assert reason
 
 
+def test_missing_limit_never_falls_back_to_measure_prose() -> None:
+    # F3: missing Limit with numbers in Measure stays unknown (never invents limit from Measure)
+    promise = _promise_issue(limit_line="")
+    charter = hr.parse_goal_charter(promise, "promise")
+    state, reason = hr.classify_measurement(
+        charter, {"value": 50, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert state == "unknown"
+    assert "limit" in reason
+
+    goal = {
+        "number": 200,
+        "title": "Goal: growth",
+        "state": "OPEN",
+        "updated_at": FRESH_TS,
+        "labels": ["kind:goal"],
+        "body": "Owner team: growth\nOutcome: grow\nMeasure: 1000 weekly active users\nEnd: Q2\n",
+    }
+    g_charter = hr.parse_goal_charter(goal, "goal")
+    g_state, _ = hr.classify_measurement(
+        g_charter, {"value": 5, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert g_state == "unknown"
+
+
 @pytest.mark.parametrize(
     "reading,expected_substr",
     [
         (None, "missing"),
-        ({"check_missing": True, "value": 10, "measured_at": FRESH_TS}, "missing"),
+        ([10], "invalid"),
+        ({"check_missing": True, "value": 10, "measured_at": FRESH_TS, "real": True}, "missing"),
         ({"value": 10, "measured_at": FRESH_TS, "fake_only": True}, "fake-only"),
+        ({"value": 10, "measured_at": FRESH_TS, "fake_only": "true", "real": True}, "boolean"),
         ({"value": 10, "measured_at": FRESH_TS, "real": False}, "fake-only"),
+        ({"value": 10, "measured_at": FRESH_TS}, "unproven"),
+        ({"value": 10, "measured_at": FRESH_TS, "real": "true"}, "boolean"),
         ({"value": 10, "measured_at": STALE_TS, "real": True}, "stale"),
-        ({"value": 10, "measured_at": FRESH_TS, "ok": False}, "errored"),
-        ({"value": 10, "measured_at": FRESH_TS, "error": "runner exited 2"}, "runner exited 2"),
+        ({"value": 10, "measured_at": "2099-01-01T00:00:00Z", "real": True}, "future"),
+        ({"value": 10, "measured_at": FRESH_TS, "ok": False, "real": True}, "errored"),
+        (
+            {"value": 10, "measured_at": FRESH_TS, "error": "runner exited 2", "real": True},
+            "runner exited 2",
+        ),
         ({"value": None, "measured_at": FRESH_TS, "real": True}, "missing"),
         ({"value": True, "measured_at": FRESH_TS, "real": True}, "missing"),
         ({"value": float("nan"), "measured_at": FRESH_TS, "real": True}, "missing"),
         ({"value": 10, "measured_at": "", "real": True}, "timestamp"),
     ],
 )
-def test_classify_measurement_unknown_is_never_green(
-    reading: dict | None, expected_substr: str
-) -> None:
+def test_classify_measurement_unknown_is_never_green(reading: object, expected_substr: str) -> None:
     charter = hr.parse_goal_charter(_promise_issue(), "promise")
-    state, reason = hr.classify_measurement(charter, reading, now=NOW)
+    state, reason = hr.classify_measurement(charter, reading, now=NOW)  # type: ignore[arg-type]
     assert state == "unknown"
     assert state != "green"
     assert expected_substr in reason.lower()
@@ -171,12 +249,21 @@ def test_classify_measurement_unknown_is_never_green(
 def test_classify_measurement_respects_issue_and_reading_freshness_windows() -> None:
     # 6h old reading: green under 24h issue freshness, unknown under 4h reading freshness
     ts_6h = "2027-01-15T06:00:00Z"
+    ts_30h = "2027-01-14T06:00:00Z"  # 30h old: green under 48h default, stale under 24h issue limit
     charter = hr.parse_goal_charter(_promise_issue(freshness_line="Freshness: 24h"), "promise")
     state_ok, _ = hr.classify_measurement(
         charter, {"value": 100, "measured_at": ts_6h, "real": True}, now=NOW
     )
     assert state_ok == "green"
 
+    # Kills issue-freshness mutant: 30h is > 24h issue window even though < 48h default
+    state_issue_stale, reason_issue_stale = hr.classify_measurement(
+        charter, {"value": 100, "measured_at": ts_30h, "real": True}, now=NOW
+    )
+    assert state_issue_stale == "unknown"
+    assert "stale" in reason_issue_stale
+
+    # Reading may tighten freshness (4h < 24h)
     state_stale_override, reason = hr.classify_measurement(
         charter,
         {"value": 100, "measured_at": ts_6h, "real": True, "freshness_hours": 4},
@@ -185,6 +272,20 @@ def test_classify_measurement_respects_issue_and_reading_freshness_windows() -> 
     assert state_stale_override == "unknown"
     assert "stale" in reason
 
+    # Reading MUST NOT loosen issue freshness (F4)
+    state_looser, reason_looser = hr.classify_measurement(
+        charter,
+        {
+            "value": 100,
+            "measured_at": "2027-01-06T10:00:00Z",
+            "real": True,
+            "freshness_hours": 9999,
+        },
+        now=NOW,
+    )
+    assert state_looser == "unknown"
+    assert "loosens" in reason_looser
+
     # Unparseable limit on issue -> unknown (never green)
     bad_charter = hr.parse_goal_charter(_promise_issue(limit_line="Limit: fast enough"), "promise")
     state_no_limit, reason_no_limit = hr.classify_measurement(
@@ -192,6 +293,15 @@ def test_classify_measurement_respects_issue_and_reading_freshness_windows() -> 
     )
     assert state_no_limit == "unknown"
     assert "limit" in reason_no_limit
+
+
+def test_evaluate_goal_governance_rejects_invalid_evaluator_state() -> None:
+    # Kills invalid-state mutant (F12)
+    rec = hr.evaluate_goal_governance(
+        _promise_issue(), "promise", now=NOW, evaluator=lambda _i, _k: ("alpha", "bogus")
+    )
+    assert rec.measurement_state == "unknown"
+    assert "invalid" in rec.measurement_reason
 
 
 def test_nightly_report_surfaces_unowned_and_four_distinct_states() -> None:
@@ -228,12 +338,15 @@ def test_nightly_report_surfaces_unowned_and_four_distinct_states() -> None:
     assert "state: **red**" in md
     assert "state: **unknown**" in md
     assert "`unknown` is never treated as `green`" in md
+    # Kills reason-in-report mutant (F12)
+    assert "breached limit" in md
+    assert "fake-only measurement" in md
 
 
 def test_wake_mechanism_messages_owning_teams_skips_green_and_restarts_missing_sessions() -> None:
     issues = [
         _promise_issue(101, owner_line="Owner team: alpha"),  # green -> no wake
-        _promise_issue(102, owner_line="Owner team: beta"),  # near-limit -> wake (live)
+        _promise_issue(102, owner_line="Owner team: Beta"),  # near-limit -> wake (live)
         _promise_issue(
             103, owner_line="Owner team: gamma"
         ),  # red -> wake (session gone -> restart)
@@ -243,7 +356,7 @@ def test_wake_mechanism_messages_owning_teams_skips_green_and_restarts_missing_s
         _promise_issue(105, owner_line="Owner team: none"),  # unowned -> no wake
         _promise_issue(
             106, owner_line="Owner team: beta"
-        ),  # red -> consolidated into beta's 1 message
+        ),  # red -> consolidated case-insensitively into beta's 1 message (F7)
     ]
     measurements = {
         101: {"value": 100, "measured_at": FRESH_TS, "real": True},
@@ -287,7 +400,7 @@ def test_wake_mechanism_messages_owning_teams_skips_green_and_restarts_missing_s
     assert results[2].action == "restart_requested"
 
 
-def test_cli_measurements_and_wake_plan_json(
+def test_cli_measurements_and_wake_plan_json_and_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     mpath = tmp_path / "measurements.json"
@@ -315,3 +428,115 @@ def test_cli_measurements_and_wake_plan_json(
     assert len(payload["wakes"]) == 1
     assert payload["wakes"][0]["team"] == "beta"
     assert payload["wakes"][0]["issue_numbers"] == [102]
+
+    # Text mode --wake-plan prints wake messages to stdout (kills wake-plan-text mutant, F12)
+    rc_txt = hr.main(["--now", "2027-01-15T12:00:00Z", "--measurements", str(mpath), "--wake-plan"])
+    assert rc_txt == 0
+    txt_out = capsys.readouterr().out
+    assert "Nightly hygiene wake for team `beta`" in txt_out
+    assert "#102" in txt_out
+
+
+def test_cli_bad_measurements_files_do_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F6: missing, empty, invalid JSON, and bare-number readings never crash the report
+    issues = [_promise_issue(1, owner_line="Owner team: alpha")]
+    monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
+    monkeypatch.setattr(hr, "fetch_snapshot", lambda: (issues, []))
+
+    empty_file = tmp_path / "empty.json"
+    empty_file.write_text("", encoding="utf-8")
+    bare_num = tmp_path / "bare.json"
+    bare_num.write_text('{"1": 5}', encoding="utf-8")
+
+    for bad_path in (tmp_path / "missing.json", empty_file, bare_num):
+        rc = hr.main(["--json", "--now", "2027-01-15T12:00:00Z", "--measurements", str(bad_path)])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["goal_governance"][0]["measurement_state"] == "unknown"
+
+
+def test_cli_wake_executes_real_sender_and_restart_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F1: end-to-end CLI invocation with --wake runs real wake and restart commands
+    wake_log = tmp_path / "wake.log"
+    restart_log = tmp_path / "restart.log"
+    wake_script = tmp_path / "wake_hook.py"
+    wake_script.write_text(
+        f"import json, sys\nopen({str(wake_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    restart_script = tmp_path / "restart_hook.py"
+    restart_script.write_text(
+        "import json, sys\n"
+        f"open({str(restart_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    sessions_file = tmp_path / "sessions.json"
+    sessions_file.write_text(json.dumps({"beta": "sess-beta-live"}), encoding="utf-8")
+    mpath = tmp_path / "measurements.json"
+    mpath.write_text(
+        json.dumps(
+            {
+                "101": {"value": 100, "measured_at": FRESH_TS, "real": True},
+                "102": {"value": 250, "measured_at": FRESH_TS, "real": True},
+                "103": {"value": 300, "measured_at": FRESH_TS, "real": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    issues = [
+        _promise_issue(101, owner_line="Owner team: alpha"),  # green
+        _promise_issue(102, owner_line="Owner team: beta"),  # red + active session
+        _promise_issue(103, owner_line="Owner team: gamma"),  # red + gone session
+    ]
+    monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
+    monkeypatch.setattr(hr, "fetch_snapshot", lambda: (issues, []))
+
+    rc = hr.main(
+        [
+            "--json",
+            "--now",
+            "2027-01-15T12:00:00Z",
+            "--measurements",
+            str(mpath),
+            "--wake",
+            "--team-sessions",
+            str(sessions_file),
+            "--wake-cmd",
+            f"{sys.executable} {wake_script}",
+            "--restart-cmd",
+            f"{sys.executable} {restart_script}",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [(r["team"], r["action"]) for r in payload["wake_results"]] == [
+        ("beta", "messaged"),
+        ("gamma", "restart_requested"),
+    ]
+    wake_calls = [json.loads(line) for line in wake_log.read_text(encoding="utf-8").splitlines()]
+    assert len(wake_calls) == 1
+    assert wake_calls[0][0] == "sess-beta-live"
+    assert "#102" in wake_calls[0][1]
+
+    restart_calls = [
+        json.loads(line) for line in restart_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(restart_calls) == 1
+    assert restart_calls[0][0] == "gamma"
+    assert restart_calls[0][1] == "103"
+
+
+def test_workflows_wire_measurements_file() -> None:
+    # F2: both repo workflow and pack template wire --measurements when present
+    root = Path(__file__).resolve().parents[2]
+    for rel in (
+        ".github/workflows/hygiene-report.yml",
+        "gatekeeper/skills/gatekeeper/hygiene-report.yml",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "--measurements" in text, f"{rel} must pass --measurements when present"
+        assert ".agents/hygiene-measurements.json" in text

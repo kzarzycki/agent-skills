@@ -26,22 +26,47 @@ Maintain **no second charter file** (no separate markdown charter or duplicated 
 
 ## 2. Four explicit measurement states (`unknown` is NEVER `green`)
 
-The nightly report (`gatekeeper`'s `scripts/hygiene_report.py --measurements <path>`) classifies every Goal and Standing Promise into one of four explicit states:
+The nightly report (`gatekeeper`'s `scripts/hygiene_report.py`) reads measurements from `--measurements <path>`, `.gatekeeper.yml`'s `hygiene.measurements_file`, or `.agents/hygiene-measurements.json` when present (passed automatically by `.github/workflows/hygiene-report.yml`), and classifies every Goal and Standing Promise into one of four explicit states:
 
 | State | Meaning | Team behavior |
 |---|---|---|
-| `green` | Real measurement ran within its freshness window and is safely within `Limit` and `Near-limit`. | Promise team sleeps (zero token cost). |
+| `green` | Real measurement (`real: true`) ran within its freshness window (and not future-dated) and is safely within `Limit` and `Near-limit`. | Promise team sleeps (zero token cost). |
 | `near-limit` | Real measurement crossed the explicit `Near-limit` threshold declared on the issue. | Woken by nightly report; acts proactively before breaching `Limit`. |
 | `red` | Real measurement breached `Limit`. | Woken by nightly report; repairs back within limit. |
-| `unknown` | Check is missing, runs on fakes only, hasn't run within its freshness window, or errored. | **Never treated as `green`.** Keeps the team awake with one job: build or fix the real measurement. |
+| `unknown` | Check is missing, lacks `real: true` provenance, runs on fakes only, hasn't run within its freshness window, is future-dated, has an unparseable limit/near-limit, or errored. | **Never treated as `green`.** Keeps the team awake with one job: build or fix the real measurement. |
+
+### Measurements JSON format
+
+The measurements file (default `.agents/hygiene-measurements.json`, or configured via `.gatekeeper.yml` `hygiene.measurements_file`) is a JSON object mapping each Goal/Standing Promise issue number (string) to a reading object:
+
+```json
+{
+  "42": {
+    "value": 145.2,
+    "measured_at": "2027-01-15T10:00:00Z",
+    "real": true,
+    "ok": true,
+    "fake_only": false,
+    "check_missing": false,
+    "error": null,
+    "freshness_hours": 24
+  }
+}
+```
+
+- `value` (required finite number): latest measured numeric reading compared against `Limit` / `Near-limit`.
+- `measured_at` (required ISO 8601 UTC timestamp): when the real check ran; timestamps older than the freshness window or more than 5 minutes in the future classify as `unknown`.
+- `real` (required boolean `true`): explicit provenance assertion that the reading came from a real measurement (missing or non-boolean `real`, `real: false`, or `fake_only: true` always classifies as `unknown`).
+- `ok` (optional boolean), `error` (optional string), `check_missing` (optional boolean): runner failure or missing-check flags — any failure classifies as `unknown`.
+- `freshness_hours` (optional positive number): may only **tighten** (never loosen) the issue's `Freshness` window (or the 48h default); a looser value classifies as `unknown`.
 
 ## 3. Two team lifecycles & code-driven wake mechanism
 
 - **Goal team:** works until the Goal's measure is met **and** a recurring or per-release automated check keeps it true, then closes the Goal and hands ownership of that ongoing check to a Standing Promise team.
   - **Prerequisite-gated 1-page plan:** when a Goal is gated on owner prerequisites or external dependencies, write a short 1-page plan before coding (shortest ordered list of owner steps with time/owner first, key trade-offs, clean-environment onboarding gaps, honest fallback), update the Goal issue to match, and parallelize unblocked prep while waiting.
 - **Promise team:** sleeps (zero token cost) while `green`; acts whenever `red`, `near-limit`, or `unknown`.
-- **Code-driven wake:** the shared nightly report script (`hygiene_report.py`, pure code) compares each real measurement against the issue's `Limit` and `Near-limit` numbers and sends **exactly one message** to the team named on the issue whenever state is `red`, `near-limit`, or `unknown` (sending nothing on `green` or `unowned`).
-- **Restart from the issue alone:** if the named team's session is gone, the coordinator starts a fresh session from the Goal/Promise issue alone (`scripts/team_brief.py --repo <owner/repo> --issue <n> --restart`), which also acts as the live test that the issue is a complete charter.
+- **Code-driven wake:** `hygiene_report.py` evaluates measurements against the issue's `Limit` and `Near-limit` numbers, plans **exactly one message** per owning team on `red`, `near-limit`, or `unknown` (nothing on `green` or `unowned`), and dispatches them via `--wake` (configured command hooks) or via `chief-of-staff`'s `scripts/wake_teams.py` (which relays to active team sessions through `omnigent_agent.py relay`).
+- **Restart from the issue alone:** if the named team's session is gone or unreachable, `wake_teams.py` generates a fresh restart brief from the Goal/Promise issue alone (`scripts/team_brief.py --repo <owner/repo> --issue <n> --restart`, reading only trusted maintainer `## Lead state` comments) and hands it to the coordinator — acting as the live test that the issue is a complete charter.
 
 ## 4. Outcome ratchet (`target` -> `kept`) & no-loosening rule
 

@@ -6,7 +6,8 @@
 """Deterministic nightly backlog & PR hygiene report (#5777, #5778, #5781).
 
     uv run scripts/hygiene_report.py [--issue <n>] [--out <path>] [--json] [--now <iso>]
-                                     [--measurements <path>] [--wake-plan]
+                                     [--measurements <path>] [--wake-plan] [--wake]
+                                     [--team-sessions <path>] [--wake-cmd <cmd>] [--restart-cmd <cmd>]
 
 Counts and lists unparented issues, triage-inbox items, parents nearing GitHub's 100-sub-issue
 ceiling (total open + closed), closed parents with open children, Goals/Standing Promises
@@ -21,7 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -43,6 +46,8 @@ MAX_ISSUE_BODY_CHARS = 60_000
 DEFAULT_MAX_SECTION_ITEMS = 50
 DEFAULT_TEAM_SOFT_LIMIT = 20
 DEFAULT_MEASUREMENT_FRESHNESS_HOURS = 48.0
+MAX_CLOCK_SKEW_SECONDS = 300.0
+DEFAULT_MEASUREMENTS_FILE = ".agents/hygiene-measurements.json"
 
 # Goal & Standing Promise measurement states (#5781): `unknown` is NEVER treated as `green`.
 MEASUREMENT_STATES = ("green", "near-limit", "red", "unknown")
@@ -72,6 +77,9 @@ _KNOWN_FIELD_KEYS = (
     rf"|{_OWNER_TEAM_KEYS}|{_OUTCOME_KEYS}|{_NEAR_LIMIT_KEYS}|{_AUTONOMOUS_SCOPE_KEYS}"
     rf"|{_RATCHET_KEYS}|{_FRESHNESS_KEYS})"
 )
+_KNOWN_FIELD_LINE_RE = re.compile(
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
+)
 _FIELD_LABEL_LINE_RE = re.compile(
     rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
     rf"{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
@@ -79,10 +87,22 @@ _FIELD_LABEL_LINE_RE = re.compile(
     rf")"
 )
 _UNOWNED_VALUES = frozenset({"none", "unowned", "tbd", "n/a", "nobody", "-", "—"})
-_THRESHOLD_RE = re.compile(
-    r"(?i)(?:(?P<op><=|>=|<|>|\b(?:max|at\s+most|under|below|min|at\s+least|above|over)\b)\s*)?"
-    r"(?P<num>-?\d+(?:,\d{3})*(?:\.\d+)?)"
+_UNOWNED_RE = re.compile(
+    r"(?i)^(?:(?:none|unowned|tbd|n/a|nobody|no\s+response|no\s+owner|unassigned)"
+    r"(?:$|\s|/|\(|—|–|-+\s)|[-—–]+$)"
 )
+_NUM_PATTERN = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
+_PREFIX_THRESHOLD_RE = re.compile(
+    r"(?i)(?P<op><=|>=|≤|≥|<|>"
+    r"|\b(?:max(?:imum)?|at\s+most|no\s+more\s+than|under|below|less\s+than"
+    r"|min(?:imum)?|at\s+least|no\s+less\s+than|above|over|more\s+than|greater\s+than)\b)"
+    rf"\s*(?P<num>{_NUM_PATTERN})"
+)
+_POSTFIX_THRESHOLD_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])(?P<num>{_NUM_PATTERN})(?:%|ms|s|m|h|d)?\s+"
+    r"(?P<op>or\s+(?:higher|more|above|lower|less|below)|min(?:imum)?|max(?:imum)?)\b"
+)
+_STANDALONE_NUM_RE = re.compile(rf"(?<![A-Za-z0-9_])(?P<num>{_NUM_PATTERN})")
 _DURATION_HOURS_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(d|days?|h|hours?|hrs?|m|min(?:utes?)?)\b")
 _PROMISE_TITLE_RE = re.compile(
     r"(?i)(?:"
@@ -330,13 +350,17 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
     lines = body.splitlines()
     for idx, line in enumerate(lines):
         if heading_re.match(line):
+            collected: list[str] = []
             for nxt in lines[idx + 1 :]:
                 if not nxt.strip():
                     continue
-                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
+                if _HEADING_LINE_RE.match(nxt) or _KNOWN_FIELD_LINE_RE.match(nxt):
                     break
-                return nxt.strip()
+                collected.append(nxt.strip())
+            if collected:
+                return "\n".join(collected)
         elif label_only_re.match(line):
+            collected = []
             for nxt in lines[idx + 1 :]:
                 if not nxt.strip():
                     continue
@@ -346,7 +370,9 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
                     or _TABLE_ROW_RE.match(nxt)
                 ):
                     break
-                return nxt.strip()
+                collected.append(nxt.strip())
+            if collected:
+                return "\n".join(collected)
     return None
 
 
@@ -355,35 +381,54 @@ def _has_field(body: str, keys_pattern: str) -> bool:
     return _extract_field_value(body, keys_pattern) is not None
 
 
-def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
+def detect_goal_kind(issue: dict[str, Any]) -> str:
+    """Return 'promise' or 'goal' from labels, issue type, title, or body fields (#5781)."""
     labels = _labels_lower(issue)
-    issue_type = str(issue.get("issue_type") or "").strip().lower()
+    raw_type = issue.get("issue_type")
+    if not raw_type and isinstance(issue.get("type"), dict):
+        raw_type = issue["type"].get("name")
+    issue_type = str(raw_type or "").strip().lower()
     if "kind:promise" in labels or issue_type == "promise":
         return "promise"
     if "kind:goal" in labels or issue_type == "goal":
         return "goal"
-    if issue.get("number") in configured_goals:
-        title = str(issue.get("title") or "")
-        body = str(issue.get("body") or "")
-        end_val = _extract_field_value(body, _GOAL_END_KEYS)
-        has_finite_end = end_val is not None and not _STANDING_END_RE.match(end_val)
-        if _PROMISE_TITLE_RE.search(title) or (
-            _has_field(body, _PROMISE_LIMIT_KEYS) and not has_finite_end
-        ):
-            return "promise"
-        return "goal"
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    end_val = _extract_field_value(body, _GOAL_END_KEYS)
+    has_finite_end = end_val is not None and not _STANDING_END_RE.match(end_val)
+    if _PROMISE_TITLE_RE.search(title) or (
+        _has_field(body, _PROMISE_LIMIT_KEYS) and not has_finite_end
+    ):
+        return "promise"
+    return "goal"
+
+
+def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
+    labels = _labels_lower(issue)
+    raw_type = issue.get("issue_type")
+    if not raw_type and isinstance(issue.get("type"), dict):
+        raw_type = issue["type"].get("name")
+    issue_type = str(raw_type or "").strip().lower()
+    if (
+        "kind:promise" in labels
+        or "kind:goal" in labels
+        or issue_type in ROOT_ISSUE_TYPES
+        or issue.get("number") in configured_goals
+    ):
+        return detect_goal_kind(issue)
     return None
 
 
 def _normalize_owner(raw: str | None) -> str | None:
     if not raw:
         return None
-    cleaned = raw.strip().strip("`'\"").strip()
+    cleaned = raw.strip().strip("`'\"*_").strip()
     if cleaned.startswith("@"):
         cleaned = cleaned[1:].strip()
     if cleaned.lower().startswith("team:"):
         cleaned = cleaned[5:].strip()
-    if not cleaned or cleaned.lower() in _UNOWNED_VALUES:
+    cleaned = cleaned.strip("`'\"*_").strip()
+    if not cleaned or cleaned.lower() in _UNOWNED_VALUES or _UNOWNED_RE.match(cleaned):
         return None
     return cleaned
 
@@ -406,36 +451,81 @@ def parse_freshness_hours(raw: str | None) -> float | None:
     return amount
 
 
-def parse_threshold(text: str | None, *, default_op: str = "<=") -> tuple[str, float] | None:
-    """Extract `(comparator, numeric_value)` from a Limit or Near-limit field string."""
+_OP_MAP: dict[str, str] = {
+    "<=": "<=",
+    "≤": "<=",
+    "max": "<=",
+    "maximum": "<=",
+    "at most": "<=",
+    "no more than": "<=",
+    "or lower": "<=",
+    "or less": "<=",
+    "or below": "<=",
+    "<": "<",
+    "under": "<",
+    "below": "<",
+    "less than": "<",
+    ">=": ">=",
+    "≥": ">=",
+    "min": ">=",
+    "minimum": ">=",
+    "at least": ">=",
+    "no less than": ">=",
+    "or higher": ">=",
+    "or more": ">=",
+    "or above": ">=",
+    ">": ">",
+    "above": ">",
+    "over": ">",
+    "more than": ">",
+    "greater than": ">",
+}
+
+
+def parse_threshold(text: str | None, *, default_op: str | None = None) -> tuple[str, float] | None:
+    """Extract `(comparator, numeric_value)` from a Limit or Near-limit field string.
+
+    Requires an explicit comparison operator unless `default_op` is supplied (for Near-limit).
+    Returns None when no candidate or multiple ambiguous candidates are present.
+    """
     if not text:
         return None
-    match = _THRESHOLD_RE.search(text)
-    if not match:
+
+    candidates: list[tuple[int, int, str, str]] = []
+    for match in _PREFIX_THRESHOLD_RE.finditer(text):
+        raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
+        op = _OP_MAP.get(raw_op)
+        if op:
+            candidates.append((match.start(), match.end(), op, match.group("num")))
+    for match in _POSTFIX_THRESHOLD_RE.finditer(text):
+        if any(not (match.end() <= s or match.start() >= e) for s, e, _, _ in candidates):
+            continue
+        raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
+        op = _OP_MAP.get(raw_op)
+        if op:
+            candidates.append((match.start(), match.end(), op, match.group("num")))
+
+    if candidates:
+        if len(candidates) != 1:
+            return None
+        _, _, op, num_str = candidates[0]
+        try:
+            val = float(num_str.replace(",", ""))
+        except ValueError:
+            return None
+        return (op, val) if math.isfinite(val) else None
+
+    if default_op is None:
         return None
-    raw_op = (match.group("op") or "").strip().lower()
-    op_map = {
-        "<=": "<=",
-        "max": "<=",
-        "at most": "<=",
-        "<": "<",
-        "under": "<",
-        "below": "<",
-        ">=": ">=",
-        "min": ">=",
-        "at least": ">=",
-        ">": ">",
-        "above": ">",
-        "over": ">",
-    }
-    op = op_map.get(re.sub(r"\s+", " ", raw_op), default_op)
+
+    nums = list(_STANDALONE_NUM_RE.finditer(text))
+    if len(nums) != 1:
+        return None
     try:
-        val = float(match.group("num").replace(",", ""))
+        val = float(nums[0].group("num").replace(",", ""))
     except ValueError:
         return None
-    if not math.isfinite(val):
-        return None
-    return op, val
+    return (default_op, val) if math.isfinite(val) else None
 
 
 def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
@@ -484,17 +574,36 @@ def classify_measurement(
 ) -> tuple[str, str]:
     """Classify a Goal/Promise measurement into green, near-limit, red, or unknown (#5781).
 
-    Missing, fake-only, stale, or errored checks ALWAYS return `unknown` — never `green`.
+    Missing, fake-only, unproven, future-dated, stale, or errored checks ALWAYS return `unknown` — never `green`.
     """
     if reading is None:
         return "unknown", "missing measurement"
-    if reading.get("check_missing"):
+    if not isinstance(reading, Mapping):
+        return "unknown", "invalid measurement reading (expected object)"
+
+    check_missing = reading.get("check_missing")
+    if check_missing is not None and not isinstance(check_missing, bool):
+        return "unknown", "invalid check_missing flag (must be boolean)"
+    if check_missing is True:
         return "unknown", "measurement check missing"
-    if reading.get("error") or reading.get("ok") is False:
+
+    ok = reading.get("ok")
+    if ok is not None and not isinstance(ok, bool):
+        return "unknown", "invalid ok flag (must be boolean)"
+    if reading.get("error") or ok is False:
         err = str(reading.get("error") or "runner failed").strip()
         return "unknown", f"measurement check errored: {err}"
-    if reading.get("fake_only") is True or reading.get("real") is False:
+
+    fake_only = reading.get("fake_only")
+    if fake_only is not None and not isinstance(fake_only, bool):
+        return "unknown", "invalid fake_only flag (must be boolean)"
+    real = reading.get("real")
+    if real is not None and not isinstance(real, bool):
+        return "unknown", "invalid real provenance flag (must be boolean)"
+    if fake_only is True or real is False:
         return "unknown", "fake-only measurement (no real check)"
+    if real is not True:
+        return "unknown", "unproven measurement (missing real: true provenance)"
 
     raw_val = reading.get("value")
     if (
@@ -510,24 +619,36 @@ def classify_measurement(
     if measured_at is None:
         return "unknown", "missing measurement timestamp"
 
-    raw_fresh = reading.get("freshness_hours")
-    if (
-        isinstance(raw_fresh, (int, float))
-        and not isinstance(raw_fresh, bool)
-        and math.isfinite(float(raw_fresh))
-        and float(raw_fresh) > 0
-    ):
-        freshness_h = float(raw_fresh)
-    elif charter.freshness_hours is not None:
-        freshness_h = charter.freshness_hours
-    else:
-        freshness_h = default_freshness_hours
+    age_seconds = (now - measured_at).total_seconds()
+    if age_seconds < -MAX_CLOCK_SKEW_SECONDS:
+        return "unknown", f"future measurement timestamp ({measured_at.isoformat()})"
 
-    age_hours = (now - measured_at).total_seconds() / 3600.0
+    max_freshness_h = (
+        charter.freshness_hours if charter.freshness_hours is not None else default_freshness_hours
+    )
+    freshness_h = max_freshness_h
+    if "freshness_hours" in reading and reading["freshness_hours"] is not None:
+        raw_fresh = reading["freshness_hours"]
+        if (
+            isinstance(raw_fresh, bool)
+            or not isinstance(raw_fresh, (int, float))
+            or not math.isfinite(float(raw_fresh))
+            or float(raw_fresh) <= 0
+        ):
+            return "unknown", "invalid reading freshness_hours"
+        reading_fresh = float(raw_fresh)
+        if reading_fresh > max_freshness_h:
+            return (
+                "unknown",
+                f"reading freshness_hours ({reading_fresh:g}h) loosens limit ({max_freshness_h:g}h)",
+            )
+        freshness_h = reading_fresh
+
+    age_hours = age_seconds / 3600.0
     if age_hours > freshness_h:
         return "unknown", f"stale measurement ({age_hours:.1f}h > {freshness_h:g}h)"
 
-    limit_parsed = parse_threshold(charter.limit or charter.measure)
+    limit_parsed = parse_threshold(charter.limit)
     if limit_parsed is None:
         return "unknown", "no parseable limit threshold on issue"
     limit_op, limit_val = limit_parsed
@@ -541,8 +662,10 @@ def classify_measurement(
     if breached:
         return "red", f"value {val:g} breached limit {limit_op} {limit_val:g}"
 
-    near_parsed = parse_threshold(charter.near_limit, default_op=limit_op)
-    if near_parsed is not None:
+    if charter.near_limit:
+        near_parsed = parse_threshold(charter.near_limit, default_op=limit_op)
+        if near_parsed is None:
+            return "unknown", f"unparseable near-limit threshold: {charter.near_limit}"
         _, near_val = near_parsed
         crossed_near = (val >= near_val) if limit_op in ("<=", "<") else (val <= near_val)
         if crossed_near:
@@ -612,6 +735,7 @@ def plan_wakes(records: Sequence[GoalGovernanceRecord]) -> list[WakeAction]:
     """Build exactly one wake message per owning team with any red, near-limit, or unknown state.
 
     `green` records and `unowned` (`owner is None`) records produce no wake actions.
+    Team names are grouped case-insensitively.
     """
     by_team: dict[str, list[GoalGovernanceRecord]] = {}
     for rec in records:
@@ -619,7 +743,7 @@ def plan_wakes(records: Sequence[GoalGovernanceRecord]) -> list[WakeAction]:
             continue
         if rec.measurement_state not in WAKE_STATES:
             continue
-        by_team.setdefault(rec.owner, []).append(rec)
+        by_team.setdefault(rec.owner.lower(), []).append(rec)
 
     actions: list[WakeAction] = []
     for team in sorted(by_team):
@@ -752,10 +876,8 @@ def evaluate_pr_readiness(pr: dict[str, Any], team: str, now: datetime) -> PrRea
     )
 
 
-def _lookup_measurement(
-    measurements: Mapping[int | str, Mapping[str, Any]] | None, issue_number: int
-) -> Mapping[str, Any] | None:
-    if not measurements:
+def _lookup_measurement(measurements: Mapping[int | str, Any] | None, issue_number: int) -> Any:
+    if not isinstance(measurements, Mapping) or not measurements:
         return None
     if issue_number in measurements:
         return measurements[issue_number]
@@ -1381,6 +1503,123 @@ def load_settings() -> dict[str, Any]:
     return hygiene_settings(loop)
 
 
+def load_measurements(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Load a measurements JSON mapping `{issue_number: reading}` without crashing on bad input (#5781)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        msg = f"hygiene_report.py: measurements file unreadable ({path}): {exc}"
+        print(msg, file=sys.stderr)
+        return None, msg
+    if not raw.strip():
+        msg = f"hygiene_report.py: measurements file is empty ({path})"
+        print(msg, file=sys.stderr)
+        return None, msg
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        msg = f"hygiene_report.py: measurements file is invalid JSON ({path}): {exc}"
+        print(msg, file=sys.stderr)
+        return None, msg
+    if not isinstance(data, dict):
+        msg = f"hygiene_report.py: measurements file must be a JSON object ({path})"
+        print(msg, file=sys.stderr)
+        return None, msg
+    return data, None
+
+
+def load_team_sessions(path: Path | None) -> dict[str, str]:
+    """Load a case-insensitive `{team: session_id}` JSON mapping for wake dispatch (#5781)."""
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"hygiene_report.py: team sessions file unreadable ({path}): {exc}", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        print(
+            f"hygiene_report.py: team sessions file must be a JSON object ({path})", file=sys.stderr
+        )
+        return {}
+    return {
+        str(k).strip().lower(): str(v).strip()
+        for k, v in data.items()
+        if str(k).strip() and isinstance(v, str) and v.strip()
+    }
+
+
+def _build_wake_callbacks(
+    *,
+    sessions: Mapping[str, str],
+    wake_cmd: str | None,
+    restart_cmd: str | None,
+) -> tuple[
+    Callable[[str], str | None],
+    Callable[[str, str], bool],
+    Callable[[str, tuple[int, ...], str], None],
+]:
+    normalized_sessions = {k.strip().lower(): v for k, v in sessions.items()}
+
+    def resolve_session(team: str) -> str | None:
+        return normalized_sessions.get(team.strip().lower())
+
+    def send_message(session_id: str, message: str) -> bool:
+        if not wake_cmd:
+            print(
+                f"hygiene_report.py: cannot message session {session_id}; no --wake-cmd configured",
+                file=sys.stderr,
+            )
+            return False
+        argv = [*shlex.split(wake_cmd), session_id, message]
+        env = {
+            **os.environ,
+            "HYGIENE_WAKE_SESSION": session_id,
+            "HYGIENE_WAKE_MESSAGE": message,
+        }
+        try:
+            res = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
+        except OSError as exc:
+            print(f"hygiene_report.py: wake command failed to start: {exc}", file=sys.stderr)
+            return False
+        if res.returncode != 0:
+            print(
+                f"hygiene_report.py: wake command exited {res.returncode}: {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
+    def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> None:
+        issues_csv = ",".join(str(n) for n in issue_numbers)
+        if not restart_cmd:
+            print(
+                f"hygiene_report.py: restart requested for team `{team}` (issues #{issues_csv}); "
+                "no --restart-cmd configured",
+                file=sys.stderr,
+            )
+            return
+        argv = [*shlex.split(restart_cmd), team, issues_csv, message]
+        env = {
+            **os.environ,
+            "HYGIENE_RESTART_TEAM": team,
+            "HYGIENE_RESTART_ISSUES": issues_csv,
+            "HYGIENE_WAKE_MESSAGE": message,
+        }
+        try:
+            res = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
+        except OSError as exc:
+            print(f"hygiene_report.py: restart command failed to start: {exc}", file=sys.stderr)
+            return
+        if res.returncode != 0:
+            print(
+                f"hygiene_report.py: restart command exited {res.returncode}: {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+
+    return resolve_session, send_message, request_restart
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1398,6 +1637,24 @@ def main(argv: list[str]) -> int:
         "--wake-plan",
         action="store_true",
         help="include planned team wake messages (with --json) or print them to stdout",
+    )
+    parser.add_argument(
+        "--wake",
+        action="store_true",
+        help="dispatch team wakes via dispatch_wakes using configured session/wake/restart hooks",
+    )
+    parser.add_argument(
+        "--team-sessions",
+        type=Path,
+        help="JSON file mapping team names to active session IDs for --wake",
+    )
+    parser.add_argument(
+        "--wake-cmd",
+        help="command prefix executed as `<cmd> <session_id> <message>` to wake an active team",
+    )
+    parser.add_argument(
+        "--restart-cmd",
+        help="command prefix executed as `<cmd> <team> <issues_csv> <message>` to restart a gone team",
     )
     parser.add_argument(
         "--check-pr",
@@ -1425,16 +1682,47 @@ def main(argv: list[str]) -> int:
 
     now = _parse_iso(args.now) if args.now else None
     measurements: dict[str, Any] | None = None
-    if args.measurements is not None:
-        measurements = json.loads(args.measurements.read_text(encoding="utf-8"))
+    measurements_path: Path | None = args.measurements
+    if measurements_path is None and cfg.get("measurements_file"):
+        measurements_path = Path(str(cfg["measurements_file"]))
+    elif measurements_path is None and Path(DEFAULT_MEASUREMENTS_FILE).is_file():
+        measurements_path = Path(DEFAULT_MEASUREMENTS_FILE)
+    if measurements_path is not None:
+        measurements, _ = load_measurements(measurements_path)
+
     issues, prs = fetch_snapshot()
     report = analyze(issues, prs, cfg, now=now, measurements=measurements)
     wakes = plan_wakes(report.goal_governance)
 
+    wake_cmd = args.wake_cmd or os.environ.get("HYGIENE_WAKE_CMD") or cfg.get("wake_command")
+    restart_cmd = (
+        args.restart_cmd or os.environ.get("HYGIENE_RESTART_CMD") or cfg.get("restart_command")
+    )
+    sessions_raw = (
+        args.team_sessions or os.environ.get("HYGIENE_TEAM_SESSIONS") or cfg.get("team_sessions")
+    )
+    sessions_path = Path(sessions_raw) if sessions_raw else None
+    should_dispatch = args.wake or bool(wake_cmd or restart_cmd)
+    wake_results: list[WakeResult] = []
+    if should_dispatch:
+        resolve_session, send_message, request_restart = _build_wake_callbacks(
+            sessions=load_team_sessions(sessions_path),
+            wake_cmd=str(wake_cmd) if wake_cmd else None,
+            restart_cmd=str(restart_cmd) if restart_cmd else None,
+        )
+        wake_results = dispatch_wakes(
+            report.goal_governance,
+            resolve_session=resolve_session,
+            send_message=send_message,
+            request_restart=request_restart,
+        )
+
     if args.as_json:
         payload = asdict(report)
-        if args.wake_plan:
+        if args.wake_plan or should_dispatch:
             payload["wakes"] = [asdict(w) for w in wakes]
+        if should_dispatch:
+            payload["wake_results"] = [asdict(r) for r in wake_results]
         print(json.dumps(payload, indent=2))
         return 0
 

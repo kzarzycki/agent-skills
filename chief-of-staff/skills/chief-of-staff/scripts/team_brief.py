@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run -q --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["PyYAML==6.0.3"]
 # ///
 """Build Goal & Standing Promise team startup/restart briefs from the GitHub issue alone (#5781).
 
@@ -9,61 +9,58 @@
     uv run scripts/team_brief.py --from-json <issue.json> [--comments-json <comments.json>] [--json]
 
 The GitHub Goal or Standing Promise issue is the team's single charter (no second charter file).
-Parses Owner team, Outcome, Measure, Limit, Near-limit, End, Autonomous scope / Decision boundary,
-Ratchet state (`target` | `kept`), and the latest `## Lead state` resumption comment. See
-`../references/goal-promise-teams.md` for the team lifecycle and operational mechanics.
+Delegates charter parsing to gatekeeper's `hygiene_report.py` (single parser, no drift) and reads
+only trusted (`OWNER`/`MEMBER`/`COLLABORATOR` or explicit allowlist) `## Lead state` comments.
+See `../references/goal-promise-teams.md` for the team lifecycle and operational mechanics.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
 
-_HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+")
-_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|")
-_TABLE_SEP_RE = re.compile(r"^[\s:-]+$")
-
-_OWNER_TEAM_KEYS = r"(?:owning\s+team|owner\s+team|team\s+owner|owner|team)"
-_OUTCOME_KEYS = r"(?:outcome|objective)"
-_MEASURE_KEYS = (
-    r"(?:measurement|measure|metrics?|success\s+metrics?|measured\s+by|turns\s+red|kpis?)"
-)
-_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)"
-_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
-_NEAR_LIMIT_KEYS = r"(?:near[- ]?limit(?:\s+threshold)?|warn(?:ing)?(?:\s+threshold)?)"
-_AUTONOMOUS_SCOPE_KEYS = (
-    r"(?:decision\s+boundary|autonomous\s+scope|autonomy(?:\s+boundary)?|escalation\s+boundary)"
-)
-_RATCHET_KEYS = r"(?:ratchet(?:\s+state)?|outcome\s+state|promise\s+state)"
-_KNOWN_KEYS = (
-    rf"(?:{_OWNER_TEAM_KEYS}|{_OUTCOME_KEYS}|{_MEASURE_KEYS}|{_END_KEYS}"
-    rf"|{_LIMIT_KEYS}|{_NEAR_LIMIT_KEYS}|{_AUTONOMOUS_SCOPE_KEYS}|{_RATCHET_KEYS})"
-)
-_FIELD_LABEL_LINE_RE = re.compile(
-    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
-    rf"{_KNOWN_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
-    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
-    rf")"
-)
-_PROMISE_TITLE_RE = re.compile(
-    r"(?i)(?:^\s*\[(?:standing\s+)?promise\]|^\s*(?:standing\s+)?promise(?:\s*[:—–]|\s+-\s+|$)|\bstanding\s+promise\b)"
-)
-_STANDING_END_RE = re.compile(r"(?i)^(?:never|none|n/a|ongoing|standing|indefinite|no\s+end)\b")
-_UNOWNED_VALUES = frozenset({"none", "unowned", "tbd", "n/a", "nobody", "-", "—"})
-_RATCHET_STATES = frozenset({"target", "kept"})
-_LEAD_STATE_HEADING_RE = re.compile(r"(?im)^\s*##\s+Lead\s+state\b")
+TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_LEAD_STATE_START_RE = re.compile(r"(?i)^##\s+Lead\s+state(?:\s|$)")
 _SESSION_ID_RE = re.compile(
     r"(?i)(?:/c/[0-9a-f]{8,64}\b|\bsession[_ -]?id\s*[:=]\s*[A-Za-z0-9_-]{6,}|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)"
 )
+
+
+def _resolver() -> Any:
+    """Load this folder's `_installed.py` by path to locate sibling pack skills."""
+    name = f"{__name__}_installed"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().with_name("_installed.py")
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+def _hygiene_report() -> Any:
+    """Load gatekeeper's `hygiene_report.py` so charter parsing has one implementation."""
+    name = f"{__name__}_hygiene_report"
+    if name not in sys.modules:
+        scripts_dir = _resolver().installed("gatekeeper")
+        spec = importlib.util.spec_from_file_location(name, scripts_dir / "hygiene_report.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
 
 @dataclass(frozen=True)
@@ -84,122 +81,28 @@ class TeamCharter:
     url: str | None = None
 
 
-def _labels_lower(issue: dict[str, Any]) -> set[str]:
-    out: set[str] = set()
-    for lbl in issue.get("labels") or ():
-        name = lbl["name"] if isinstance(lbl, dict) else str(lbl)
-        out.add(name.strip().lower())
-    return out
-
-
-def _extract_field(body: str, keys_pattern: str) -> str | None:
-    inline_re = re.compile(
-        rf"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
-    )
-    match = inline_re.search(body)
-    if match:
-        return match.group(1).strip()
-
-    table_re = re.compile(rf"(?im)^\s*\|\s*(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?\s*\|\s*([^|]+)\|")
-    for tmatch in table_re.finditer(body):
-        val = tmatch.group(1).strip()
-        if val and not _TABLE_SEP_RE.match(val):
-            return val
-
-    label_only_re = re.compile(
-        rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*$"
-    )
-    heading_re = re.compile(rf"(?i)^\s*#{{1,6}}\s*{keys_pattern}\b")
-    lines = body.splitlines()
-    for idx, line in enumerate(lines):
-        if heading_re.match(line):
-            for nxt in lines[idx + 1 :]:
-                if not nxt.strip():
-                    continue
-                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
-                    break
-                return nxt.strip()
-        elif label_only_re.match(line):
-            for nxt in lines[idx + 1 :]:
-                if not nxt.strip():
-                    continue
-                if (
-                    _HEADING_LINE_RE.match(nxt)
-                    or _FIELD_LABEL_LINE_RE.match(nxt)
-                    or _TABLE_ROW_RE.match(nxt)
-                ):
-                    break
-                return nxt.strip()
-    return None
-
-
-def _normalize_team(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    cleaned = raw.strip().strip("`'\"").strip()
-    if cleaned.startswith("@"):
-        cleaned = cleaned[1:].strip()
-    if cleaned.lower().startswith("team:"):
-        cleaned = cleaned[5:].strip()
-    if not cleaned or cleaned.lower() in _UNOWNED_VALUES:
-        return None
-    return cleaned
-
-
 def detect_kind(issue: dict[str, Any]) -> str:
     """Return 'promise' or 'goal' from labels, issue type, title, or body fields."""
-    labels = _labels_lower(issue)
-    issue_type = (
-        str(issue.get("issue_type") or (issue.get("type") or {}).get("name") or "").strip().lower()
-    )
-    if "kind:promise" in labels or issue_type == "promise":
-        return "promise"
-    if "kind:goal" in labels or issue_type == "goal":
-        return "goal"
-    title = str(issue.get("title") or "")
-    body = str(issue.get("body") or "")
-    end_val = _extract_field(body, _END_KEYS)
-    has_finite_end = end_val is not None and not _STANDING_END_RE.match(end_val)
-    if _PROMISE_TITLE_RE.search(title) or (
-        _extract_field(body, _LIMIT_KEYS) and not has_finite_end
-    ):
-        return "promise"
-    return "goal"
+    return str(_hygiene_report().detect_goal_kind(issue))
 
 
 def parse_team_charter(issue: dict[str, Any]) -> TeamCharter:
     """Parse owning team and charter fields directly from a Goal or Standing Promise issue."""
-    body = str(issue.get("body") or "")
-    kind = detect_kind(issue)
-    owner = _normalize_team(str(issue.get("owner") or ""))
-    if owner is None:
-        owner = _normalize_team(_extract_field(body, _OWNER_TEAM_KEYS))
-    if owner is None:
-        for lbl in sorted(_labels_lower(issue)):
-            if lbl.startswith("team:"):
-                owner = _normalize_team(lbl)
-                if owner is not None:
-                    break
-
-    ratchet_raw = _extract_field(body, _RATCHET_KEYS)
-    ratchet_state: str | None = None
-    if ratchet_raw:
-        token = ratchet_raw.strip().strip("`'\"").split()[0].lower().rstrip(".,;:")
-        if token in _RATCHET_STATES:
-            ratchet_state = token
-
+    hr = _hygiene_report()
+    kind = hr.detect_goal_kind(issue)
+    charter = hr.parse_goal_charter(issue, kind)
     return TeamCharter(
-        issue_number=int(issue["number"]),
-        title=str(issue.get("title") or ""),
-        kind=kind,
-        owner_team=owner,
-        outcome=_extract_field(body, _OUTCOME_KEYS),
-        measure=_extract_field(body, _MEASURE_KEYS),
-        end=_extract_field(body, _END_KEYS),
-        limit=_extract_field(body, _LIMIT_KEYS),
-        near_limit=_extract_field(body, _NEAR_LIMIT_KEYS),
-        autonomous_scope=_extract_field(body, _AUTONOMOUS_SCOPE_KEYS),
-        ratchet_state=ratchet_state,
+        issue_number=charter.issue_number,
+        title=charter.title,
+        kind=charter.kind,
+        owner_team=charter.owner,
+        outcome=charter.outcome,
+        measure=charter.measure,
+        end=charter.end,
+        limit=charter.limit,
+        near_limit=charter.near_limit,
+        autonomous_scope=charter.autonomous_scope,
+        ratchet_state=charter.ratchet_state,
         url=str(issue.get("html_url") or issue.get("url") or "") or None,
     )
 
@@ -207,6 +110,8 @@ def parse_team_charter(issue: dict[str, Any]) -> TeamCharter:
 def validate_charter(charter: TeamCharter) -> list[str]:
     """Return missing charter fields required for the issue to serve as a standalone charter."""
     missing: list[str] = []
+    if not charter.owner_team:
+        missing.append("Owner team")
     if not charter.outcome:
         missing.append("Outcome")
     if not charter.measure:
@@ -214,6 +119,8 @@ def validate_charter(charter: TeamCharter) -> list[str]:
     if charter.kind == "promise":
         if not charter.limit:
             missing.append("Limit")
+        if not charter.near_limit:
+            missing.append("Near-limit")
     else:
         if not charter.end:
             missing.append("End")
@@ -222,14 +129,57 @@ def validate_charter(charter: TeamCharter) -> list[str]:
     return missing
 
 
-def extract_lead_state(comments: Sequence[dict[str, Any]]) -> str | None:
-    """Return the latest `## Lead state` comment body from an issue's comments, if any."""
+def is_trusted_comment(
+    comment: dict[str, Any], *, trusted_logins: Collection[str] | None = None
+) -> bool:
+    """Return True only for comments authored by trusted repo maintainers or allowlisted logins."""
+    assoc = str(comment.get("author_association") or "").strip().upper()
+    if assoc in TRUSTED_AUTHOR_ASSOCIATIONS:
+        return True
+    if trusted_logins:
+        user = comment.get("user")
+        login = str(user.get("login") if isinstance(user, dict) else "").strip().lower()
+        if login and login in {u.strip().lower() for u in trusted_logins}:
+            return True
+    return False
+
+
+def _is_lead_state_body(body: str) -> bool:
+    stripped = body.lstrip()
+    return bool(stripped and _LEAD_STATE_START_RE.match(stripped))
+
+
+def extract_lead_state(
+    comments: Sequence[dict[str, Any]], *, trusted_logins: Collection[str] | None = None
+) -> str | None:
+    """Return the latest trusted `## Lead state` comment body from an issue's comments, if any.
+
+    Ignores comments from untrusted authors (fail-closed) and comments that merely quote
+    `## Lead state` later in the body rather than starting with the heading.
+    """
     found: str | None = None
     for comment in comments:
         body = str(comment.get("body") or "")
-        if _LEAD_STATE_HEADING_RE.search(body):
-            found = body.strip()
+        if not _is_lead_state_body(body):
+            continue
+        if not is_trusted_comment(comment, trusted_logins=trusted_logins):
+            continue
+        found = body.strip()
     return found
+
+
+def count_untrusted_lead_state_comments(
+    comments: Sequence[dict[str, Any]], *, trusted_logins: Collection[str] | None = None
+) -> int:
+    """Count `## Lead state` comments ignored because their author is not trusted."""
+    count = 0
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        if _is_lead_state_body(body) and not is_trusted_comment(
+            comment, trusted_logins=trusted_logins
+        ):
+            count += 1
+    return count
 
 
 def lead_state_has_session_ids(lead_state: str | None) -> bool:
@@ -278,8 +228,9 @@ def build_team_brief(
     ]
     if charter.kind == "promise":
         lines.append(f"- **Limit:** {charter.limit or '(missing on issue — update issue first)'}")
-        if charter.near_limit:
-            lines.append(f"- **Near-limit:** {charter.near_limit}")
+        lines.append(
+            f"- **Near-limit:** {charter.near_limit or '(missing on issue — update issue first)'}"
+        )
     else:
         lines.append(f"- **End:** {charter.end or '(missing on issue — update issue first)'}")
     if charter.ratchet_state:
@@ -347,6 +298,12 @@ def main(argv: list[str]) -> int:
         "--comments-json", type=Path, help="read issue comments JSON from a local file"
     )
     parser.add_argument(
+        "--trusted-login",
+        action="append",
+        default=[],
+        help="additional GitHub login trusted to author `## Lead state` comments (repeatable)",
+    )
+    parser.add_argument(
         "--restart",
         action="store_true",
         help="mark brief as a coordinator restart from the issue alone",
@@ -374,9 +331,12 @@ def main(argv: list[str]) -> int:
     else:
         parser.error("pass either --from-json <file> or both --repo <owner/repo> and --issue <n>")
 
+    trusted = args.trusted_login or None
     charter = parse_team_charter(issue)
-    lead_state = extract_lead_state(comments)
+    lead_state = extract_lead_state(comments, trusted_logins=trusted)
+    untrusted_count = count_untrusted_lead_state_comments(comments, trusted_logins=trusted)
     missing = validate_charter(charter)
+    has_session_ids = lead_state_has_session_ids(lead_state)
     brief = build_team_brief(
         charter,
         repo=args.repo,
@@ -392,13 +352,30 @@ def main(argv: list[str]) -> int:
                     "charter": asdict(charter),
                     "missing": missing,
                     "has_lead_state": lead_state is not None,
-                    "lead_state_has_session_ids": lead_state_has_session_ids(lead_state),
+                    "ignored_untrusted_lead_states": untrusted_count,
+                    "lead_state_has_session_ids": has_session_ids,
                     "brief": brief,
                 },
                 indent=2,
             )
         )
         return 0
+
+    if missing:
+        print(
+            f"team_brief.py: warning: incomplete charter — missing: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+    if untrusted_count:
+        print(
+            f"team_brief.py: warning: ignored {untrusted_count} untrusted `## Lead state` comment(s)",
+            file=sys.stderr,
+        )
+    if has_session_ids:
+        print(
+            "team_brief.py: warning: `## Lead state` contains ephemeral session IDs (remove them)",
+            file=sys.stderr,
+        )
 
     sys.stdout.write(brief)
     return 0
