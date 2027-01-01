@@ -148,10 +148,10 @@ def unfenced(text: str, comments: bool = True) -> list[str]:
 
 
 def visible(text: str) -> list[str]:
-    """The lines a reader sees as prose: fenced and indented code blanked, HTML comments gone, line ends `\\n`."""
+    """The lines a reader sees as prose: fenced and indented code blanked, HTML comments gone."""
     lines: list[str] = []
     listed = False  # inside a list, where an indent nests and is no code block
-    for line in unfenced(text.replace("\r\n", "\n"), comments=False):
+    for line in unfenced(text, comments=False):
         wide = line.expandtabs(4)
         indent = len(wide) - len(wide.lstrip())
         if indent >= 4 and not listed:

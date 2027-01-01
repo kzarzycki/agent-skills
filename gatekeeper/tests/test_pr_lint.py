@@ -42,6 +42,8 @@ NEITHER, DISAGREE = "says neither `two-way` nor `one-way`", "that disagree"
         ("**Door:** `two-way`\n", "two-way"),
         ("**Door:** two-way; a revert restores the old text.\n", "two-way"),
         ("intro\r\n\r\n**Door:** two-way\r\n", "two-way"),
+        ("### Door\r\n\r\ntwo-way\r\n", "two-way"),
+        ("```\r\nx\r\n```\r\n| Door | two-way |\r\n", "two-way"),
         ("**Door:** two-way <!-- one-way or two-way -->\n", "two-way"),
         # nested list items
         ("- Merge Danger\n  - **Door:** two-way\n  - **Blast Radius:** ci\n", "two-way"),
@@ -98,6 +100,7 @@ def test_a_readable_door_is_read(body: str, door: str) -> None:
         ("| Door |\n", EMPTY),
         ("| Blast Radius | Door |\n|---|---|\n| ci |\n", EMPTY),
         ("| Door | Blast Radius |\n|---|---|\n", EMPTY),
+        ("| Part | Door |\n|---|---|\n| app | two-way |\n| data |\n", EMPTY),
         ("**Door:** <one-way or two-way>\n", HELD_OVER),
         ("**Door:** TODO\n", HELD_OVER),
         ("**Door:** ...\n", HELD_OVER),
