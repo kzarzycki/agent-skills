@@ -14601,6 +14601,69 @@ def ensure_batch_packs(work: Path, caller: Path | None = None) -> None:
     _install_batch_packs(work, paths, hashes)
 
 
+def _linked_worktrees(work: Path) -> list[Path]:
+    """Other linked worktrees of the repository containing `work`, excluding `work` itself."""
+    resolved = work.resolve()
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "worktree", "list", "--porcelain"],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    found: list[Path] = []
+    for line in out.stdout.splitlines():
+        if line.startswith("worktree "):
+            candidate = Path(line.removeprefix("worktree "))
+            if candidate.is_dir() and candidate.resolve() != resolved:
+                found.append(candidate)
+    return found
+
+
+def ensure_worktree_packs(work: Path) -> None:
+    """Ensure `work` (a fresh worktree or cloud checkout) has the deployed pack files pinned by its `apm.lock.yaml`
+    before running and recording gate steps (#5834). Copies matching pinned files from a sibling linked worktree
+    when available (fast, offline, safe), else installs them via the repo's install script or `apm install --frozen`.
+    Repos without `apm.lock.yaml` or with all deployed files already present are unaffected."""
+    lock_path = work / PACK_LOCK[0]
+    if not lock_path.is_file() or lock_path.is_symlink():
+        return
+    try:
+        work_lock = lock_path.read_bytes()
+        paths, hashes = _lock_deployed_entries(work_lock)
+    except (OSError, yaml.YAMLError) as exc:
+        raise Refused(
+            f"{PACK_LOCK[0]} in worktree can't be read ({' '.join(str(exc).split())})"
+        ) from exc
+    if not paths:
+        return
+    missing: list[Path] = []
+    for rel in paths:
+        if not _no_symlink_components(work, rel):
+            raise Refused(
+                f"{PACK_LOCK[0]} target {rel.as_posix()!r} traverses a symlink in worktree"
+            )
+        if not (work / rel).exists():
+            missing.append(rel)
+    if not missing:
+        return
+    apm_modules = Path("apm_modules")
+    if not _no_symlink_components(work, apm_modules):
+        raise Refused(
+            f"{PACK_LOCK[0]} target {apm_modules.as_posix()!r} traverses a symlink in worktree"
+        )
+    for sibling in _linked_worktrees(work):
+        if _copy_batch_packs(sibling, work, work_lock, paths, hashes, missing):
+            return
+    _install_batch_packs(work, paths, hashes)
+
+
 def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand | None:
     """Run .gatekeeper.yml's `pre_land` on the PR in `work`, a checkout of the base's tip, with LAND_HEAD (the PR's head) and
     LAND_BASE (that tip) set, so the base's tree holds the check that judges a PR, never the PR's own. None when .gatekeeper.yml
@@ -19691,6 +19754,7 @@ def run_local_ci(
     if before[1]:
         raise Refused(f"the tree has changes, so the check would not run on the head:\n{before[1]}")
     deepened(pr)
+    ensure_worktree_packs(toplevel())
     tree = git("rev-parse", "HEAD^{tree}").strip()
 
     def changes() -> str:
