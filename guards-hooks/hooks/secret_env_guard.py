@@ -42,6 +42,7 @@ try:
         SEPARATORS,
         SHELL_DEPTH,
         SHELLS,
+        drop_heredocs,
         shell_string,
         strip_leading,
     )
@@ -247,6 +248,7 @@ def _scan_shell_text(
     text: str,
     *,
     drop_comments: bool = True,
+    normalize_ansi_c: bool = False,
     stack: list[str] | None = None,
     in_backtick: bool = False,
 ) -> tuple[str, list[str], bool]:
@@ -276,6 +278,23 @@ def _scan_shell_text(
             continue
         top = stack[-1] if stack else ""
         if top == "'":
+            out.append(ch)
+            if ch == "'":
+                stack.pop()
+            word_start = False
+            i += 1
+            continue
+        if top == "$'":
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if normalize_ansi_c and nxt == "'":
+                    out.append("'\\''")
+                else:
+                    out.append(ch)
+                    out.append(nxt)
+                word_start = False
+                i += 2
+                continue
             out.append(ch)
             if ch == "'":
                 stack.pop()
@@ -323,6 +342,12 @@ def _scan_shell_text(
                 word_start = text[i + 1] == "("
                 i += 2
                 continue
+            elif ch == "$" and i + 1 < n and text[i + 1] == "'":
+                stack.append("$'")
+                out.append("'" if normalize_ansi_c else "$'")
+                word_start = False
+                i += 2
+                continue
             elif ch == '"':
                 stack.append('"')
             elif ch == "'":
@@ -342,6 +367,12 @@ def _scan_shell_text(
             out.append(ch)
             out.append(text[i + 1])
             word_start = text[i + 1] == "("
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            stack.append("$'")
+            out.append("'" if normalize_ansi_c else "$'")
+            word_start = False
             i += 2
             continue
         if ch == ")" and top == "$(":
@@ -374,10 +405,12 @@ def _scan_shell_text(
     return "".join(out), stack, in_backtick
 
 
-def _join_line_continuations(text: str, *, drop_comments: bool = True) -> str:
+def _join_line_continuations(
+    text: str, *, drop_comments: bool = True, normalize_ansi_c: bool = False
+) -> str:
     """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
     parameter expansions (``${...}``), and escaped characters (#5812)."""
-    return _scan_shell_text(text, drop_comments=drop_comments)[0]
+    return _scan_shell_text(text, drop_comments=drop_comments, normalize_ansi_c=normalize_ansi_c)[0]
 
 
 def _join_line_continuations_legacy(text: str) -> str:
@@ -458,17 +491,19 @@ def _drop_heredocs(command: str) -> str:
 
 
 def pipelines(
-    command: str, *, _hash_comments: bool = False
+    command: str, *, _hash_comments: bool = False, _raw_heredocs: bool = True
 ) -> list[tuple[list[str], str, list[str]]]:
     """Each simple command's words, the separator that follows it ("" at the end) and the files it
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    without_hd = _drop_heredocs(command)
+    without_hd = (
+        drop_heredocs(command) if (_hash_comments and _raw_heredocs) else _drop_heredocs(command)
+    )
     text = (
         _join_line_continuations_legacy(without_hd)
         if _hash_comments
-        else _join_line_continuations(without_hd, drop_comments=True)
+        else _join_line_continuations(without_hd, drop_comments=True, normalize_ansi_c=True)
     )
     text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
@@ -1884,10 +1919,11 @@ def judge(
     cwd: str | None = None,
     *,
     _legacy_comments: bool = False,
+    _raw_heredocs: bool = True,
 ) -> str | None:
     """The reason ``command`` is refused, else None. ``tainted``: names assigned from a secret
     variable by an outer command line."""
-    items = pipelines(command, _hash_comments=_legacy_comments)
+    items = pipelines(command, _hash_comments=_legacy_comments, _raw_heredocs=_raw_heredocs)
     orig_tainted = tainted
     inline_files = inline_heredoc_files(command, cwd)
     cur_path: Path | None = Path(cwd) if cwd else Path.cwd()
@@ -1960,10 +1996,22 @@ def judge(
         ):
             return why
     if not _legacy_comments and "#" in command:
-        try:
-            return judge(command, depth, orig_tainted, cwd, _legacy_comments=True)
-        except ValueError:
-            return None
+        for raw_hd in (True, False):
+            if not raw_hd and drop_heredocs(command) == _drop_heredocs(command):
+                break
+            try:
+                why = judge(
+                    command,
+                    depth,
+                    orig_tainted,
+                    cwd,
+                    _legacy_comments=True,
+                    _raw_heredocs=raw_hd,
+                )
+            except ValueError:
+                continue
+            if why:
+                return why
     return None
 
 

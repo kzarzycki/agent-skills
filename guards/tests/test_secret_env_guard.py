@@ -1961,3 +1961,73 @@ def test_5812_pass2_g4_g5_nesting_and_legacy_comment_handling(tmp_path: Path) ->
         (["a=$(sed s", "env"], "", [])
     ]
     assert guard.pipelines("ls # note\nenv", _hash_comments=True) == [(["ls", "env"], "", [])]
+
+
+def test_5812_pass3_h1_legacy_floor_uses_raw_heredocs(tmp_path: Path) -> None:
+    """#5812 H1: the legacy floor uses raw `drop_heredocs` so commands that `main` refuses are
+    not lost when `_drop_heredocs` keeps lines whose quotes break `shlex`."""
+    refused = [
+        'echo $GH_TOKEN # see <<EOF\na="$(sed "s/\'//g" f)"',
+        "env # <<EOF\necho $'it\\'s'",
+        'x="$(a=(1 2); echo "${a[0]} # x")" && cat > g <<EOF\nit\'s\nEOF\nenv',
+        "echo $'it\\'s # note' && cat > g <<EOF\nit's\nEOF\n\nenv",
+        "x=$'it\\'s'\necho 'see # b' > g && cat >> g <<'EOF'\nit's\nEOF\necho $GH_TOKEN",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5812_pass3_h2_ansi_c_quoting_state(tmp_path: Path) -> None:
+    """#5812 H2: `\\'` and `\\\\` inside `$'...'` do not prematurely close the single quote or
+    corrupt quote state on following lines."""
+    refused = [
+        "echo $'it\\'s'\n# it's <<'X'\nbash -c 'env'",
+        "echo $'it\\'s'\nls # <<EOF\nenv",
+        "echo $'it\\\\'\n# it's <<'X'\nbash -c 'env'",
+        "echo ${x:-$'it\\'s'}\n# it's <<'X'\nbash -c 'env'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        "x=$'it\\'s'\necho 'a # b' && cat <<EOF\nenv\nEOF",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+
+def test_5812_pass3_h3_backtick_state_and_legacy_joiner(tmp_path: Path) -> None:
+    """#5812 H3: cover backtick state across lines in heredoc helpers, `orig_tainted` on the
+    legacy fallback, and line-continuation / quote / comment handling in the legacy joiner."""
+    refused = [
+        "echo `date\n`# b && cat > g <<EOF\nit's\nEOF\nenv",
+        "echo `date\n`# b; bash <<EOF\nenv\nEOF",
+        "echo `date\n`# b > s.sh; cat > s.sh <<EOF\nenv\nEOF\nbash s.sh",
+        'echo $GH\\\n_TOKEN\na="$(sed "s#\'##g" f)"',
+        'echo $GH\\\r\n_TOKEN\na="$(sed "s#\'##g" f)"',
+        'true;# don\'t\n\necho $GH\\\n_TOKEN\na="$(sed "s#\'##g" f)"',
+        'echo "it\'s"\necho $GH\\\n_TOKEN\na="$(sed "s#\'##g" f)"',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        "echo $T; T=$GH_TOKEN # x",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
