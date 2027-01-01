@@ -104,6 +104,10 @@ def _run_hygiene_report_json(
     return json.loads(res.stdout)
 
 
+RELAY_DELIVERED_EXITS = frozenset({0, 5, 7})
+RELAY_OFFLINE_EXIT = 8
+
+
 def _relay_message(
     omnigent_script: Path | None,
     session_id: str,
@@ -111,28 +115,49 @@ def _relay_message(
     *,
     dry_run: bool = False,
     runner: Any = subprocess.run,
-) -> bool:
+) -> str:
+    """Relay a message via `omnigent_agent.py relay` and classify its exit code (#5781).
+
+    Exit 0 (delivered), 5 (queued behind a prompt), and 7 (posted, confirmation read failed)
+    mean the session is live and received/queued the message (`"messaged"`).
+    Exit 8 means the session's host is offline (`"retry_later"` — do NOT restart).
+    Exit 4 (or any other non-zero exit) means the session is gone (`"gone"`).
+    """
     if dry_run:
-        return True
+        return "messaged"
     if omnigent_script is None:
         print(
             f"wake_teams.py: cannot relay to {session_id}; omnigent_agent.py not found",
             file=sys.stderr,
         )
-        return False
+        return "gone"
     res = runner(
         [sys.executable, "-B", str(omnigent_script), "relay", session_id, message],
         capture_output=True,
         text=True,
         check=False,
     )
-    if res.returncode != 0:
+    if res.returncode in RELAY_DELIVERED_EXITS:
+        if res.returncode in (5, 7):
+            note = "queued behind prompt" if res.returncode == 5 else "posted, unconfirmed"
+            print(
+                f"wake_teams.py: relay to {session_id} exited {res.returncode} ({note}); "
+                "treating session as live",
+                file=sys.stderr,
+            )
+        return "messaged"
+    if res.returncode == RELAY_OFFLINE_EXIT:
         print(
-            f"wake_teams.py: relay to {session_id} failed (exit {res.returncode}): {res.stderr.strip()}",
+            f"wake_teams.py: relay to {session_id} exited {RELAY_OFFLINE_EXIT} (host offline); "
+            "retry later without restarting",
             file=sys.stderr,
         )
-        return False
-    return True
+        return "retry_later"
+    print(
+        f"wake_teams.py: relay to {session_id} failed (exit {res.returncode}): {res.stderr.strip()}",
+        file=sys.stderr,
+    )
+    return "gone"
 
 
 def _build_restart_prompt(
@@ -192,19 +217,22 @@ def dispatch_from_report(
     def resolve_session(team: str) -> str | None:
         return norm_sessions.get(team.strip().lower())
 
-    def send_message(session_id: str, message: str) -> bool:
+    def send_message(session_id: str, message: str) -> str:
         return _relay_message(omnigent_script, session_id, message, dry_run=dry_run, runner=runner)
 
-    def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> None:
+    def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> bool:
         prompt = _build_restart_prompt(team, issue_numbers, message, repo=repo)
-        if cos_session:
-            _relay_message(omnigent_script, cos_session, prompt, dry_run=dry_run, runner=runner)
-        else:
+        if not cos_session:
             print(
                 f"wake_teams.py: restart requested for `{team}` "
                 f"({', '.join(f'#{n}' for n in issue_numbers)}); no --cos-session configured",
                 file=sys.stderr,
             )
+            return False
+        status = _relay_message(
+            omnigent_script, cos_session, prompt, dry_run=dry_run, runner=runner
+        )
+        return status == "messaged"
 
     return hr.dispatch_wakes(
         records,
@@ -270,19 +298,27 @@ def main(argv: list[str]) -> int:
         repo=args.repo,
         dry_run=args.dry_run,
     )
+    failed = any(r.action in ("restart_failed", "retry_later") for r in results)
 
     if args.as_json:
         print(json.dumps([asdict(r) for r in results], indent=2))
-        return 0
+        return 1 if failed else 0
 
     if not results:
         print("No team wakes needed (all owned Goals/Promises are green).")
         return 0
     for res in results:
         issues_str = ", ".join(f"#{n}" for n in res.issue_numbers)
-        target = f" -> session {res.session_id}" if res.session_id else " -> coordinator restart"
+        if res.action == "retry_later":
+            target = f" -> session {res.session_id} (host offline; retry later)"
+        elif res.action == "restart_failed":
+            target = " -> coordinator restart FAILED"
+        elif res.session_id:
+            target = f" -> session {res.session_id}"
+        else:
+            target = " -> coordinator restart"
         print(f"- team `{res.team}` ({issues_str}): {res.action}{target}")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

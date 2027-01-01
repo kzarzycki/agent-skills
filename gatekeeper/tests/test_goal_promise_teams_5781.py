@@ -542,7 +542,7 @@ def test_cli_wake_executes_real_sender_and_restart_hooks(
 
 
 def test_workflows_wire_measurements_file() -> None:
-    # F2: both repo workflow and pack template wire --measurements when present
+    # F2 & F15: both repo workflow and pack template wire --measurements and --wake
     root = Path(__file__).resolve().parents[2]
     for rel in (
         ".github/workflows/hygiene-report.yml",
@@ -550,4 +550,231 @@ def test_workflows_wire_measurements_file() -> None:
     ):
         text = (root / rel).read_text(encoding="utf-8")
         assert "--measurements" in text, f"{rel} must pass --measurements when present"
+        assert "--wake" in text, f"{rel} must pass --wake"
         assert ".agents/hygiene-measurements.json" in text
+
+
+@pytest.mark.parametrize(
+    "limit_text,value",
+    [
+        ("not less than 99.5%", 80.0),
+        ("never below 99.5%", 80.0),
+        ("does not drop below 99.5%", 80.0),
+        ("not more than 200ms", 250.0),
+        ("must not go above 200ms", 250.0),
+        ("can't go above 200ms", 250.0),
+        (">= 10k", 5000.0),
+        ("<= 5M", 10.0),
+        ("<= 1e-3", 0.5),
+        (">= 99,5%", 99.2),
+        ("< 1/1000", 0.5),
+        ("<!-- e.g. <= 200ms -->", 50.0),
+    ],
+)
+def test_negated_scaled_and_comment_limits_never_classify_green(
+    limit_text: str, value: float
+) -> None:
+    # F3: negated, scaled, scientific, fractional, comma-decimal, or comment-only limits fail closed
+    assert hr.parse_threshold(limit_text) is None
+    charter = hr.parse_goal_charter(
+        _promise_issue(limit_line=f"Limit: {limit_text}", near_line=""), "promise"
+    )
+    state, _ = hr.classify_measurement(
+        charter, {"value": value, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert state == "unknown"
+
+
+@pytest.mark.parametrize(
+    "limit_text",
+    [
+        "p95 <= 200ms over 7 days",
+        "<= 200ms (p95, over 30d)",
+        "**<= 200ms**",
+        "`<= 200ms`",
+    ],
+)
+def test_symbol_operator_wins_over_time_window_and_markdown(limit_text: str) -> None:
+    # F19: symbol operator takes precedence over trailing word operators like `over 7 days`
+    assert hr.parse_threshold(limit_text) == ("<=", 200.0)
+    charter = hr.parse_goal_charter(
+        _promise_issue(limit_line=f"Limit: {limit_text}", near_line=""), "promise"
+    )
+    green_state, _ = hr.classify_measurement(
+        charter, {"value": 120.0, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    red_state, _ = hr.classify_measurement(
+        charter, {"value": 250.0, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert green_state == "green"
+    assert red_state == "red"
+
+
+def test_goal_from_documented_template_evaluates_measure_threshold() -> None:
+    # F14: Goal written from the documented template (Measure + End, no Limit) evaluates cleanly
+    goal = {
+        "number": 9,
+        "title": "G",
+        "state": "OPEN",
+        "updated_at": FRESH_TS,
+        "labels": ["kind:goal"],
+        "body": (
+            "- **Owner team:** `alpha`\n"
+            "- **Outcome:** grow weekly usage\n"
+            "- **Measure:** weekly active users >= 1000, from the production probe\n"
+            "- **End:** measure met\n"
+            "- **Decision boundary:** local\n"
+        ),
+    }
+    charter = hr.parse_goal_charter(goal, "goal")
+    state_ok, reason_ok = hr.classify_measurement(
+        charter, {"value": 1200, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert (state_ok, reason_ok) == ("green", "value 1200 within limit >= 1000")
+
+    state_red, _ = hr.classify_measurement(
+        charter, {"value": 800, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert state_red == "red"
+
+
+def test_heading_owner_ignores_trailing_note_line() -> None:
+    # F18: single-value heading fields take only the first non-empty line
+    issue = _promise_issue(owner_line="## Owner team\nalpha\n\nSee the roster for members.")
+    assert hr.parse_goal_charter(issue, "promise").owner == "alpha"
+
+
+def test_huge_ints_ambiguous_near_bool_flags_skew_and_non_object_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F17 + F21 survivors: huge ints, ambiguous near-limit, non-bool flags, 5-min skew, list JSON
+    charter = hr.parse_goal_charter(_promise_issue(), "promise")
+    for reading, substr in (
+        ({"value": 10**400, "measured_at": FRESH_TS, "real": True}, "missing"),
+        (
+            {"value": 10, "measured_at": FRESH_TS, "real": True, "freshness_hours": 10**400},
+            "invalid",
+        ),
+        ({"value": 10, "measured_at": FRESH_TS, "real": True, "freshness_hours": 0}, "invalid"),
+        ({"value": 10, "measured_at": FRESH_TS, "real": True, "freshness_hours": "24h"}, "invalid"),
+        ({"value": 10, "measured_at": FRESH_TS, "real": True, "ok": "true"}, "boolean"),
+        (
+            {"value": 10, "measured_at": FRESH_TS, "real": True, "check_missing": "false"},
+            "boolean",
+        ),
+        # 10 minutes in future (> 300s skew) -> unknown (kills f4-skew)
+        ({"value": 10, "measured_at": "2027-01-15T12:10:00Z", "real": True}, "future"),
+    ):
+        state, reason = hr.classify_measurement(charter, reading, now=NOW)
+        assert state == "unknown"
+        assert substr in reason.lower()
+
+    # 4 minutes in future (within 300s skew) -> green
+    skew_ok, _ = hr.classify_measurement(
+        charter, {"value": 10, "measured_at": "2027-01-15T12:04:00Z", "real": True}, now=NOW
+    )
+    assert skew_ok == "green"
+
+    # Ambiguous Near-limit with two numbers -> None (kills f3-ambiguous-near)
+    assert hr.parse_threshold("100 to 160ms", default_op="<=") is None
+
+    # Non-object JSON measurements file -> unknown without crash (kills f6-non-object)
+    list_file = tmp_path / "list.json"
+    list_file.write_text("[1, 2, 3]", encoding="utf-8")
+    issues = [_promise_issue(1, owner_line="Owner team: alpha")]
+    monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
+    monkeypatch.setattr(hr, "fetch_snapshot", lambda: (issues, []))
+    rc = hr.main(["--json", "--now", "2027-01-15T12:00:00Z", "--measurements", str(list_file)])
+    assert rc == 0
+    assert (
+        json.loads(capsys.readouterr().out)["goal_governance"][0]["measurement_state"] == "unknown"
+    )
+
+
+def test_policy_config_measurements_and_wake_gate_and_failure_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F15, F16, and F21 survivors: config measurements_file, default file, config wake_command +
+    # team_sessions only under --wake, failing wake_cmd -> restart, missing/failing restart -> exit 1
+    mpath = tmp_path / "custom-m.json"
+    mpath.write_text(
+        json.dumps({"101": {"value": 100, "measured_at": FRESH_TS, "real": True}}),
+        encoding="utf-8",
+    )
+    issues = [_promise_issue(101, owner_line="Owner team: alpha")]
+    monkeypatch.setattr(hr, "fetch_snapshot", lambda: (issues, []))
+
+    # Kills f2-config-file: reads cfg["measurements_file"] without --measurements
+    cfg_m = {**approvals.HYGIENE_DEFAULTS, "measurements_file": str(mpath)}
+    monkeypatch.setattr(hr, "load_settings", lambda: cfg_m)
+    assert hr.main(["--json", "--now", "2027-01-15T12:00:00Z"]) == 0
+    assert json.loads(capsys.readouterr().out)["goal_governance"][0]["measurement_state"] == "green"
+
+    # Kills f2-default-file: reads .agents/hygiene-measurements.json from cwd
+    default_dir = tmp_path / ".agents"
+    default_dir.mkdir()
+    (default_dir / "hygiene-measurements.json").write_text(
+        json.dumps({"101": {"value": 100, "measured_at": FRESH_TS, "real": True}}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
+    assert hr.main(["--json", "--now", "2027-01-15T12:00:00Z"]) == 0
+    assert json.loads(capsys.readouterr().out)["goal_governance"][0]["measurement_state"] == "green"
+
+    # F15: wake_command in policy does NOT send on --json or --json --wake-plan without --wake
+    wake_log = tmp_path / "wake.log"
+    wake_script = tmp_path / "wake.py"
+    wake_script.write_text(
+        f"import json, sys\nopen({str(wake_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    sessions_file = tmp_path / "sessions.json"
+    sessions_file.write_text(json.dumps({"beta": "sess-beta"}), encoding="utf-8")
+    red_m = tmp_path / "red.json"
+    red_m.write_text(
+        json.dumps({"102": {"value": 250, "measured_at": FRESH_TS, "real": True}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hr, "fetch_snapshot", lambda: ([_promise_issue(102, owner_line="Owner team: beta")], [])
+    )
+    cfg_wake = {
+        **approvals.HYGIENE_DEFAULTS,
+        "wake_command": f"{sys.executable} {wake_script}",
+        "team_sessions": str(sessions_file),
+    }
+    monkeypatch.setattr(hr, "load_settings", lambda: cfg_wake)
+    assert (
+        hr.main(
+            ["--json", "--wake-plan", "--now", "2027-01-15T12:00:00Z", "--measurements", str(red_m)]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert not wake_log.exists()
+
+    # With --wake, uses policy wake_command and team_sessions (kills f1-config-wake-cmd & f1-config-sessions)
+    assert (
+        hr.main(["--json", "--wake", "--now", "2027-01-15T12:00:00Z", "--measurements", str(red_m)])
+        == 0
+    )
+    out_wake = json.loads(capsys.readouterr().out)
+    assert out_wake["wake_results"][0]["action"] == "messaged"
+    assert len(wake_log.read_text(encoding="utf-8").splitlines()) == 1
+
+    # Failing wake_cmd triggers restart_cmd (kills f1-wake-exit-code); missing restart_cmd fails loudly (F16)
+    fail_wake = tmp_path / "fail_wake.py"
+    fail_wake.write_text("import sys\nsys.exit(4)\n", encoding="utf-8")
+    cfg_fail = {
+        **approvals.HYGIENE_DEFAULTS,
+        "wake_command": f"{sys.executable} {fail_wake}",
+        "team_sessions": str(sessions_file),
+    }
+    monkeypatch.setattr(hr, "load_settings", lambda: cfg_fail)
+    rc_no_restart = hr.main(
+        ["--json", "--wake", "--now", "2027-01-15T12:00:00Z", "--measurements", str(red_m)]
+    )
+    assert rc_no_restart == 1
+    out_fail = json.loads(capsys.readouterr().out)
+    assert out_fail["wake_results"][0]["action"] == "restart_failed"

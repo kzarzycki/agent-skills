@@ -41,8 +41,8 @@ jobs:
           MEASUREMENTS_FILE: ${{ inputs.measurements_file || '.agents/hygiene-measurements.json' }}
         run: |
           if [ -n "$MEASUREMENTS_FILE" ] && [ -f "$MEASUREMENTS_FILE" ]; then
-            uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --out hygiene-report.md --measurements "$MEASUREMENTS_FILE"
+            uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --out hygiene-report.md --wake --measurements "$MEASUREMENTS_FILE"
           else
-            uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --out hygiene-report.md
+            uv run gatekeeper/skills/gatekeeper/scripts/hygiene_report.py --out hygiene-report.md --wake
           fi
           cat hygiene-report.md >> "$GITHUB_STEP_SUMMARY"

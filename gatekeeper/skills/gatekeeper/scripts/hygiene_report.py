@@ -328,7 +328,7 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
     return bool(_EXEMPT_STALE_TEXT_RE.search(text))
 
 
-def _extract_field_value(body: str, keys_pattern: str) -> str | None:
+def _extract_field_value(body: str, keys_pattern: str, *, multiline: bool = True) -> str | None:
     """Return the first non-empty value for a field written inline, on the next line, under a heading, or in a table."""
     inline_re = re.compile(
         rf"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
@@ -357,6 +357,8 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
                 if _HEADING_LINE_RE.match(nxt) or _KNOWN_FIELD_LINE_RE.match(nxt):
                     break
                 collected.append(nxt.strip())
+                if not multiline:
+                    break
             if collected:
                 return "\n".join(collected)
         elif label_only_re.match(line):
@@ -371,6 +373,8 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
                 ):
                     break
                 collected.append(nxt.strip())
+                if not multiline:
+                    break
             if collected:
                 return "\n".join(collected)
     return None
@@ -422,7 +426,8 @@ def _goal_kind(issue: dict[str, Any], configured_goals: set[int]) -> str | None:
 def _normalize_owner(raw: str | None) -> str | None:
     if not raw:
         return None
-    cleaned = raw.strip().strip("`'\"*_").strip()
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    cleaned = first_line.strip("`'\"*_").strip()
     if cleaned.startswith("@"):
         cleaned = cleaned[1:].strip()
     if cleaned.lower().startswith("team:"):
@@ -480,35 +485,139 @@ _OP_MAP: dict[str, str] = {
     "more than": ">",
     "greater than": ">",
 }
+_SYMBOL_OPS = frozenset({"<=", ">=", "≤", "≥", "<", ">"})
+_NEGATION_BEFORE_OP_RE = re.compile(r"(?i)(?:\b(?:not|never|cannot|nor|neither)\b|n't\b)")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_ALLOWED_ATTACHED_UNITS = frozenset(
+    {
+        "%",
+        "ms",
+        "us",
+        "µs",
+        "ns",
+        "s",
+        "sec",
+        "secs",
+        "second",
+        "seconds",
+        "m",
+        "min",
+        "mins",
+        "minute",
+        "minutes",
+        "h",
+        "hr",
+        "hrs",
+        "hour",
+        "hours",
+        "d",
+        "day",
+        "days",
+    }
+)
+_BAD_NUM_TAIL_RE = re.compile(r"^(?:,\d|/|\.\d|[eE][+-]?\d)")
+_ATTACHED_UNIT_RE = re.compile(r"^([A-Za-z%µ]+)")
+
+
+def _has_valid_num_suffix(text: str, end_pos: int) -> bool:
+    """Reject scaled/scientific/fractional/comma-decimal suffixes that would mis-evaluate."""
+    tail = text[end_pos:]
+    if not tail:
+        return True
+    if _BAD_NUM_TAIL_RE.match(tail):
+        return False
+    unit_match = _ATTACHED_UNIT_RE.match(tail)
+    if unit_match:
+        unit = unit_match.group(1)
+        if unit not in _ALLOWED_ATTACHED_UNITS:
+            return False
+        after_unit = tail[unit_match.end() :]
+        return not (after_unit and re.match(r"^[A-Za-z0-9_/]", after_unit))
+    return not tail[0].isalnum()
+
+
+def _has_negation_before(text: str, start_pos: int) -> bool:
+    """Return True when a negation word (`not`, `never`, `n't`) precedes the operator in its clause."""
+    prefix = text[:start_pos]
+    clause_break = max(
+        prefix.rfind(","),
+        prefix.rfind(";"),
+        prefix.rfind("\n"),
+        prefix.rfind("("),
+        prefix.rfind(")"),
+    )
+    clause = prefix[clause_break + 1 :]
+    return bool(_NEGATION_BEFORE_OP_RE.search(clause))
+
+
+def _to_finite_float(raw: Any) -> float | None:
+    """Convert a JSON int/float to a finite float without raising OverflowError on huge ints."""
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        val = float(raw)
+    except (OverflowError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
 
 
 def parse_threshold(text: str | None, *, default_op: str | None = None) -> tuple[str, float] | None:
     """Extract `(comparator, numeric_value)` from a Limit or Near-limit field string.
 
     Requires an explicit comparison operator unless `default_op` is supplied (for Near-limit).
-    Returns None when no candidate or multiple ambiguous candidates are present.
+    Returns None when no candidate, negated wording, unknown unit/scaling suffix, or multiple
+    ambiguous candidates are present. Symbol operators take precedence over trailing word
+    operators (e.g. `p95 <= 200ms over 7 days`).
     """
     if not text:
         return None
+    cleaned = _HTML_COMMENT_RE.sub(" ", text)
+    if not cleaned.strip():
+        return None
 
-    candidates: list[tuple[int, int, str, str]] = []
-    for match in _PREFIX_THRESHOLD_RE.finditer(text):
+    # Each candidate: (start, end, op, num_str, num_end, is_symbol)
+    candidates: list[tuple[int, int, str, str, int, bool]] = []
+    for match in _PREFIX_THRESHOLD_RE.finditer(cleaned):
         raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
         op = _OP_MAP.get(raw_op)
         if op:
-            candidates.append((match.start(), match.end(), op, match.group("num")))
-    for match in _POSTFIX_THRESHOLD_RE.finditer(text):
-        if any(not (match.end() <= s or match.start() >= e) for s, e, _, _ in candidates):
+            candidates.append(
+                (
+                    match.start(),
+                    match.end(),
+                    op,
+                    match.group("num"),
+                    match.end("num"),
+                    raw_op in _SYMBOL_OPS,
+                )
+            )
+    for match in _POSTFIX_THRESHOLD_RE.finditer(cleaned):
+        if any(not (match.end() <= s or match.start() >= e) for s, e, *_ in candidates):
             continue
         raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
         op = _OP_MAP.get(raw_op)
         if op:
-            candidates.append((match.start(), match.end(), op, match.group("num")))
+            candidates.append(
+                (
+                    match.start(),
+                    match.end(),
+                    op,
+                    match.group("num"),
+                    match.end("num"),
+                    False,
+                )
+            )
 
     if candidates:
-        if len(candidates) != 1:
+        symbol_candidates = [c for c in candidates if c[5]]
+        active = symbol_candidates if symbol_candidates else candidates
+        if len(active) != 1:
             return None
-        _, _, op, num_str = candidates[0]
+        start_pos, _, op, num_str, num_end, _ = active[0]
+        if _has_negation_before(cleaned, start_pos):
+            return None
+        if not _has_valid_num_suffix(cleaned, num_end):
+            return None
         try:
             val = float(num_str.replace(",", ""))
         except ValueError:
@@ -518,8 +627,10 @@ def parse_threshold(text: str | None, *, default_op: str | None = None) -> tuple
     if default_op is None:
         return None
 
-    nums = list(_STANDALONE_NUM_RE.finditer(text))
+    nums = list(_STANDALONE_NUM_RE.finditer(cleaned))
     if len(nums) != 1:
+        return None
+    if not _has_valid_num_suffix(cleaned, nums[0].end("num")):
         return None
     try:
         val = float(nums[0].group("num").replace(",", ""))
@@ -533,7 +644,7 @@ def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
     body = str(issue.get("body") or "")
     owner = _normalize_owner(str(issue.get("owner") or ""))
     if owner is None:
-        owner = _normalize_owner(_extract_field_value(body, _OWNER_TEAM_KEYS))
+        owner = _normalize_owner(_extract_field_value(body, _OWNER_TEAM_KEYS, multiline=False))
     if owner is None:
         for lbl in sorted(_labels_lower(issue)):
             if lbl.startswith("team:"):
@@ -541,7 +652,7 @@ def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
                 if owner is not None:
                     break
 
-    ratchet_raw = _extract_field_value(body, _RATCHET_KEYS)
+    ratchet_raw = _extract_field_value(body, _RATCHET_KEYS, multiline=False)
     ratchet_state: str | None = None
     if ratchet_raw:
         first_word = ratchet_raw.strip().strip("`'\"").split()[0].lower().rstrip(".,;:")
@@ -561,7 +672,9 @@ def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
         near_limit=_extract_field_value(body, _NEAR_LIMIT_KEYS),
         autonomous_scope=_extract_field_value(body, _AUTONOMOUS_SCOPE_KEYS),
         ratchet_state=ratchet_state,
-        freshness_hours=parse_freshness_hours(_extract_field_value(body, _FRESHNESS_KEYS)),
+        freshness_hours=parse_freshness_hours(
+            _extract_field_value(body, _FRESHNESS_KEYS, multiline=False)
+        ),
     )
 
 
@@ -605,15 +718,9 @@ def classify_measurement(
     if real is not True:
         return "unknown", "unproven measurement (missing real: true provenance)"
 
-    raw_val = reading.get("value")
-    if (
-        raw_val is None
-        or isinstance(raw_val, bool)
-        or not isinstance(raw_val, (int, float))
-        or not math.isfinite(float(raw_val))
-    ):
+    val = _to_finite_float(reading.get("value"))
+    if val is None:
         return "unknown", "missing measurement value"
-    val = float(raw_val)
 
     measured_at = _parse_iso(str(reading.get("measured_at") or ""))
     if measured_at is None:
@@ -628,15 +735,9 @@ def classify_measurement(
     )
     freshness_h = max_freshness_h
     if "freshness_hours" in reading and reading["freshness_hours"] is not None:
-        raw_fresh = reading["freshness_hours"]
-        if (
-            isinstance(raw_fresh, bool)
-            or not isinstance(raw_fresh, (int, float))
-            or not math.isfinite(float(raw_fresh))
-            or float(raw_fresh) <= 0
-        ):
+        reading_fresh = _to_finite_float(reading["freshness_hours"])
+        if reading_fresh is None or reading_fresh <= 0:
             return "unknown", "invalid reading freshness_hours"
-        reading_fresh = float(raw_fresh)
         if reading_fresh > max_freshness_h:
             return (
                 "unknown",
@@ -648,7 +749,10 @@ def classify_measurement(
     if age_hours > freshness_h:
         return "unknown", f"stale measurement ({age_hours:.1f}h > {freshness_h:g}h)"
 
-    limit_parsed = parse_threshold(charter.limit)
+    threshold_text = charter.limit
+    if threshold_text is None and charter.kind == "goal":
+        threshold_text = charter.measure
+    limit_parsed = parse_threshold(threshold_text)
     if limit_parsed is None:
         return "unknown", "no parseable limit threshold on issue"
     limit_op, limit_val = limit_parsed
@@ -774,19 +878,23 @@ def dispatch_wakes(
     records: Sequence[GoalGovernanceRecord],
     *,
     resolve_session: Callable[[str], str | None],
-    send_message: Callable[[str, str], bool],
-    request_restart: Callable[[str, tuple[int, ...], str], None],
+    send_message: Callable[[str, str], bool | str],
+    request_restart: Callable[[str, tuple[int, ...], str], bool | None],
 ) -> list[WakeResult]:
     """Send one wake message to each owning team on red/near-limit/unknown, or trigger restart.
 
-    When the team's session is gone (`resolve_session` returns None or `send_message` returns
-    False), hands off to `request_restart` so the coordinator starts a fresh session from the
-    Goal/Promise issue alone.
+    `send_message` returns True / `"messaged"` when delivered (or queued for a live session),
+    `"retry_later"` when the host is offline (do NOT restart a live session), or False / `"gone"`
+    when the session is gone. Only a missing or gone session hands off to `request_restart`;
+    if `request_restart` returns False, the outcome is recorded as `"restart_failed"`.
     """
     results: list[WakeResult] = []
     for action in plan_wakes(records):
         session_id = resolve_session(action.team)
-        if session_id and send_message(session_id, action.message):
+        status: bool | str = False
+        if session_id:
+            status = send_message(session_id, action.message)
+        if status is True or status == "messaged":
             results.append(
                 WakeResult(
                     team=action.team,
@@ -797,14 +905,25 @@ def dispatch_wakes(
                     message=action.message,
                 )
             )
-        else:
-            request_restart(action.team, action.issue_numbers, action.message)
+        elif status == "retry_later":
             results.append(
                 WakeResult(
                     team=action.team,
                     issue_numbers=action.issue_numbers,
                     states=action.states,
-                    action="restart_requested",
+                    action="retry_later",
+                    session_id=session_id,
+                    message=action.message,
+                )
+            )
+        else:
+            restart_ok = request_restart(action.team, action.issue_numbers, action.message)
+            results.append(
+                WakeResult(
+                    team=action.team,
+                    issue_numbers=action.issue_numbers,
+                    states=action.states,
+                    action="restart_failed" if restart_ok is False else "restart_requested",
                     session_id=None,
                     message=action.message,
                 )
@@ -1557,7 +1676,7 @@ def _build_wake_callbacks(
 ) -> tuple[
     Callable[[str], str | None],
     Callable[[str, str], bool],
-    Callable[[str, tuple[int, ...], str], None],
+    Callable[[str, tuple[int, ...], str], bool],
 ]:
     normalized_sessions = {k.strip().lower(): v for k, v in sessions.items()}
 
@@ -1590,7 +1709,7 @@ def _build_wake_callbacks(
             return False
         return True
 
-    def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> None:
+    def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> bool:
         issues_csv = ",".join(str(n) for n in issue_numbers)
         if not restart_cmd:
             print(
@@ -1598,7 +1717,7 @@ def _build_wake_callbacks(
                 "no --restart-cmd configured",
                 file=sys.stderr,
             )
-            return
+            return False
         argv = [*shlex.split(restart_cmd), team, issues_csv, message]
         env = {
             **os.environ,
@@ -1610,12 +1729,14 @@ def _build_wake_callbacks(
             res = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
         except OSError as exc:
             print(f"hygiene_report.py: restart command failed to start: {exc}", file=sys.stderr)
-            return
+            return False
         if res.returncode != 0:
             print(
                 f"hygiene_report.py: restart command exited {res.returncode}: {res.stderr.strip()}",
                 file=sys.stderr,
             )
+            return False
+        return True
 
     return resolve_session, send_message, request_restart
 
@@ -1698,7 +1819,7 @@ def main(argv: list[str]) -> int:
     restart_cmd = args.restart_cmd or cfg.get("restart_command")
     sessions_raw = args.team_sessions or cfg.get("team_sessions")
     sessions_path = Path(sessions_raw) if sessions_raw else None
-    should_dispatch = args.wake or bool(wake_cmd or restart_cmd)
+    should_dispatch = bool(args.wake and (wake_cmd or restart_cmd))
     wake_results: list[WakeResult] = []
     if should_dispatch:
         resolve_session, send_message, request_restart = _build_wake_callbacks(
@@ -1713,6 +1834,8 @@ def main(argv: list[str]) -> int:
             request_restart=request_restart,
         )
 
+    dispatch_failed = any(r.action in ("restart_failed", "retry_later") for r in wake_results)
+
     if args.as_json:
         payload = asdict(report)
         if args.wake_plan or should_dispatch:
@@ -1720,7 +1843,7 @@ def main(argv: list[str]) -> int:
         if should_dispatch:
             payload["wake_results"] = [asdict(r) for r in wake_results]
         print(json.dumps(payload, indent=2))
-        return 0
+        return 1 if dispatch_failed else 0
 
     rendered = render_markdown(report)
     target_issue = args.issue if args.issue is not None else cfg.get("report_issue")
@@ -1733,7 +1856,7 @@ def main(argv: list[str]) -> int:
             sys.stdout.write(wake.message + "\n\n")
     elif target_issue is None and args.out is None:
         sys.stdout.write(rendered)
-    return 0
+    return 1 if dispatch_failed else 0
 
 
 if __name__ == "__main__":
