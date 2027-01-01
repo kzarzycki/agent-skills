@@ -56,10 +56,15 @@ _PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turn
 _KNOWN_FIELD_KEYS = (
     rf"(?:{_GOAL_MEASURE_KEYS}|{_GOAL_END_KEYS}|{_PROMISE_LIMIT_KEYS}|{_PROMISE_MEASUREMENT_KEYS})"
 )
+_KNOWN_FIELD_LINE_RE = re.compile(
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?"
+)
 _FIELD_LABEL_LINE_RE = re.compile(
-    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
-    rf"{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
-    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:"
+    rf"(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?"
+    rf"|(?P<m>\*\*|__)[A-Za-z][A-Za-z0-9_-]*(?:[ \t]+[A-Za-z0-9_-]+){{0,4}}"
+    rf"(?:[ \t]*\([^)\n]{{1,24}}\))?(?:[ \t]*:(?P=m)|(?P=m)[ \t]*:)(?:[ \t]|$)"
+    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?[ \t]*:(?:[ \t]|$)"
     rf")"
 )
 _PROMISE_TITLE_RE = re.compile(
@@ -267,7 +272,7 @@ def _extract_field_value(body: str, keys_pattern: str) -> str | None:
             for nxt in lines[idx + 1 :]:
                 if not nxt.strip():
                     continue
-                if _HEADING_LINE_RE.match(nxt) or _FIELD_LABEL_LINE_RE.match(nxt):
+                if _HEADING_LINE_RE.match(nxt) or _KNOWN_FIELD_LINE_RE.match(nxt):
                     break
                 return nxt.strip()
         elif label_only_re.match(line):

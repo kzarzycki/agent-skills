@@ -19,6 +19,9 @@ on any violation under `--strict`, else 0.
 - **EVD-001**: the body has a `## Evidence` section with content, unless the PR's incubation or bot lane waives it.
 - **DEV-001**, a warning: the `Spec deviations:` line says `none`, or links the owner's decision on each deviation. The
   loop's `brief` refuses on the same function. A base with `spec.required: false` asks none.
+- **PAR-001**, a warning: each closing issue of the PR has a native parent issue (or is a hierarchy root: `kind:goal`,
+  `kind:promise`, `triage:inbox`, or configured under `hygiene.goals` / `hygiene.triage_inbox`), checked via
+  `hygiene_report.check_closing_issue_parent`.
 
 `--post-comment` keeps one comment whose first line is `<!-- pr-lint -->`, posted and edited as `lint-issue`'s is; it
 quotes nothing from the PR. `--json` prints `{schema_version: 1, item, door, ok, exempt, violations}`.

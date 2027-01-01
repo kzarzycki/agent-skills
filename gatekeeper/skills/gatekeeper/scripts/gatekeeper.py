@@ -3918,8 +3918,11 @@ def lint_pr(args: argparse.Namespace) -> int:
         with policy_from(pull["baseRefName"]):
             loop = project()[1]
             exempt = pr_lint_exempt(pull, loop) is not None
-            waived = {"evidence"} if exempt else text_waivers(pull, loop, write=False)
-            result = pr_text(pull, loop, waived)
+            issues = [] if exempt else closing_issues(pull)
+            waived = (
+                {"evidence"} if exempt else text_waivers(pull, loop, write=False, issues=issues)
+            )
+            result = pr_text(pull, loop, waived, issues=issues)
         item, said = args.number, f"#{args.number}"
     if args.json:
         print(json.dumps(pr_lint.payload(result, item), indent=2))
@@ -3938,11 +3941,18 @@ def lint_pr(args: argparse.Namespace) -> int:
     return 1 if refused or (args.strict and result.violations) else 0
 
 
-def text_waivers(pull: dict[str, Any], loop: str | None, *, write: bool) -> set[str]:
+def text_waivers(
+    pull: dict[str, Any],
+    loop: str | None,
+    *,
+    write: bool,
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> set[str]:
     """What the PR owes no proof of before its verifier runs (`check ready`, lint-pr): an incubating PR's waivers and its
     bot lane's. Without `write`, no approval record is written on the way."""
-    issues = adopting(closing_issues(pull), loop, record=write)
-    return incubation(pull, issues, loop)[0] | bot_waives(pull, loop)
+    loaded = list(closing_issues(pull) if issues is None else issues)
+    adopted = adopting(loaded, loop, record=write)
+    return incubation(pull, adopted, loop)[0] | bot_waives(pull, loop)
 
 
 def graduate(epic: int, pr: int) -> int:
@@ -4804,23 +4814,102 @@ def pr_lint_exempt(pull: dict[str, Any], loop: str | None) -> str | None:
     return None
 
 
-def pr_text(pull: dict[str, Any], loop: str | None, waived: set[str]) -> Any:
+_HYGIENE_MODULE: ModuleType | None = None
+
+
+def _hygiene() -> ModuleType:
+    """Load sibling `hygiene_report.py` lazily to avoid circular import at startup."""
+    global _HYGIENE_MODULE
+    if _HYGIENE_MODULE is None:
+        _HYGIENE_MODULE = sibling("hygiene_report")
+    return _HYGIENE_MODULE
+
+
+def _hygiene_issue(issue: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a gatekeeper GraphQL issue node for `hygiene_report.check_closing_issue_parent`."""
+    parent = issue.get("parent")
+    parent_number = parent.get("number") if isinstance(parent, dict) else issue.get("parent_number")
+    raw_labels = issue.get("labels")
+    if isinstance(raw_labels, dict):
+        label_list = [
+            node["name"]
+            for node in raw_labels.get("nodes") or ()
+            if isinstance(node, dict) and "name" in node
+        ]
+    elif isinstance(raw_labels, list):
+        label_list = list(raw_labels)
+    else:
+        label_list = []
+    issue_type = issue.get("issue_type")
+    if issue_type is None and isinstance(issue.get("issueType"), dict):
+        issue_type = issue["issueType"].get("name")
+    return {
+        "number": issue.get("number"),
+        "labels": label_list,
+        "issue_type": issue_type,
+        "parent_number": parent_number,
+    }
+
+
+def closing_parent_gaps(issues: Sequence[dict[str, Any]], loop: str | None) -> list[str]:
+    """One violation message per closing issue lacking a native parent (or hierarchy root), via hygiene_report."""
+    if not issues:
+        return []
+    hr = _hygiene()
+    cfg = hygiene_settings(loop)
+    inbox_label = str(cfg.get("triage_inbox_label") or "triage:inbox")
+    configured_inboxes = hr._parse_issue_numbers(cfg.get("triage_inbox") or ())
+    configured_goals = hr._parse_issue_numbers(cfg.get("goals") or ())
+    gaps: list[str] = []
+    for item in issues:
+        if not item.get("number"):
+            continue
+        msg = hr.check_closing_issue_parent(
+            _hygiene_issue(item),
+            inbox_label=inbox_label,
+            configured_inboxes=configured_inboxes,
+            configured_goals=configured_goals,
+        )
+        if msg is not None:
+            gaps.append(msg)
+    return gaps
+
+
+def pr_text(
+    pull: dict[str, Any],
+    loop: str | None,
+    waived: set[str],
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> Any:
     """pr_lint.lint on a PR as the forge port reads it, the one reading of a PR body's fields: lint-pr, `check ready`,
     `check merge` and `land` all ask here. `waived` is what the PR owes no proof of (incubation, bot_waives); a base
     whose specs need no approval (spec_exempt) has none to deviate from."""
+    exempt = pr_lint_exempt(pull, loop)
+    parent_gaps: list[str] = []
+    if exempt is None:
+        loaded = closing_issues(pull) if issues is None else issues
+        parent_gaps = closing_parent_gaps(loaded, loop)
     return pr_lint.lint(
         pull.get("body"),
-        exempt=pr_lint_exempt(pull, loop),
+        exempt=exempt,
         evidence="evidence" not in waived,
         deviations=not spec_exempt(loop),
+        parent_gaps=parent_gaps,
     )
 
 
-def pr_text_gaps(pull: dict[str, Any], loop: str | None, waived: set[str]) -> list[str]:
+def pr_text_gaps(
+    pull: dict[str, Any],
+    loop: str | None,
+    waived: set[str],
+    issues: Sequence[dict[str, Any]] | None = None,
+) -> list[str]:
     """One line per pr_text() violation that holds the PR, under the base's `pr_lint.mode`, the rest on stderr. The
     evidence is held whatever the mode or exemption, as it was before the linter."""
     refused, noted = lint_core.gated(
-        pr_text(pull, loop, waived), pr_lint_settings(loop)["mode"], always=(pr_lint.EVIDENCE,)
+        pr_text(pull, loop, waived, issues=issues),
+        pr_lint_settings(loop)["mode"],
+        always=(pr_lint.EVIDENCE,),
     )
     for violation in noted:
         print(f"PR #{pull['number']}: pr_lint {lint_core.line_of(violation)}", file=sys.stderr)
@@ -4973,7 +5062,7 @@ def proofs(
     if point != "merge":
         return found
     where = f"PR #{pull['number']}"
-    found += pr_text_gaps(pull, loop, waived)
+    found += pr_text_gaps(pull, loop, waived, issues=issues)
     if loop is not None:
         found += linked(pull, issues, loop)
     if not unowed(pull, loop, revert, waived):
@@ -10780,8 +10869,9 @@ def checked(
     if (
         point == "ready"
     ):  # the PR body alone: the author's step before the verifier, when no verdict or gate exists yet
-        waived = text_waivers(pull, loop, write=write)
-        found = pr_text_gaps(pull, loop, waived)
+        issues = closing_issues(pull)
+        waived = text_waivers(pull, loop, write=write, issues=issues)
+        found = pr_text_gaps(pull, loop, waived, issues=issues)
         found += [] if "evidence" in waived else demo_form(pull)
         print(
             "\n".join(found)

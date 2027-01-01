@@ -177,11 +177,18 @@ def test_merge_land_and_ready_ask_the_one_function(
 @pytest.fixture
 def live(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """PR #7 under a policy a test sets, on a port recording each comment posted and edited."""
-    state: dict[str, Any] = {"policy": "", "posted": [], "edited": [], "pr": pull(body=GOOD)}
+    parented = approved(1) | {"parent": {"number": 99}}
+    state: dict[str, Any] = {
+        "policy": "",
+        "posted": [],
+        "edited": [],
+        "pr": pull(body=GOOD),
+        "issues": [parented],
+    }
     monkeypatch.setattr(approvals, "project", lambda: (None, policy(state["policy"])))
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.setattr(approvals, "pull_request", lambda _n: state["pr"])
-    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: [approved(1)])
+    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: state["issues"])
 
     def post(_n: int, body: str) -> None:
         state["posted"].append(body)
@@ -288,3 +295,61 @@ def test_the_policy_block_is_checked() -> None:
     for bad in ("mode: loud", "exempt_bots: true"):
         with pytest.raises(approvals.Refused, match="pr_lint"):
             approvals.settings(policy(f"pr_lint:\n  {bad}\n"))
+
+
+def test_lint_pr_and_check_merge_check_closing_issue_parent(live, capsys) -> None:
+    # Unparented closing issue -> PAR-001 warning in lint-pr, fails --strict, printed on stderr in check merge
+    live["issues"] = [approved(42)]
+    assert approvals.main(["lint-pr", "7"]) == 0
+    out = capsys.readouterr().out
+    assert "warning PAR-001: #42 has no native parent issue" in out
+    assert "lint-pr #7: 0 error(s), 1 warning(s)" in out
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 1
+    capsys.readouterr()
+
+    # --json exposes PAR-001 warning
+    assert approvals.main(["lint-pr", "7", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert [v["rule"] for v in data["violations"]] == ["PAR-001"]
+
+    # check merge / pr_text_gaps prints PAR-001 on stderr and does not block merge
+    assert approvals.pr_text_gaps(pull(body=GOOD), policy(), set(), issues=[approved(42)]) == []
+    assert (
+        "PR #7: pr_lint warning PAR-001: #42 has no native parent issue" in capsys.readouterr().err
+    )
+
+    # Parented closing issue -> clean (even under --strict)
+    live["issues"] = [approved(42) | {"parent": {"number": 10}}]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+    assert (
+        approvals.pr_text_gaps(
+            pull(body=GOOD), policy(), set(), issues=[approved(42) | {"parent": {"number": 10}}]
+        )
+        == []
+    )
+    assert "PAR-001" not in capsys.readouterr().err
+
+
+def test_lint_pr_respects_root_labels_and_hygiene_config_for_closing_issue_parent(
+    live, capsys
+) -> None:
+    # Root labels (kind:goal, kind:promise, triage:inbox) need no parent
+    for label in ("kind:goal", "kind:promise", "triage:inbox"):
+        live["issues"] = [approved(50, label)]
+        assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+        assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Configured hygiene.goals / hygiene.triage_inbox also count as roots
+    live["policy"] = "hygiene:\n  goals: ['60']\n  triage_inbox: ['61']\n"
+    live["issues"] = [approved(60), approved(61)]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Exempt bot PR skips closing-issue parent check
+    live["policy"] = ""
+    live["issues"] = [approved(42)]
+    live["pr"] = by(pull(body=GOOD), "dependabot")
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "exempt (`dependabot` is a bot)" in capsys.readouterr().out
