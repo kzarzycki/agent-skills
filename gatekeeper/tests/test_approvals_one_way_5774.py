@@ -750,6 +750,7 @@ def test_a_pr_outside_the_loop_waits_for_the_yes_not_the_label(
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: "2026-09-01T00:00:00Z")
     forge["pull"] = change(ONE, labels=("approved:merge",))
     assert "explicit yes" in approvals.outside_holds(forge["pull"], LOOP)[0]
+    forge["pull"]["labels"]["nodes"] = []  # the yes alone is enough: no label is asked beside it
     given_by_hand(forge)
     assert approvals.outside_holds(forge["pull"], LOOP) == []
     forge["pull"]["labels"]["nodes"] = [{"name": "risk:high"}]

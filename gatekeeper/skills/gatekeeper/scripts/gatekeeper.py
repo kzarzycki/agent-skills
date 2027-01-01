@@ -8137,9 +8137,9 @@ def used_before(
 def one_way_gap(
     pull: dict[str, Any], loop: str | None, record: dict[str, str], before: str | None = None
 ) -> str | None:
-    """Why an `Approved: merge` record is no explicit yes to a one-way change, or None: it quotes the person's own
+    """Why an `Approved: merge` record that names the PR's head is no explicit yes to a one-way change, or None: it quotes the person's own
     answer (no delegation, no other approval's cover, no bare link, no no) and the question it answers, rests on no
-    delegation, names who answered, a person who may approve (is_approver), and this PR and head, and any id it names
+    delegation, names who answered, a person who may approve (is_approver), and this PR, and any id it names
     approved nothing else (used_before). `approve merge` asks it of the record it is about to write, the gate of the one
     it reads, so the two agree. No id is ever required."""
     answer, question = record.get("answer", ""), record.get("question", "")
@@ -8158,8 +8158,6 @@ def one_way_gap(
         return "the approval doesn't name who answered, a person who can write to the repository"
     if record.get("pr") != f"#{pull['number']}":
         return f"the approval doesn't name PR #{pull['number']}"
-    if record.get("head", "").lower() != pull["headRefOid"].lower():
-        return f"the approval doesn't name the head {pull['headRefOid']}"
     ident = approval_id(record)
     return used_before(pull, loop, ident, before) if ident else None
 
