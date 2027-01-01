@@ -100,17 +100,32 @@ def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
 
 
 def _is_wrapped_base64_lines(lines: list[str]) -> bool:
-    """Return True if ``lines`` look like a wrapped base64 block rather than hex digests
+    """Return True if ``lines`` contain a wrapped base64 run rather than hex digests
     (e.g. git commit SHAs) or variable-width identifiers."""
     if len(lines) < 2:
         return False
-    if all(_PURE_HEX.fullmatch(ln) for ln in lines[:-1]):
-        return False
-    if len(lines) >= 3:
-        body_lens = {len(ln) for ln in lines[1:-1]}
-        if len(body_lens) > 1 or len(lines[-1]) > len(lines[1]):
+    if len(lines) == 2:
+        if _PURE_HEX.fullmatch(lines[0]) or len(lines[1]) > len(lines[0]):
             return False
-    return _is_likely_base64("".join(lines), min_len=MIN_WRAPPED_BASE64_LEN)
+        return _is_likely_base64("".join(lines), min_len=MIN_WRAPPED_BASE64_LEN)
+    i = 0
+    n = len(lines)
+    while i < n:
+        if _PURE_HEX.fullmatch(lines[i]):
+            i += 1
+            continue
+        w = len(lines[i])
+        j = i + 1
+        while j < n and len(lines[j]) == w and not _PURE_HEX.fullmatch(lines[j]):
+            j += 1
+        if j - i >= 2:
+            end = j + 1 if j < n and len(lines[j]) <= w else j
+            if _is_likely_base64("".join(lines[i:end]), min_len=MIN_WRAPPED_BASE64_LEN):
+                return True
+            if end > j and _is_likely_base64("".join(lines[i:j]), min_len=MIN_WRAPPED_BASE64_LEN):
+                return True
+        i = j
+    return False
 
 
 def redact_text(text: str) -> tuple[str, bool]:

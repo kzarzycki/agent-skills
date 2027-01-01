@@ -273,7 +273,7 @@ def _join_line_continuations(text: str) -> str:
         if (
             not in_double
             and ch == "#"
-            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`", "<", ">")
+            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`")
         ):
             in_comment = True
             out.append(ch)
@@ -600,6 +600,7 @@ _JS_ENV_KEY_ACCESS = r"""(?:\.[A-Za-z0-9_]+|\[\s*(?:['"][A-Za-z0-9_]+['"]|[A-Za-
 # Non-Python (JS/Node, Ruby, Perl, PHP) safe in-place reductions and alias detection
 _NP_SAFE_PATTERNS = (
     re.compile(r"\bObject\.keys\(\s*process\.env\s*\)"),
+    re.compile(r"\bObject\.(?:entries|values)\(\s*process\.env\s*\)\.length\b"),
     re.compile(r"\bfor\s*\(\s*(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*\s+in\s+process\.env\s*\)"),
     re.compile(r"\bENV\.keys\b"),
     re.compile(r"\bkeys\s+%ENV\b"),
@@ -623,10 +624,16 @@ _NP_SAFE_PATTERNS = (
 _JS_SPAWN_NAMES = frozenset(
     {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"}
 )
+# Local command-runner helper names trusted by name (never `logger`, `show`, `debug`, `fmt`, etc.)
+_JS_RUNNER_HELPER_NAME = re.compile(r"^(?:run|execa?|spawn|launch|sh|cmd)(?:$|[_A-Z0-9])")
 _JS_CALL_OPEN = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\(")
 _JS_SPAWN_RECEIVER = re.compile(
     r"(?:\b(?:child_process|childProcess|cp|child|proc)|"
     r"""\brequire\s*\(\s*['"](?:node:)?child_process['"]\s*\))\s*\.\s*$"""
+)
+_JS_REGEX_PREV_CHARS = frozenset("(=:,[!&|?{};\n~+-*%^<>")
+_JS_REGEX_PREV_KEYWORDS = frozenset(
+    {"return", "case", "in", "of", "typeof", "throw", "yield", "await", "void", "delete", "new"}
 )
 _JS_KEYWORDS = frozenset(
     {
@@ -656,11 +663,13 @@ _JS_DESTRUCTURED_KEYS = re.compile(
 _JS_ENV_DICT_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}]{0,1000}\}|"
-    r"Object\.assign\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
+    r"Object\.assign\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\))"
+    r"(?=\s*(?:;|\n|$|//|/\*))"
 )
 _JS_ENV_COLLECTION_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
-    r"Object\.(?:entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\)"
+    r"Object\.(?:entries|values|fromEntries)\([^();\n]{0,200}\bprocess\.env\b[^();\n]{0,200}\)"
+    r"(?=\s*(?:;|\n|$|//|/\*))"
 )
 _JS_DESTRUCTURED_ENV_ALIAS = re.compile(
     r"\b(?:const|let|var)\s*\{[^}\n]{0,120}\benv(?:\s*:\s*([A-Za-z_$][\w$]*))?[^}\n]{0,120}\}\s*=\s*process\b"
@@ -676,9 +685,47 @@ _RUBY_DYNAMIC_ENV_FETCH = re.compile(r"""\bENV\.(?:fetch|dig)\s*\(\s*(?!['"][A-Z
 _PHP_DYNAMIC_GETENV = re.compile(r"\bgetenv\s*\(\s*\$")
 
 
+def _skip_js_regex_literal(code: str, slash_pos: int) -> int | None:
+    """If ``code[slash_pos]`` starts a JS regex literal, return the index just past its closing
+    ``/`` and flags; otherwise return ``None``."""
+    j = slash_pos - 1
+    while j >= 0 and code[j] in " \t\r":
+        j -= 1
+    if j >= 0 and code[j] not in _JS_REGEX_PREV_CHARS:
+        k = j
+        while k >= 0 and (code[k].isalnum() or code[k] in "_$"):
+            k -= 1
+        if code[k + 1 : j + 1] not in _JS_REGEX_PREV_KEYWORDS:
+            return None
+    n = len(code)
+    k = slash_pos + 1
+    in_class = False
+    rx_esc = False
+    while k < n:
+        c = code[k]
+        if c == "\n":
+            return None
+        if rx_esc:
+            rx_esc = False
+        elif c == "\\":
+            rx_esc = True
+        elif in_class:
+            if c == "]":
+                in_class = False
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            k += 1
+            while k < n and code[k].isalpha():
+                k += 1
+            return k
+        k += 1
+    return None
+
+
 def _find_print_call_spans(code: str) -> list[tuple[int, int]]:
     """Return sorted merged ``(open_paren, close_paren)`` spans of printing/serializing calls
-    in a single O(n) pass, ignoring parentheses inside strings and comments."""
+    in a single O(n) pass, ignoring parentheses inside strings, comments, and regex literals."""
     raw_spans: list[tuple[int, int]] = []
     stack: list[tuple[int, bool]] = []
     i = 0
@@ -709,6 +756,10 @@ def _find_print_call_spans(code: str) -> list[tuple[int, int]]:
             if nxt == "*":
                 end = code.find("*/", i + 2)
                 i = n if end == -1 else end + 2
+                continue
+            rx_end = _skip_js_regex_literal(code, i)
+            if rx_end is not None:
+                i = rx_end
                 continue
         if ch == "(":
             before = code[max(0, i - 64) : i].rstrip()
@@ -796,14 +847,111 @@ def _expand_js_env_destructuring(code: str) -> str:
     return _JS_DESTRUCTURED_KEYS.sub(_repl, code)
 
 
+def _strip_top_level_obj_env(obj_text: str, env_re: re.Pattern[str], allow_shorthand: bool) -> str:
+    """Replace ``env: <value_pat>`` (and optional ``env`` shorthand) ONLY at top-level property
+    depth (``brace_depth == 1, paren_depth == 0, bracket_depth == 0``) of an options object
+    literal, never inside nested objects, calls, or callback bodies."""
+    out: list[str] = []
+    pos = 0
+    i = 0
+    n = len(obj_text)
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    in_str: str | None = None
+    escaped = False
+    while i < n:
+        ch = obj_text[i]
+        if in_str is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = obj_text[i + 1]
+            if nxt == "/":
+                nl = obj_text.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = obj_text.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+        if ch == "{":
+            brace_depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            i += 1
+            continue
+        if ch == "[":
+            bracket_depth += 1
+            i += 1
+            continue
+        if ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            i += 1
+            continue
+        if (
+            brace_depth == 1
+            and paren_depth == 0
+            and bracket_depth == 0
+            and ch == "e"
+            and obj_text[i : i + 3] == "env"
+            and (i == 0 or not (obj_text[i - 1].isalnum() or obj_text[i - 1] in "_$"))
+        ):
+            em = env_re.match(obj_text, i)
+            if em:
+                out.append(obj_text[pos:i])
+                out.append("_env: {}")
+                i = em.end()
+                pos = i
+                continue
+            if allow_shorthand and (
+                i + 3 == n or not (obj_text[i + 3].isalnum() or obj_text[i + 3] in "_$")
+            ):
+                p = i - 1
+                while p >= 0 and obj_text[p].isspace():
+                    p -= 1
+                q = i + 3
+                while q < n and obj_text[q].isspace():
+                    q += 1
+                if p >= 0 and obj_text[p] in "{," and q < n and obj_text[q] in ",}":
+                    out.append(obj_text[pos:i])
+                    out.append("_env: {}")
+                    i += 3
+                    pos = i
+                    continue
+        i += 1
+    out.append(obj_text[pos:])
+    return "".join(out)
+
+
 def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False) -> str:
-    """Strip ``env: <value_pat>`` (and optionally ``{ env }`` shorthand) ONLY when it appears at
-    top-level argument depth after a command-like first argument (string, variable, or array)
-    inside a child_process spawn/exec call or a non-printing command-runner helper call, never
-    inside nested callbacks, ``console.log(...)``, ``db.exec(...)``, ``/x/.exec(...)``, or
-    single-argument object calls like ``show({env: process.env})``."""
+    """Strip ``env: <value_pat>`` (and optionally ``{ env }`` shorthand) ONLY when it sits
+    directly in an options object literal passed as argument >= 1 of a ``child_process``
+    spawn/exec call or a local command-runner helper (``run``, ``exec``, ``spawn``, ``launch``,
+    ``sh``, ``cmd``), never inside printing calls, callbacks, ``db.exec(...)``, ``new ...``,
+    ``logger(...)``, ``show(...)``, or single-argument calls."""
     env_re = re.compile(rf"\benv\s*:\s*(?:{value_pat})")
-    shorthand_re = re.compile(r"(?<=[{,])(\s*)\benv\b(?=\s*[,}])") if allow_shorthand else None
+    shorthand_re = re.compile(r"(?<=[{,])\s*\benv\b(?=\s*[,}])") if allow_shorthand else None
     if not env_re.search(code) and (shorthand_re is None or not shorthand_re.search(code)):
         return code
     print_spans = _find_print_call_spans(code)
@@ -821,30 +969,39 @@ def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False
         if re.search(r"\bnew\s+$", before):
             continue
         has_dot = bool(re.search(r"\.\s*$", before))
-        if fn in _JS_SPAWN_NAMES:
-            if has_dot and not _JS_SPAWN_RECEIVER.search(before):
-                continue
-        else:
+        qualified_spawn = (
+            fn in _JS_SPAWN_NAMES and has_dot and bool(_JS_SPAWN_RECEIVER.search(before))
+        )
+        if not qualified_spawn:
             while span_idx < len(print_spans) and print_spans[span_idx][1] < m.start():
                 span_idx += 1
             in_print = (
                 span_idx < len(print_spans)
                 and print_spans[span_idx][0] < m.start() < print_spans[span_idx][1]
             )
-            if has_dot or CODE_PRINTS.search(fn) or in_print:
+            if in_print:
                 continue
-        # Scan inside the call, tracking paren/brace/bracket depth and top-level arg index so we
-        # ONLY strip `env: ...` at depth == 1 in arg_index >= 1 after a command-like first arg.
+        if fn in _JS_SPAWN_NAMES:
+            if has_dot and not qualified_spawn:
+                continue
+        elif _JS_RUNNER_HELPER_NAME.match(fn):
+            if has_dot or CODE_PRINTS.search(fn):
+                continue
+        else:
+            continue
+        # Scan inside the call, collecting only direct options object literal arguments
+        # (starting with `{` at arg_index >= 1, never callback bodies) after a command-like
+        # first argument.
         depth = 1
         brace_depth = 0
         bracket_depth = 0
-        arg_index = 0
         first_arg_char = ""
+        arg_first_char = ""
+        obj_start: int | None = None
+        obj_spans: list[tuple[int, int]] = []
         i = m.end()
         in_str: str | None = None
         escaped = False
-        top_chunks: list[tuple[int, int, bool]] = []
-        chunk_start = i
         while i < n and depth > 0:
             ch = code[i]
             if in_str is not None:
@@ -854,54 +1011,64 @@ def _strip_js_spawn_env(code: str, value_pat: str, allow_shorthand: bool = False
                     escaped = True
                 elif ch == in_str:
                     in_str = None
-            else:
-                if not first_arg_char and arg_index == 0 and not ch.isspace():
+                i += 1
+                continue
+            if ch in ("'", '"', "`"):
+                if not first_arg_char:
                     first_arg_char = ch
-                if ch in ("'", '"', "`"):
-                    in_str = ch
-                elif ch == "{":
-                    brace_depth += 1
-                elif ch == "}":
-                    brace_depth = max(0, brace_depth - 1)
-                elif ch == "[":
-                    bracket_depth += 1
-                elif ch == "]":
-                    bracket_depth = max(0, bracket_depth - 1)
-                elif ch == "," and depth == 1 and brace_depth == 0 and bracket_depth == 0:
-                    if arg_index == 0:
-                        top_chunks.append((chunk_start, i + 1, False))
-                        chunk_start = i + 1
-                    arg_index += 1
-                elif ch == "(":
-                    if depth == 1:
-                        top_chunks.append((chunk_start, i, arg_index >= 1))
-                        chunk_start = i
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 1:
-                        top_chunks.append((chunk_start, i + 1, False))
-                        chunk_start = i + 1
-                    elif depth == 0:
-                        top_chunks.append((chunk_start, i + 1, arg_index >= 1))
+                if not arg_first_char:
+                    arg_first_char = ch
+                in_str = ch
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n:
+                nxt = code[i + 1]
+                if nxt == "/":
+                    nl = code.find("\n", i + 2)
+                    i = n if nl == -1 else nl + 1
+                    continue
+                if nxt == "*":
+                    end = code.find("*/", i + 2)
+                    i = n if end == -1 else end + 2
+                    continue
+            if not ch.isspace():
+                if not first_arg_char:
+                    first_arg_char = ch
+                if not arg_first_char:
+                    arg_first_char = ch
+            if ch == "{":
+                if depth == 1 and brace_depth == 0 and bracket_depth == 0 and arg_first_char == "{":
+                    obj_start = i
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+                if obj_start is not None and depth == 1 and brace_depth == 0 and bracket_depth == 0:
+                    obj_spans.append((obj_start, i + 1))
+                    obj_start = None
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "," and depth == 1 and brace_depth == 0 and bracket_depth == 0:
+                arg_first_char = ""
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
             i += 1
-        if depth > 0:
-            top_chunks.append((chunk_start, i, depth == 1 and arg_index >= 1))
         first_arg_ok = bool(first_arg_char) and (
-            first_arg_char in ("'", '"', "`", "[")
+            first_arg_char in ("'", '"', "`", "[", "(")
             or first_arg_char.isalpha()
             or first_arg_char in ("_", "$")
         )
-        if not first_arg_ok or arg_index == 0:
+        if not first_arg_ok or not obj_spans:
             continue
-        out.append(code[pos : m.end()])
-        for cs, ce, is_top in top_chunks:
-            seg = code[cs:ce]
-            if is_top:
-                seg = env_re.sub("_env: {}", seg)
-                if shorthand_re is not None:
-                    seg = shorthand_re.sub(r"\1_env: {}", seg)
-            out.append(seg)
+        cursor = pos
+        for os_start, os_end in obj_spans:
+            out.append(code[cursor:os_start])
+            out.append(_strip_top_level_obj_env(code[os_start:os_end], env_re, allow_shorthand))
+            cursor = os_end
+        out.append(code[cursor:i])
         pos = i
     out.append(code[pos:])
     return "".join(out)
@@ -959,8 +1126,9 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
     for start, end, alias, is_collection in js_aliases:
         after = cleaned[end:]
         if is_collection:
-            after_safe = re.sub(rf"\b{re.escape(alias)}\.length\b", "0", after)
-            if re.search(rf"\b{re.escape(alias)}\b", after_safe):
+            around = cleaned[:start] + "\n" + after
+            around_safe = re.sub(rf"\b{re.escape(alias)}\.length\b", "0", around)
+            if re.search(rf"\b{re.escape(alias)}\b", around_safe):
                 return f"`{prog}` code prints values from the whole environment"
             cleaned = cleaned[:start] + cleaned[end:]
             continue
@@ -1602,11 +1770,7 @@ def judge(
             continue
         if Path(rest[0]).name == "find" and not reduced and depth < SHELL_DEPTH:
             for found in find_commands(rest):
-                try:
-                    why = judge(found, depth + 1, tainted, cur_cwd)
-                except ValueError:
-                    why = None
-                if why:
+                if why := judge(found, depth + 1, tainted, cur_cwd):
                     return why
         fed = [r[3:] for r in reads if r.startswith("<<<")]
         if fed and not reduced and Path(rest[0]).name in READERS and names_used(fed, tainted):

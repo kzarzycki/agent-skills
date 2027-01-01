@@ -1315,3 +1315,161 @@ def test_5780_pass2_p4_redaction_hex_shas_and_escaped_widths() -> None:
     escaped_50 = json.dumps({"blob": "\n".join(textwrap.wrap(raw, 50))})
     out_esc, changed_esc = redact.redact_text(escaped_50)
     assert changed_esc is True and redact.REDACTED_BASE64 in out_esc
+
+
+def test_5780_pass3_q1_q2_q4_q5_js_regressions(tmp_path: Path) -> None:
+    """Q1 (alias match stops at own ')' and checks pre-assignment uses), Q2 (strict runner-name
+    trust, no callbacks, no print-enclosed bare exec), Q4 (quotes inside JS regex literals),
+    Q5 (Object.entries/values(process.env).length), and Q6 JS mutants (q03, q10, q25, q26, q27)."""
+    (tmp_path / "maplog.js").write_text(
+        "const shown = Object.entries(process.env).map(([k, v]) => console.log(k, v));\n"
+    )
+    (tmp_path / "hoist.js").write_text(
+        "function main() {\n"
+        "  for (const [k, v] of vars) console.log(k, v);\n"
+        "}\n"
+        "const vars = Object.entries(process.env);\n"
+        "main();\n"
+    )
+    (tmp_path / "logger.js").write_text(
+        "const { logger } = require('./log');\n"
+        "logger('startup', { cwd: process.cwd(), env: process.env });\n"
+        "console.log('ready');\n"
+    )
+    (tmp_path / "len.js").write_text(
+        "const total = Object.entries(process.env).length;\nconsole.log(total);\n"
+    )
+    (tmp_path / "cmt_apos.js").write_text(
+        "run('ls', [\n  // don't colour it\n  '-l',\n], { env: process.env });\nconsole.log('ok');\n"
+    )
+
+    refused = [
+        # Q1: alias match must not swallow chained calls, comma siblings, or inner logs
+        "node -e 'const r = Object.entries(process.env).map(([k, v]) => console.log(k, v))'",
+        "node -e 'const r = Object.values(process.env).forEach(v => console.log(v))'",
+        "X= timeout 20 node maplog.js",
+        "node <<'EOF'\nconst r = Object.entries(process.env).map(([k, v]) => {\n  console.log(k, v)\n})\nEOF",
+        "node -e 'const e = Object.entries(process.env), s = console.log(e.join())'",
+        "node -e 'const r = Object.assign({}, process.env, console.log(process.env))'",
+        "node hoist.js",
+        # Q2: non-runner helpers, sh-prefix false match `show`, callbacks, print-enclosed bare exec
+        "node logger.js",
+        "node -e 'const show = (label, o) => console.log(label, o); show(\"startup\", { env: process.env })'",
+        "node -e 'const s = fmt(\"x\", { env: process.env }); console.log(s)'",
+        "node -e 'const cfg = merge(defaults, { env: process.env }); console.log(cfg)'",
+        "node -e 'const { env } = process; const show = (l, o) => console.log(l, o); show(\"x\", { env })'",
+        "node -e 'test(\"env\", () => { const o = { env: process.env }; console.log(o); })'",
+        'node -e \'require("child_process").execFile("ls", () => { const o = { env: process.env }; console.log(o); })\'',
+        "node -e 'run(\"ls\", function () { const o = { env: process.env }; console.log(o); })'",
+        "node -e 'spawn(\"ls\", { env: process.env, cb: () => { const o = { env: process.env }; console.log(o); } })'",
+        "node -e 'setTimeout(show, 0, { env: process.env }); function show(o) { console.log(o) }'",
+        "node -e 'const exec = (c, o) => o; console.log(exec(\"ls\", { env: process.env }))'",
+        # Q4: quote inside a JS regex literal must not invert string state before a print call
+        'node -e \'const q = s.replace(/"/g, ""); console.log(id("ls", { env: process.env }))\'',
+        'node -e \'const q = s.replace(/"/g, ""); console.log(run("ls", { env: process.env }))\'',
+        "node -e 'const q = s.replace(/[\"'\\''/]/g, \"\"); console.log(run(\"ls\", { env: process.env }))'",
+        # Q6 (q03): multi-arg ().exec must not match _JS_SPAWN_RECEIVER
+        "node -e 'getDb().exec(\"x\", { env: process.env }); console.log(1)'",
+        # Q6 (q10): single-arg runner call must not strip env
+        "node -e 'run({ env: process.env }); console.log(1)'",
+        # Q6 (q25): multi-line block comment and line comment containing ')' must not close print span
+        "node -e 'console.log(/* )\n */ run(\"ls\", { env: process.env }))'",
+        "node -e 'console.log( // )\n run(\"ls\", { env: process.env }))'",
+        # Q6 (r04): non-object-literal arg containing an assigned options object must not be stripped
+        "node -e 'let x; run(\"ls\", x = { env: process.env }); console.log(x)'",
+        # Q6 (q26): comma inside object arg must not advance arg_index
+        "node -e 'run({ a: 1, env: process.env }); console.log(1)'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        # Q5: .length on Object.entries / Object.values of process.env
+        "node -e 'const n = Object.entries(process.env).length; console.log(n)'",
+        "node -e 'const n = Object.values(process.env).length; console.log(n)'",
+        "node len.js",
+        # Q2 safe runners & comments with apostrophes
+        'node -e \'const run = (c, o) => spawnSync(c, o); run("ls", { env: process.env }); console.log("ok")\'',
+        "node -e 'const r = await execAsync(\"ls\", { env: process.env }); console.log(r.stdout)'",
+        'node -e \'spawn((win ? "npm.cmd" : "npm"), ["ci"], { env: process.env }); console.log("ok")\'',
+        "node cmt_apos.js",
+        # Q6 (q27): destructuring defaults with nested commas in calls and strings
+        "node -e 'const { PORT = fn(1, 2), HOST = \"a,b\" } = process.env; console.log(PORT, HOST)'",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+
+def test_5780_pass3_q6_shell_mutant_killers(tmp_path: Path) -> None:
+    """Q6: kill surviving shell mutants n03 (single-quote continuation), n05 (# in double quotes),
+    and q20 (head -n / tail -c count arg skipped)."""
+    (tmp_path / "safe.py").write_text('print("ok")\n')
+
+    refused = [
+        # Kills n03: '"' inside single quotes must not enter double-quote state and swallow '# \\\n'
+        "echo '\"' # \\\n; env",
+        # Kills n05: '#' preceded by space inside double quotes must NOT start a comment
+        'echo " # " && en\\\nv',
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    # Kills q20: head -n 5 / tail -c 100 skips the count token instead of treating it as unreadable
+    for command in (
+        "echo 'print(os.environ[\"GH_TOKEN\"])' | head -n 5 safe.py | python3",
+        "echo 'print(os.environ[\"GH_TOKEN\"])' | tail -c 100 safe.py | python3",
+    ):
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+
+def test_5780_pass3_q3_base64_per_run_redaction() -> None:
+    """Q3: 400 random blobs followed by status words, a second blob, JSON-escaped, or preceded by
+    git SHAs must all be redacted (400/400), while git SHAs alone and non-wrapped lines stay untouched."""
+    import base64
+    import hashlib
+    import json
+    import random
+    import textwrap
+
+    rnd = random.Random(5803)
+    blobs = [rnd.randbytes(rnd.randint(300, 4000)) for _ in range(400)]
+
+    def b64(b: bytes, width: int = 76) -> str:
+        return "\n".join(textwrap.wrap(base64.b64encode(b).decode(), width))
+
+    shas = [hashlib.sha1(str(i).encode()).hexdigest() for i in range(4)]
+    for b in blobs:
+        encoded = b64(b)
+        prefix = encoded[:60]
+        for sample in (
+            encoded + "\nOK\n",
+            b64(b, 64) + "\ndone\n",
+            encoded + "\n" + b64(b[::-1]) + "\n",
+            json.dumps({"out": encoded + "\nOK"}),
+            "\n".join(shas[:2]) + "\n" + encoded + "\n",
+        ):
+            out, changed = redact.redact_text(sample)
+            assert changed is True and prefix not in out
+
+    # Git SHAs + OK stay untouched
+    sha_out = "\n".join(shas) + "\nOK\n"
+    assert redact.redact_text(sha_out) == (sha_out, False)
+
+    # Kills q23: 2-line block with longer 2nd line and 3-line block with 45+45+60 are not wrapped base64
+    raw = base64.b64encode(rnd.randbytes(200)).decode()
+    two_longer = raw[:60] + "\n" + raw[60:132] + "\n"
+    assert redact.redact_text(two_longer) == (two_longer, False)
+    three_longer = raw[:45] + "\n" + raw[45:90] + "\n" + raw[90:150] + "\n"
+    assert redact.redact_text(three_longer) == (three_longer, False)
