@@ -105,6 +105,7 @@ def _run_hygiene_report_json(
 
 
 RELAY_DELIVERED_EXITS = frozenset({0, 5, 7})
+RELAY_GONE_EXIT = 4
 RELAY_OFFLINE_EXIT = 8
 
 
@@ -120,8 +121,10 @@ def _relay_message(
 
     Exit 0 (delivered), 5 (queued behind a prompt), and 7 (posted, confirmation read failed)
     mean the session is live and received/queued the message (`"messaged"`).
-    Exit 8 means the session's host is offline (`"retry_later"` — do NOT restart).
-    Exit 4 (or any other non-zero exit) means the session is gone (`"gone"`).
+    Exit 4 (or exit 1 with explicit session-not-found / `WAKE_SESSION_GONE` stderr) means
+    the session is gone (`"gone"`).
+    Exit 8 (host offline) and all other non-zero exits (including generic exit 1 such as
+    HTTP 503) return `"retry_later"` without restarting a live session.
     """
     if dry_run:
         return "messaged"
@@ -130,34 +133,21 @@ def _relay_message(
             f"wake_teams.py: cannot relay to {session_id}; omnigent_agent.py not found",
             file=sys.stderr,
         )
-        return "gone"
+        return "retry_later"
     res = runner(
         [sys.executable, "-B", str(omnigent_script), "relay", session_id, message],
         capture_output=True,
         text=True,
         check=False,
     )
-    if res.returncode in RELAY_DELIVERED_EXITS:
-        if res.returncode in (5, 7):
-            note = "queued behind prompt" if res.returncode == 5 else "posted, unconfirmed"
-            print(
-                f"wake_teams.py: relay to {session_id} exited {res.returncode} ({note}); "
-                "treating session as live",
-                file=sys.stderr,
-            )
-        return "messaged"
-    if res.returncode == RELAY_OFFLINE_EXIT:
+    status = _hygiene_report().classify_wake_exit(res.returncode, res.stderr)
+    if res.returncode != 0:
         print(
-            f"wake_teams.py: relay to {session_id} exited {RELAY_OFFLINE_EXIT} (host offline); "
-            "retry later without restarting",
+            f"wake_teams.py: relay to {session_id} exited {res.returncode} ({status}): "
+            f"{res.stderr.strip()}",
             file=sys.stderr,
         )
-        return "retry_later"
-    print(
-        f"wake_teams.py: relay to {session_id} failed (exit {res.returncode}): {res.stderr.strip()}",
-        file=sys.stderr,
-    )
-    return "gone"
+    return status
 
 
 def _build_restart_prompt(
@@ -310,7 +300,7 @@ def main(argv: list[str]) -> int:
     for res in results:
         issues_str = ", ".join(f"#{n}" for n in res.issue_numbers)
         if res.action == "retry_later":
-            target = f" -> session {res.session_id} (host offline; retry later)"
+            target = f" -> session {res.session_id} (delivery failed; retry later)"
         elif res.action == "restart_failed":
             target = " -> coordinator restart FAILED"
         elif res.session_id:

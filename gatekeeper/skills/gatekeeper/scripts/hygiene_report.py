@@ -62,7 +62,7 @@ _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|")
 _TABLE_SEP_RE = re.compile(r"^[\s:-]+$")
 _GOAL_MEASURE_KEYS = r"(?:measurement|measure|metrics?|success\s+metrics?|measured\s+by|kpis?)"
 _GOAL_END_KEYS = r"(?:end|done(?:\s+when)?|closes?\s+when|target\s+date|exit(?:\s+criteria)?)"
-_PROMISE_LIMIT_KEYS = r"(?:limit|slo|threshold|budget|ceiling)"
+_PROMISE_LIMIT_KEYS = r"(?:limit|target|slo|threshold|budget|ceiling)"
 _PROMISE_MEASUREMENT_KEYS = r"(?:measurement|measure|metrics?|measured\s+by|turns\s+red)"
 _OWNER_TEAM_KEYS = r"(?:owning\s+team|owner\s+team|team\s+owner|owner|team)"
 _OUTCOME_KEYS = r"(?:outcome|objective)"
@@ -92,17 +92,13 @@ _UNOWNED_RE = re.compile(
     r"(?:$|\s|/|\(|—|–|-+\s)|[-—–]+$)"
 )
 _NUM_PATTERN = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
-_PREFIX_THRESHOLD_RE = re.compile(
-    r"(?i)(?P<op><=|>=|≤|≥|<|>"
-    r"|\b(?:max(?:imum)?|at\s+most|no\s+more\s+than|under|below|less\s+than"
-    r"|min(?:imum)?|at\s+least|no\s+less\s+than|above|over|more\s+than|greater\s+than)\b)"
-    rf"\s*(?P<num>{_NUM_PATTERN})"
+_STRICT_OP_PATTERN = r"<=|>=|≤|≥|<|>|=="
+_STRICT_THRESHOLD_RE = re.compile(
+    rf"^(?P<op>{_STRICT_OP_PATTERN})\s*(?P<num>{_NUM_PATTERN})(?P<unit>[A-Za-z%µ]+)?$"
 )
-_POSTFIX_THRESHOLD_RE = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_])(?P<num>{_NUM_PATTERN})(?:%|ms|s|m|h|d)?\s+"
-    r"(?P<op>or\s+(?:higher|more|above|lower|less|below)|min(?:imum)?|max(?:imum)?)\b"
+_STRICT_NEAR_THRESHOLD_RE = re.compile(
+    rf"^(?:(?P<op>{_STRICT_OP_PATTERN})\s*)?(?P<num>{_NUM_PATTERN})(?P<unit>[A-Za-z%µ]+)?$"
 )
-_STANDALONE_NUM_RE = re.compile(rf"(?<![A-Za-z0-9_])(?P<num>{_NUM_PATTERN})")
 _DURATION_HOURS_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(d|days?|h|hours?|hrs?|m|min(?:utes?)?)\b")
 _PROMISE_TITLE_RE = re.compile(
     r"(?i)(?:"
@@ -328,18 +324,23 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
     return bool(_EXEMPT_STALE_TEXT_RE.search(text))
 
 
+def _strip_html_comments(raw: str) -> str:
+    return _HTML_COMMENT_RE.sub("", raw).strip()
+
+
 def _extract_field_value(body: str, keys_pattern: str, *, multiline: bool = True) -> str | None:
     """Return the first non-empty value for a field written inline, on the next line, under a heading, or in a table."""
     inline_re = re.compile(
         rf"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
     )
-    match = inline_re.search(body)
-    if match:
-        return match.group(1).strip()
+    for match in inline_re.finditer(body):
+        val = _strip_html_comments(match.group(1))
+        if val:
+            return val
 
     table_re = re.compile(rf"(?im)^\s*\|\s*(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?\s*\|\s*([^|]+)\|")
     for tmatch in table_re.finditer(body):
-        val = tmatch.group(1).strip()
+        val = _strip_html_comments(tmatch.group(1))
         if val and not _TABLE_SEP_RE.match(val):
             return val
 
@@ -356,7 +357,10 @@ def _extract_field_value(body: str, keys_pattern: str, *, multiline: bool = True
                     continue
                 if _HEADING_LINE_RE.match(nxt) or _KNOWN_FIELD_LINE_RE.match(nxt):
                     break
-                collected.append(nxt.strip())
+                cleaned_nxt = _strip_html_comments(nxt)
+                if not cleaned_nxt:
+                    continue
+                collected.append(cleaned_nxt)
                 if not multiline:
                     break
             if collected:
@@ -372,7 +376,10 @@ def _extract_field_value(body: str, keys_pattern: str, *, multiline: bool = True
                     or _TABLE_ROW_RE.match(nxt)
                 ):
                     break
-                collected.append(nxt.strip())
+                cleaned_nxt = _strip_html_comments(nxt)
+                if not cleaned_nxt:
+                    continue
+                collected.append(cleaned_nxt)
                 if not multiline:
                     break
             if collected:
@@ -459,34 +466,12 @@ def parse_freshness_hours(raw: str | None) -> float | None:
 _OP_MAP: dict[str, str] = {
     "<=": "<=",
     "≤": "<=",
-    "max": "<=",
-    "maximum": "<=",
-    "at most": "<=",
-    "no more than": "<=",
-    "or lower": "<=",
-    "or less": "<=",
-    "or below": "<=",
     "<": "<",
-    "under": "<",
-    "below": "<",
-    "less than": "<",
     ">=": ">=",
     "≥": ">=",
-    "min": ">=",
-    "minimum": ">=",
-    "at least": ">=",
-    "no less than": ">=",
-    "or higher": ">=",
-    "or more": ">=",
-    "or above": ">=",
     ">": ">",
-    "above": ">",
-    "over": ">",
-    "more than": ">",
-    "greater than": ">",
+    "==": "==",
 }
-_SYMBOL_OPS = frozenset({"<=", ">=", "≤", "≥", "<", ">"})
-_NEGATION_BEFORE_OP_RE = re.compile(r"(?i)(?:\b(?:not|never|cannot|nor|neither)\b|n't\b)")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _ALLOWED_ATTACHED_UNITS = frozenset(
     {
@@ -515,39 +500,6 @@ _ALLOWED_ATTACHED_UNITS = frozenset(
         "days",
     }
 )
-_BAD_NUM_TAIL_RE = re.compile(r"^(?:,\d|/|\.\d|[eE][+-]?\d)")
-_ATTACHED_UNIT_RE = re.compile(r"^([A-Za-z%µ]+)")
-
-
-def _has_valid_num_suffix(text: str, end_pos: int) -> bool:
-    """Reject scaled/scientific/fractional/comma-decimal suffixes that would mis-evaluate."""
-    tail = text[end_pos:]
-    if not tail:
-        return True
-    if _BAD_NUM_TAIL_RE.match(tail):
-        return False
-    unit_match = _ATTACHED_UNIT_RE.match(tail)
-    if unit_match:
-        unit = unit_match.group(1)
-        if unit not in _ALLOWED_ATTACHED_UNITS:
-            return False
-        after_unit = tail[unit_match.end() :]
-        return not (after_unit and re.match(r"^[A-Za-z0-9_/]", after_unit))
-    return not tail[0].isalnum()
-
-
-def _has_negation_before(text: str, start_pos: int) -> bool:
-    """Return True when a negation word (`not`, `never`, `n't`) precedes the operator in its clause."""
-    prefix = text[:start_pos]
-    clause_break = max(
-        prefix.rfind(","),
-        prefix.rfind(";"),
-        prefix.rfind("\n"),
-        prefix.rfind("("),
-        prefix.rfind(")"),
-    )
-    clause = prefix[clause_break + 1 :]
-    return bool(_NEGATION_BEFORE_OP_RE.search(clause))
 
 
 def _to_finite_float(raw: Any) -> float | None:
@@ -562,81 +514,39 @@ def _to_finite_float(raw: Any) -> float | None:
 
 
 def parse_threshold(text: str | None, *, default_op: str | None = None) -> tuple[str, float] | None:
-    """Extract `(comparator, numeric_value)` from a Limit or Near-limit field string.
+    """Parse a strict machine-readable `<op> <number>[unit]` threshold string (#5781).
 
-    Requires an explicit comparison operator unless `default_op` is supplied (for Near-limit).
-    Returns None when no candidate, negated wording, unknown unit/scaling suffix, or multiple
-    ambiguous candidates are present. Symbol operators take precedence over trailing word
-    operators (e.g. `p95 <= 200ms over 7 days`).
+    Accepted operators: `<=`, `>=`, `<`, `>`, `==`, `≤`, `≥` (operator optional only when
+    `default_op` is supplied for `Near-limit`). Accepted optional attached units are known
+    time/percentage units in `_ALLOWED_ATTACHED_UNITS` (no scale suffixes such as `k`/`million`).
+    Any free-text prose, negated wording, compound expression, or unknown unit returns `None`
+    so `classify_measurement` fails closed as `unknown` (never `green`).
     """
     if not text:
         return None
-    cleaned = _HTML_COMMENT_RE.sub(" ", text)
-    if not cleaned.strip():
+    cleaned = _strip_html_comments(text)
+    for delim in ("**", "`"):
+        if len(cleaned) >= 2 * len(delim) and cleaned.startswith(delim) and cleaned.endswith(delim):
+            cleaned = cleaned[len(delim) : -len(delim)].strip()
+    if not cleaned:
         return None
 
-    # Each candidate: (start, end, op, num_str, num_end, is_symbol)
-    candidates: list[tuple[int, int, str, str, int, bool]] = []
-    for match in _PREFIX_THRESHOLD_RE.finditer(cleaned):
-        raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
-        op = _OP_MAP.get(raw_op)
-        if op:
-            candidates.append(
-                (
-                    match.start(),
-                    match.end(),
-                    op,
-                    match.group("num"),
-                    match.end("num"),
-                    raw_op in _SYMBOL_OPS,
-                )
-            )
-    for match in _POSTFIX_THRESHOLD_RE.finditer(cleaned):
-        if any(not (match.end() <= s or match.start() >= e) for s, e, *_ in candidates):
-            continue
-        raw_op = re.sub(r"\s+", " ", match.group("op").strip().lower())
-        op = _OP_MAP.get(raw_op)
-        if op:
-            candidates.append(
-                (
-                    match.start(),
-                    match.end(),
-                    op,
-                    match.group("num"),
-                    match.end("num"),
-                    False,
-                )
-            )
-
-    if candidates:
-        symbol_candidates = [c for c in candidates if c[5]]
-        active = symbol_candidates if symbol_candidates else candidates
-        if len(active) != 1:
-            return None
-        start_pos, _, op, num_str, num_end, _ = active[0]
-        if _has_negation_before(cleaned, start_pos):
-            return None
-        if not _has_valid_num_suffix(cleaned, num_end):
-            return None
-        try:
-            val = float(num_str.replace(",", ""))
-        except ValueError:
-            return None
-        return (op, val) if math.isfinite(val) else None
-
-    if default_op is None:
+    pattern = _STRICT_NEAR_THRESHOLD_RE if default_op is not None else _STRICT_THRESHOLD_RE
+    match = pattern.match(cleaned)
+    if not match:
         return None
-
-    nums = list(_STANDALONE_NUM_RE.finditer(cleaned))
-    if len(nums) != 1:
+    unit = match.group("unit")
+    if unit is not None and unit not in _ALLOWED_ATTACHED_UNITS:
         return None
-    if not _has_valid_num_suffix(cleaned, nums[0].end("num")):
+    raw_op = match.group("op")
+    op = _OP_MAP[raw_op] if raw_op is not None else default_op
+    if op is None:
         return None
     try:
-        val = float(nums[0].group("num").replace(",", ""))
-    except ValueError:
+        val = float(match.group("num").replace(",", ""))
+    except (OverflowError, ValueError):
         return None
-    return (default_op, val) if math.isfinite(val) else None
+    return (op, val) if math.isfinite(val) else None
 
 
 def parse_goal_charter(issue: dict[str, Any], kind: str) -> GoalCharter:
@@ -762,6 +672,7 @@ def classify_measurement(
         or (limit_op == "<" and val >= limit_val)
         or (limit_op == ">=" and val < limit_val)
         or (limit_op == ">" and val <= limit_val)
+        or (limit_op == "==" and val != limit_val)
     )
     if breached:
         return "red", f"value {val:g} breached limit {limit_op} {limit_val:g}"
@@ -771,7 +682,12 @@ def classify_measurement(
         if near_parsed is None:
             return "unknown", f"unparseable near-limit threshold: {charter.near_limit}"
         _, near_val = near_parsed
-        crossed_near = (val >= near_val) if limit_op in ("<=", "<") else (val <= near_val)
+        if limit_op in ("<=", "<"):
+            crossed_near = val >= near_val
+        elif limit_op in (">=", ">"):
+            crossed_near = val <= near_val
+        else:
+            crossed_near = False
         if crossed_near:
             return "near-limit", f"value {val:g} crossed near-limit {near_val:g}"
 
@@ -1668,6 +1584,35 @@ def load_team_sessions(path: Path | None) -> dict[str, str]:
     }
 
 
+WAKE_DELIVERED_EXITS = frozenset({0, 5, 7})
+WAKE_GONE_EXIT = 4
+WAKE_OFFLINE_EXIT = 8
+_WAKE_GONE_STDERR_RE = re.compile(
+    r"(?i)(?:/v1/sessions/[^\s:]+[^\n]*\bHTTP\s+404\b|\bsession\s+not\s+found\b|\bWAKE_SESSION_GONE\b)"
+)
+
+
+def classify_wake_exit(returncode: int, stderr: str = "") -> str:
+    """Classify a wake/relay command exit code into `messaged`, `gone`, or `retry_later` (#5781).
+
+    - Exit `0` (delivered), `5` (queued behind prompt), `7` (posted, delivery unconfirmed):
+      session is live -> `"messaged"` (never restart).
+    - Exit `4` (gone/archived/closed), or exit `1` with an explicit session-not-found /
+      `WAKE_SESSION_GONE` marker in stderr (e.g. HTTP 404 on `/v1/sessions/<id>`):
+      session is gone -> `"gone"` (trigger coordinator restart).
+    - Exit `8` (host offline) or any other non-zero exit (including generic exit `1` such as
+      HTTP 503, timeout, or auth error): transient/unknown failure -> `"retry_later"` (log and
+      exit non-zero without starting a duplicate session).
+    """
+    if returncode in WAKE_DELIVERED_EXITS:
+        return "messaged"
+    if returncode == WAKE_GONE_EXIT:
+        return "gone"
+    if returncode == 1 and _WAKE_GONE_STDERR_RE.search(stderr or ""):
+        return "gone"
+    return "retry_later"
+
+
 def _build_wake_callbacks(
     *,
     sessions: Mapping[str, str],
@@ -1675,7 +1620,7 @@ def _build_wake_callbacks(
     restart_cmd: str | None,
 ) -> tuple[
     Callable[[str], str | None],
-    Callable[[str, str], bool],
+    Callable[[str, str], str],
     Callable[[str, tuple[int, ...], str], bool],
 ]:
     normalized_sessions = {k.strip().lower(): v for k, v in sessions.items()}
@@ -1683,13 +1628,13 @@ def _build_wake_callbacks(
     def resolve_session(team: str) -> str | None:
         return normalized_sessions.get(team.strip().lower())
 
-    def send_message(session_id: str, message: str) -> bool:
+    def send_message(session_id: str, message: str) -> str:
         if not wake_cmd:
             print(
                 f"hygiene_report.py: cannot message session {session_id}; no --wake-cmd configured",
                 file=sys.stderr,
             )
-            return False
+            return "retry_later"
         argv = [*shlex.split(wake_cmd), session_id, message]
         env = {
             **os.environ,
@@ -1700,14 +1645,15 @@ def _build_wake_callbacks(
             res = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
         except OSError as exc:
             print(f"hygiene_report.py: wake command failed to start: {exc}", file=sys.stderr)
-            return False
+            return "retry_later"
+        status = classify_wake_exit(res.returncode, res.stderr)
         if res.returncode != 0:
             print(
-                f"hygiene_report.py: wake command exited {res.returncode}: {res.stderr.strip()}",
+                f"hygiene_report.py: wake command exited {res.returncode} ({status}): "
+                f"{res.stderr.strip()}",
                 file=sys.stderr,
             )
-            return False
-        return True
+        return status
 
     def request_restart(team: str, issue_numbers: tuple[int, ...], message: str) -> bool:
         issues_csv = ",".join(str(n) for n in issue_numbers)

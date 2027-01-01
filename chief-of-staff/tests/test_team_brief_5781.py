@@ -453,35 +453,58 @@ def test_wake_teams_cli_dispatches_relays_and_coordinator_restarts(
 
 
 @pytest.mark.parametrize(
-    "exit_code,expected_action,expected_rc",
+    "exit_code,stderr_msg,expected_action,expected_rc,expect_cos",
     [
-        (0, "messaged", 0),
-        (5, "messaged", 0),
-        (7, "messaged", 0),
-        (8, "retry_later", 1),
-        (4, "restart_requested", 0),
+        (0, "", "messaged", 0, False),
+        (5, "queued behind prompt", "messaged", 0, False),
+        (7, "posted, unconfirmed", "messaged", 0, False),
+        (8, "host offline", "retry_later", 1, False),
+        (
+            1,
+            "POST /v1/sessions/sess-beta-1/events: HTTP 503 Service Unavailable",
+            "retry_later",
+            1,
+            False,
+        ),
+        (1, "generic failure", "retry_later", 1, False),
+        (4, "session closed", "restart_requested", 0, True),
+        (
+            1,
+            "GET /v1/sessions/sess-beta-1?include_items=false: HTTP 404 Not Found: session not found",
+            "restart_requested",
+            0,
+            True,
+        ),
+        (1, "WAKE_SESSION_GONE", "restart_requested", 0, True),
     ],
 )
 def test_wake_teams_relay_exit_codes(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     exit_code: int,
+    stderr_msg: str,
     expected_action: str,
     expected_rc: int,
+    expect_cos: bool,
 ) -> None:
-    # F13: relay exits 5 (queued), 7 (posted/unconfirmed), and 8 (host offline) never restart beta
+    # F13: only explicit-gone (exit 4 or exit 1 session-not-found / WAKE_SESSION_GONE) restarts beta;
+    # exits 0/5/7 are live, and exit 8 or generic exit 1 (e.g. HTTP 503) report retry_later without restart
     wt_spec = importlib.util.spec_from_file_location("wake_teams", SCRIPTS / "wake_teams.py")
     assert wt_spec and wt_spec.loader
     wt = importlib.util.module_from_spec(wt_spec)
     sys.modules["wake_teams"] = wt
     wt_spec.loader.exec_module(wt)
 
-    relay_log = tmp_path / f"relays_{exit_code}.jsonl"
-    stub_omnigent = tmp_path / f"omnigent_{exit_code}.py"
+    relay_log = tmp_path / f"relays_{exit_code}_{len(stderr_msg)}.jsonl"
+    stub_omnigent = tmp_path / f"omnigent_{exit_code}_{len(stderr_msg)}.py"
     stub_omnigent.write_text(
         "import json, sys\n"
         f"open({str(relay_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        f"sys.exit({exit_code} if sys.argv[2] != 'sess-cos' else 0)\n",
+        "if sys.argv[2] != 'sess-cos':\n"
+        f"    if {stderr_msg!r}:\n"
+        f"        print({stderr_msg!r}, file=sys.stderr)\n"
+        f"    sys.exit({exit_code})\n"
+        "sys.exit(0)\n",
         encoding="utf-8",
     )
     report_json = tmp_path / "report.json"
@@ -524,10 +547,24 @@ def test_wake_teams_relay_exit_codes(
     assert [(r["team"], r["action"]) for r in results] == [("beta", expected_action)]
     calls = [json.loads(line) for line in relay_log.read_text(encoding="utf-8").splitlines()]
     cos_calls = [c for c in calls if c[1] == "sess-cos"]
-    if exit_code == 4:
-        assert len(cos_calls) == 1
-    else:
-        assert cos_calls == []
+    assert len(cos_calls) == (1 if expect_cos else 0)
+
+    # Text mode (no --json) also returns expected_rc (kills f16-wt-exit-text)
+    if expected_rc == 1:
+        rc_text = wt.main(
+            [
+                "--report-json",
+                str(report_json),
+                "--sessions",
+                str(sessions_json),
+                "--cos-session",
+                "sess-cos",
+                "--omnigent",
+                str(stub_omnigent),
+            ]
+        )
+        assert rc_text == 1
+        assert "retry_later" in capsys.readouterr().out
 
 
 def test_wake_teams_dry_run_case_brief_and_report_invocation(

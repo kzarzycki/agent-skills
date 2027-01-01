@@ -111,23 +111,36 @@ def test_parse_threshold_and_freshness_hours() -> None:
     assert hr.parse_threshold(">= 99.5%") == (">=", 99.5)
     assert hr.parse_threshold("≥ 99.5%") == (">=", 99.5)
     assert hr.parse_threshold("> 90") == (">", 90.0)
-    assert hr.parse_threshold("max 1,500") == ("<=", 1500.0)
-    assert hr.parse_threshold("at least 95%") == (">=", 95.0)
-    assert hr.parse_threshold("minimum 99.5%") == (">=", 99.5)
-    assert hr.parse_threshold("no less than 99.5%") == (">=", 99.5)
-    assert hr.parse_threshold("99.5% or higher") == (">=", 99.5)
-    assert hr.parse_threshold("below 10") == ("<", 10.0)
-    assert hr.parse_threshold("over 50") == (">", 50.0)
-    # Metric prefixes before operator must NOT steal the number (F3)
-    assert hr.parse_threshold("p99 availability >= 99.9%") == (">=", 99.9)
-    assert hr.parse_threshold("p95 <= 200ms") == ("<=", 200.0)
+    assert hr.parse_threshold("== 0") == ("==", 0.0)
+    assert hr.parse_threshold("<= 1,500") == ("<=", 1500.0)
+    assert hr.parse_threshold("`<= 200ms`") == ("<=", 200.0)
+    assert hr.parse_threshold("**<= 200ms**") == ("<=", 200.0)
+    assert hr.parse_threshold("<= 200ms <!-- SLO -->") == ("<=", 200.0)
+    # Free-text English, metric prefixes, time windows, and prose fail closed (F3, F22, F23)
+    for prose in (
+        "max 1,500",
+        "at least 95%",
+        "minimum 99.5%",
+        "no less than 99.5%",
+        "99.5% or higher",
+        "below 10",
+        "over 50",
+        "p99 availability >= 99.9%",
+        "p95 <= 200ms",
+        "p95 <= 200ms over 7 days",
+        "<= 200ms (p95, over 30d)",
+        "99.5% uptime",
+        ">= 90 and <= 100",
+        "no numbers here",
+    ):
+        assert hr.parse_threshold(prose) is None
     # Bare number without operator requires explicit default_op (Near-limit only)
-    assert hr.parse_threshold("99.5% uptime") is None
+    assert hr.parse_threshold("160ms") is None
     assert hr.parse_threshold("160ms", default_op="<=") == ("<=", 160.0)
-    assert hr.parse_threshold("p95 160ms", default_op="<=") == ("<=", 160.0)
-    # Ambiguous multiple thresholds -> None
-    assert hr.parse_threshold(">= 90 and <= 100") is None
-    assert hr.parse_threshold("no numbers here") is None
+    assert hr.parse_threshold("<= 160ms", default_op="<=") == ("<=", 160.0)
+    assert hr.parse_threshold("160ms <!-- early warning -->", default_op="<=") == ("<=", 160.0)
+    assert hr.parse_threshold("160k", default_op="<=") is None
+    assert hr.parse_threshold("p95 160ms", default_op="<=") is None
     assert hr.parse_threshold(None) is None
 
     assert hr.parse_freshness_hours("24h") == 24.0
@@ -146,13 +159,20 @@ def test_parse_threshold_and_freshness_hours() -> None:
         ("Limit: <= 200ms", "Near-limit: 160ms", 160.0, "near-limit"),
         ("Limit: <= 200ms", "Near-limit: 160ms", 200.0, "near-limit"),
         ("Limit: <= 200ms", "Near-limit: 160ms", 200.1, "red"),
-        # Metric prefix + unicode operators (F3)
-        ("Limit: p95 <= 200ms", "Near-limit: p95 160ms", 120.0, "green"),
-        ("Limit: p99 availability >= 99.9%", "", 50.0, "red"),
+        # Unicode operators and markdown wrappers
+        ("Limit: `<= 200ms`", "Near-limit: `160ms`", 120.0, "green"),
+        ("Limit: **<= 200ms**", "", 250.0, "red"),
         ("Limit: ≥ 99.5%", "", 80.0, "red"),
-        ("Limit: 99.5% or higher", "", 80.0, "red"),
-        ("Limit: minimum 99.5%", "", 80.0, "red"),
-        ("Limit: no less than 99.5%", "", 80.0, "red"),
+        ("Limit: ≤ 200ms", "", 120.0, "green"),
+        # Equality ==
+        ("Limit: == 0", "", 0.0, "green"),
+        ("Limit: == 0", "", 1.0, "red"),
+        # Free-text prose limits ALWAYS fail closed as unknown (F3, F22)
+        ("Limit: p95 <= 200ms", "", 120.0, "unknown"),
+        ("Limit: p99 availability >= 99.9%", "", 50.0, "unknown"),
+        ("Limit: 99.5% or higher", "", 80.0, "unknown"),
+        ("Limit: minimum 99.5%", "", 80.0, "unknown"),
+        ("Limit: no less than 99.5%", "", 80.0, "unknown"),
         ("Limit: 99.5% uptime", "", 80.0, "unknown"),
         # Strict upper-bound <
         ("Limit: < 5%", "Near-limit: 4%", 3.9, "green"),
@@ -564,17 +584,39 @@ def test_workflows_wire_measurements_file() -> None:
         ("must not go above 200ms", 250.0),
         ("can't go above 200ms", 250.0),
         (">= 10k", 5000.0),
+        (">= 10 k", 5000.0),
+        (">= 10 million", 5000.0),
+        ("at least 2 million", 5000.0),
+        (">= 10_000", 5000.0),
+        (">= 10 000", 5000.0),
+        (">= 10^6", 5000.0),
+        ("<= 1 / 1000", 0.5),
         ("<= 5M", 10.0),
         ("<= 1e-3", 0.5),
         (">= 99,5%", 99.2),
         ("< 1/1000", 0.5),
+        ("no requests above 200ms", 250.0),
+        ("nothing below 99.5%", 80.0),
+        ("without going above 200ms", 250.0),
+        ("must not, at any time, go above 200ms", 250.0),
+        ("mustn\u2019t go above 200ms", 250.0),
+        ("above 200ms is not allowed", 250.0),
+        ("> 200ms is never acceptable", 250.0),
+        ("red above 200ms", 250.0),
+        ("breach if > 200ms", 250.0),
+        ("at least 99.5% of requests <= 200ms", 80.0),
+        ("at least 99.5% of requests < 200ms", 80.0),
+        ("99.5% of requests < 200ms", 80.0),
+        ("<= 200ms p95 and at least 99% success", 150.0),
+        ("p95 <= 200ms over 7 days", 120.0),
+        ("<= 200ms (p95, over 30d)", 120.0),
         ("<!-- e.g. <= 200ms -->", 50.0),
     ],
 )
 def test_negated_scaled_and_comment_limits_never_classify_green(
     limit_text: str, value: float
 ) -> None:
-    # F3: negated, scaled, scientific, fractional, comma-decimal, or comment-only limits fail closed
+    # F3 + F22: free-text, negated, scaled, compound, scientific, fractional, or comment-only limits fail closed
     assert hr.parse_threshold(limit_text) is None
     charter = hr.parse_goal_charter(
         _promise_issue(limit_line=f"Limit: {limit_text}", near_line=""), "promise"
@@ -588,14 +630,14 @@ def test_negated_scaled_and_comment_limits_never_classify_green(
 @pytest.mark.parametrize(
     "limit_text",
     [
-        "p95 <= 200ms over 7 days",
-        "<= 200ms (p95, over 30d)",
+        "<= 200ms",
+        "≤ 200ms",
         "**<= 200ms**",
         "`<= 200ms`",
+        "<= 200ms <!-- SLO -->",
     ],
 )
-def test_symbol_operator_wins_over_time_window_and_markdown(limit_text: str) -> None:
-    # F19: symbol operator takes precedence over trailing word operators like `over 7 days`
+def test_strict_threshold_and_markdown_wrappers(limit_text: str) -> None:
     assert hr.parse_threshold(limit_text) == ("<=", 200.0)
     charter = hr.parse_goal_charter(
         _promise_issue(limit_line=f"Limit: {limit_text}", near_line=""), "promise"
@@ -610,8 +652,8 @@ def test_symbol_operator_wins_over_time_window_and_markdown(limit_text: str) -> 
     assert red_state == "red"
 
 
-def test_goal_from_documented_template_evaluates_measure_threshold() -> None:
-    # F14: Goal written from the documented template (Measure + End, no Limit) evaluates cleanly
+def test_goal_target_blank_template_comments_and_prose_measure_fail_closed() -> None:
+    # F24: Goal with Target (or strict Measure) + blank comment-only Limit/Near-limit evaluates cleanly
     goal = {
         "number": 9,
         "title": "G",
@@ -621,12 +663,17 @@ def test_goal_from_documented_template_evaluates_measure_threshold() -> None:
         "body": (
             "- **Owner team:** `alpha`\n"
             "- **Outcome:** grow weekly usage\n"
-            "- **Measure:** weekly active users >= 1000, from the production probe\n"
+            "- **Measure:** weekly active users from the production probe\n"
+            "- **Limit:** <!-- optional for Goals -->\n"
+            "- **Target:** >= 1000\n"
+            "- **Near-limit:** <!-- Standing Promise -->\n"
             "- **End:** measure met\n"
             "- **Decision boundary:** local\n"
         ),
     }
     charter = hr.parse_goal_charter(goal, "goal")
+    assert charter.limit == ">= 1000"
+    assert charter.near_limit is None
     state_ok, reason_ok = hr.classify_measurement(
         charter, {"value": 1200, "measured_at": FRESH_TS, "real": True}, now=NOW
     )
@@ -637,13 +684,51 @@ def test_goal_from_documented_template_evaluates_measure_threshold() -> None:
     )
     assert state_red == "red"
 
+    # F23: Goal with no Limit/Target and prose Measure (time windows / retries) ALWAYS returns unknown
+    for prose_measure, val in (
+        ("failed builds over 7 days", 20),
+        ("p95 latency over 7 days, from the production probe", 900),
+        ("number of crashes over 30 days", 400),
+        ("error count, max 3 retries", 1),
+        ("weekly active users >= 1000 over 7 days", 1200),
+    ):
+        prose_goal = {
+            "number": 10,
+            "title": "G prose",
+            "state": "OPEN",
+            "updated_at": FRESH_TS,
+            "labels": ["kind:goal"],
+            "body": (
+                f"Owner team: alpha\nOutcome: o\nMeasure: {prose_measure}\n"
+                "End: done\nDecision boundary: local\n"
+            ),
+        }
+        g_charter = hr.parse_goal_charter(prose_goal, "goal")
+        g_state, _ = hr.classify_measurement(
+            g_charter, {"value": val, "measured_at": FRESH_TS, "real": True}, now=NOW
+        )
+        assert g_state == "unknown"
 
-def test_heading_owner_ignores_trailing_note_line() -> None:
-    # F18: single-value heading fields take only the first non-empty line
+
+def test_heading_and_label_only_single_line_fields() -> None:
+    # F18 + F26 survivors (f18-label-only, f18-freshness-field): multiline=False stops at first line
     issue = _promise_issue(owner_line="## Owner team\nalpha\n\nSee the roster for members.")
     assert hr.parse_goal_charter(issue, "promise").owner == "alpha"
     assert hr._extract_field_value(issue["body"], hr._OWNER_TEAM_KEYS, multiline=False) == "alpha"
     assert hr._normalize_owner("alpha\nSee the roster for members.") == "alpha"
+
+    label_only_body = (
+        "Owner team:\nalpha\nsecond line note\n"
+        "Freshness:\nnone\n24h\n"
+        "Limit: <= 200ms\nMeasure: probe\n"
+    )
+    assert hr._extract_field_value(label_only_body, hr._OWNER_TEAM_KEYS, multiline=False) == "alpha"
+    charter = hr.parse_goal_charter(
+        {"number": 11, "title": "P", "labels": ["kind:promise"], "body": label_only_body},
+        "promise",
+    )
+    assert charter.owner == "alpha"
+    assert charter.freshness_hours is None
 
 
 def test_huge_ints_ambiguous_near_bool_flags_skew_and_non_object_file(
@@ -782,3 +867,158 @@ def test_policy_config_measurements_and_wake_gate_and_failure_exits(
     assert rc_no_restart == 1
     out_fail = json.loads(capsys.readouterr().out)
     assert out_fail["wake_results"][0]["action"] == "restart_failed"
+
+    # F26 (f16-exit-text): text mode (without --json) also exits 1 on failed dispatch and writes --out
+    out_md = tmp_path / "report.md"
+    rc_text_fail = hr.main(
+        [
+            "--out",
+            str(out_md),
+            "--wake",
+            "--now",
+            "2027-01-15T12:00:00Z",
+            "--measurements",
+            str(red_m),
+        ]
+    )
+    assert rc_text_fail == 1
+    assert out_md.is_file() and "# Nightly" in out_md.read_text(encoding="utf-8")
+
+    # F26 (f16-restart-cmd-fails): non-zero restart_command returns restart_failed and exits 1
+    bad_restart = tmp_path / "bad_restart.py"
+    bad_restart.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
+    cfg_bad_restart = {
+        **cfg_fail,
+        "restart_command": f"{sys.executable} {bad_restart}",
+    }
+    monkeypatch.setattr(hr, "load_settings", lambda: cfg_bad_restart)
+    rc_bad_restart = hr.main(
+        ["--json", "--wake", "--now", "2027-01-15T12:00:00Z", "--measurements", str(red_m)]
+    )
+    assert rc_bad_restart == 1
+    assert json.loads(capsys.readouterr().out)["wake_results"][0]["action"] == "restart_failed"
+
+    # F26 (f15-needs-hook): --wake with NO wake_command or restart_command configured succeeds with no dispatch
+    monkeypatch.setattr(hr, "load_settings", lambda: dict(approvals.HYGIENE_DEFAULTS))
+    rc_no_hooks = hr.main(
+        ["--json", "--wake", "--now", "2027-01-15T12:00:00Z", "--measurements", str(red_m)]
+    )
+    assert rc_no_hooks == 0
+    assert "wake_results" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    "exit_code,stderr_msg,expected_action,expect_restart",
+    [
+        (0, "", "messaged", False),
+        (5, "queued behind prompt", "messaged", False),
+        (7, "posted, unconfirmed", "messaged", False),
+        (8, "host offline", "retry_later", False),
+        (1, "POST /v1/sessions/sb/events: HTTP 503 Service Unavailable", "retry_later", False),
+        (1, "generic failure", "retry_later", False),
+        (4, "session gone", "restart_requested", True),
+        (
+            1,
+            "GET /v1/sessions/sb?include_items=false: HTTP 404 Not Found: session not found",
+            "restart_requested",
+            True,
+        ),
+        (1, "WAKE_SESSION_GONE", "restart_requested", True),
+    ],
+)
+def test_hygiene_wake_command_exit_code_contract(
+    tmp_path: Path,
+    exit_code: int,
+    stderr_msg: str,
+    expected_action: str,
+    expect_restart: bool,
+) -> None:
+    # F13: hygiene.wake_command shares the strict exit-code contract; only explicit-gone restarts
+    wake_script = tmp_path / f"wake_{exit_code}.py"
+    wake_script.write_text(
+        "import sys\n"
+        f"if {stderr_msg!r}:\n"
+        f"    print({stderr_msg!r}, file=sys.stderr)\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    restart_log = tmp_path / f"restart_{exit_code}.log"
+    restart_script = tmp_path / f"restart_{exit_code}.py"
+    restart_script.write_text(
+        f"import sys\nopen({str(restart_log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    res, snd, rst = hr._build_wake_callbacks(
+        sessions={"beta": "sb"},
+        wake_cmd=f"{sys.executable} {wake_script}",
+        restart_cmd=f"{sys.executable} {restart_script}",
+    )
+    out = hr.dispatch_wakes(
+        [
+            hr.GoalGovernanceRecord(
+                number=2,
+                title="Red",
+                kind="promise",
+                missing=(),
+                owner="beta",
+                measurement_state="red",
+            )
+        ],
+        resolve_session=res,
+        send_message=snd,
+        request_restart=rst,
+    )
+    assert out[0].action == expected_action
+    assert restart_log.exists() is expect_restart
+
+
+@pytest.mark.parametrize(
+    "workflow_rel",
+    [
+        ".github/workflows/hygiene-report.yml",
+        "gatekeeper/skills/gatekeeper/hygiene-report.yml",
+    ],
+)
+def test_workflow_preserves_job_summary_when_wake_fails(tmp_path: Path, workflow_rel: str) -> None:
+    # F25: undeliverable wake exits 1, yet the rendered report still reaches GITHUB_STEP_SUMMARY
+    import os
+    import subprocess
+
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf = yaml.safe_load((repo_root / workflow_rel).read_text(encoding="utf-8"))
+    steps = next(iter(wf["jobs"].values()))["steps"]
+    run_block = next(s["run"] for s in steps if "hygiene_report.py" in s.get("run", ""))
+
+    # Prepare stub directory layout so the template workflow finds gatekeeper/skills/gatekeeper/scripts/hygiene_report.py
+    stub_script = tmp_path / "gatekeeper/skills/gatekeeper/scripts/hygiene_report.py"
+    stub_script.parent.mkdir(parents=True)
+    stub_script.write_text("# stub\n", encoding="utf-8")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text(
+        "#!/bin/sh\necho '# Nightly Hygiene Report' > hygiene-report.md\nexit 1\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    summary_file = tmp_path / "summary.md"
+
+    proc = subprocess.run(
+        ["bash", "-e", "-c", run_block],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "MEASUREMENTS_FILE": "",
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert summary_file.is_file()
+    assert "# Nightly Hygiene Report" in summary_file.read_text(encoding="utf-8")

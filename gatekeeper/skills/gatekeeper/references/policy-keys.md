@@ -314,7 +314,7 @@ Settings for hierarchy repair (`github-tracker`'s `scripts/hierarchy_repair.py`)
 - `stale_draft_days`: unmoved days before reminding about a draft PR — reminder/proposal only, never auto-closed (default `14`).
 - `report_issue`: optional issue number whose body `hygiene_report.py` edits in place with the nightly report.
 - `measurements_file`: optional path to the Goal/Standing Promise measurements JSON file (defaults to `.agents/hygiene-measurements.json` when present).
-- `wake_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <session_id> <message>` to wake an active team session.
-- `restart_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <team> <issues_csv> <message>` when a team session is gone or unreachable.
+- `wake_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <session_id> <message>` to wake an active team session. Exit-code contract: `0` (delivered), `5` (queued behind prompt), and `7` (posted, unconfirmed) count as `messaged` (live session); only `4` (or exit `1` with explicit session-not-found / `WAKE_SESSION_GONE` stderr) triggers `restart_command`; `8` (host offline) and all other non-zero exits (including generic exit `1`) report `retry_later` and exit `1` without restarting the team.
+- `restart_command`: optional command prefix executed by `hygiene_report.py --wake` as `<cmd> <team> <issues_csv> <message>` when a team session is gone (`4` / explicit session-not-found) or missing from `team_sessions`.
 - `team_sessions`: optional path to a `{team: session_id}` JSON mapping used by `hygiene_report.py --wake`.
 - `teams`: minimal per-team soft PR WIP list (`[{name: <team>, max_open_prs: <int>}]`), never blocking; `hygiene_report.py` counts open PRs per team and highlights PRs closest to done and what holds them.

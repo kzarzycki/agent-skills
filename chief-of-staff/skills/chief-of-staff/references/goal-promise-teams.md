@@ -11,15 +11,16 @@ Maintain **no second charter file** (no separate markdown charter or duplicated 
 ```markdown
 - **Owner team:** `<team-name>`
 - **Outcome:** <concrete user or system outcome>
-- **Measure:** <real automated measurement and how it is computed; Goals without a `Limit` line include their numeric threshold here, e.g. `weekly active users >= 1000`>
-- **Limit:** <hard SLO/ceiling, e.g. `<= 200ms` or `>= 99.5%`>   <!-- required for Standing Promises; optional for Goals when `Measure` carries the threshold -->
-- **Near-limit:** <explicit early-warning number, e.g. `160ms`> <!-- Standing Promise -->
+- **Measure:** <real automated measurement and how it is computed>
+- **Limit:** <strict threshold: `<op> <number>[unit]`, e.g. `<= 200ms`, `>= 99.5%`, `< 10`, `> 0`, `== 0`> <!-- required for Standing Promises; Goals may use `Limit` or `Target` -->
+- **Near-limit:** <strict early-warning number: `[<op> ]<number>[unit]`, e.g. `160ms`> <!-- Standing Promise -->
 - **End:** <concrete exit condition>                            <!-- Goal only -->
 - **Freshness:** <max measurement age, e.g. `24h` or `7d`>      <!-- optional, default 48h -->
 - **Ratchet:** `target` | `kept`
 - **Decision boundary:** <what the team decides alone vs. what escalates>
 ```
 
+- **Strict machine-readable threshold format:** `Limit:` (or `Target:` for Goals) must be a single `<op> <number>[unit]` expression (optional surrounding backticks and HTML comments are stripped), where `<op>` is one of `<=`, `>=`, `<`, `>`, `==`, `≤`, `≥`, `<number>` is a plain decimal or comma-grouped number, and optional `[unit]` is a known unit (`%`, `ms`, `us`, `µs`, `ns`, `s`/`sec`/`seconds`, `m`/`min`/`minutes`, `h`/`hr`/`hours`, `d`/`day`/`days`). Free-text prose, negated wording, scale words (`k`/`million`), compound expressions, or time windows in the threshold field are **never** parsed and always evaluate as `unknown` (never `green`). `Near-limit:` accepts the same strict form with an optional leading operator (e.g. `160ms`). Comment-only template lines (e.g. `Limit: <!-- ... -->`) are treated as absent.
 - **One owning team per Goal or Standing Promise:** named explicitly on the issue (`Owner team:` or `team:<name>` label).
 - **Unowned visibility:** a Goal or Standing Promise with no owning team is surfaced in the shared nightly report (`hygiene_report.py`) as **`unowned / nobody holds this`** — informational visibility for conscious choice, never an error or block.
 - **Single source of truth for limits:** keep one machine-readable source of truth for outcome IDs and numeric limits so scripts read limits directly with zero duplicate copies.
@@ -32,7 +33,7 @@ The nightly report (`gatekeeper`'s `scripts/hygiene_report.py`) reads measuremen
 |---|---|---|
 | `green` | Real measurement (`real: true`) ran within its freshness window (and not future-dated) and is safely within `Limit` and `Near-limit`. | Promise team sleeps (zero token cost). |
 | `near-limit` | Real measurement crossed the explicit `Near-limit` threshold declared on the issue. | Woken when nightly wake dispatch is configured (see §3); acts proactively before breaching `Limit`. |
-| `red` | Real measurement breached `Limit` (or, for a Goal without `Limit`, the numeric target in `Measure`). | Woken when nightly wake dispatch is configured (see §3); repairs back within limit. |
+| `red` | Real measurement breached `Limit` / `Target` (strict `<op> <number>[unit]` threshold). | Woken when nightly wake dispatch is configured (see §3); repairs back within limit. |
 | `unknown` | Check is missing, lacks `real: true` provenance, runs on fakes only, hasn't run within its freshness window, is future-dated, has an unparseable limit/near-limit, or errored. | **Never treated as `green`.** Keeps the team awake with one job: build or fix the real measurement. |
 
 ### Measurements JSON format
@@ -75,8 +76,8 @@ The measurements file (default `.agents/hygiene-measurements.json`, or configure
        [--measurements <path>]
      ```
      - `<sessions.json>` is a JSON object mapping `{team_name: session_id}` kept current by the coordinator (`chief-of-staff`) whenever a team session is started or restarted.
-     - `wake_teams.py` runs `hygiene_report.py --json --wake-plan`, sends **exactly one** relay message per non-green team (`red`, `near-limit`, `unknown`) via `omnigent_agent.py relay` (nothing on `green` or `unowned`), treats relay exits `0`/`5` (queued behind a prompt)/`7` (posted, unconfirmed) as live, treats exit `8` (host offline) as `retry_later` without restarting, and only hands genuinely gone sessions (e.g. exit `4` or missing from `--sessions`) to `--cos-session` for restart.
-  2. **Policy hooks in `.gatekeeper.yml`:** configure `hygiene.wake_command`, `hygiene.restart_command`, and `hygiene.team_sessions`, which run when `hygiene_report.py --wake` is invoked (passed by `.github/workflows/hygiene-report.yml`).
+     - `wake_teams.py` runs `hygiene_report.py --json --wake-plan`, sends **exactly one** relay message per non-green team (`red`, `near-limit`, `unknown`) via `omnigent_agent.py relay` (nothing on `green` or `unowned`), and follows the strict wake exit contract: exits `0`, `5` (queued behind a prompt), and `7` (posted, unconfirmed) mean the session is live (`messaged`); only exit `4` (or exit `1` with explicit session-not-found / `WAKE_SESSION_GONE` stderr, or a team missing from `--sessions`) triggers coordinator restart via `--cos-session`; exit `8` (host offline) and all other non-zero exits (including generic exit `1` such as HTTP 503) are reported as `retry_later` (process exits `1`) without starting a duplicate session.
+  2. **Policy hooks in `.gatekeeper.yml`:** configure `hygiene.wake_command`, `hygiene.restart_command`, and `hygiene.team_sessions`, which run when `hygiene_report.py --wake` is invoked (passed by `.github/workflows/hygiene-report.yml`) using the same wake exit-code contract above (`0`/`5`/`7` = `messaged`, `4` or explicit session-not-found / `WAKE_SESSION_GONE` on exit `1` = `gone` -> `restart_command`, `8` or any other non-zero exit = `retry_later`).
 - **Restart from the issue alone:** if the named team's session is gone, `wake_teams.py` generates a fresh restart brief from the Goal/Promise issue alone (`scripts/team_brief.py --repo <owner/repo> --issue <n> --restart`, reading only trusted maintainer `## Lead state` comments) and hands it to `--cos-session` — acting as the live test that the issue is a complete charter.
 
 ## 4. Outcome ratchet (`target` -> `kept`) & no-loosening rule
