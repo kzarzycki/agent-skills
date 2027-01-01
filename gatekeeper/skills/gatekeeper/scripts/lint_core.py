@@ -1,8 +1,8 @@
 """lint_core.py: what issue_lint.py and pr_lint.py share, so a heading, a labelled line, a sticky comment and a policy
 mode mean the same to both.
 
-Pure stdlib (Python 3.9+), reaching no tracker. `unfenced`, `visible`, `HEADING` and `labelled` read the text, `Findings`
-holds what a linter found, `gated` applies `off`/`warn`/`enforce`, and `sticky` and `is_sticky` write and find the one
+Pure stdlib (Python 3.9+), reaching no tracker. `lf`, `unfenced`, `visible`, `HEADING` and `labelled` read the text,
+`Findings` holds what a linter found, `gated` applies `off`/`warn`/`enforce`, and `sticky` and `is_sticky` write and find the one
 comment a linter keeps on an item. It imports only its siblings `denylist.py` and `folding.py`, loaded by path.
 """
 
@@ -96,11 +96,17 @@ class Findings:
         self.violations.append(Violation(rule, severity, message, section, public))
 
 
+def lf(text: str) -> str:
+    """`text` with each line end made `\\n`: GitHub's web editor saves `\\r\\n`, and a `\\r` left on a line reads as part
+    of its text."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def strip_banner(text: str) -> str:
     """The text with line ends made `\\n` and without a leading `> 🤖 AI` line, trailing words included
     (github-tracker's marker of an agent's text). gatekeeper.py's headed() reads a comment's heading through
     issue_lint's first_line(), so the two never pick different `## Spec` comments."""
-    return BANNER.sub("", text.replace("\r\n", "\n"), count=1)
+    return BANNER.sub("", lf(text), count=1)
 
 
 def _uncommented(line: str, hidden: bool) -> tuple[str, bool]:
@@ -122,11 +128,11 @@ def _uncommented(line: str, hidden: bool) -> tuple[str, bool]:
 def unfenced(text: str, comments: bool = True) -> list[str]:
     """`text`'s lines with each line of a fenced code block (``` or ~~~, its fence lines too) blanked. Without
     `comments`, HTML comments are dropped in the same pass, so neither a fence inside a comment nor a comment opened
-    inside a fence hides what follows; one never closed hides the rest, as GitHub renders it."""
+    inside a fence hides what follows; one never closed hides the rest, as GitHub renders it. Line ends are lf()'s."""
     lines: list[str] = []
     fence: str | None = None
     hidden = False
-    for line in text.split("\n"):
+    for line in lf(text).split("\n"):
         if fence is None and not comments:
             line, hidden = _uncommented(line, hidden)
         mark = FENCE.match(line)

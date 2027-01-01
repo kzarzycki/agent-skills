@@ -26,6 +26,11 @@ def load(name: str) -> ModuleType:
 
 pr_lint, issue_lint, core = load("pr_lint"), load("issue_lint"), load("lint_core")
 
+# each field in the form whose reading depends on where its line ends
+TEMPLATE_LIKE = (
+    "## Evidence\n\nran it\n\n## Merge Danger\n\n### **Door:**\n\ntwo-way\n\n"
+    "Tokens spent: 5\nSpec deviations: none\n"
+)
 MISSING, EMPTY = "has no `**Door:**` line", "line is empty"
 HELD_OVER, BOTH = "still the template's placeholder", "names both doors"
 NEITHER, DISAGREE = "says neither `two-way` nor `one-way`", "that disagree"
@@ -43,6 +48,9 @@ NEITHER, DISAGREE = "says neither `two-way` nor `one-way`", "that disagree"
         ("**Door:** two-way; a revert restores the old text.\n", "two-way"),
         ("intro\r\n\r\n**Door:** two-way\r\n", "two-way"),
         ("### Door\r\n\r\ntwo-way\r\n", "two-way"),
+        ("### Door:\r\n\r\ntwo-way\r\n", "two-way"),
+        ("### **Door:**\r\n- one-way\r\n", "one-way"),
+        ("### **Door:**\r- one-way\r", "one-way"),
         ("```\r\nx\r\n```\r\n| Door | two-way |\r\n", "two-way"),
         ("**Door:** two-way <!-- one-way or two-way -->\n", "two-way"),
         # nested list items
@@ -168,6 +176,9 @@ def test_a_body_that_says_everything_passes_clean() -> None:
     ("body", "held"),
     [
         ("## Evidence\n\nran it\n", True),
+        ("## Evidence\r\n\r\nran it\r\n", True),
+        ("## Evidence\r\rran it\r", True),
+        ("## Evidence\r\n\r\n## Merge Danger\r\n\r\nx\r\n", False),
         ("## Evidence\n\n## Merge Danger\n\nx\n", False),
         ("### Evidence\n\nran it\n", False),
         ("Closes #1\n", False),
@@ -176,6 +187,15 @@ def test_a_body_that_says_everything_passes_clean() -> None:
 def test_evidence_needs_its_section_with_content(body: str, held: bool) -> None:
     assert (pr_lint.evidence_gap(body) is None) is held
     assert ("EVD-001" not in [v.rule for v in pr_lint.lint(body).errors]) is held
+
+
+@pytest.mark.parametrize("end", ["\r\n", "\r"])
+def test_a_body_reads_the_same_whatever_its_line_ends(end: str) -> None:
+    """GitHub's web editor saves a body with `\\r\\n` (#5775)."""
+    good = TEMPLATE_LIKE.replace("\n", end)
+    result = pr_lint.lint(good)
+    assert (result.door, result.violations) == ("two-way", [])
+    assert pr_lint.section(good, "Evidence") == "\nran it\n\n"
 
 
 def test_a_deviation_is_a_warning_with_the_briefs_own_words_and_no_quote_in_public() -> None:

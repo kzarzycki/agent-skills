@@ -169,9 +169,11 @@ def read_door(body: str) -> tuple[str | None, str | None]:
 
 
 def section(text: str, heading: str) -> str:
-    """The text under `## <heading>`, up to the next `## ` heading; empty when there is none."""
+    """The text under `## <heading>`, up to the next `## ` heading, its line ends made `\\n`; empty when there is none."""
     found = re.search(
-        rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE
+        rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)",
+        core.lf(text),
+        re.DOTALL | re.MULTILINE,
     )
     return found.group(1) if found else ""
 
@@ -189,7 +191,7 @@ def deviations_gap(body: str) -> str | None:
     `#n`), read outside fenced code blocks. `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
     bullet reads only the bullets nested under it. Each refusal names the PR body, since a report's line never counts
     (#3967)."""
-    lines, fenced = NOISE.sub("", body).splitlines(), False
+    lines, fenced = NOISE.sub("", core.lf(body)).splitlines(), False
     for at, line in enumerate(lines):
         if QUOTE.match(
             line
