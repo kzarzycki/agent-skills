@@ -210,6 +210,24 @@ def test_a_deviation_is_a_warning_with_the_briefs_own_words_and_no_quote_in_publ
     assert pr_lint.lint(body, deviations=False).violations == []
 
 
+def test_closing_issue_parent_gaps_are_par_001_warnings_dropped_when_exempt() -> None:
+    gap = "#42 has no native parent issue (repaired on open by hierarchy-repair.yml or set via --parent)"
+    result = pr_lint.lint(GOOD, parent_gaps=[gap])
+    (found,) = result.warnings
+    assert result.ok and found.rule == pr_lint.PARENT == "PAR-001"
+    assert found.message == gap
+    assert pr_lint.payload(result, 7)["violations"] == [
+        {"rule": "PAR-001", "severity": "warning", "message": gap, "section": None}
+    ]
+    comment = pr_lint.format_comment(result)
+    assert (
+        "0 error(s), 1 warning(s)" in comment
+        and "warning PAR-001: #42 has no native parent" in comment
+    )
+    exempt = pr_lint.lint(GOOD, exempt="`dependabot` is a bot", parent_gaps=[gap])
+    assert exempt.violations == []
+
+
 # ---- what both linters share
 
 
