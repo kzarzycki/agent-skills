@@ -4850,11 +4850,22 @@ def closing_parent_gaps(
 ) -> list[str]:
     """One violation message per closing issue lacking a native parent (or hierarchy root), via hygiene_report.
 
-    Only issues the PR actually closes (`Closes`/`Fixes`/`Resolves` or GitHub's own closing references) are checked;
-    `Part of #n` and `Implements #n` links do not close the issue and are excluded.
+    Only issues the PR actually closes (`Closes`/`Fixes`/`Resolves` or GitHub's sidebar `closingIssuesReferences`)
+    are checked; `Part of #n` and `Implements #n` links that are not also linked as closing references do not close
+    the issue and are excluded.
     """
+    base_repo = (pull.get("baseRepository") or {}).get("nameWithOwner") or ""
+    sidebar = {
+        issue["number"]
+        for issue in (pull.get("closingIssuesReferences") or {}).get("nodes") or ()
+        if not base_repo or in_repo(issue, base_repo)
+    }
     kinds = links(pull.get("body") or "")
-    closing = [issue for issue in issues if kinds.get(issue["number"], CLOSES) == CLOSES]
+    closing = [
+        issue
+        for issue in issues
+        if issue["number"] in sidebar or kinds.get(issue["number"], CLOSES) == CLOSES
+    ]
     if not closing:
         return []
     hr = _hygiene()
