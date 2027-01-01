@@ -5,6 +5,20 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.244 - 2027-01-01
+
+- **A one-way change waits for an approver's explicit yes, and no approval needs a card** (#5774). A PR whose body says
+  `**Door:** one-way`, or whose newest verifier report says `Door: one-way` (a new line beside `Risk:`), rates `critical`
+  with no label, and `check merge` and `land` wait for a yes to this PR on exactly its head, quoting the question, the
+  person's own answer and who gave it. A delegation (`under a delegation`, `covered by`), a link alone, a no, a go
+  carried from another head, and an id that already approved another PR or issue are refused. **This is on for every PR a
+  person opens**: a PR that says `one-way` today needs the yes before it lands.
+- `approve` takes `--question`, `--answer` and `--answered-by` on every point, so a person's answer in any tool, a clicked
+  option included, is an approval with no id. `--question-id` stays, for a tool that has an id.
+- Records name what an approval was given on: a card only when an adapter verified it, else an answer or a message
+  (`answer <id> (given in a session, unverified)`), and `agent, no answer quoted` in place of `agent, no card`.
+- An adapter of the forge port gains `comments_holding`. A verifier's pending review is no longer read as a verdict.
+
 ## 0.37.243 - 2027-01-01
 
 - **Every PR says its `Door`, and one linter reads a PR's text** (#5775): `gatekeeper.py lint-pr` (`pr_lint.py`) checks a

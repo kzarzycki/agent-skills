@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.244 - 2027-01-01
+
+- engineering-loop, verify: a verifier's report says `Door: two-way` or `Door: one-way` beside `Risk:`, and `stamp`,
+  `cloud_verifier.py` and `one_shot.py` keep the line. A one-way change takes the owner's own yes on its exact head, never
+  a standing instruction (#5774).
+- engineering-loop: how a question is shown is the asking tool's decision; no approval needs Omnigent, a card or an id.
+
 ## 0.37.243 - 2027-01-01
 
 - engineering-loop: `brief` and `loop.py deviations` read the PR body's `Spec deviations:` line with the gatekeeper's
