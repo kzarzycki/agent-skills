@@ -53,7 +53,16 @@ _PURE_HEX = re.compile(r"^[0-9a-fA-F]+$")
 _HAS_UPPER = re.compile(r"[A-Z]")
 _HAS_LOWER = re.compile(r"[a-z]")
 _HAS_DIGIT = re.compile(r"[0-9]")
-_PATH_WORD = re.compile(r"^[A-Za-z]+[0-9]{0,2}$")
+_PATH_SUBPART = re.compile(r"^(?:[A-Za-z]+[0-9]{0,2}|[0-9]{1,4}[A-Za-z]{0,3})$")
+
+
+def _is_path_segment(seg: str) -> bool:
+    """Return True if ``seg`` looks like a normal path component (e.g. ``react-dom-17``,
+    ``x86_64``, ``Release-v2``, ``Main_Window2``) rather than a random base64 chunk."""
+    if not seg or len(seg) > 40:
+        return False
+    parts = [p for p in re.split(r"[-_]", seg) if p]
+    return bool(parts) and all(_PATH_SUBPART.fullmatch(p) for p in parts)
 
 
 def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
@@ -78,7 +87,7 @@ def _is_likely_base64(token: str, min_len: int = MIN_BASE64_LEN) -> bool:
     # keystores (`/u3+7Q...`) which contain `+` or random non-word segments.
     if "/" in body and "+" not in body:
         segs = [s for s in body.split("/") if s]
-        if len(segs) >= 4 and sum(1 for s in segs if _PATH_WORD.fullmatch(s)) * 5 >= len(segs) * 3:
+        if len(segs) >= 4 and sum(1 for s in segs if _is_path_segment(s)) * 5 >= len(segs) * 3:
             return False
     # Reject long snake_case identifiers/test names (e.g. `test_HTTPServer2_returns_404_...`)
     # without rejecting URL-safe base64 blobs whose `_`-separated chunks are random gibberish.

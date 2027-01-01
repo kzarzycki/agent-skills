@@ -178,6 +178,14 @@ CODE_EXEC = re.compile(
     r"|(?:env|set|export)(?:\s*['\"]\s*(?:[\])]|,(?!\s*[\['\"]))|\s+-[0p]\b|\s*(?:\d*[<>]|[;&|\n])))"
 )
 _JS_REGEX_EXEC = re.compile(r"/[^/\n]+/[a-z]*\.\s*exec\s*\(")
+# Baseline regexes from `main` for `_main_floor_check_code`:
+CODE_REDUCED = re.compile(
+    r"\blen\(|hashlib|\bsha\d+|\bmd5\b|\bbool\(|\bis\s+(?:not\s+)?None\b|[!=]=\s*None\b"
+    r"|(?:['\"]\s*(?:not\s+)?|\bnot\s+)in\s+(?:(?:os\.)?environb?|process\.env)\b|\.length\b|\bhasOwnProperty\b"
+)
+CODE_ASSIGNED = re.compile(
+    r"(?:=|\*\*|\.\.\.)\s*(?:dict\(\s*)?(?:(?:os\.)?environb?|process\.env)(?:\.copy\(\))?"
+)
 # `from os import environ`: the bare name then is the whole environment (#2429)
 CODE_IMPORT_ENVIRON = re.compile(r"\bfrom\s+os\s+import\b[^\n;]*\benvironb?\b[^\n;]*")
 CODE_BARE_ENVIRON = re.compile(
@@ -551,7 +559,7 @@ _PY_HASH_METHODS = frozenset(
         "adler32",
     }
 )
-_PY_SINK_NAMES = frozenset({"print", "pprint", "pp", "ic", "exit"})
+_PY_SINK_NAMES = frozenset({"print", "pprint", "pp", "ic", "exit", "secho", "echo"})
 _PY_SINK_ATTRS = frozenset(
     {
         "print",
@@ -561,6 +569,8 @@ _PY_SINK_ATTRS = frozenset(
         "writelines",
         "write_text",
         "write_bytes",
+        "writerow",
+        "writerows",
         "dump",
         "info",
         "warning",
@@ -570,6 +580,7 @@ _PY_SINK_ATTRS = frozenset(
         "critical",
         "log",
         "echo",
+        "secho",
         "displayhook",
         "exit",
     }
@@ -715,30 +726,95 @@ def _const_key(node: ast.AST) -> str | None:
 
 
 _PY_TRY_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
-_PY_NON_SUBPROC_ENV_KW_CALLEES = frozenset(
+# Allowlist of process-spawning callees whose `env=` kwarg legitimately sets a child's
+# environment (replacing the old denylist that trusted arbitrary methods/lambdas/renderers, F23).
+_PY_POSITIONAL_ENV_SPAWN_CALLEES = frozenset(
     {
+        "execve",
+        "execvpe",
+        "spawnve",
+        "spawnvpe",
+        "posix_spawn",
+        "posix_spawnp",
+    }
+)
+_PY_PROCESS_SPAWN_CALLEES = frozenset(ARGV_CALLS | SHELL_CALLS | _PY_POSITIONAL_ENV_SPAWN_CALLEES)
+# Pure builtins and methods that never produce output when evaluated inside a reduction
+# (`len(...)`, `any(...)`, `if ...`, comprehension conditions, `assert ...`, F21).
+_PY_PURE_REDUCTION_BUILTINS = frozenset(
+    {
+        "len",
+        "bool",
+        "isinstance",
+        "issubclass",
+        "type",
+        "any",
+        "all",
+        "str",
+        "bytes",
+        "bytearray",
+        "int",
+        "float",
+        "complex",
+        "hash",
+        "list",
+        "tuple",
+        "set",
+        "frozenset",
         "dict",
-        "print",
-        "pprint",
-        "pp",
-        "SimpleNamespace",
-        "Namespace",
-        "format",
-        "dump",
-        "safe_dump",
-        "dumps",
-        "print_json",
-        "secho",
-        "echo",
-        "write",
-        "writelines",
-        "log",
-        "info",
-        "warning",
-        "warn",
-        "error",
-        "debug",
-        "critical",
+        "sorted",
+        "reversed",
+        "enumerate",
+        "zip",
+        "min",
+        "max",
+        "sum",
+        "abs",
+        "round",
+        "ord",
+        "chr",
+        "id",
+        "repr",
+        "ascii",
+        "bin",
+        "hex",
+        "oct",
+    }
+)
+_PY_PURE_REDUCTION_ATTRS = frozenset(
+    {
+        "encode",
+        "decode",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "lower",
+        "upper",
+        "startswith",
+        "endswith",
+        "split",
+        "rsplit",
+        "splitlines",
+        "replace",
+        "count",
+        "find",
+        "rfind",
+        "index",
+        "rindex",
+        "isdigit",
+        "isalpha",
+        "isalnum",
+        "isspace",
+        "isupper",
+        "islower",
+        "isascii",
+        "keys",
+        "values",
+        "items",
+        "get",
+        "copy",
+        "hexdigest",
+        "digest",
     }
 )
 
@@ -788,6 +864,21 @@ def _declared_nonlocal_or_global(stmts: list[ast.stmt]) -> set[str]:
     return names
 
 
+def _declared_global(stmts: list[ast.stmt]) -> set[str]:
+    """Names declared ``global`` directly in a function body."""
+    names: set[str] = set()
+    stack = list(stmts)
+    while stack:
+        st = stack.pop()
+        if isinstance(st, ast.Global):
+            names.update(st.names)
+        elif not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for child in ast.iter_child_nodes(st):
+                if isinstance(child, ast.stmt):
+                    stack.append(child)
+    return names
+
+
 class _PyEnvAnalyzer:
     """Default-deny AST analyzer for Python whole-env and secret-value output (#5780).
 
@@ -805,8 +896,9 @@ class _PyEnvAnalyzer:
        non-verbose ``curl``.
     """
 
-    def __init__(self, prog: str) -> None:
+    def __init__(self, prog: str, code: str = "") -> None:
         self.prog = prog
+        self.code = code
         self.os_aliases: set[str] = {"os"}
         self.env_imports: set[str] = set()
         self.getenv_imports: set[str] = set()
@@ -818,10 +910,17 @@ class _PyEnvAnalyzer:
         self.const_str_iters: dict[str, tuple[str, ...]] = {}
         self.top_funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.env_builder_funcs: set[str] = set()
+        self.module_env_objs: set[str] = set()
+        self.reads_env_names: bool = False
         self._func_env_cache: dict[tuple[str, frozenset[str]], tuple[bool, bool]] = {}
         self._checking_funcs: set[tuple[str, frozenset[str]]] = set()
         self.func_return_taint: dict[str, str] = {}
+        self.method_return_taint: set[str] = set()
         self.func_sink_params: dict[str, set[int | str]] = {}
+        self.global_tainted: set[str] = set()
+        self.attr_tainted: set[str] = set()
+        self._current_globals: set[str] = set()
+        self._in_class: bool = False
         self.reason: str | None = None
         self._active_return_taint: list[str] | None = None
 
@@ -871,6 +970,146 @@ class _PyEnvAnalyzer:
                     self.const_strings[name] = s
                 elif (seq := _const_str_seq(stmt.value, self.const_strings)) is not None:
                     self.const_str_iters[name] = seq
+
+    def _collect_module_env_objs(self, tree: ast.Module) -> None:
+        """Collect all module-level names bound to ``os.environ`` or a copy/alias of it (F20).
+
+        Runs two fixed-point passes over module-level statements (descending into control-flow
+        blocks, not into functions or classes) so functions and methods defined anywhere in the
+        file—even above the assignment—see module-level env copies.
+        """
+        found: set[str] = set()
+
+        def _walk_mod_stmts(stmts: list[ast.stmt]) -> None:
+            for st in stmts:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(st, ast.Assign):
+                    for target in st.targets:
+                        if isinstance(target, ast.Name) and self._is_env_copy_expr(st.value, found):
+                            found.add(target.id)
+                        elif (
+                            isinstance(target, (ast.Tuple, ast.List))
+                            and isinstance(st.value, (ast.Tuple, ast.List))
+                            and len(target.elts) == len(st.value.elts)
+                        ):
+                            for te, ve in zip(target.elts, st.value.elts):
+                                if isinstance(te, ast.Name) and self._is_env_copy_expr(ve, found):
+                                    found.add(te.id)
+                elif (
+                    isinstance(st, ast.AnnAssign)
+                    and isinstance(st.target, ast.Name)
+                    and st.value is not None
+                    and self._is_env_copy_expr(st.value, found)
+                ):
+                    found.add(st.target.id)
+                for child in ast.iter_child_nodes(st):
+                    if (
+                        isinstance(child, ast.NamedExpr)
+                        and isinstance(child.target, ast.Name)
+                        and self._is_env_copy_expr(child.value, found)
+                    ):
+                        found.add(child.target.id)
+                for field in ("body", "orelse", "finalbody"):
+                    sub = getattr(st, field, None)
+                    if isinstance(sub, list) and sub and isinstance(sub[0], ast.stmt):
+                        _walk_mod_stmts(sub)
+                if isinstance(st, _PY_TRY_TYPES):
+                    for h in st.handlers:
+                        _walk_mod_stmts(h.body)
+                if hasattr(ast, "Match") and isinstance(st, ast.Match):
+                    for c in st.cases:
+                        _walk_mod_stmts(c.body)
+
+        for _ in range(2):
+            _walk_mod_stmts(tree.body)
+        self.module_env_objs = found
+
+    def _detect_reads_env_names(self, tree: ast.Module) -> bool:
+        """Return True if ``tree`` reads/iterates environment variable names anywhere (F19)."""
+        all_env = set(self.module_env_objs)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                if self._is_env_keys_iter(node.iter, all_env) or self._is_env_enumerate(
+                    node.iter, all_env
+                ):
+                    return True
+            elif isinstance(node, ast.Call):
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "keys"
+                    and self._is_env_obj(node.func.value, all_env)
+                ):
+                    return True
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "join"
+                    and len(node.args) == 1
+                    and self._is_env_keys_iter(node.args[0], all_env)
+                ):
+                    return True
+                if (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id
+                    in ("sorted", "list", "set", "tuple", "iter", "reversed", "enumerate")
+                    and node.args
+                    and (
+                        self._is_env_obj(node.args[0], all_env)
+                        or self._is_env_keys_iter(node.args[0], all_env)
+                    )
+                ):
+                    return True
+        return False
+
+    def _has_output_capability(self, tree: ast.Module) -> bool:
+        """Return True if ``tree`` contains any output-capable construct (F24)."""
+        if self.code and CODE_PRINTS.search(self.code):
+            return True
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Raise):
+                return True
+            if isinstance(node, ast.Assert) and node.msg is not None:
+                return True
+            if isinstance(node, ast.Call):
+                if self._is_sink_ref(node.func):
+                    return True
+                if self._is_printing_subprocess_call(node):
+                    return True
+                attr = _call_attr(node.func)
+                if attr in (
+                    "eval",
+                    "exec",
+                    "open",
+                    "dumps",
+                    "pformat",
+                    "format_map",
+                    "render",
+                    "send",
+                    "post",
+                    "put",
+                    "patch",
+                    "request",
+                    "urlopen",
+                    "system",
+                    "popen",
+                ):
+                    return True
+        return False
+
+    def _subtree_mentions_env(
+        self,
+        node: ast.AST,
+        env_objs: set[str],
+        env_key_vars: set[str],
+        env_val_vars: set[str],
+    ) -> bool:
+        """Conservative check used when recursion depth limit is hit (F25)."""
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and (sub.id in env_val_vars or sub.id in env_key_vars):
+                return True
+            if self._is_env_obj(sub, env_objs):
+                return True
+        return False
 
     def _is_os_module_expr(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name) and node.id in self.os_aliases:
@@ -1113,9 +1352,7 @@ class _PyEnvAnalyzer:
                 if kw.arg in pos_params or kw.arg in kwonly_params:
                     bound.add(kw.arg)
                 elif (
-                    kw.arg == "env"
-                    and fn.args.kwarg is not None
-                    and fn.name not in _PY_NON_SUBPROC_ENV_KW_CALLEES
+                    kw.arg == "env" and fn.args.kwarg is not None and fn.name not in _PY_SINK_NAMES
                 ):
                     # Subprocess wrapper forwarding `env=e` via `**kw` (e.g. `job(*args, env=env)`):
                     # safe if `fn` does not expose `kw` to any sink.
@@ -1160,7 +1397,7 @@ class _PyEnvAnalyzer:
             ]:
                 self._we_expr(
                     default_node,
-                    set(),
+                    set(self.module_env_objs),
                     set(),
                     set(),
                     dict(self.const_strings),
@@ -1170,9 +1407,17 @@ class _PyEnvAnalyzer:
                 )
             if self.reason is None:
                 nonlocal_names = _declared_nonlocal_or_global(fn.body)
+                param_names = {
+                    a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+                }
+                if fn.args.vararg is not None:
+                    param_names.add(fn.args.vararg.arg)
+                if fn.args.kwarg is not None:
+                    param_names.add(fn.args.kwarg.arg)
+                init_env = (set(self.module_env_objs) - param_names) | set(param_env_objs)
                 self._we_stmts(
                     fn.body,
-                    set(param_env_objs),
+                    init_env,
                     set(),
                     set(),
                     dict(self.const_strings),
@@ -1214,7 +1459,13 @@ class _PyEnvAnalyzer:
         in_reduction: bool,
         depth: int,
     ) -> None:
-        if self.reason is not None or depth > 64:
+        if self.reason is not None:
+            return
+        if depth > 64:
+            if not in_reduction and self._subtree_mentions_env(
+                node, env_objs, env_key_vars, env_val_vars
+            ):
+                self._refuse_whole()
             return
         if isinstance(node, ast.Constant):
             return
@@ -1324,7 +1575,9 @@ class _PyEnvAnalyzer:
                     depth=depth + 1,
                 )
                 kind, _ = self._resolve_key(node.slice, const_strings, const_str_vars, env_key_vars)
-                if kind == "env_key" and not in_reduction:
+                if (
+                    kind == "env_key" or (kind == "unknown" and self.reads_env_names)
+                ) and not in_reduction:
                     self._refuse_whole()
                 return
             if self._is_hash_expr(node.value):
@@ -1401,6 +1654,22 @@ class _PyEnvAnalyzer:
             )
             return
         if isinstance(node, ast.NamedExpr):
+            if isinstance(node.target, ast.Name) and self._is_env_copy_expr(node.value, env_objs):
+                self._we_env_copy_parts(
+                    node.value,
+                    env_objs,
+                    env_key_vars,
+                    env_val_vars,
+                    const_strings,
+                    const_str_vars,
+                    depth + 1,
+                )
+                env_objs.add(node.target.id)
+                env_key_vars.discard(node.target.id)
+                env_val_vars.discard(node.target.id)
+                if not in_reduction:
+                    self._refuse_whole()
+                return
             self._we_expr(
                 node.value,
                 env_objs,
@@ -1436,7 +1705,13 @@ class _PyEnvAnalyzer:
         in_reduction: bool,
         depth: int,
     ) -> None:
-        if self.reason is not None or depth > 64:
+        if self.reason is not None:
+            return
+        if depth > 64:
+            if not in_reduction and self._subtree_mentions_env(
+                node, env_objs, env_key_vars, env_val_vars
+            ):
+                self._refuse_whole()
             return
         # getattr(os, 'environ')
         if self._is_env_obj(node, env_objs):
@@ -1640,7 +1915,9 @@ class _PyEnvAnalyzer:
                 depth=depth + 1,
             )
             kind, _ = self._resolve_key(node.args[0], const_strings, const_str_vars, env_key_vars)
-            if kind == "env_key" and not in_reduction:
+            if (
+                kind == "env_key" or (kind == "unknown" and self.reads_env_names)
+            ) and not in_reduction:
                 self._refuse_whole()
                 return
             for extra in node.args[1:]:
@@ -1666,12 +1943,11 @@ class _PyEnvAnalyzer:
                     depth=depth + 1,
                 )
             return
-        # Safe in-place update on a local env copy: e.update({'A': '1'})
+        # Safe in-place update on os.environ or a local env copy: e.update({'A': '1'}) (F24)
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "update"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in env_objs
+            and self._is_env_obj(node.func.value, env_objs)
         ):
             for arg in node.args:
                 self._we_expr(
@@ -1743,8 +2019,16 @@ class _PyEnvAnalyzer:
                         )
                 return
         # General call: check func, args, and kwargs.
-        # Only `env=<env_copy>` on non-printer/non-dict callees is proven safe.
+        # Only `env=<env_copy>` on allowlisted process-spawning callees (and positional env on
+        # `os.execve`/`os.execvpe`/`os.spawnve`/`os.spawnvpe`/`os.posix_spawn*`) is proven safe
+        # (F23, F24). Inside a reduction, only known-pure builtins/methods preserve `in_reduction`
+        # so side-effecting calls like `print(...)` inside `any(...)`/`len(...)`/`if` are refused
+        # (F21).
         attr = _call_attr(node.func)
+        is_pure_in_red = (
+            isinstance(node.func, ast.Name) and node.func.id in _PY_PURE_REDUCTION_BUILTINS
+        ) or (isinstance(node.func, ast.Attribute) and node.func.attr in _PY_PURE_REDUCTION_ATTRS)
+        arg_in_reduction = in_reduction and is_pure_in_red
         self._we_expr(
             node.func,
             env_objs,
@@ -1755,7 +2039,24 @@ class _PyEnvAnalyzer:
             in_reduction=in_reduction,
             depth=depth + 1,
         )
-        for arg in node.args:
+        is_pos_env_spawn = attr in _PY_POSITIONAL_ENV_SPAWN_CALLEES
+        for idx, arg in enumerate(node.args):
+            if (
+                is_pos_env_spawn
+                and idx >= 2
+                and not isinstance(arg, ast.Starred)
+                and self._is_env_copy_expr(arg, env_objs)
+            ):
+                self._we_env_copy_parts(
+                    arg,
+                    env_objs,
+                    env_key_vars,
+                    env_val_vars,
+                    const_strings,
+                    const_str_vars,
+                    depth + 1,
+                )
+                continue
             self._we_expr(
                 arg,
                 env_objs,
@@ -1763,13 +2064,16 @@ class _PyEnvAnalyzer:
                 env_val_vars,
                 const_strings,
                 const_str_vars,
-                in_reduction=in_reduction,
+                in_reduction=arg_in_reduction,
                 depth=depth + 1,
             )
         for kw in node.keywords:
             if (
                 kw.arg == "env"
-                and attr not in _PY_NON_SUBPROC_ENV_KW_CALLEES
+                and (
+                    attr in _PY_PROCESS_SPAWN_CALLEES
+                    or attr.startswith(("run_", "exec_", "spawn_"))
+                )
                 and self._is_env_copy_expr(kw.value, env_objs)
             ):
                 # Still check non-env parts of `{**os.environ, 'A': x}` or `dict(os.environ, A=x)`
@@ -1790,7 +2094,7 @@ class _PyEnvAnalyzer:
                 env_val_vars,
                 const_strings,
                 const_str_vars,
-                in_reduction=in_reduction,
+                in_reduction=arg_in_reduction,
                 depth=depth + 1,
             )
 
@@ -1805,7 +2109,11 @@ class _PyEnvAnalyzer:
         depth: int,
     ) -> None:
         """Validate the non-env subexpressions inside a proven-safe env-copy expression."""
-        if self.reason is not None or depth > 64:
+        if self.reason is not None:
+            return
+        if depth > 64:
+            if self._subtree_mentions_env(node, env_objs, env_key_vars, env_val_vars):
+                self._refuse_whole()
             return
         if self._is_env_obj(node, env_objs):
             return
@@ -2079,6 +2387,28 @@ class _PyEnvAnalyzer:
             for t in targets:
                 for n in _target_names(t):
                     self.hash_vars.add(n)
+        # Tuple/list unpacking of local env copies (`cmd, env = ['true'], dict(os.environ)`, F24)
+        if (
+            allow_local_env_bind
+            and len(targets) == 1
+            and isinstance(targets[0], (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(targets[0].elts) == len(value.elts)
+        ):
+            for t_elt, v_elt in zip(targets[0].elts, value.elts):
+                self._we_assign(
+                    [t_elt],
+                    v_elt,
+                    env_objs,
+                    env_key_vars,
+                    env_val_vars,
+                    const_strings,
+                    const_str_vars,
+                    allow_local_env_bind,
+                    forbidden_bind,
+                    depth + 1,
+                )
+            return
         # Local env-copy binding (`e = dict(os.environ)` / `e = os.environ.copy()` / etc.)
         if (
             allow_local_env_bind
@@ -2168,7 +2498,13 @@ class _PyEnvAnalyzer:
         forbidden_bind: set[str],
         depth: int,
     ) -> None:
-        if self.reason is not None or depth > 64:
+        if self.reason is not None:
+            return
+        if depth > 64:
+            if any(
+                self._subtree_mentions_env(s, env_objs, env_key_vars, env_val_vars) for s in stmts
+            ):
+                self._refuse_whole()
             return
         match_cls = getattr(ast, "Match", None)
         for stmt in stmts:
@@ -2213,11 +2549,7 @@ class _PyEnvAnalyzer:
                 )
             elif isinstance(stmt, ast.Delete):
                 for t in stmt.targets:
-                    if (
-                        isinstance(t, ast.Subscript)
-                        and isinstance(t.value, ast.Name)
-                        and t.value.id in env_objs
-                    ):
+                    if isinstance(t, ast.Subscript) and self._is_env_obj(t.value, env_objs):
                         self._we_expr(
                             t.slice,
                             env_objs,
@@ -2229,6 +2561,26 @@ class _PyEnvAnalyzer:
                             depth=depth + 1,
                         )
             elif isinstance(stmt, ast.Expr):
+                # Discarded `env.pop(k, None)` in statement position deletes a key without using
+                # its value (e.g. cleaning `GIT_*` vars before `subprocess.run`).
+                if (
+                    isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "pop"
+                    and self._is_env_obj(stmt.value.func.value, env_objs)
+                ):
+                    for arg in stmt.value.args:
+                        self._we_expr(
+                            arg,
+                            env_objs,
+                            env_key_vars,
+                            env_val_vars,
+                            const_strings,
+                            const_str_vars,
+                            in_reduction=False,
+                            depth=depth + 1,
+                        )
+                    continue
                 self._we_expr(
                     stmt.value,
                     env_objs,
@@ -2372,9 +2724,10 @@ class _PyEnvAnalyzer:
                     forbidden_bind,
                     depth + 1,
                 )
+                o_env = set(env_objs)
                 self._we_stmts(
                     stmt.orelse,
-                    set(env_objs),
+                    o_env,
                     set(env_key_vars),
                     set(env_val_vars),
                     dict(const_strings),
@@ -2384,6 +2737,7 @@ class _PyEnvAnalyzer:
                     forbidden_bind,
                     depth + 1,
                 )
+                env_objs |= b_env | o_env
             elif isinstance(stmt, ast.If):
                 self._we_expr(
                     stmt.test,
@@ -2432,9 +2786,10 @@ class _PyEnvAnalyzer:
                     in_reduction=True,
                     depth=depth + 1,
                 )
+                b_env, o_env = set(env_objs), set(env_objs)
                 self._we_stmts(
                     stmt.body,
-                    set(env_objs),
+                    b_env,
                     set(env_key_vars),
                     set(env_val_vars),
                     dict(const_strings),
@@ -2446,7 +2801,7 @@ class _PyEnvAnalyzer:
                 )
                 self._we_stmts(
                     stmt.orelse,
-                    set(env_objs),
+                    o_env,
                     set(env_key_vars),
                     set(env_val_vars),
                     dict(const_strings),
@@ -2456,6 +2811,7 @@ class _PyEnvAnalyzer:
                     forbidden_bind,
                     depth + 1,
                 )
+                env_objs |= b_env | o_env
             elif isinstance(stmt, (ast.With, ast.AsyncWith)):
                 w_env = set(env_objs)
                 for item in stmt.items:
@@ -2624,11 +2980,20 @@ class _PyEnvAnalyzer:
                 )
 
     def _check_whole_env(self, tree: ast.Module) -> None:
+        # Step 0: Pre-collect module-level env copies (F20) and detect env-name reads (F19).
+        self._collect_module_env_objs(tree)
+        self.reads_env_names = self._detect_reads_env_names(tree)
+        # If the module has no output-capable construct at all, it cannot print env values (F24).
+        if not self._has_output_capability(tree):
+            return
         # Step 1: Identify top-level pure env-builder helpers (e.g. `_clean_git_env()`).
         for name in self.top_funcs:
             safe, returns_env = self._check_top_func_whole_env(name, frozenset())
             if safe and returns_env:
                 self.env_builder_funcs.add(name)
+        # Re-collect module-level env copies now that env_builder_funcs is populated.
+        self._collect_module_env_objs(tree)
+        self.reads_env_names = self.reads_env_names or self._detect_reads_env_names(tree)
         # Step 2: Re-check all top-level functions now that env_builder_funcs is populated.
         self._func_env_cache.clear()
         for name in self.top_funcs:
@@ -2639,7 +3004,7 @@ class _PyEnvAnalyzer:
         # Step 3: Check module-level statements (and classes/nested functions).
         self._we_stmts(
             tree.body,
-            set(),
+            set(self.module_env_objs),
             set(),
             set(),
             dict(self.const_strings),
@@ -2700,7 +3065,7 @@ class _PyEnvAnalyzer:
         depth: int = 0,
     ) -> bool:
         if depth > 64:
-            return False
+            return any(isinstance(sub, ast.Name) and sub.id in tainted for sub in ast.walk(node))
         if isinstance(node, ast.Constant):
             return False
         if isinstance(node, ast.Name):
@@ -2736,6 +3101,8 @@ class _PyEnvAnalyzer:
             )
         if isinstance(node, ast.Attribute):
             if isinstance(node.value, ast.Name) and f"{node.value.id}.{node.attr}" in tainted:
+                return True
+            if node.attr in self.attr_tainted:
                 return True
             if isinstance(node.value, ast.Call) and self._is_hash_expr(node.value):
                 return False
@@ -2785,6 +3152,8 @@ class _PyEnvAnalyzer:
                 isinstance(node.func, ast.Name)
                 and self.func_return_taint.get(node.func.id) == "secret"
             ):
+                return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in self.method_return_taint:
                 return True
             attr = _call_attr(node.func)
             is_subproc = attr in ARGV_CALLS or attr in SHELL_CALLS
@@ -3041,8 +3410,11 @@ class _PyEnvAnalyzer:
                             ak = f"{target.value.id}.{target.attr}"
                             if t:
                                 tainted.add(ak)
+                                self.attr_tainted.add(target.attr)
                             else:
                                 tainted.discard(ak)
+                        elif t:
+                            self.attr_tainted.add(target.attr)
                     else:
                         for name in _target_names(target):
                             if is_sink_alias:
@@ -3064,7 +3436,9 @@ class _PyEnvAnalyzer:
                                 env_objs.discard(name)
                             if t:
                                 tainted.add(name)
-                            else:
+                                if depth == 0 or name in self._current_globals:
+                                    self.global_tainted.add(name)
+                            elif not (depth == 0 and name in self.global_tainted):
                                 tainted.discard(name)
                             if s is not None:
                                 const_strings[name] = s
@@ -3075,10 +3449,14 @@ class _PyEnvAnalyzer:
                 t = self._secret_expr_taint(
                     stmt.value, tainted, env_objs, const_strings, const_str_vars, depth + 1
                 )
+                if isinstance(stmt.target, ast.Attribute) and t:
+                    self.attr_tainted.add(stmt.target.attr)
                 for name in _target_names(stmt.target):
                     if t:
                         tainted.add(name)
-                    else:
+                        if depth == 0 or name in self._current_globals:
+                            self.global_tainted.add(name)
+                    elif not (depth == 0 and name in self.global_tainted):
                         tainted.discard(name)
             elif isinstance(stmt, ast.AugAssign):
                 self._secret_check_expr(
@@ -3090,13 +3468,15 @@ class _PyEnvAnalyzer:
                     if isinstance(stmt.target, ast.Subscript):
                         if base := _base_name(stmt.target.value):
                             tainted.add(base)
-                    elif isinstance(stmt.target, ast.Attribute) and isinstance(
-                        stmt.target.value, ast.Name
-                    ):
-                        tainted.add(f"{stmt.target.value.id}.{stmt.target.attr}")
+                    elif isinstance(stmt.target, ast.Attribute):
+                        self.attr_tainted.add(stmt.target.attr)
+                        if isinstance(stmt.target.value, ast.Name):
+                            tainted.add(f"{stmt.target.value.id}.{stmt.target.attr}")
                     else:
                         for name in _target_names(stmt.target):
                             tainted.add(name)
+                            if depth == 0 or name in self._current_globals:
+                                self.global_tainted.add(name)
             elif isinstance(stmt, ast.Expr):
                 self._secret_check_expr(
                     stmt.value, tainted, env_objs, const_strings, const_str_vars, depth + 1
@@ -3244,14 +3624,19 @@ class _PyEnvAnalyzer:
                     stmt, tainted, env_objs, const_strings, const_str_vars, depth
                 )
             elif isinstance(stmt, ast.ClassDef):
-                self._secret_walk_stmts(
-                    stmt.body,
-                    set(tainted),
-                    set(env_objs),
-                    dict(const_strings),
-                    dict(const_str_vars),
-                    depth + 1,
-                )
+                prev_in_class = self._in_class
+                self._in_class = True
+                try:
+                    self._secret_walk_stmts(
+                        stmt.body,
+                        set(tainted),
+                        set(env_objs),
+                        dict(const_strings),
+                        dict(const_str_vars),
+                        depth + 1,
+                    )
+                finally:
+                    self._in_class = prev_in_class
             elif isinstance(stmt, ast.Return) and stmt.value is not None:
                 self._secret_check_expr(
                     stmt.value, tainted, env_objs, const_strings, const_str_vars, depth + 1
@@ -3273,9 +3658,14 @@ class _PyEnvAnalyzer:
         const_str_vars: dict[str, tuple[str, ...]],
         depth: int,
     ) -> None:
-        bt = set(tainted)
-        be = set(env_objs)
         pos_args = list(stmt.args.posonlyargs) + list(stmt.args.args)
+        param_names = {a.arg for a in pos_args + list(stmt.args.kwonlyargs)}
+        if stmt.args.vararg is not None:
+            param_names.add(stmt.args.vararg.arg)
+        if stmt.args.kwarg is not None:
+            param_names.add(stmt.args.kwarg.arg)
+        bt = (set(tainted) | self.global_tainted) - param_names
+        be = set(env_objs)
         n_defaults = len(stmt.args.defaults)
         if n_defaults:
             for arg_node, default_node in zip(pos_args[-n_defaults:], stmt.args.defaults):
@@ -3297,16 +3687,21 @@ class _PyEnvAnalyzer:
             ):
                 bt.add(arg_node.arg)
         prev_ret = self._active_return_taint
+        prev_globals = self._current_globals
         ret_taints: list[str] = []
         self._active_return_taint = ret_taints
+        self._current_globals = _declared_global(stmt.body)
         try:
             self._secret_walk_stmts(
                 stmt.body, bt, be, dict(const_strings), dict(const_str_vars), depth + 1
             )
         finally:
             self._active_return_taint = prev_ret
+            self._current_globals = prev_globals
         if ret_taints:
             self.func_return_taint[stmt.name] = "secret"
+            if self._in_class:
+                self.method_return_taint.add(stmt.name)
         if self.reason is None:
             all_params: list[tuple[int | None, str]] = [
                 (idx, a.arg) for idx, a in enumerate(pos_args)
@@ -3318,7 +3713,10 @@ class _PyEnvAnalyzer:
                 saved_reason = self.reason
                 saved_ret = self._active_return_taint
                 saved_ret_taint = dict(self.func_return_taint)
+                saved_method_ret = set(self.method_return_taint)
                 saved_sink_params = dict(self.func_sink_params)
+                saved_global_taint = set(self.global_tainted)
+                saved_attr_taint = set(self.attr_tainted)
                 self._active_return_taint = None
                 try:
                     self._secret_walk_stmts(
@@ -3334,7 +3732,10 @@ class _PyEnvAnalyzer:
                     self.reason = saved_reason
                     self._active_return_taint = saved_ret
                     self.func_return_taint = saved_ret_taint
+                    self.method_return_taint = saved_method_ret
                     self.func_sink_params = saved_sink_params
+                    self.global_tainted = saved_global_taint
+                    self.attr_tainted = saved_attr_taint
                 if hit:
                     sink_params.add(pname)
                     if idx is not None:
@@ -3347,11 +3748,34 @@ class _PyEnvAnalyzer:
         self._check_whole_env(tree)
         if self.reason is not None:
             return self.reason
-        # Two passes for named-secret taint so forward calls (e.g. `main()` above `tok()`) work
-        for _ in range(2):
-            self._secret_walk_stmts(tree.body, set(), set(), dict(self.const_strings), {})
+        # Fixed-point named-secret taint passes (up to 6) so multi-hop helper chains, forward
+        # references, globals, and class attributes/methods all propagate (F22).
+        for _ in range(6):
+            before = (
+                len(self.func_return_taint),
+                len(self.method_return_taint),
+                len(self.func_sink_params),
+                len(self.global_tainted),
+                len(self.attr_tainted),
+            )
+            self._secret_walk_stmts(
+                tree.body,
+                set(self.global_tainted),
+                set(self.module_env_objs),
+                dict(self.const_strings),
+                {},
+            )
             if self.reason is not None:
                 return self.reason
+            after = (
+                len(self.func_return_taint),
+                len(self.method_return_taint),
+                len(self.func_sink_params),
+                len(self.global_tainted),
+                len(self.attr_tainted),
+            )
+            if after == before:
+                break
         return None
 
 
@@ -3361,8 +3785,84 @@ _PEP758_EXCEPT = re.compile(
 )
 
 
+def _main_floor_check_code(prog: str, code: str) -> str | None:
+    """Baseline rule from ``main``: refuse when code prints and references the whole environment
+    or a named secret without a reduction. Kept as an additive floor behind ``_PyEnvAnalyzer``
+    so nothing ``main`` refused can regress."""
+    if CODE_PRINTS.search(code) and not CODE_REDUCED.search(code):
+        bare = CODE_ASSIGNED.sub("=", CODE_STRING.sub("''", code))
+        if CODE_IMPORT_ENVIRON.search(bare):
+            bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))
+        if CODE_WHOLE.search(bare):
+            return f"`{prog}` code prints the whole environment"
+        named = CODE_NAMED.findall(code) + CODE_GET.findall(code)
+        if any(secret(n) for n in named):
+            return f"`{prog}` code prints a variable that looks like a secret"
+    return None
+
+
+def _python_has_only_safe_env_uses_for_floor(
+    analyzer: _PyEnvAnalyzer, tree: ast.Module, floor_reason: str
+) -> bool:
+    """Whether ``_PyEnvAnalyzer`` proved an explicit spec-allowed pattern that ``main``'s coarse
+    regex floor would falsely refuse:
+    - names-only reads (``for k in os.environ: print(k)``, ``sorted(os.environ)``, ``.keys()``,
+      ``' '.join(os.environ)``, ``[k for k, v in os.environ.items() if v]``) with NO value dump;
+    - presence checks (``k in os.environ``, ``'set' if os.environ.get(SECRET) else 'unset'``);
+    - process-spawning ``execve``/``execvpe``/``spawnve``/``spawnvpe``/``posix_spawn*`` calls;
+    - named secrets used strictly in non-printing HTTP/subprocess headers (F12).
+    """
+    if "whole environment" in floor_reason:
+        # Names-only exception: reads env names, never looks up values by unknown/env key,
+        # and passed _PyEnvAnalyzer's default-deny whole-env check.
+        if analyzer.reads_env_names:
+            return True
+        all_env = set(analyzer.module_env_objs)
+        for node in ast.walk(tree):
+            # Process-spawning exception (e.g. `print('starting'); os.execvpe(..., os.environ)`).
+            if isinstance(node, ast.Call) and _call_attr(node.func) in _PY_PROCESS_SPAWN_CALLEES:
+                return True
+            # Presence check exception (e.g. `k in os.environ`, `k not in os.environ`).
+            if (
+                isinstance(node, ast.Compare)
+                and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
+                and any(analyzer._is_env_obj(comp, all_env) for comp in node.comparators)
+            ):
+                return True
+            # Names-only comprehension/loop over `.items()` where `_PyEnvAnalyzer` already proved
+            # every value reference stayed inside a reduction (e.g. `[k for k, v in os.environ.items() if v]`).
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and (
+                analyzer._is_env_items_call(node.iter, all_env)
+            ):
+                return True
+        return False
+    # Named-secret exception: allow only if the file uses a non-printing HTTP/subprocess call
+    # (e.g. `curl -s -H ...` or `urlopen(...)`, F12) or a truthiness/presence check
+    # (`'set' if os.environ.get(...) else 'unset'`) and `_PyEnvAnalyzer` proved no secret reaches
+    # any sink.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            attr = _call_attr(node.func)
+            if attr in ARGV_CALLS or attr == "urlopen":
+                return True
+        if isinstance(node, (ast.IfExp, ast.If)) and any(
+            isinstance(sub, (ast.Subscript, ast.Call))
+            and (
+                (isinstance(sub, ast.Subscript) and analyzer._is_env_obj(sub.value, set()))
+                or (
+                    isinstance(sub, ast.Call)
+                    and _call_attr(sub.func) in (_PY_ENV_LOOKUP_ATTRS | {"getenv"})
+                )
+            )
+            for sub in ast.walk(node.test)
+        ):
+            return True
+    return False
+
+
 def _python_check_env(prog: str, code: str) -> object:
-    """Analyze Python ``code`` via AST for whole-env or secret-value output.
+    """Analyze Python ``code`` via AST for whole-env or secret-value output, with ``main``'s
+    baseline rule layered as an additive floor.
 
     Returns a refusal reason string, ``None`` if clean, or ``_UNPARSED`` if ``code`` is not valid
     Python (so the caller falls back to regex checks).
@@ -3380,7 +3880,14 @@ def _python_check_env(prog: str, code: str) -> object:
             return _UNPARSED
     except (ValueError, MemoryError, RecursionError):
         return _UNPARSED
-    return _PyEnvAnalyzer(prog).check(tree)
+    analyzer = _PyEnvAnalyzer(prog, code)
+    res = analyzer.check(tree)
+    if res is not None:
+        return res
+    floor = _main_floor_check_code(prog, code)
+    if floor is not None and not _python_has_only_safe_env_uses_for_floor(analyzer, tree, floor):
+        return floor
+    return None
 
 
 def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) -> str | None:
@@ -3740,7 +4247,7 @@ def unwrap(rest: list[str]) -> list[str]:
             candidate = [head, *rest[1:]]
             stripped, _, _ = strip_leading(candidate, None)
             if not stripped:
-                return ["env"] if head == "env" else []
+                return ["env"] if any(Path(w).name == "env" for w in candidate) else []
             if stripped == candidate:
                 break
             rest = stripped
