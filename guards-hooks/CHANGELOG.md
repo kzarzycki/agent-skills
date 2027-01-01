@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.249 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.248 - 2027-01-01
 
 - Harden `secret_env_guard.py` with `KEYSTORE` secret-name detection, wrapper/flag/heredoc/pipe/script-file inspection (fixing the `unwrap` `+=` infinite loop), and Node/Perl/Ruby/PHP env-dump checks, and add `secret_output_redact.py` (`PostToolUse` on `Bash`) to redact private key blocks and long base64 blobs via `updatedToolOutput` (#5780).
