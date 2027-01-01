@@ -1003,6 +1003,7 @@ def test_f26_promise_title_edge_cases() -> None:
     cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["51"]}
     for title, body, expected_kind, expected_missing in (
         ("[Promise] uptime", "Measurement: probe", "promise", ("limit/SLO",)),
+        ("Promise - uptime", "Measurement: probe", "promise", ("limit/SLO",)),
         ("Uptime promise", "Measurement: probe", "promise", ("limit/SLO",)),
         ("Promise-based API rollout", "Measure: p95\nEnd: Q2", "goal", ()),
     ):
