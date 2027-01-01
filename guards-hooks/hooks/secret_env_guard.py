@@ -245,8 +245,9 @@ def secret(name: str) -> bool:
 
 
 def _join_line_continuations(text: str) -> str:
-    """Join bash ``\\`` + newline continuations outside comments, single quotes, and escaped
-    backslashes (``\\\\`` + newline does not continue the line)."""
+    """Join bash ``\\`` + newline continuations and drop ``#`` comments outside quotes and
+    escaped backslashes (``\\\\`` + newline does not continue the line), preserving each comment's
+    terminating newline so ``shlex`` still splits the following command line (#5812)."""
     out: list[str] = []
     i = 0
     n = len(text)
@@ -257,8 +258,8 @@ def _join_line_continuations(text: str) -> str:
     while i < n:
         ch = text[i]
         if in_comment:
-            out.append(ch)
             if ch == "\n":
+                out.append(ch)
                 in_comment = False
             prev = ch
             i += 1
@@ -276,7 +277,6 @@ def _join_line_continuations(text: str) -> str:
             and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`")
         ):
             in_comment = True
-            out.append(ch)
             prev = ch
             i += 1
             continue
@@ -313,7 +313,7 @@ def pipelines(command: str) -> list[tuple[list[str], str, list[str]]]:
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
-    lex.commenters = "#"
+    lex.commenters = ""
     parts: list[list[str]] = [[]]
     reads: list[list[str]] = [[]]
     seps: list[str] = []

@@ -1676,3 +1676,80 @@ def test_5780_pass5_s3_mutant_killers(tmp_path: Path) -> None:
             {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
         )
         assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5812_shell_comment_newline_does_not_hide_next_command(tmp_path: Path) -> None:
+    """#5812: `#` shell comments end at newline without swallowing the following command line,
+    and `#` inside quotes, `${#VAR}`, URLs, or mid-word does not hide subsequent lines."""
+    refused = [
+        "ls # note\nenv",
+        "ls # note\nprintenv",
+        "echo ok # hi\nenv",
+        "echo ok # note\nprintenv GH_TOKEN",
+        "echo ok # note\necho $GH_TOKEN",
+        "ls # a\n# b\nenv",
+        "ls # note\nenv\necho done",
+        "echo hi # note\\\nenv",
+        "echo ok # unmatched '\nenv",
+        "echo ok # stray `\nenv",
+        "echo `echo hi # note\nenv`",
+        "echo `# note\nenv`",
+        'echo "# not a comment"\nenv',
+        "echo '# not a comment'\nenv",
+        "echo ${#VAR}\nenv",
+        "echo https://example.com/page#section\nenv",
+        "ls#notcomment\nenv",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+    allowed = [
+        "echo ok # note\necho hi",
+        'echo "# not a comment"\necho ok',
+        "echo '# not a comment'\necho ok",
+        "echo ${#GH_TOKEN}\necho ok",
+        "echo https://example.com/page#section\necho ok",
+        "#!/usr/bin/env bash\necho ok",
+        "echo hi\\\nenv",
+        "ls # note",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+    assert guard.pipelines("ls # note\nenv") == [(["ls"], "\n", []), (["env"], "", [])]
+    assert guard.pipelines("echo ${#VAR}\nenv") == [
+        (["echo", "${#VAR}"], "\n", []),
+        (["env"], "", []),
+    ]
+
+
+def test_5812_js_block_comment_with_star_after_process_env(tmp_path: Path) -> None:
+    """#5812 comment (T1 from #5803 Pass 6): `*` inside a JS block comment after `process.env`
+    is handled accurately for both allowed and refused cases."""
+    allowed = [
+        "node -e 'const env = process.env /* a * b */; console.log(env.PORT)'",
+        "node -e 'const env = process.env /** note */; console.log(env.PORT)'",
+        "node -e 'const all = Object.entries(process.env) /* *count* */; console.log(all.length)'",
+    ]
+    for command in allowed:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert (code, line) == (0, ""), (command, line)
+
+    refused = [
+        "node -e 'const x = Object.assign({}, process.env) /* a * b */ .GH_TOKEN.split(\"\").forEach(c => console.log(c))'",
+        "node -e 'const env = process.env /* a * b */; console.log(env)'",
+        "node -e 'const all = Object.entries(process.env) /* ** */; console.log(all)'",
+    ]
+    for command in refused:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
