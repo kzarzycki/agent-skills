@@ -959,6 +959,30 @@ def test_f22_blank_field_stops_at_next_label_or_heading_and_skips_table_separato
         assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
 
 
+def test_f28_blank_bold_and_underscore_fields_are_reported_missing() -> None:
+    for kind, body, expected_missing in (
+        ("goal", "**Measure:**\n**End:** 2027-06-30", ("measure",)),
+        ("goal", "**Measure:**\r\n**End:** 2027-06-30\r\n", ("measure",)),
+        ("goal", "- **Measure:**\n- **End:** Q2", ("measure",)),
+        ("goal", "__Measure:__\n__End:__ Q2", ("measure",)),
+        ("goal", "**Measure:** p95\n**End:**", ("end",)),
+        ("goal", "**Measure:** \n**End:** \n", ("measure", "end")),
+        ("promise", "**Limit:**\n**Measurement:** probe", ("limit/SLO",)),
+        ("goal", "**Measure**:\n**End**: Q2", ("measure",)),
+        ("goal", "**Measure:** p95\n**End:** Q2", ()),
+        ("goal", "**Measure:**\np95 under 10 min\n**End:**\nQ2", ()),
+        ("goal", "Measure: **p95**\nEnd: Q2", ()),
+    ):
+        rep = hr.analyze(
+            [_issue(50, labels=[f"kind:{kind}"], title="faster CI", body=body)],
+            [],
+            dict(approvals.HYGIENE_DEFAULTS),
+            now=NOW,
+        )
+        expected = [(50, expected_missing)] if expected_missing else []
+        assert [(g.number, g.missing) for g in rep.incomplete_goals] == expected
+
+
 def test_f26_promise_title_edge_cases() -> None:
     cfg = approvals.HYGIENE_DEFAULTS | {"goals": ["51"]}
     for title, body, expected_kind, expected_missing in (

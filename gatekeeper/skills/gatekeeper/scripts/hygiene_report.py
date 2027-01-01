@@ -238,7 +238,7 @@ def is_stale_exempt(issue: dict[str, Any]) -> bool:
 def _extract_field_value(body: str, keys_pattern: str) -> str | None:
     """Return the first non-empty value for a field written inline, on the next line, under a heading, or in a table."""
     inline_re = re.compile(
-        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(\S.*)$"
+        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?{keys_pattern}(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(?!(?:\*\*|__)\s*$)(\S.*)$"
     )
     match = inline_re.search(body)
     if match:
