@@ -127,6 +127,7 @@ def lint_lines(err: str) -> list[str]:
 
 
 def test_approve_spec_under_mode_off_lints_nothing(checkout, capsys) -> None:
+    checkout["write"](policy(mode="off"))
     checkout["issue"] = spec_issue(BAD)
     code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == []
@@ -339,6 +340,7 @@ def test_withdrawing_a_spec_approval_lints_nothing(checkout, capsys) -> None:
 
 @pytest.mark.parametrize("args", [("7",), ("--issue", "1")], ids=["pr", "issue"])
 def test_check_build_under_mode_off_lints_nothing(checkout, capsys, args) -> None:
+    checkout["write"](policy(mode="off"))
     checkout["pull"]["closingIssuesReferences"]["nodes"] = [spec_issue(BAD)]
     checkout["issue"] = spec_issue(BAD)
     code, _out, err = build(capsys, *args)

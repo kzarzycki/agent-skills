@@ -4510,7 +4510,9 @@ def test_an_exempt_bot_pr_keeps_its_trail() -> None:
     pr = {**pull(files=("uv.lock",)), "author": {"__typename": "Bot", "login": "dependabot"}}
     pr["authored"] = {"nodes": [authored("dependabot[bot]")]}
     assert approvals.outside(pr, add(BOTS, "loop", "required: false\n")) is None
-    assert approvals.outside(pr, OPTED) is not None  # no `bot` entry: a person's PR like any other
+    assert (
+        approvals.outside(pr, OPTED + "bot_lanes: {}\n") is not None
+    )  # no `bot_lanes` entry: a person's PR like any other
 
 
 def test_a_policy_covered_spec_is_no_trail(landing: dict[str, Any]) -> None:
