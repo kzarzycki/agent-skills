@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.250 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.249 - 2027-01-01
 
 - Extended `hygiene_report.py` and `hygiene-report.yml` with Goal/Standing Promise charter parsing, explicit 4-state measurement classification (`green`, `near-limit`, `red`, and `unknown` — missing, unproven, fake-only, future-dated, stale, or errored checks are never `green`), non-blocking `unowned` reporting, `.agents/hygiene-measurements.json` / `hygiene.measurements_file` discovery, and `--wake-plan` / `--wake` one-message team wake planning and hook-driven dispatch with restart handoff when a team session is gone (#5781).

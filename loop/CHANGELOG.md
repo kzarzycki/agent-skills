@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.250 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.249 - 2027-01-01
 
 - Updated `references/hygiene-routine.md` and `issues.md` to bind Goal and Standing Promise teams to their GitHub issue as single charter, documenting `unowned` visibility, the four measurement states (`unknown` never `green`), code-driven wakes, outcome ratchet (`target` -> `kept`), and `## Lead state` resumption (#5781).
