@@ -80,10 +80,14 @@ _KNOWN_FIELD_KEYS = (
 _KNOWN_FIELD_LINE_RE = re.compile(
     rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
 )
+_KNOWN_FIELD_LABEL = rf"(?:\*\*|__)?{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)(?:\*\*|__)?"
+_KNOWN_FIELD_LINE_RE = re.compile(rf"(?i)^[ \t]*(?:[-*+][ \t]+)?{_KNOWN_FIELD_LABEL}")
 _FIELD_LABEL_LINE_RE = re.compile(
-    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:"
-    rf"{_KNOWN_FIELD_KEYS}(?:\*\*|__)?[ \t]*:(?!//)"
-    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?:[ \t]|$)"
+    rf"(?i)^[ \t]*(?:[-*+][ \t]+)?(?:"
+    rf"{_KNOWN_FIELD_LABEL}"
+    rf"|\*\*[^:\n\s*](?:(?!\*\*)[^:\n])*(?:[ \t]*:\*\*|\*\*[ \t]*:)"
+    rf"|__[^:\n\s_](?:(?!__)[^:\n])*(?:[ \t]*:__|__[ \t]*:)"
+    rf"|[A-Za-z][A-Za-z_-]{{0,24}}(?:[ \t]*\([^)\n]{{1,24}}\))?[ \t]*:(?:[ \t]|$)"
     rf")"
 )
 _UNOWNED_VALUES = frozenset({"none", "unowned", "tbd", "n/a", "nobody", "-", "—"})

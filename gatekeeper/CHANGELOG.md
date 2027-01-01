@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.248 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.247 - 2027-01-01
+
+- Wired closing-issue parent checks (`PAR-001` warning via `hygiene_report.check_closing_issue_parent`) into `pr_lint.py`, `gatekeeper.py lint-pr`, and `check merge`, and fixed `hygiene_report.py` multi-word bold/underscore label stops, heading field stops, and `+` bullet coverage (#5796).
+
+## 0.37.246 - 2027-01-01
+
+- Added `hygiene` policy section (`triage_inbox`, `goals`, `teams`, stale/sub-issue thresholds) and deterministic nightly backlog & PR hygiene report (`hygiene_report.py`, including `--check-pr` closing-issue parent verification and GitHub issue body size capping) (#5777, #5778).
+
 ## 0.37.245 - 2027-01-01
 
 - `checks.steps[].paths` now supports negated exclusion globs (`!<glob>`), allowing exclusion-only and combined include + exclude step input matching validated by `check policy` and reflected in `inputs_key` pass reuse; `risk`, `bot_lanes`, and `issue_lint` now provide built-in defaults when omitted from `.gatekeeper.yml` while preserving explicit overrides (#5776).

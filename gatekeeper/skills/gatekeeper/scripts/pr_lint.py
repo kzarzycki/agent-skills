@@ -10,6 +10,8 @@ never whether the change may merge: approvals and merge rules stay in gatekeeper
     EVD-001   the body has a `## Evidence` section with content
     DEV-001   (warning) the body's `Spec deviations:` line says `none`, or links the owner's decision on each deviation;
               the loop's `brief` refuses on the same function (deviations_gap)
+    PAR-001   (warning) each closing issue has a native parent issue (or is a hierarchy root), checked via
+              `hygiene_report.check_closing_issue_parent`
 """
 
 from __future__ import annotations
@@ -17,13 +19,14 @@ from __future__ import annotations
 import importlib.util
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 SCHEMA_VERSION = 1
-DOOR, EVIDENCE, DEVIATIONS = "DOOR-001", "EVD-001", "DEV-001"
+DOOR, EVIDENCE, DEVIATIONS, PARENT = "DOOR-001", "EVD-001", "DEV-001", "PAR-001"
 # the sticky comment lint-pr keeps on a PR: found by this marker on its first line, edited in place
 STICKY = "<!-- pr-lint -->"
 
@@ -240,10 +243,12 @@ def lint(
     exempt: str | None = None,
     evidence: bool = True,
     deviations: bool = True,
+    parent_gaps: Sequence[str] = (),
 ) -> Result:
     """Lint a PR body; None, a body that could not be read, is refused, never taken as fine. `exempt`, the caller's
-    reason (a bot, a bot lane, `mode: off`), drops the rules on what an author writes, DOOR-001 and DEV-001; `evidence`
-    and `deviations` say whether the PR owes those two."""
+    reason (a bot, a bot lane, `mode: off`), drops the rules on what an author writes, DOOR-001, DEV-001 and PAR-001;
+    `evidence` and `deviations` say whether the PR owes those two, and `parent_gaps` holds any closing-issue parent
+    violations computed by the caller via `hygiene_report.check_closing_issue_parent`."""
     result = Result(exempt=exempt)
     if evidence and (gap := evidence_gap(body or "")):
         result.add(EVIDENCE, gap)
@@ -263,6 +268,8 @@ def lint(
             f"the PR body's `Spec deviations:` line can't be read or is missing: {DEVIATIONS_FIX}"
         )
         result.add(DEVIATIONS, gap, core.WARNING, public=public)
+    for gap in parent_gaps:
+        result.add(PARENT, gap, core.WARNING)
     return result
 
 

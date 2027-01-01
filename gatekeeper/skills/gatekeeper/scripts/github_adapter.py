@@ -60,7 +60,7 @@ EVENTS = """timelineItems(last: 100, itemTypes: [LABELED_EVENT, ASSIGNED_EVENT])
 
 
 # an issue with its author and its native parent (an epic), which spec_policy() and stale_label() read, its assignees and events
-ISSUE = f"{SPECCED} author {{ login }} parent {{ {SPECCED} {EVENTS} }} {ASSIGNEES} {EVENTS}"
+ISSUE = f"{SPECCED} author {{ login }} issueType {{ name }} parent {{ {SPECCED} {EVENTS} }} {ASSIGNEES} {EVENTS}"
 
 
 # a PR's review threads, which PULL reads and rest_threads() asks for alone where GitHub's REST has none
@@ -734,8 +734,12 @@ def rest_issue(number: int) -> dict[str, Any] | None:
         if "HTTP 404" not in (exc.stderr or ""):
             raise
         parent = None
+    issue_type = found.get("type")
     return rest_specced(found) | {
         "author": actor(found.get("user")),
+        "issueType": {"name": issue_type["name"]}
+        if isinstance(issue_type, dict) and issue_type.get("name")
+        else None,
         "parent": parent,
         "assignees": {"nodes": [actor(user) for user in found.get("assignees") or []]},
         "timelineItems": rest_timeline(number),

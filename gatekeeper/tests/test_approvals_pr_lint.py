@@ -177,11 +177,18 @@ def test_merge_land_and_ready_ask_the_one_function(
 @pytest.fixture
 def live(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """PR #7 under a policy a test sets, on a port recording each comment posted and edited."""
-    state: dict[str, Any] = {"policy": "", "posted": [], "edited": [], "pr": pull(body=GOOD)}
+    parented = approved(1) | {"parent": {"number": 99}}
+    state: dict[str, Any] = {
+        "policy": "",
+        "posted": [],
+        "edited": [],
+        "pr": pull(body=GOOD),
+        "issues": [parented],
+    }
     monkeypatch.setattr(approvals, "project", lambda: (None, policy(state["policy"])))
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.setattr(approvals, "pull_request", lambda _n: state["pr"])
-    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: [approved(1)])
+    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: state["issues"])
 
     def post(_n: int, body: str) -> None:
         state["posted"].append(body)
@@ -288,3 +295,162 @@ def test_the_policy_block_is_checked() -> None:
     for bad in ("mode: loud", "exempt_bots: true"):
         with pytest.raises(approvals.Refused, match="pr_lint"):
             approvals.settings(policy(f"pr_lint:\n  {bad}\n"))
+
+
+def test_lint_pr_and_check_merge_check_closing_issue_parent(live, capsys) -> None:
+    # Unparented closing issue -> PAR-001 warning in lint-pr, fails --strict, printed on stderr in check merge
+    live["issues"] = [approved(42)]
+    assert approvals.main(["lint-pr", "7"]) == 0
+    out = capsys.readouterr().out
+    assert "warning PAR-001: #42 has no native parent issue" in out
+    assert "lint-pr #7: 0 error(s), 1 warning(s)" in out
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 1
+    capsys.readouterr()
+
+    # --json exposes PAR-001 warning
+    assert approvals.main(["lint-pr", "7", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert [v["rule"] for v in data["violations"]] == ["PAR-001"]
+
+    # check merge / pr_text_gaps prints PAR-001 on stderr and does not block merge
+    assert approvals.pr_text_gaps(pull(body=GOOD), policy(), set(), issues=[approved(42)]) == []
+    assert (
+        "PR #7: pr_lint warning PAR-001: #42 has no native parent issue" in capsys.readouterr().err
+    )
+
+    # Parented closing issue -> clean (even under --strict)
+    live["issues"] = [approved(42) | {"parent": {"number": 10}}]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+    assert (
+        approvals.pr_text_gaps(
+            pull(body=GOOD), policy(), set(), issues=[approved(42) | {"parent": {"number": 10}}]
+        )
+        == []
+    )
+    assert "PAR-001" not in capsys.readouterr().err
+
+
+def test_lint_pr_respects_root_labels_and_hygiene_config_for_closing_issue_parent(
+    live, capsys
+) -> None:
+    # Root labels (kind:goal, kind:promise, triage:inbox) need no parent
+    for label in ("kind:goal", "kind:promise", "triage:inbox"):
+        live["issues"] = [approved(50, label)]
+        assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+        assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Configured hygiene.goals / hygiene.triage_inbox also count as roots
+    live["policy"] = "hygiene:\n  goals: ['60']\n  triage_inbox: ['61']\n"
+    live["issues"] = [approved(60), approved(61)]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Configured hygiene.triage_inbox_label also counts as a root (F7)
+    live["policy"] = "hygiene:\n  triage_inbox_label: custom:inbox\n"
+    live["issues"] = [approved(62, "custom:inbox")]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Native issue types Goal / Promise count as roots (F3)
+    live["policy"] = ""
+    for issue_type in ("Goal", "Promise"):
+        live["issues"] = [approved(63) | {"issueType": {"name": issue_type}}]
+        assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+        assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Exempt bot PR skips closing-issue parent check
+    live["policy"] = ""
+    live["issues"] = [approved(42)]
+    live["pr"] = by(pull(body=GOOD), "dependabot")
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "exempt (`dependabot` is a bot)" in capsys.readouterr().out
+
+
+def test_par_001_ignores_part_of_and_implements_links(live, capsys) -> None:
+    # Part of #n and Implements #n do not close the issue, so PAR-001 must not warn on them (F1)
+    for link in ("Part of #12", "Implements #12"):
+        live["pr"] = pull(body=f"{link}\n\n{GOOD}")
+        live["issues"] = [approved(12)]
+        assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+        assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Mixed: Closes #42 (parented) + Part of #12 / Implements #13 (unparented) -> clean
+    live["pr"] = pull(body=f"Closes #42\nPart of #12\nImplements #13\n\n{GOOD}")
+    live["issues"] = [approved(42) | {"parent": {"number": 10}}, approved(12), approved(13)]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+    # Mixed: Closes #42 (unparented) + Part of #12 (unparented) -> warns only on #42
+    live["pr"] = pull(body=f"Closes #42\nPart of #12\n\n{GOOD}")
+    live["issues"] = [approved(42), approved(12)]
+    assert approvals.main(["lint-pr", "7"]) == 0
+    out = capsys.readouterr().out
+    assert "warning PAR-001: #42 has no native parent issue" in out
+    assert "#12" not in out
+
+
+@pytest.mark.parametrize("point", ["merge", "ready"])
+def test_check_merge_and_ready_print_par_001(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], point: str
+) -> None:
+    def err(issues: list[dict[str, Any]]) -> tuple[str, int]:
+        calls = 0
+
+        def load(_pr: dict[str, Any]) -> list[dict[str, Any]]:
+            nonlocal calls
+            calls += 1
+            return issues
+
+        monkeypatch.setattr(approvals, "project", lambda: (None, policy()))
+        monkeypatch.setattr(approvals, "closing_issues", load)
+        monkeypatch.setattr(approvals, "judge_with_base", lambda *_a, **_k: None)
+        approvals.checked(point, pull(body=GOOD), write=False)
+        return capsys.readouterr().err, calls
+
+    stderr_unparented, calls = err([approved(42)])
+    assert "PAR-001: #42" in stderr_unparented
+    assert calls == 1
+    stderr_parented, _ = err([approved(42) | {"parent": approved(10)}])
+    assert "PAR-001" not in stderr_parented
+
+
+def test_github_adapter_queries_and_maps_native_issue_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert "issueType { name }" in approvals.github.ISSUE
+
+    def fake_rest(path: str) -> Any:
+        if path.endswith("/issues/50"):
+            return {
+                "number": 50,
+                "title": "Goal issue",
+                "state": "open",
+                "body": "",
+                "created_at": "2027-01-01T00:00:00Z",
+                "updated_at": "2027-01-01T00:00:00Z",
+                "labels": [],
+                "user": {"login": "alice", "type": "User"},
+                "assignees": [],
+                "type": {"name": "Goal"},
+            }
+        if path.endswith("/issues/51"):
+            return {
+                "number": 51,
+                "title": "Plain issue",
+                "state": "open",
+                "body": "",
+                "created_at": "2027-01-01T00:00:00Z",
+                "updated_at": "2027-01-01T00:00:00Z",
+                "labels": [],
+                "user": {"login": "alice", "type": "User"},
+                "assignees": [],
+            }
+        raise approvals.subprocess.CalledProcessError(1, "gh", stderr="HTTP 404")
+
+    monkeypatch.setattr(approvals.github, "rest", fake_rest)
+    monkeypatch.setattr(approvals.github, "rest_notes", lambda _n: {"totalCount": 0, "nodes": []})
+    monkeypatch.setattr(approvals.github, "rest_timeline", lambda _n: {"nodes": []})
+    assert approvals.github.rest_issue(50)["issueType"] == {"name": "Goal"}
+    assert approvals.github.rest_issue(51)["issueType"] is None

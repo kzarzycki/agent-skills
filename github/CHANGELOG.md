@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.248 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.247 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.246 - 2027-01-01
+
+- Added repair-not-refuse `hierarchy_repair.py` + `hierarchy-repair.yml` workflow template, optional `--parent` flag on `issue.py create`, and `kind:goal`, `kind:promise`, `kind:epic` loop labels (#5777).
+
 ## 0.37.245 - 2027-01-01
 
 - No changes in this package; bumped in lockstep.
