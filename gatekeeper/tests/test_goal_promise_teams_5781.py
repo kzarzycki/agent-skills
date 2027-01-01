@@ -213,6 +213,17 @@ def test_missing_limit_never_falls_back_to_measure_prose() -> None:
     )
     assert g_state == "unknown"
 
+    # Even if Measure prose contains an explicit operator + number, missing Limit stays unknown
+    op_in_measure = _promise_issue(limit_line="")
+    op_in_measure["body"] = (
+        "Owner team: reliability\nOutcome: reliable\nMeasure: error rate < 1% in production\n"
+    )
+    op_charter = hr.parse_goal_charter(op_in_measure, "promise")
+    op_state, _ = hr.classify_measurement(
+        op_charter, {"value": 0.1, "measured_at": FRESH_TS, "real": True}, now=NOW
+    )
+    assert op_state == "unknown"
+
 
 @pytest.mark.parametrize(
     "reading,expected_substr",

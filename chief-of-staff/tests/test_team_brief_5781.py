@@ -387,6 +387,29 @@ def test_wake_teams_cli_dispatches_relays_and_coordinator_restarts(
     assert calls[0][0] == "relay" and calls[0][1] == "sess-beta-1" and "#2" in calls[0][2]
     assert calls[1][0] == "relay" and calls[1][1] == "sess-cos-1" and "gamma" in calls[1][2]
 
+    # When relay exits non-zero for an active session, falls back to coordinator restart
+    failing_omnigent = tmp_path / "failing_omnigent.py"
+    failing_omnigent.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+    rc_fail = wt.main(
+        [
+            "--report-json",
+            str(report_json),
+            "--sessions",
+            str(sessions_json),
+            "--cos-session",
+            "sess-cos-1",
+            "--omnigent",
+            str(failing_omnigent),
+            "--json",
+        ]
+    )
+    assert rc_fail == 0
+    fail_results = json.loads(capsys.readouterr().out)
+    assert [(r["team"], r["action"]) for r in fail_results] == [
+        ("beta", "restart_requested"),
+        ("gamma", "restart_requested"),
+    ]
+
 
 def test_pack_docs_cover_goal_promise_teams_and_operational_mechanics() -> None:
     cos_doc = (
