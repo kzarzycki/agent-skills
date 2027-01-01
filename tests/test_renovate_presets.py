@@ -210,3 +210,99 @@ def test_next_is_the_old_name_of_dev():
     assert alias["extends"] == ["github>kzarzycki/agent-skills//renovate/dev"]
     assert set(alias) <= {"$schema", "description", "extends"}
     assert "old name" in alias["description"]
+
+
+@pytest.mark.parametrize("line", ["stable", "dev"])
+def test_presets_set_door_two_way_in_pr_body_notes(line: str):
+    """#5779: both presets inject `**Door:** two-way` via prBodyNotes so Renovate PRs pass lint-pr."""
+    preset = json.loads((ROOT / f"{line}.json").read_text())
+    notes = preset.get("prBodyNotes")
+    assert isinstance(notes, list)
+    assert all(isinstance(note, str) and note.strip() for note in notes)
+    assert "**Door:** two-way" in notes
+
+
+@pytest.mark.parametrize("line", ["stable", "dev"])
+def test_presets_configure_github_actions_with_7_day_cooldown(line: str):
+    """#5779: both presets enable github-actions updates with a 7-day minimumReleaseAge cooldown."""
+    preset = json.loads((ROOT / f"{line}.json").read_text())
+    gha_manager = preset.get("github-actions")
+    assert isinstance(gha_manager, dict)
+    assert gha_manager.get("enabled") is True
+
+    gha_rules = [
+        r for r in preset["packageRules"] if "github-actions" in r.get("matchManagers", [])
+    ]
+    assert len(gha_rules) == 1
+    assert gha_rules[0]["minimumReleaseAge"] == "7 days"
+
+
+def _load_unique_json(path: Path) -> dict:
+    def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            assert key not in result, f"duplicate JSON key {key!r} in {path.name}"
+            result[key] = value
+        return result
+
+    data = json.loads(path.read_text(), object_pairs_hook=reject_duplicates)
+    assert isinstance(data, dict)
+    return data
+
+
+@pytest.mark.parametrize("line", ["stable", "dev", "next"])
+def test_presets_conform_to_renovate_json_schema(line: str):
+    """#5779: every Renovate preset parses cleanly with no duplicate keys and valid Renovate schema fields."""
+    preset = _load_unique_json(ROOT / f"{line}.json")
+    assert preset.get("$schema") == "https://docs.renovatebot.com/renovate-schema.json"
+    assert isinstance(preset.get("description"), str) and preset["description"].strip()
+
+    allowed_top_level = {
+        "$schema",
+        "description",
+        "extends",
+        "prBodyNotes",
+        "github-actions",
+        "customManagers",
+        "packageRules",
+    }
+    assert set(preset) <= allowed_top_level
+
+    if "prBodyNotes" in preset:
+        assert isinstance(preset["prBodyNotes"], list)
+        assert all(isinstance(note, str) for note in preset["prBodyNotes"])
+
+    if "github-actions" in preset:
+        assert isinstance(preset["github-actions"], dict)
+        assert set(preset["github-actions"]) <= {"enabled"}
+        assert isinstance(preset["github-actions"].get("enabled"), bool)
+
+    if "customManagers" in preset:
+        assert isinstance(preset["customManagers"], list) and preset["customManagers"]
+        for cm in preset["customManagers"]:
+            assert isinstance(cm, dict)
+            assert cm.get("customType") == "regex"
+            assert isinstance(cm.get("managerFilePatterns"), list) and cm["managerFilePatterns"]
+            assert isinstance(cm.get("matchStrings"), list) and cm["matchStrings"]
+
+    if "packageRules" in preset:
+        assert isinstance(preset["packageRules"], list) and preset["packageRules"]
+        allowed_rule_keys = {
+            "description",
+            "matchManagers",
+            "matchFileNames",
+            "ignoreUnstable",
+            "prConcurrentLimit",
+            "prHourlyLimit",
+            "prPriority",
+            "draftPR",
+            "automerge",
+            "minimumReleaseAge",
+        }
+        for rule in preset["packageRules"]:
+            assert isinstance(rule, dict)
+            assert set(rule) <= allowed_rule_keys
+            assert isinstance(rule.get("matchManagers"), list) and rule["matchManagers"]
+            if "minimumReleaseAge" in rule:
+                assert isinstance(rule["minimumReleaseAge"], str)
+                assert re.fullmatch(r"\d+\s+days?", rule["minimumReleaseAge"])
