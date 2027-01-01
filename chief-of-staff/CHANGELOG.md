@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.250 - 2027-01-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.249 - 2027-01-01
 
 - Bound long-running Goal and Standing Promise teams to GitHub issues as their single charter (`references/goal-promise-teams.md`, `scripts/team_brief.py`, `scripts/wake_teams.py`), including single-issue startup/restart briefs, trusted-author `## Lead state` resumption without session IDs, code-driven team wake relay and coordinator restart dispatch, outcome ratchet (`target` -> `kept`), turn-ending/wakeup discipline, shared queue coordination, and the narrow 4-trigger escalation boundary (#5781).
