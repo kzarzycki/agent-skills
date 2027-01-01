@@ -1,0 +1,265 @@
+"""`gatekeeper.py lint-pr`, the `pr_lint` policy block, and `check merge`, `land` and `check ready` asking the one
+pr_text() (#5775). pr_lint.py's rules are test_pr_lint.py's."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+from typing import Any
+
+import pytest
+from approvals_harness import approvals, approved, note, pull
+
+# read before the harness's door_unasked turns it off for the modules that judge other rules
+DEFAULTS = dict(approvals.PR_LINT_DEFAULTS)
+GOOD = "## Evidence\n\nran it\n\nSpec deviations: none\n\n**Door:** two-way\n"
+NO_DOOR = GOOD.replace("**Door:** two-way\n", "")
+DOOR = "PR #7: its body has no `**Door:**` line"
+LANE = "bot_lanes:\n  release:\n    branch: release/\n    paths: ['*.md']\n"
+
+
+@pytest.fixture(autouse=True)
+def door_asked(door_unasked: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(approvals, "PR_LINT_DEFAULTS", DEFAULTS)
+
+
+def policy(text: str = "") -> Any:
+    return approvals.Policy(text)
+
+
+def by(pr: dict[str, Any], login: str, kind: str = "Bot") -> dict[str, Any]:
+    return pr | {"author": {"login": login, "__typename": kind}}
+
+
+def merge_lines(pr: dict[str, Any], loop: str | None) -> list[str]:
+    return [line for line in approvals.proofs("merge", pr, [approved(1)], loop) if "Door" in line]
+
+
+def test_a_pr_with_no_door_is_refused_at_merge_with_no_policy_set() -> None:
+    for loop in (None, policy()):
+        (line,) = merge_lines(pull(body=NO_DOOR), loop)
+        assert line.startswith(DOOR) and "write `**Door:** two-way`" in line
+        assert merge_lines(pull(body=GOOD), loop) == []
+
+
+def test_the_build_point_asks_no_door() -> None:
+    assert not [
+        x for x in approvals.proofs("build", pull(body=NO_DOOR), [], policy()) if "Door" in x
+    ]
+
+
+def test_an_unreadable_body_is_refused_at_merge() -> None:
+    (line,) = merge_lines(pull() | {"body": None}, policy())
+    assert "could not be read" in line
+
+
+@pytest.mark.parametrize(("mode", "said"), [("warn", True), ("off", False)])
+def test_warn_prints_and_passes_and_off_says_nothing_but_evidence_stays_held(
+    mode: str, said: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = policy(f"pr_lint:\n  mode: {mode}\n")
+    assert merge_lines(pull(body=NO_DOOR), loop) == []
+    assert ("PR #7: pr_lint error DOOR-001: its body has no" in capsys.readouterr().err) is said
+    assert approvals.pr_text_gaps(pull(body="x"), loop, set()) == [
+        "PR #7: its body has no `## Evidence` section with content"
+    ]
+    assert approvals.pr_text_gaps(pull(body="x"), loop, {"evidence"}) == []
+
+
+def test_a_missing_deviations_line_is_printed_and_never_holds_the_merge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = GOOD.replace("Spec deviations: none\n", "")
+    assert approvals.pr_text_gaps(pull(body=body), policy(), set()) == []
+    assert "pr_lint warning DEV-001" in capsys.readouterr().err
+    assert (
+        approvals.pr_text_gaps(pull(body=body), policy("spec:\n  required: false\n"), set()) == []
+    )
+    assert "DEV-001" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("text", "login", "kind", "held"),
+    [
+        ("", "dependabot", "Bot", False),
+        ("", "renovate[bot]", "User", False),
+        ("", "dependabot", "User", True),  # a person's account of a bot's name
+        ("pr_lint:\n  exempt_bots: ['Dependabot[bot]']\n", "dependabot", "Bot", False),
+        ("pr_lint:\n  exempt_bots: [dependabot]\n", "renovate", "Bot", True),
+        ("pr_lint:\n  exempt_bots: []\n", "dependabot", "Bot", True),
+    ],
+)
+def test_a_bots_pr_is_exempt_unless_the_policy_names_the_others(
+    text: str, login: str, kind: str, held: bool
+) -> None:
+    assert bool(merge_lines(by(pull(body=NO_DOOR), login, kind), policy(text))) is held
+
+
+def test_a_deleted_accounts_pr_is_held() -> None:
+    assert merge_lines(pull(body=NO_DOOR) | {"author": None}, policy())
+
+
+def test_a_pr_a_branch_lane_names_is_exempt_and_a_login_lane_exempts_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lane: dict[str, Any] = {"login": "release", "branch": "release/", "paths": ["*"]}
+    monkeypatch.setattr(approvals, "laning", lambda _pr, _loop: lane)
+    monkeypatch.setattr(approvals, "bot_waives", lambda _pr, _loop: set())
+    assert merge_lines(pull(body=NO_DOOR), policy()) == []
+    del lane["branch"]
+    assert merge_lines(pull(body=NO_DOOR), policy())
+
+
+def test_the_lane_is_proven_by_its_paths_not_its_branch_name_alone() -> None:
+    def release(path: str) -> dict[str, Any]:
+        pr = pull(body=NO_DOOR, files=(path,)) | {"headRefName": "release/1"}
+        who = {"user": {"login": "worker"}}
+        nodes = [{"commit": {"author": who, "committer": who}}]
+        return pr | {"authored": {"totalCount": 1, "nodes": nodes}}
+
+    assert merge_lines(release("CHANGELOG.md"), policy(LANE)) == []
+    assert merge_lines(release("app.py"), policy(LANE))
+
+
+def test_merge_land_and_ready_ask_the_one_function(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: list[Any] = []
+    real = approvals.pr_lint.lint
+
+    def lint(body: Any, **options: Any) -> Any:
+        asked.append(body)
+        return real(body, **options)
+
+    monkeypatch.setattr(approvals.pr_lint, "lint", lint)
+    monkeypatch.setattr(approvals, "project", lambda: (None, policy()))
+    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: [approved(1)])
+    monkeypatch.setattr(approvals, "judge_with_base", lambda *_a, **_k: None)
+    pr = pull(body=NO_DOOR)
+    lines, _ = approvals.proof_gaps(pr, None, policy())  # land's
+    assert [x for x in lines if x.startswith(DOOR)] and asked == [NO_DOOR]
+    assert approvals.checked("merge", pr, write=False) == 1
+    assert DOOR in capsys.readouterr().out and asked == [NO_DOOR] * 2
+    assert approvals.checked("ready", pr) == 1
+    assert capsys.readouterr().out.startswith(DOOR) and asked == [NO_DOOR] * 3
+    assert approvals.checked("ready", pull(body=GOOD)) == 0
+
+
+# ---- the verb
+
+
+@pytest.fixture
+def live(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """PR #7 under a policy a test sets, on a port recording each comment posted and edited."""
+    state: dict[str, Any] = {"policy": "", "posted": [], "edited": [], "pr": pull(body=GOOD)}
+    monkeypatch.setattr(approvals, "project", lambda: (None, policy(state["policy"])))
+    monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: state["pr"])
+    monkeypatch.setattr(approvals, "closing_issues", lambda _pr: [approved(1)])
+
+    def post(_n: int, body: str) -> None:
+        state["posted"].append(body)
+        state["pr"]["comments"]["nodes"].append(note(body))
+
+    def edit(_n: int, comment_id: str, body: str) -> None:
+        state["edited"].append(body)
+        for found in state["pr"]["comments"]["nodes"]:
+            if found["id"] == comment_id:
+                found["body"] = body
+
+    monkeypatch.setattr(approvals, "comment", post)
+    monkeypatch.setattr(approvals, "edit_comment", edit)
+    return state
+
+
+def test_lint_pr_keeps_one_sticky_comment(live, capsys) -> None:
+    run = ["lint-pr", "7", "--post-comment"]
+    assert approvals.main(run) == 0
+    assert live["posted"] == [] and "sticky comment not posted (clean)" in capsys.readouterr().out
+    live["pr"]["body"] = NO_DOOR
+    assert approvals.main(run) == 1
+    out = capsys.readouterr().out
+    assert "error DOOR-001" in out and "lint-pr #7: 1 error(s), 0 warning(s)" in out
+    assert approvals.main(run) == 1
+    assert len(live["posted"]) == 1 and live["edited"] == []
+    assert live["posted"][0].startswith("<!-- pr-lint -->\n")
+    live["pr"]["body"] = GOOD
+    assert approvals.main(run) == 0
+    assert "PR lint: passed" in live["edited"][-1] and len(live["posted"]) == 1
+
+
+@pytest.mark.parametrize(("mode", "code"), [("enforce", 1), ("warn", 0), ("off", 0)])
+def test_lint_pr_exits_as_the_gate_would_and_strict_fails_on_any(live, capsys, mode, code) -> None:
+    live["policy"] = f"pr_lint:\n  mode: {mode}\n"
+    live["pr"]["body"] = NO_DOOR
+    assert approvals.main(["lint-pr", "7"]) == code
+    assert ("DOOR-001" in capsys.readouterr().out) is (mode != "off")
+    assert approvals.main(["lint-pr", "7", "--strict"]) == (0 if mode == "off" else 1)
+
+
+def test_lint_pr_is_read_under_the_prs_base(live, monkeypatch) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        approvals, "project", lambda: (seen.append(approvals.POLICY_BASE.get()), policy())
+    )
+    live["pr"]["baseRefName"] = "stack-base"
+    assert approvals.main(["lint-pr", "7"]) == 0
+    assert set(seen) == {"stack-base"}
+
+
+def test_an_exempt_pr_owes_lint_pr_nothing_while_the_merge_asks_its_evidence(live, capsys) -> None:
+    live["pr"] = by(pull(body="Bumps x.\n"), "dependabot")
+    assert approvals.main(["lint-pr", "7", "--post-comment"]) == 0
+    assert "lint-pr #7: exempt (`dependabot` is a bot)" in capsys.readouterr().out
+    assert live["posted"] == []
+    assert approvals.pr_text_gaps(live["pr"], policy(), set()) == [
+        "PR #7: its body has no `## Evidence` section with content"
+    ]
+
+
+def test_lint_pr_reads_a_file_and_stdin_and_prints_json(
+    live, tmp_path, monkeypatch, capsys
+) -> None:
+    body = tmp_path / "body.md"
+    body.write_text(NO_DOOR)
+    assert approvals.main(["lint-pr", "--file", str(body)]) == 1
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(GOOD))
+    assert approvals.main(["lint-pr", "--stdin", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["item"], data["door"], data["ok"]) == ("-", "two-way", True)
+    live["policy"] = "pr_lint:\n  mode: 'off'\n"
+    assert approvals.main(["lint-pr", "--file", str(body), "--strict"]) == 0
+
+
+def test_lint_pr_outside_a_checkout_uses_the_defaults(live, tmp_path, monkeypatch) -> None:
+    def nowhere() -> None:
+        raise approvals.Refused("no checkout")
+
+    monkeypatch.setattr(approvals, "toplevel", nowhere)
+    body = tmp_path / "body.md"
+    body.write_text(NO_DOOR)
+    live["policy"] = "pr_lint:\n  mode: 'off'\n"
+    assert approvals.main(["lint-pr", "--file", str(body)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        (["lint-pr"], "takes one of a PR number"),
+        (["lint-pr", "7", "--stdin"], "takes one of a PR number"),
+        (["lint-pr", "--stdin", "--post-comment"], "needs a PR number"),
+    ],
+)
+def test_lint_pr_refuses_an_unclear_target(live, capsys, args: list[str], why: str) -> None:
+    assert approvals.main(args) == 1
+    captured = capsys.readouterr()
+    assert why in captured.out + captured.err
+
+
+def test_the_policy_block_is_checked() -> None:
+    assert approvals.pr_lint_settings(policy()) == {"mode": "enforce", "exempt_bots": None}
+    for bad in ("mode: loud", "exempt_bots: true"):
+        with pytest.raises(approvals.Refused, match="pr_lint"):
+            approvals.settings(policy(f"pr_lint:\n  {bad}\n"))

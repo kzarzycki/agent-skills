@@ -3,6 +3,11 @@
 # A soft nudge while .gatekeeper.yml has `issue_lint: {mode: warn}`: findings it posted leave the job green,
 # so a newly filed issue that is not yet a spec never mails a red run. Only a run that did not lint and post (a crash,
 # an auth or API refusal) fails. It checks out the default branch only and runs no PR code; the issue text is data.
+#
+# The `pr` job lints a PR's text the same way (`gatekeeper.py lint-pr <n> --post-comment`, one sticky `<!-- pr-lint -->`
+# comment), by the function `check merge` and `land` ask. It fails on what they would refuse under .gatekeeper.yml's
+# `pr_lint.mode`. `pull_request_target`, since a fork's PR gives `pull_request` no token that can comment: the workflow
+# and every script it runs are the default branch's, and the PR's text reaches them as data only.
 name: issue lint
 
 on:
@@ -10,13 +15,14 @@ on:
     types: [opened, edited, labeled, unlabeled]
   issue_comment:
     types: [created, edited]
+  pull_request_target: # zizmor: ignore[dangerous-triggers] checks out the default branch only, never the PR's head
+    types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
-  group: issue-lint-${{ github.event.issue.number }}
+  group: issue-lint-${{ github.event.issue.number || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -24,13 +30,16 @@ jobs:
     # issues only, never a PR's comments; a comment counts only when it holds a `## Spec` (after an AI banner or a
     # blank line too), never the sticky comment itself, which starts with its marker (its edits would loop), nor a bot's
     if: >-
-      !github.event.issue.pull_request && (
+      github.event_name != 'pull_request_target' && !github.event.issue.pull_request && (
         github.event_name == 'issues' || (
           contains(github.event.comment.body, '## Spec') &&
           !startsWith(github.event.comment.body, '<!-- issue-lint -->') &&
           github.event.comment.user.type != 'Bot'
         )
       )
+    permissions:
+      contents: read
+      issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -59,3 +68,28 @@ jobs:
           fi
           echo "::error title=issue lint::lint-issue exited $code without posting its findings"
           exit "$code"
+
+  pr:
+    # never the merge queue's own draft PRs, whose text no person writes
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # the whole history: a bot lane is proven against the release tags, as in rerun.yml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Lint the PR's text and keep its sticky comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: uv run gatekeeper/skills/gatekeeper/scripts/gatekeeper.py lint-pr "$PR" --post-comment

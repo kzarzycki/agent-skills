@@ -1,4 +1,5 @@
-"""issue-lint.yml (#3931): the soft-nudge issue linter's triggers, token scope and exit handling."""
+"""issue-lint.yml: the soft-nudge issue linter's triggers, token scope and exit handling (#3931), and the PR text
+linter's job (#5775)."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ def _workflow() -> dict:
 
 
 def _step() -> dict:
-    (job,) = _workflow()["jobs"].values()
+    job = _workflow()["jobs"]["lint"]
     return next(step for step in job["steps"] if "run" in step)
 
 
@@ -36,9 +37,13 @@ def test_it_runs_on_issue_events_and_spec_comments_with_a_minimal_token() -> Non
     assert workflow["on"] == {
         "issues": {"types": ["opened", "edited", "labeled", "unlabeled"]},
         "issue_comment": {"types": ["created", "edited"]},
+        "pull_request_target": {
+            "types": ["opened", "edited", "reopened", "synchronize", "ready_for_review"]
+        },
     }
-    assert workflow["permissions"] == {"contents": "read", "issues": "write"}
-    (job,) = workflow["jobs"].values()
+    assert workflow["permissions"] == {"contents": "read"}
+    job = workflow["jobs"]["lint"]
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
     # a PR's comments, the sticky comment itself and a bot's comment never run it
     for guard in (
         "!github.event.issue.pull_request",
@@ -165,8 +170,43 @@ SPEC = "## Spec\n\n## Problem\n\nx\n"
     ],
 )
 def test_the_job_runs_on_issue_events_and_spec_comments_only(event: dict, runs: bool) -> None:
-    (job,) = _workflow()["jobs"].values()
-    assert _expr(job["if"], event) is runs
+    assert _expr(_workflow()["jobs"]["lint"]["if"], event) is runs
+
+
+def _pull(ref: str) -> dict:
+    return {"_name": "pull_request_target", "pull_request": {"number": 8, "head": {"ref": ref}}}
+
+
+@pytest.mark.parametrize(
+    ("event", "runs"),
+    [
+        (_pull("feature"), True),
+        (_pull("mergify/merge-queue/abc"), False),
+        (_comment(SPEC), False),
+        ({"_name": "issues", "issue": {"number": 7}}, False),
+    ],
+)
+def test_the_pr_job_runs_on_a_pull_requests_events_alone(event: dict, runs: bool) -> None:
+    jobs = _workflow()["jobs"]
+    assert _expr(jobs["pr"]["if"], event) is runs
+    assert not (runs and _expr(jobs["lint"]["if"], event))
+
+
+def test_the_pr_job_lints_with_the_default_branchs_code_and_a_token_that_only_comments() -> None:
+    """#5775: `pull_request_target` holds a write token, so nothing of the PR's head is checked out or run."""
+    job = _workflow()["jobs"]["pr"]
+    assert job["permissions"] == {
+        "contents": "read",
+        "issues": "read",
+        "pull-requests": "write",
+    }
+    (checkout,) = (s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert checkout["with"]["persist-credentials"] == "false"
+    (step,) = (s for s in job["steps"] if "run" in s)
+    assert step["env"]["PR"] == "${{ github.event.pull_request.number }}"
+    assert "${{" not in step["run"]
+    assert 'lint-pr "$PR" --post-comment' in step["run"]
 
 
 # --- the issue forms' rendered bodies lint as what they file (#3931 F1)

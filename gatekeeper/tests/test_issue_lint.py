@@ -505,7 +505,9 @@ def test_the_module_imports_no_tracker() -> None:
         "types",
         "typing",
     }
-    assert sorted(re.findall(r'_sibling\("(\w+)"\)', source)) == ["denylist", "folding"]
+    assert set(re.findall(r'"(\w+)\.py"', source)) == {
+        "lint_core"
+    }  # pr_lint's too (test_pr_lint.py)
 
 
 # ---- fix round 1
