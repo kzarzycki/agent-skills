@@ -839,3 +839,129 @@ def test_drop_records_prunes_expired_inputs_records_past_30_days(
     assert len(loop_gate_branches(origin)) == 1
     approvals.drop_records([])
     assert loop_gate_branches(origin) == set()
+
+
+def test_drop_records_keeps_only_newest_per_step_and_inputs_key_preserving_distinct_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5789: with multiple records sharing (step, inputs_key) across different timestamps and trees,
+    drop_records keeps only the newest record and drops all older duplicates, while leaving records
+    for distinct (step, inputs_key) pairs (different step or different inputs_key) intact."""
+    from test_approvals import DROP_RECORDS, loop_gate_branches
+
+    monkeypatch.setattr(approvals, "record_ref", RECORD_REF)
+    monkeypatch.setattr(approvals, "push_record", PUSH_RECORD)
+    monkeypatch.setattr(approvals, "drop_records", DROP_RECORDS)
+    monkeypatch.setattr(approvals, "open_heads", list)
+    monkeypatch.setattr(approvals, "default_branch", lambda: "main")
+
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git_in(tmp_path, "init", "-q", "--bare", str(origin))
+    work.mkdir()
+    git_in(work, "init", "-q", "-b", "main")
+    git_in(work, "config", "user.email", "loop@example.com")
+    git_in(work, "config", "user.name", "loop")
+    git_in(work, "remote", "add", "origin", str(origin))
+
+    lint_cmd, typecheck_cmd = "true lint", "true typecheck"
+    text = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {lint_cmd}\n      where: any\n      paths: [app.py]\n"
+        f"    - name: typecheck\n      command: {typecheck_cmd}\n      where: any\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(text)))
+    monkeypatch.chdir(work)
+
+    def commit(name: str, body: str) -> tuple[str, str]:
+        (work / name).write_text(body)
+        git_in(work, "add", "-A")
+        git_in(work, "commit", "-qm", name)
+        return git_in(work, "rev-parse", "HEAD").strip(), git_in(
+            work, "rev-parse", "HEAD^{tree}"
+        ).strip()
+
+    # Three commits on main sharing the same app.py inputs key (key_v1)
+    a_head, a_tree = commit("app.py", "value = 1\n")
+    b_head, b_tree = commit("docs1.md", "# 1\n")
+    c_head, c_tree = commit("docs2.md", "# 2\n")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+
+    # Open PR branch with a different app.py inputs key (key_v2); its head tree (e_tree)
+    # differs from d_tree so d_tree's record is retained solely via live (step, inputs_key).
+    git_in(work, "checkout", "-q", "-b", "open-pr", c_head)
+    d_head, d_tree = commit("app.py", "value = 2\n")
+    e_head, _ = commit("docs3.md", "# open pr\n")
+    git_in(work, "checkout", "-q", "main")
+    monkeypatch.setattr(approvals, "open_heads", lambda: [e_head])
+
+    lint_step = step("lint")
+    key_v1 = approvals.inputs_key(a_tree, lint_step)
+    key_v2 = approvals.inputs_key(d_tree, lint_step)
+    assert key_v1 is not None and key_v2 is not None and key_v1 != key_v2
+
+    now = int(time.time())
+    oldest_ts = now - approvals.RECORD_AGE - 10800
+    middle_ts = now - approvals.RECORD_AGE - 7200
+    newest_ts = now - approvals.RECORD_AGE - 3600
+
+    # Push 3 duplicates for (lint, key_v1) out of timestamp order (oldest, newest, middle)
+    lint_oldest = approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": lint_cmd,
+            "env": {},
+            "time": _iso(oldest_ts),
+            "inputs": key_v1,
+        }
+    )
+    lint_newest = approvals.push_record(
+        {
+            "head": b_head,
+            "tree": b_tree,
+            "command": lint_cmd,
+            "env": {},
+            "time": _iso(newest_ts),
+            "inputs": key_v1,
+        }
+    )
+    lint_middle = approvals.push_record(
+        {
+            "head": c_head,
+            "tree": c_tree,
+            "command": lint_cmd,
+            "env": {},
+            "time": _iso(middle_ts),
+            "inputs": key_v1,
+        }
+    )
+    # Distinct step, same inputs_key: (typecheck, key_v1)
+    typecheck_ref = approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": typecheck_cmd,
+            "env": {},
+            "time": _iso(oldest_ts),
+            "inputs": key_v1,
+        }
+    )
+    # Same step, distinct inputs_key: (lint, key_v2)
+    lint_other_key_ref = approvals.push_record(
+        {
+            "head": d_head,
+            "tree": d_tree,
+            "command": lint_cmd,
+            "env": {},
+            "time": _iso(oldest_ts),
+            "inputs": key_v2,
+        }
+    )
+
+    assert len(loop_gate_branches(origin)) == 5
+    approvals.drop_records([a_head, b_head, c_head, d_head])
+    remaining = loop_gate_branches(origin)
+    assert remaining == {lint_newest, typecheck_ref, lint_other_key_ref}
+    assert lint_oldest not in remaining
+    assert lint_middle not in remaining
