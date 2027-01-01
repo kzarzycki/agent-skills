@@ -655,6 +655,33 @@ def rest_notes(number: int) -> dict[str, Any]:
     return {"totalCount": len(nodes), "nodes": nodes}
 
 
+def comments_holding(text: str) -> list[tuple[int, dict[str, Any]]]:
+    """Every comment on the repo's issues and PRs that holds `text`, as rest_notes reads it, with the number it is on.
+    GitHub's search names the issues and PRs, whose comments are then read whole; the newest page of the repo's comments
+    adds the ones its index doesn't hold yet. Raises when the search can't answer for all of them, since a caller reads
+    an empty list as none."""
+    repo = rest("repos/{owner}/{repo}")["full_name"]
+    numbers: set[int] = set()
+    for kind in ("issue", "pull-request"):  # a search asks for one or the other
+        query = urllib.parse.quote(f'"{text}" repo:{repo} is:{kind}', safe="")
+        found = rest(f"search/issues?q={query}&per_page=100")
+        if found.get("incomplete_results") or found["total_count"] > len(found["items"]):
+            raise ValueError(f"GitHub's search for {text} did not list everything it found")
+        numbers |= {item["number"] for item in found["items"]}
+    newest = "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc&per_page=100"
+    numbers |= {
+        int(comment["issue_url"].rsplit("/", 1)[1])
+        for comment in rest(newest)
+        if text in (comment.get("body") or "")
+    }
+    return [
+        (number, note)
+        for number in sorted(numbers)
+        for note in rest_notes(number)["nodes"]
+        if text in note["body"]
+    ]
+
+
 # REST timeline events as GraphQL's timelineItems types them
 TIMELINE = {
     "labeled": "LabeledEvent",
@@ -2202,5 +2229,6 @@ forge = Port(
     "tag_tree",
     "file_at",
     "pusher",
+    "comments_holding",
 )
 evidence = Port("statuses", "post_status", "post_review", "minimize")

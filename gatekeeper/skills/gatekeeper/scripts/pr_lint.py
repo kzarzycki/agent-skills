@@ -168,6 +168,17 @@ def read_door(body: str) -> tuple[str | None, str | None]:
     return read.pop(), None
 
 
+def says_one_way(body: str) -> bool:
+    """Whether any `Door` field of the body names `one-way`, for the gate's one-way rule: a body read_door refuses, one
+    naming both doors or holding two fields that disagree, counts too, since under `mode: warn` nothing else holds it.
+    The template's placeholder says nothing."""
+    return any(
+        not PLACEHOLDER.match(value)
+        and "one" in {word.lower() for word in DOOR_WORD.findall(value)}
+        for value in doors(body)
+    )
+
+
 def section(text: str, heading: str) -> str:
     """The text under `## <heading>`, up to the next `## ` heading, its line ends made `\\n`; empty when there is none."""
     found = re.search(
