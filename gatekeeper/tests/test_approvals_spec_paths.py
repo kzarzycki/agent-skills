@@ -157,7 +157,7 @@ def test_a_file_list_github_cannot_give_in_full_voids_the_policy(
     assert approvals.proofs("merge", crowded, [tooling()], SCOPED) == owners(
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
     )
-    unruled = loop_md("spec:\n  auto:\n    - paths:\n        - mise.toml\n")
+    unruled = loop_md("spec:\n  auto:\n    - paths:\n        - mise.toml\n" + risk_rows())
     assert approvals.proofs("merge", crowded, [tooling()], unruled) == owners(unreadable)
     # a rename whose old name GitHub won't give, or gives for another file only
     renames["fail"] = True

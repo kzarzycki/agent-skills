@@ -524,6 +524,7 @@ def test_check_build_before_the_pr_judges_the_issue(
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.setattr(approvals, "issue_node", lambda n: spec[n])
     monkeypatch.setattr(approvals, "current_pr", lambda: None)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     branch, changed = ["loop/3-fix"], [""]
 
     def git(*args: str) -> str:
@@ -4544,9 +4545,13 @@ def test_without_gatekeeper_yml_an_issue_needs_only_approved_spec_and_no_needs_o
 
 
 def test_without_the_tracker_file_no_label_shape_is_checked(
-    landing: dict[str, Any], capsys: pytest.CaptureFixture[str], tmp_path: Path
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / ".gatekeeper.yml").unlink()
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     landing["pull"]["closingIssuesReferences"]["nodes"] = [approved(1)]  # no category or component
     assert approvals.main(["check", "build", "7"]) == 0
     assert capsys.readouterr().out == ""
@@ -5207,8 +5212,10 @@ def test_a_low_risk_agent_pr_lands_with_no_approval_record_and_no_label(
     landing: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     added: list[tuple[int, str, bool]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     put_policy(Path(), LOOP)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     follow_up = issue(
         1, "kind:enhancement", "area:web", "size:S", body="The fix.\n\nFound while #5 landing.\n"
     )
@@ -5431,6 +5438,7 @@ def test_check_build_refuses_an_issue_another_open_pr_closes_and_each_names_the_
 
     monkeypatch.setattr(approvals.github, "gh", gh)
     monkeypatch.setattr(approvals, "open_pulls", OPEN_PULLS)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     # `always: true` wants `Implements`, so a closing keyword here also gets the keyword check's line
     also = lambda: [
         line for line in capsys.readouterr().out.splitlines() if " is also closed " in line
@@ -5467,6 +5475,7 @@ def test_check_build_passes_as_today_when_no_other_open_pr_closes_its_issue(
 
     monkeypatch.setattr(approvals.github, "gh", gh)
     monkeypatch.setattr(approvals, "open_pulls", OPEN_PULLS)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     assert approvals.main(["check", "build", "7"]) == 0
     assert capsys.readouterr().out == ""
     assert [args[:2] for args in calls] == [("pr", "list")]
@@ -5488,6 +5497,7 @@ def test_check_build_counts_only_this_repos_issue_when_another_pr_closes_the_sam
     ]
     monkeypatch.setattr(approvals.github, "gh", lambda *_args, **_kw: json.dumps([foreign]))
     monkeypatch.setattr(approvals, "open_pulls", OPEN_PULLS)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     assert approvals.main(["check", "build", "7"]) == 0
     assert capsys.readouterr().out == ""
 
@@ -5515,6 +5525,7 @@ def test_check_build_refuses_when_the_open_pr_list_reaches_its_limit(
 
     monkeypatch.setattr(approvals.github, "gh", gh)
     monkeypatch.setattr(approvals, "open_pulls", OPEN_PULLS)
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": True})
     assert approvals.main(["check", "build", "7"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         (
