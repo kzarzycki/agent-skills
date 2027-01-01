@@ -391,6 +391,31 @@ def test_par_001_ignores_part_of_and_implements_links(live, capsys) -> None:
     assert "#12" not in out
 
 
+def test_par_001_checks_sidebar_closing_ref_even_with_part_of_or_implements(live, capsys) -> None:
+    unparented = approved(12)
+    repo = pull()["baseRepository"]["nameWithOwner"]
+    same_repo_ref = {"number": 12, "repository": {"nameWithOwner": repo}}
+    other_repo_ref = {"number": 12, "repository": {"nameWithOwner": "other/repo"}}
+
+    # Same-repo sidebar closingIssuesReferences is checked even if body says Part of / Implements (F11)
+    for link in ("Part of #12", "Implements #12"):
+        live["pr"] = pull(body=f"{link}\n\n{GOOD}") | {
+            "closingIssuesReferences": {"nodes": [same_repo_ref]}
+        }
+        live["issues"] = [unparented]
+        assert approvals.main(["lint-pr", "7"]) == 0
+        out = capsys.readouterr().out
+        assert "warning PAR-001: #12 has no native parent issue" in out
+
+    # Foreign-repo closingIssuesReferences with the same number must not override Part of #12
+    live["pr"] = pull(body=f"Part of #12\n\n{GOOD}") | {
+        "closingIssuesReferences": {"nodes": [other_repo_ref]}
+    }
+    live["issues"] = [unparented]
+    assert approvals.main(["lint-pr", "7", "--strict"]) == 0
+    assert "0 error(s), 0 warning(s)" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("point", ["merge", "ready"])
 def test_check_merge_and_ready_print_par_001(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], point: str
