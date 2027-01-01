@@ -41,7 +41,7 @@ def given(monkeypatch: pytest.MonkeyPatch, point: str, *more: str) -> tuple[str,
 @pytest.mark.parametrize("point", POINTS)
 def test_the_reason_is_on_the_given_line(point: str, monkeypatch: pytest.MonkeyPatch) -> None:
     line, found = given(monkeypatch, point, "--reason", f"  {WORDS} ")
-    assert line == f"Given: agent, no card — {WORDS}"
+    assert line == f"Given: agent, no answer quoted — {WORDS}"
     assert found["by"] == "owner"
 
 
@@ -50,7 +50,7 @@ def test_without_a_reason_the_line_reads_as_before(
     point: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     line, found = given(monkeypatch, point)
-    assert line == "Given: agent, no card"
+    assert line == "Given: agent, no answer quoted"
     assert found["by"] == "owner"
 
 

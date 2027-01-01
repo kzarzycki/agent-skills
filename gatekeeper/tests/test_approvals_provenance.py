@@ -29,9 +29,18 @@ from approvals_harness import (
 
 OLD = "Approved by the owner."
 CARD = "Approved by the owner on a card."
-AGENT = "Recorded by an agent session, with no card."
+ANSWER = "Approved by the owner in an answer."
+AGENT = "Recorded by an agent session, with no answer quoted."
 PERSON = "Approved by octocat."
-VOICES = [OLD, CARD, AGENT, PERSON, "Approved from a terminal."]
+VOICES = [
+    OLD,
+    CARD,
+    ANSWER,
+    "Recorded by an agent session, with no card.",
+    AGENT,
+    PERSON,
+    "Approved from a terminal.",
+]
 POINTS = ["spec", "plan", "merge", "breakglass"]
 LOOP = add(loop_md(), "breakglass", "max_commits: 20\n")
 
@@ -95,7 +104,7 @@ def test_a_record_that_is_not_by_owner_is_refused(
 def test_the_sentence_alone_approves_nothing(
     point: str, voice: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    given = "Given: agent, no card"
+    given = "Given: agent, no answer quoted"
     for body in (
         voice,
         f"{voice}\n{given}",
@@ -209,16 +218,26 @@ def card(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return said
 
 
+UNREAD = "answer question_1 (given in a session, unverified)"
+
+
 @pytest.mark.parametrize(
-    ("status", "checked"),
-    [("answered", "verified"), ("unchecked", "unverified"), (None, "unverified")],
+    ("status", "said"),
+    [
+        ("answered", (CARD, "card question_1 (verified)")),
+        ("unchecked", (ANSWER, UNREAD)),
+        (None, (ANSWER, UNREAD)),
+    ],
 )
-def test_a_card_is_verified_only_when_the_store_reads_it_answered(
-    card: dict[str, Any], status: str | None, checked: str, monkeypatch: pytest.MonkeyPatch
+def test_an_id_is_a_verified_card_only_when_the_store_reads_it_answered(
+    card: dict[str, Any],
+    status: str | None,
+    said: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("CLAUDECODE", "1")  # the card says who gave it, whoever records it
+    monkeypatch.setenv("CLAUDECODE", "1")  # the id says who gave it, whoever records it
     card["status"] = status
-    assert approvals.provenance("question_1") == (CARD, f"card question_1 ({checked})")
+    assert approvals.provenance("question_1") == said
     assert card["asked"] == ["question_1"]
 
 
@@ -250,7 +269,7 @@ def test_a_card_the_owner_did_not_answer_records_nothing(
 def test_a_card_id_that_could_write_a_line_of_its_own_is_refused(
     card: dict[str, Any], bad: str
 ) -> None:
-    with pytest.raises(approvals.Refused, match="is no question card's id"):
+    with pytest.raises(approvals.Refused, match="is no id"):
         approvals.provenance(bad)
     assert card["asked"] == []
 
@@ -277,7 +296,7 @@ def test_each_agent_mark_makes_it_an_agent_sessions_record(
     visibility(monkeypatch, True)
     monkeypatch.setenv(name, "mark1")
     named = " (mark1)" if name in approvals.AGENT_NAMES else ""
-    assert approvals.provenance() == (AGENT, f"agent, no card{named}")
+    assert approvals.provenance() == (AGENT, f"agent, no answer quoted{named}")
 
 
 def test_a_runners_session_is_an_agents_and_named_by_its_link(
@@ -286,14 +305,14 @@ def test_a_runners_session_is_an_agents_and_named_by_its_link(
     visibility(monkeypatch, True)
     link = "https://runner.example:6767/c/abc"
     card["runner"] = {"agent": True, "name": link}
-    assert approvals.provenance() == (AGENT, f"agent, no card ({link})")
+    assert approvals.provenance() == (AGENT, f"agent, no answer quoted ({link})")
     monkeypatch.setenv("AGENT_SESSION_ID", "abc")
-    assert approvals.provenance().given == f"agent, no card ({link})"
+    assert approvals.provenance().given == f"agent, no answer quoted ({link})"
     # a value that could write a line of its own is no name
     card["runner"]["name"] = "x\nBy: loop"
-    assert approvals.provenance().given == "agent, no card (abc)"
+    assert approvals.provenance().given == "agent, no answer quoted (abc)"
     monkeypatch.setenv("LOOP_SESSION_URL", link + "d")
-    assert approvals.provenance().given == f"agent, no card ({link}d)"
+    assert approvals.provenance().given == f"agent, no answer quoted ({link}d)"
 
 
 @pytest.mark.parametrize("private", [False, None])
@@ -303,7 +322,7 @@ def test_no_session_is_named_unless_the_repository_is_private(
 ) -> None:
     visibility(monkeypatch, private)
     card["runner"] = {"agent": True, "name": name}
-    assert approvals.provenance() == (AGENT, "agent, no card")
+    assert approvals.provenance() == (AGENT, "agent, no answer quoted")
 
 
 def test_an_unreadable_visibility_names_no_session(
@@ -314,7 +333,7 @@ def test_an_unreadable_visibility_names_no_session(
 
     monkeypatch.setattr(approvals, "repo_settings", unread)
     card["runner"] = {"agent": True, "name": "https://runner.example/c/abc"}
-    assert approvals.provenance().given == "agent, no card"
+    assert approvals.provenance().given == "agent, no answer quoted"
     assert "visibility not read" in capsys.readouterr().err
 
 
@@ -345,7 +364,7 @@ def test_a_link_to_a_private_host_is_never_named(
     visibility(monkeypatch, True)
     monkeypatch.setenv("LOOP_SESSION_URL", link)
     card["runner"] = {"agent": True, "name": link}
-    assert approvals.provenance() == (AGENT, "agent, no card")
+    assert approvals.provenance() == (AGENT, "agent, no answer quoted")
 
 
 @pytest.mark.parametrize(
@@ -362,7 +381,7 @@ def test_a_private_repository_names_a_public_link_or_an_id(
 ) -> None:
     visibility(monkeypatch, True)
     card["runner"] = {"agent": True, "name": name}
-    assert approvals.provenance().given == f"agent, no card ({name})"
+    assert approvals.provenance().given == f"agent, no answer quoted ({name})"
 
 
 @pytest.mark.parametrize("point", ["spec", "merge"])
@@ -381,7 +400,7 @@ def test_a_public_repositorys_approval_comment_holds_no_link_to_its_session(
     more = [] if point == "spec" else ["--head", HEAD]
     assert approvals.main(["approve", point, "7", *more]) == 0
     posted = str(github) + str(hub)
-    assert "Given: agent, no card" in posted
+    assert "Given: agent, no answer quoted" in posted
     assert "/c/abc" not in posted
 
 
@@ -401,7 +420,7 @@ def test_a_persons_terminal_names_their_login(monkeypatch: pytest.MonkeyPatch) -
 
 CASES = [
     (["--question-id", "question_1"], {}, CARD, "card question_1 (verified)"),
-    ([], {"CLAUDECODE": "1"}, AGENT, "agent, no card"),
+    ([], {"CLAUDECODE": "1"}, AGENT, "agent, no answer quoted"),
     ([], {}, "Approved by loop.", "terminal (loop)"),
 ]
 

@@ -107,6 +107,7 @@ class Memory:
             "tag_tree": lambda repo, tag: None,
             "file_at": lambda ref, path, repo=None: None,
             "pusher": lambda ref: None,
+            "comments_holding": lambda text: [],
             "statuses": lambda sha: self.statuses.get(sha, []),
             "post_status": lambda sha, context, description, state="success": None,
             "post_review": lambda pr, review: None,
