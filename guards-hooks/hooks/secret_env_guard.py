@@ -42,7 +42,6 @@ try:
         SEPARATORS,
         SHELL_DEPTH,
         SHELLS,
-        drop_heredocs,
         shell_string,
         strip_leading,
     )
@@ -244,40 +243,37 @@ def secret(name: str) -> bool:
     return any(p.endswith(SECRET_ENDINGS) or p in SECRET_PARTS for p in name.split("_"))
 
 
-def _join_line_continuations(text: str) -> str:
-    """Join bash ``\\`` + newline continuations and drop ``#`` comments outside quotes and
-    escaped backslashes (``\\\\`` + newline does not continue the line), preserving each comment's
+def _join_line_continuations(text: str, *, drop_comments: bool = True) -> str:
+    """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
+    parameter expansions (``${...}``), and escaped characters, preserving each comment's
     terminating newline so ``shlex`` still splits the following command line (#5812)."""
     out: list[str] = []
     i = 0
     n = len(text)
-    in_single = False
-    in_double = False
     in_comment = False
-    prev = ""
+    in_backtick = False
+    word_start = True
+    # Nesting stack of '"', "'", "$(", "${" so nested quotes in "$(... "...")" and
+    # `#` inside ${x# #} do not falsely trigger comment mode (#5812).
+    stack: list[str] = []
     while i < n:
         ch = text[i]
         if in_comment:
-            if ch == "\n":
+            if not drop_comments:
                 out.append(ch)
+            if ch == "\n":
+                if drop_comments:
+                    out.append(ch)
                 in_comment = False
-            prev = ch
+                word_start = True
             i += 1
             continue
-        if in_single:
+        top = stack[-1] if stack else ""
+        if top == "'":
             out.append(ch)
             if ch == "'":
-                in_single = False
-            prev = ch
-            i += 1
-            continue
-        if (
-            not in_double
-            and ch == "#"
-            and prev in ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "`")
-        ):
-            in_comment = True
-            prev = ch
+                stack.pop()
+            word_start = False
             i += 1
             continue
         if ch == "\\":
@@ -290,40 +286,133 @@ def _join_line_continuations(text: str) -> str:
             if i + 1 < n:
                 out.append(ch)
                 out.append(text[i + 1])
-                prev = text[i + 1]
+                word_start = False
                 i += 2
                 continue
+        if top == '"':
+            if ch == '"':
+                stack.pop()
+                out.append(ch)
+                word_start = False
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+                stack.append("$(" if text[i + 1] == "(" else "${")
+                out.append(ch)
+                out.append(text[i + 1])
+                word_start = text[i + 1] == "("
+                i += 2
+                continue
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if top == "${":
+            if ch == "}":
+                stack.pop()
+            elif ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+                stack.append("$(" if text[i + 1] == "(" else "${")
+                out.append(ch)
+                out.append(text[i + 1])
+                word_start = text[i + 1] == "("
+                i += 2
+                continue
+            elif ch == '"':
+                stack.append('"')
+            elif ch == "'":
+                stack.append("'")
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "#" and word_start:
+            in_comment = True
+            if not drop_comments:
+                out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+            stack.append("$(" if text[i + 1] == "(" else "${")
+            out.append(ch)
+            out.append(text[i + 1])
+            word_start = text[i + 1] == "("
+            i += 2
+            continue
+        if ch == ")" and top == "$(":
+            stack.pop()
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
         if ch == '"':
-            in_double = not in_double
-        elif ch == "'" and not in_double:
-            in_single = True
+            stack.append('"')
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "'":
+            stack.append("'")
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "`":
+            in_backtick = not in_backtick
+            out.append(ch)
+            word_start = in_backtick
+            i += 1
+            continue
         out.append(ch)
-        prev = ch
+        word_start = ch in (" ", "\t", "\r", "\n", ";", "|", "&", "(")
         i += 1
     return "".join(out)
 
 
-def pipelines(command: str) -> list[tuple[list[str], str, list[str]]]:
+def _drop_heredocs(command: str) -> str:
+    """``command`` without its here-documents' bodies, ignoring ``<<WORD`` inside ``#`` comments (#5812)."""
+    out: list[str] = []
+    ending: str | None = None
+    for line in command.split("\n"):
+        if ending is not None:
+            if line.strip() == ending:
+                ending = None
+            continue
+        out.append(line)
+        code = _join_line_continuations(line)
+        if found := HEREDOC.search(code.replace("<<<", "   ")):
+            ending = found.group(2)
+    return "\n".join(out)
+
+
+def pipelines(
+    command: str, *, _hash_comments: bool = False
+) -> list[tuple[list[str], str, list[str]]]:
     """Each simple command's words, the separator that follows it ("" at the end) and the files it
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    text = _join_line_continuations(drop_heredocs(command))
+    text = _join_line_continuations(_drop_heredocs(command), drop_comments=not _hash_comments)
     text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
-    lex.commenters = ""
+    lex.commenters = "#" if _hash_comments else ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        if _hash_comments:
+            raise
+        return pipelines(command, _hash_comments=True)
     parts: list[list[str]] = [[]]
     reads: list[list[str]] = [[]]
     seps: list[str] = []
     target = ""  # "<" or ">" while the next word is a redirection's file
-    for token in lex:
+    for token in tokens:
         punct = bool(token) and set(token) <= set("();<>|&\n")  # an operator, never a quoted word
         if token in SEPARATORS or (
             punct and (set(token) <= set(";&|\n") or set(token) & set("()"))
         ):
-            seps.append(token)
+            seps.append(token.replace("\n", "") or "\n")
             parts.append([])
             reads.append([])
             target = ""
@@ -1521,7 +1610,7 @@ def taint(words: list[str], tainted: frozenset) -> frozenset:
 
 
 def heredoc_bodies(command: str) -> list[str]:
-    """The bodies of ``command``'s here-documents (what ``drop_heredocs`` removes)."""
+    """The bodies of ``command``'s here-documents (what ``_drop_heredocs`` removes)."""
     bodies: list[str] = []
     ending: str | None = None
     for line in command.split("\n"):
@@ -1531,7 +1620,8 @@ def heredoc_bodies(command: str) -> list[str]:
             else:
                 bodies[-1] += line + "\n"
             continue
-        if found := HEREDOC.search(line.replace("<<<", "   ")):
+        code = _join_line_continuations(line)
+        if found := HEREDOC.search(code.replace("<<<", "   ")):
             ending = found.group(2)
             bodies.append("")
     return bodies
@@ -1574,7 +1664,7 @@ def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list
             else:
                 cur_lines.append(line + "\n")
             continue
-        cleaned_line = line.replace("<<<", "   ")
+        cleaned_line = _join_line_continuations(line).replace("<<<", "   ")
         if found := HEREDOC.search(cleaned_line):
             ending = found.group(2)
             cur_lines = []
