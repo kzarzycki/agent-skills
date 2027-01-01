@@ -577,6 +577,10 @@ _JS_ENV_ALIAS = re.compile(
     r"(?:process\.env\b(?![.\[])|\{\s*\.\.\.\s*process\.env\b[^}\n]{0,200}\}|"
     r"Object\.(?:assign|entries|values|fromEntries)\([^;\n]{0,200}\bprocess\.env\b[^;\n]{0,200}\))"
 )
+_PY_ENV_ALIAS = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*(?:dict\(\s*(?:os\.)?environb?(?:\s*,[^)\n]{0,200})?\)|"
+    r"(?:os\.)?environb?(?:\.copy\(\))?)(?![\w.\[])"
+)
 _JS_DYNAMIC_ENV_INDEX = re.compile(r"""\bprocess\.env\s*\[\s*(?!['"])""")
 
 
@@ -819,7 +823,7 @@ class _PyEnvAnalyzer:
                             return t
                     return None
                 return "whole"
-            # Subprocess calls taking env=e do not taint their return value (e.g. .returncode)
+            # Subprocess calls and wrappers taking env=e do not taint their return value
             attr = _call_attr(node.func)
             is_subproc = attr in ARGV_CALLS or attr in SHELL_CALLS
             if not is_subproc and (t := self._expr_taint(node.func, tainted, env_objs, depth + 1)):
@@ -828,7 +832,7 @@ class _PyEnvAnalyzer:
                 if t := self._expr_taint(arg, tainted, env_objs, depth + 1):
                     return t
             for kw in node.keywords:
-                if is_subproc and kw.arg == "env":
+                if kw.arg == "env" and attr not in ("dict", "SimpleNamespace", "Namespace"):
                     continue
                 if t := self._expr_taint(kw.value, tainted, env_objs, depth + 1):
                     return t
@@ -1124,10 +1128,24 @@ def _non_python_check_env(prog: str, code: str, implicit_print: bool = False) ->
         alias = m.group(1)
         after = cleaned[m.end() :]
         after_safe = re.sub(rf"\bObject\.keys\(\s*{re.escape(alias)}\s*\)", "[]", after)
-        after_safe = re.sub(rf"\benv\s*:\s*{re.escape(alias)}\b", "env: {}", after_safe)
+        after_safe = re.sub(rf"\benv\s*:\s*{re.escape(alias)}\b", "_env: {}", after_safe)
         if re.search(rf"\b{re.escape(alias)}\b", after_safe):
             return f"`{prog}` code prints values from the whole environment"
         cleaned = cleaned[: m.start()] + cleaned[m.end() :]
+    # Same for unparseable Python fallback (e.g. `env = dict(os.environ); env.pop(...); run(env=env)`)
+    if prog.startswith("python"):
+        for m in reversed(list(_PY_ENV_ALIAS.finditer(cleaned))):
+            alias = m.group(1)
+            esc = re.escape(alias)
+            after = cleaned[m.end() :]
+            after_safe = re.sub(rf"\b{esc}\.pop\([^)\n]{{0,200}}\)", "", after)
+            after_safe = re.sub(rf"\b{esc}\.keys\(\s*\)", "[]", after_safe)
+            after_safe = re.sub(rf"\bsorted\(\s*{esc}\s*\)", "[]", after_safe)
+            after_safe = re.sub(rf"\b{esc}\[[^\]\n]{{0,200}}\]\s*=", "_ =", after_safe)
+            after_safe = re.sub(rf"\benv\s*=\s*{esc}\b", "_env=None", after_safe)
+            if re.search(rf"\b{esc}\b", after_safe):
+                return f"`{prog}` code prints values from the whole environment"
+            cleaned = cleaned[: m.start()] + cleaned[m.end() :]
     bare = CODE_STRING.sub("''", cleaned)
     if CODE_IMPORT_ENVIRON.search(bare):
         bare = CODE_BARE_ENVIRON.sub("os.environ", CODE_IMPORT_ENVIRON.sub("", bare))

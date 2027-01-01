@@ -747,6 +747,8 @@ def test_5780_node_env_value_dumps_refused_across_inline_heredoc_and_script(
         "node -e 'const k = \"HOME\"; console.log(process.env[k])'",
         # nice env with no command still refused
         "nice env FOO=1",
+        # dict(env=os.environ) still refused
+        "python3 -c 'import os; print(dict(env=os.environ))'",
     ],
 )
 def test_5780_keystore_and_extra_bypass_cases_refused(command: str) -> None:
@@ -774,6 +776,8 @@ def test_5780_keystore_and_extra_bypass_cases_refused(command: str) -> None:
         "python3 -c \"import os; print('ANDROID_KEYSTORE_B64' in os.environ)\"",
         "python3 -c \"import os; print(len(os.environ.get('ANDROID_KEYSTORE_B64', '')))\"",
         "python3 -c \"import os; v = os.environ['ANDROID_KEYSTORE_B64']; print(bool(v), len(v), v is not None)\"",
+        # Passing env copy to a helper wrapper around subprocess does not taint its return value
+        "python3 -c 'import os; e = dict(os.environ); res = run_helper(env=e); print(res.returncode)'",
         # Node name-only / length / presence
         "node -e 'console.log(Object.keys(process.env))'",
         "node -e 'console.log(Object.keys(process.env).sort())'",
