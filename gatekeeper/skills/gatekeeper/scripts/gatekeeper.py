@@ -4455,10 +4455,10 @@ def pr_lint_settings(loop: str | None) -> dict[str, Any]:
 
 def branch_lane(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     """The `bot_lanes` section with a `branch` whose prefix the PR's own-repository branch has and whose `paths` cover
-    every file it changes, or None: automation that opens its PRs under a person's login. Unlike laning(), which
-    exempts from review, it proves nothing of the commits or a tag's bytes, which takes minutes: it only says that no
-    person wrote the PR's text."""
-    files = paths(pull)
+    every path it touches (touched(): a moved file's old name too), or None: automation that opens its PRs under a
+    person's login. Unlike laning(), which exempts from review, it proves nothing of the commits or a tag's bytes, which
+    takes minutes: it only says that no person wrote the PR's text."""
+    files = touched(pull)
     if pull["isCrossRepository"] or not files:
         return None
     return next(

@@ -118,6 +118,23 @@ def test_a_branch_lanes_pr_is_exempt_inside_its_paths(pr: dict[str, Any], held: 
     assert bool(merge_lines(pr, policy(LANE))) is held
 
 
+@pytest.mark.parametrize(
+    ("old", "held"),
+    [
+        ("docs/CHANGELOG.md", False),  # moved inside the lane's paths
+        ("src/critical.py", True),  # moved into them from outside
+        (None, True),  # GitHub gives no old name
+    ],
+)
+def test_a_branch_lanes_pr_is_judged_on_a_moved_files_old_name_too(
+    old: str | None, held: bool
+) -> None:
+    pr = release("CHANGELOG.md")
+    pr["files"]["nodes"][0]["changeType"] = "RENAMED"
+    pr["changes"] = [{"filename": "CHANGELOG.md", "previous_filename": old, "status": "renamed"}]
+    assert bool(merge_lines(pr, policy(LANE))) is held
+
+
 def test_a_lane_named_by_login_exempts_no_person() -> None:
     lane = "bot_lanes:\n  worker:\n    paths: ['*.md']\n"
     assert merge_lines(release("CHANGELOG.md"), policy(lane))
