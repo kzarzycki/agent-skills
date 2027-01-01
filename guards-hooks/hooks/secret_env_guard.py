@@ -244,9 +244,178 @@ def secret(name: str) -> bool:
     return any(p.endswith(SECRET_ENDINGS) or p in SECRET_PARTS for p in name.split("_"))
 
 
-def _join_line_continuations(text: str) -> str:
-    """Join bash ``\\`` + newline continuations outside comments, single quotes, and escaped
-    backslashes (``\\\\`` + newline does not continue the line)."""
+def _scan_shell_text(
+    text: str,
+    *,
+    drop_comments: bool = True,
+    normalize_ansi_c: bool = False,
+    stack: list[str] | None = None,
+    in_backtick: bool = False,
+) -> tuple[str, list[str], bool]:
+    """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
+    parameter expansions (``${...}``), and escaped characters, preserving each comment's
+    terminating newline so ``shlex`` still splits the following command line (#5812). Returns
+    ``(text, stack, in_backtick)`` so multi-line scanners can carry quote state across lines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_comment = False
+    word_start = True
+    # Nesting stack of '"', "'", "$(", "${" so nested quotes in "$(... "...")" and
+    # `#` inside ${x# #} do not falsely trigger comment mode (#5812).
+    stack = list(stack) if stack is not None else []
+    while i < n:
+        ch = text[i]
+        if in_comment:
+            if not drop_comments:
+                out.append(ch)
+            if ch == "\n":
+                if drop_comments:
+                    out.append(ch)
+                in_comment = False
+                word_start = True
+            i += 1
+            continue
+        top = stack[-1] if stack else ""
+        if top == "'":
+            out.append(ch)
+            if ch == "'":
+                stack.pop()
+            word_start = False
+            i += 1
+            continue
+        if top == "$'":
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if normalize_ansi_c and nxt == "'":
+                    out.append("'\\''")
+                else:
+                    out.append(ch)
+                    out.append(nxt)
+                word_start = False
+                i += 2
+                continue
+            out.append(ch)
+            if ch == "'":
+                stack.pop()
+            word_start = False
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
+                i += 3
+                continue
+            if i + 1 < n:
+                out.append(ch)
+                out.append(text[i + 1])
+                word_start = False
+                i += 2
+                continue
+        if top == '"':
+            if ch == '"':
+                stack.pop()
+                out.append(ch)
+                word_start = False
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+                stack.append("$(" if text[i + 1] == "(" else "${")
+                out.append(ch)
+                out.append(text[i + 1])
+                word_start = text[i + 1] == "("
+                i += 2
+                continue
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if top == "${":
+            if ch == "}":
+                stack.pop()
+            elif ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+                stack.append("$(" if text[i + 1] == "(" else "${")
+                out.append(ch)
+                out.append(text[i + 1])
+                word_start = text[i + 1] == "("
+                i += 2
+                continue
+            elif ch == "$" and i + 1 < n and text[i + 1] == "'":
+                stack.append("$'")
+                out.append("'" if normalize_ansi_c else "$'")
+                word_start = False
+                i += 2
+                continue
+            elif ch == '"':
+                stack.append('"')
+            elif ch == "'":
+                stack.append("'")
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "#" and word_start:
+            in_comment = True
+            if not drop_comments:
+                out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] in ("(", "{"):
+            stack.append("$(" if text[i + 1] == "(" else "${")
+            out.append(ch)
+            out.append(text[i + 1])
+            word_start = text[i + 1] == "("
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            stack.append("$'")
+            out.append("'" if normalize_ansi_c else "$'")
+            word_start = False
+            i += 2
+            continue
+        if ch == ")" and top == "$(":
+            stack.pop()
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == '"':
+            stack.append('"')
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "'":
+            stack.append("'")
+            out.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "`":
+            in_backtick = not in_backtick
+            out.append(ch)
+            word_start = in_backtick
+            i += 1
+            continue
+        out.append(ch)
+        word_start = ch in (" ", "\t", "\r", "\n", ";", "|", "&", "(", ")")
+        i += 1
+    return "".join(out), stack, in_backtick
+
+
+def _join_line_continuations(
+    text: str, *, drop_comments: bool = True, normalize_ansi_c: bool = False
+) -> str:
+    """Join bash ``\\`` + newline continuations and optionally drop ``#`` comments outside quotes,
+    parameter expansions (``${...}``), and escaped characters (#5812)."""
+    return _scan_shell_text(text, drop_comments=drop_comments, normalize_ansi_c=normalize_ansi_c)[0]
+
+
+def _join_line_continuations_legacy(text: str) -> str:
+    """Pre-#5812 line-continuation joiner keeping ``#`` comments intact for the additive legacy
+    ``shlex`` parse floor (so nested ``#'`` quotes cannot hide lines ``main`` refused)."""
     out: list[str] = []
     i = 0
     n = len(text)
@@ -303,27 +472,60 @@ def _join_line_continuations(text: str) -> str:
     return "".join(out)
 
 
-def pipelines(command: str) -> list[tuple[list[str], str, list[str]]]:
+def _drop_heredocs(command: str) -> str:
+    """``command`` without its here-documents' bodies, ignoring ``<<WORD`` inside ``#`` comments (#5812)."""
+    out: list[str] = []
+    ending: str | None = None
+    stack: list[str] = []
+    in_backtick = False
+    for line in command.split("\n"):
+        if ending is not None:
+            if line.strip() == ending:
+                ending = None
+            continue
+        out.append(line)
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
+        if found := HEREDOC.search(code.replace("<<<", "   ")):
+            ending = found.group(2)
+    return "\n".join(out)
+
+
+def pipelines(
+    command: str, *, _hash_comments: bool = False, _raw_heredocs: bool = True
+) -> list[tuple[list[str], str, list[str]]]:
     """Each simple command's words, the separator that follows it ("" at the end) and the files it
     reads with ``<``, split as ``poll_loop_guard.segments`` splits them (a backtick substitution
     is a ``( … )`` group, a ``<(`` or ``$(`` token a separator). Raises ValueError on a quote it
     can't close."""
-    text = _join_line_continuations(drop_heredocs(command))
+    without_hd = (
+        drop_heredocs(command) if (_hash_comments and _raw_heredocs) else _drop_heredocs(command)
+    )
+    text = (
+        _join_line_continuations_legacy(without_hd)
+        if _hash_comments
+        else _join_line_continuations(without_hd, drop_comments=True, normalize_ansi_c=True)
+    )
     text = re.sub(r"`([^`]*)`", r" ( \1 ) ", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
-    lex.commenters = "#"
+    lex.commenters = "#" if _hash_comments else ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        if _hash_comments:
+            raise
+        return pipelines(command, _hash_comments=True)
     parts: list[list[str]] = [[]]
     reads: list[list[str]] = [[]]
     seps: list[str] = []
     target = ""  # "<" or ">" while the next word is a redirection's file
-    for token in lex:
+    for token in tokens:
         punct = bool(token) and set(token) <= set("();<>|&\n")  # an operator, never a quoted word
         if token in SEPARATORS or (
             punct and (set(token) <= set(";&|\n") or set(token) & set("()"))
         ):
-            seps.append(token)
+            seps.append(token.replace("\n", "") or "\n")
             parts.append([])
             reads.append([])
             target = ""
@@ -1521,9 +1723,11 @@ def taint(words: list[str], tainted: frozenset) -> frozenset:
 
 
 def heredoc_bodies(command: str) -> list[str]:
-    """The bodies of ``command``'s here-documents (what ``drop_heredocs`` removes)."""
+    """The bodies of ``command``'s here-documents (what ``_drop_heredocs`` removes)."""
     bodies: list[str] = []
     ending: str | None = None
+    stack: list[str] = []
+    in_backtick = False
     for line in command.split("\n"):
         if ending is not None:
             if line.strip() == ending:
@@ -1531,7 +1735,8 @@ def heredoc_bodies(command: str) -> list[str]:
             else:
                 bodies[-1] += line + "\n"
             continue
-        if found := HEREDOC.search(line.replace("<<<", "   ")):
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
+        if found := HEREDOC.search(code.replace("<<<", "   ")):
             ending = found.group(2)
             bodies.append("")
     return bodies
@@ -1562,6 +1767,8 @@ def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list
     ending: str | None = None
     cur_targets: list[str] = []
     cur_lines: list[str] = []
+    stack: list[str] = []
+    in_backtick = False
     for line in command.split("\n"):
         if ending is not None:
             if line.strip() == ending:
@@ -1574,7 +1781,8 @@ def inline_heredoc_files(command: str, cwd: str | None = None) -> dict[str, list
             else:
                 cur_lines.append(line + "\n")
             continue
-        cleaned_line = line.replace("<<<", "   ")
+        code, stack, in_backtick = _scan_shell_text(line, stack=stack, in_backtick=in_backtick)
+        cleaned_line = code.replace("<<<", "   ")
         if found := HEREDOC.search(cleaned_line):
             ending = found.group(2)
             cur_lines = []
@@ -1709,10 +1917,14 @@ def judge(
     depth: int = 0,
     tainted: frozenset = frozenset(),
     cwd: str | None = None,
+    *,
+    _legacy_comments: bool = False,
+    _raw_heredocs: bool = True,
 ) -> str | None:
     """The reason ``command`` is refused, else None. ``tainted``: names assigned from a secret
     variable by an outer command line."""
-    items = pipelines(command)
+    items = pipelines(command, _hash_comments=_legacy_comments, _raw_heredocs=_raw_heredocs)
+    orig_tainted = tainted
     inline_files = inline_heredoc_files(command, cwd)
     cur_path: Path | None = Path(cwd) if cwd else Path.cwd()
     for i, (words, _sep, reads) in enumerate(items):
@@ -1783,6 +1995,23 @@ def judge(
             rest, reduced, command, tainted, depth, cur_cwd, reads, piped, inline_files
         ):
             return why
+    if not _legacy_comments and "#" in command:
+        for raw_hd in (True, False):
+            if not raw_hd and drop_heredocs(command) == _drop_heredocs(command):
+                break
+            try:
+                why = judge(
+                    command,
+                    depth,
+                    orig_tainted,
+                    cwd,
+                    _legacy_comments=True,
+                    _raw_heredocs=raw_hd,
+                )
+            except ValueError:
+                continue
+            if why:
+                return why
     return None
 
 
