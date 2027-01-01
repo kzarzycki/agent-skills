@@ -439,7 +439,15 @@ SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # is the one the gate's own flag raises to (flagged_level). These are the only level names in the code.
 DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
     {"name": "low", "spec": "policy", "merge": "gates"},
-    {"name": "high", "label": RISK_LABEL, "spec": "policy", "merge": "go"},
+    {
+        "name": "high",
+        "label": RISK_LABEL,
+        "when": {
+            "paths": [".github/**", "CODEOWNERS", ".gatekeeper.yml"],
+        },
+        "spec": "policy",
+        "merge": "go",
+    },
     {"name": "critical", "label": CRITICAL_LABEL, "spec": "policy", "merge": "approval"},
 )
 # the top-level `levels` section before the table
@@ -500,6 +508,77 @@ BOT_WAIVABLE = ("issue", "evidence")
 # level's `reviewed_by` asks; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on
 # the commit check alone, and so needs `branch`
 BOT_VERIFIER = ("exempt", "required", "tag-pin")
+# built-in `bot_lanes` used when `.gatekeeper.yml` omits `bot_lanes:` (#5776): common dependency updaters
+# (`verifier: required` so they waive `issue` and `evidence` while still requiring review) and `tag-pin` pack-bump lanes
+# (byte-for-byte release proof only). An explicit `bot_lanes:` section (including `bot_lanes: {}`) replaces these.
+DEFAULT_DEPENDENCY_PATHS: tuple[str, ...] = (
+    "uv.lock",
+    "**/uv.lock",
+    "pyproject.toml",
+    "**/pyproject.toml",
+    "package.json",
+    "**/package.json",
+    "package-lock.json",
+    "**/package-lock.json",
+    "pnpm-lock.yaml",
+    "**/pnpm-lock.yaml",
+    "yarn.lock",
+    "**/yarn.lock",
+    "Cargo.lock",
+    "**/Cargo.lock",
+    "Cargo.toml",
+    "**/Cargo.toml",
+    "go.mod",
+    "**/go.mod",
+    "go.sum",
+    "**/go.sum",
+    "Gemfile.lock",
+    "**/Gemfile.lock",
+    "poetry.lock",
+    "**/poetry.lock",
+    "requirements*.txt",
+    "**/requirements*.txt",
+)
+DEFAULT_PACK_PATHS: tuple[str, ...] = (
+    "apm.yml",
+    "apm.lock.yaml",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+)
+DEFAULT_BOT_LANES: tuple[dict[str, Any], ...] = (
+    {
+        "login": "dependabot[bot]",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+    {
+        "login": "renovate[bot]",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+    {
+        "login": "renovate-pack-bump",
+        "branch": "renovate/agent-packages",
+        "verifier": "tag-pin",
+        "paths": list(DEFAULT_PACK_PATHS),
+    },
+    {
+        "login": "pack-bump",
+        "branch": "claude/ready-pack-bump-",
+        "verifier": "tag-pin",
+        "paths": list(DEFAULT_PACK_PATHS),
+    },
+    {
+        "login": "renovate",
+        "branch": "renovate/",
+        "verifier": "required",
+        "waive": ["issue", "evidence"],
+        "paths": list(DEFAULT_DEPENDENCY_PATHS),
+    },
+)
 SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
@@ -895,7 +974,10 @@ def risk_rows(scope: dict[str, Any], file: str) -> list[dict[str, Any]]:
 
     scope = current_spec(dict(scope), file)
     # before risk.levels (#4754), only a verifier pass counted as review on every level, never a person's approval
-    rows = {row["name"]: {**row, "reviewed_by": "verifier"} for row in DEFAULT_LEVELS}
+    rows = {
+        row["name"]: {**{k: v for k, v in row.items() if k != "when"}, "reviewed_by": "verifier"}
+        for row in DEFAULT_LEVELS
+    }
     _, high, critical = rows
     risk = section(scope.get("risk"), "risk")
     old = {key: value for key, value in risk.items() if key in OLD_RISK_KEYS}
@@ -1355,6 +1437,7 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
         if (section := gone(section, name, file)) is None:
             continue  # a whole section that is gone, such as `carry_over_main`
         if name == "bot_lanes":
+            data.setdefault("bot", [])
             for login, bot in section.items():
                 where = f"bot_lanes.{login}"
                 if not isinstance(login, str):
@@ -1720,6 +1803,48 @@ MOVED_TO_HOSTS = {
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
 
 
+def step_paths_checked(steps: list[dict[str, Any]], file: str) -> None:
+    """Validate `checks.steps[].paths` patterns (#5776): refuse empty strings, bare `!`, double-negated `!!...`, and
+    near-miss exclusions (whitespace around `!`, leading `/` or `./`, or trailing `/`)."""
+    for step in steps:
+        for pattern in step.get("paths") or ():
+            if not pattern.strip():
+                raise Refused(
+                    f"{file}'s `checks.steps` step `{step['name']}` has an empty `paths` pattern"
+                )
+            if pattern != pattern.lstrip() and pattern.lstrip().startswith("!"):
+                raise Refused(
+                    f"{file}'s `checks.steps` step `{step['name']}` has leading whitespace before `!` in `paths`"
+                    f" pattern {pattern!r}: remove the leading space"
+                )
+            if pattern.startswith("!"):
+                inner = pattern[1:]
+                if not inner.strip():
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has an empty negated `paths` pattern {pattern!r}"
+                    )
+                if inner != inner.lstrip():
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has whitespace after `!` in `paths` pattern"
+                        f" {pattern!r}: write `!{inner.lstrip()}` with no space"
+                    )
+                if inner.startswith("!"):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a double-negated `paths` pattern {pattern!r}:"
+                        " use a positive glob or a single `!` exclusion"
+                    )
+                if inner.startswith(("/", "./")):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a root-prefixed negated `paths` pattern"
+                        f" {pattern!r}: paths are repo-relative without a leading `/` or `./`"
+                    )
+                if inner.endswith("/"):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a directory-style negated `paths` pattern"
+                        f" {pattern!r}: use `!{inner}**` to exclude a directory"
+                    )
+
+
 def checks_flat(section: dict[str, Any], file: str) -> dict[str, Any]:
     """`checks:`'s checked values under the settings keys CHECK_KEYS names: `acceptance` as `acceptance.tests` and
     `acceptance.budget` (spec, nightly minutes)."""
@@ -1734,6 +1859,8 @@ def checks_flat(section: dict[str, Any], file: str) -> dict[str, Any]:
                     raise Refused(f"{file}'s `checks.acceptance.budget` minutes must be 0 or more")
                 flat["acceptance.budget"] = (spec, nightly)
         else:
+            if key == "steps":
+                step_paths_checked(value, file)
             if key in ("gate_base", "wall_clock_variable") and not VARIABLE.fullmatch(value):
                 raise Refused(f"{file}'s `checks.{key}` names {value!r}, which is no variable name")
             flat[CHECK_KEYS[key]] = value
@@ -2008,6 +2135,18 @@ def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     return bot if bot is not None and bot.get("verifier", "exempt") != "required" else None
 
 
+def bot_lanes_of(loop: str | None) -> list[dict[str, Any]]:
+    """The policy's `bot_lanes` entries, or `DEFAULT_BOT_LANES` when `.gatekeeper.yml` omits `bot_lanes` (#5776).
+    Without `.gatekeeper.yml` (`loop is None`), returns no lanes. An explicit `bot_lanes:` section (including
+    `bot_lanes: {}`) replaces the defaults."""
+    found = settings(loop)
+    if "bot" in found:
+        return list(found["bot"])
+    if loop is None:
+        return []
+    return copy.deepcopy(list(DEFAULT_BOT_LANES))
+
+
 def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     """The `bot_lanes.<name>` section of .gatekeeper.yml that names the PR and covers every file it changes with one of its
     `paths` (lock and manifest files), or None. A section names a bot by its login, or, with `branch`, a head-branch
@@ -2105,7 +2244,7 @@ def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     return next(
         (
             bot
-            for bot in settings(loop).get("bot", [])
+            for bot in bot_lanes_of(loop)
             if names(bot)
             and covers(bot)
             and (
@@ -2392,7 +2531,17 @@ def risk_table(loop: str | None) -> dict[str, dict[str, Any]]:
         "angles": [],
     }
     rows = settings(loop).get("risk", {}).get("levels") or DEFAULT_LEVELS
-    return {row["name"]: {**blank, **{k: v for k, v in row.items() if k != "name"}} for row in rows}
+    return {
+        row["name"]: {
+            **blank,
+            **{
+                k: copy.deepcopy(v)
+                for k, v in row.items()
+                if k != "name" and (loop is not None or k != "when")
+            },
+        }
+        for row in rows
+    }
 
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:
@@ -2418,7 +2567,11 @@ def level_labels(loop: str | None) -> list[str]:
 
 
 def terms(
-    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    *,
+    include_rules: bool = True,
 ) -> Iterator[tuple[str, bool, str]]:
     """The risk terms that hold on the change, in the order the gate quotes them, each as (level, after, why): per level,
     lowest first, its label on the PR or an issue it names, and at the flagged level (flagged_level) a feature branch's
@@ -2448,6 +2601,8 @@ def terms(
             yield name, True, f"`{tag}` is on {', '.join(marked)}"
         if name == flagged and (why := pull.get("reverted")):
             yield name, True, why
+    if not include_rules:
+        return
     labels = names(pull).union(*(names(issue) for issue in issues))
     for name, why in rule_terms(labels, touched(pull), loop):
         yield name, False, why
@@ -3475,7 +3630,7 @@ def hold_verb(number: int, release: bool = False, why: str = "") -> int:
 
 # issue_lint's settings where .gatekeeper.yml leaves them unset (policy.md, `issue_lint`)
 ISSUE_LINT_DEFAULTS: dict[str, Any] = {
-    "mode": "off",
+    "mode": "warn",
     "exempt_kinds": [],
     "exempt_labels": [],
     "require_after_merge": True,
@@ -3593,6 +3748,7 @@ def lint_node(
     labels: list[str] | None = None,
     *,
     policy: dict[str, Any],
+    fail_open_visibility: bool = False,
     **options: Any,
 ) -> Any:
     """issue_lint.lint on an issue as the tracker port reads it (its title, body, labels and comments; `title` and
@@ -3604,7 +3760,14 @@ def lint_node(
     if created is not None and since is not None and created < since:
         options["exempt"] = f"since:{policy['since']}"
     elif policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
-        policy = policy | {"public_repo_hygiene": repo_settings().get("private") is False}
+        if fail_open_visibility:
+            try:
+                is_public = repo_settings().get("private") is False
+            except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+                is_public = False
+        else:
+            is_public = repo_settings().get("private") is False
+        policy = policy | {"public_repo_hygiene": is_public}
     return issue_lint.lint(
         str(node.get("title") or "") if title is None else title,
         node.get("body") or "",
@@ -3628,7 +3791,13 @@ def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | Non
     found: list[str] = []
     for issue in issues:
         where = f"#{issue['number']}"
-        result = lint_node(issue, policy=policy, stage="spec", tracker_labels=known)
+        result = lint_node(
+            issue,
+            policy=policy,
+            fail_open_visibility=policy["mode"] == "warn",
+            stage="spec",
+            tracker_labels=known,
+        )
         if (result.exempt or "").startswith("since:"):
             print(
                 f"{where}: issue_lint grandfathers it: created {issue.get('createdAt')}, before"
@@ -4561,7 +4730,7 @@ def branch_lane(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None
     return next(
         (
             bot
-            for bot in settings(loop).get("bot", [])
+            for bot in bot_lanes_of(loop)
             if "branch" in bot
             and pull["headRefName"].startswith(bot["branch"])
             and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
@@ -7136,7 +7305,9 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     if not opted_out(loop):
         return None
     found = passes(pull)
-    if (isinstance(found, str) or found) or laning(pull, loop) is not None:
+    if (isinstance(found, str) or found) or (
+        "bot" in settings(loop) and laning(pull, loop) is not None
+    ):
         return None
     body = QUOTED.sub("", pull["body"] or "")
     if REVERTS.search(body) or IMPL.search(body):
@@ -7162,11 +7333,24 @@ def outside_holds(pull: dict[str, Any], loop: str | None) -> list[str]:
     `paths`, `labels` or `always`, a critical path) until a person adds `approved:merge` after the head's last push
     (merge_label_gap), since the team's risk rules hold a person's PR too and people don't run `approve merge`.
     A one-way change waits for its explicit yes instead (one_way_waits), which no label is. None: `check merge` exits
-    OUTSIDE."""
+    OUTSIDE. When `.gatekeeper.yml` omits `risk.levels`, built-in default `when` rules do not hold opted-out PRs
+    (#5776), while explicit `risk` labels and explicit `risk.levels` rules still do."""
     if waiting := one_way_waits(pull, loop):
         return waiting
     door = one_way(pull)
-    term = next((t for t in terms(pull, closing_issues(pull), loop) if t[2] != door), None)
+    term = next(
+        (
+            t
+            for t in terms(
+                pull,
+                closing_issues(pull),
+                loop,
+                include_rules=bool(settings(loop).get("risk", {}).get("levels")),
+            )
+            if t[2] != door
+        ),
+        None,
+    )
     if term is None:
         return []
     held = (
@@ -16920,13 +17104,23 @@ def _tree_entries(tree: str) -> list[tuple[str, str]] | None:
     return [(entry, entry.split("\t", 1)[1]) for entry in listed.split("\0") if "\t" in entry]
 
 
+def _split_step_paths(globs: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split `checks.steps[].paths` into `(includes, excludes)` (`!<glob>` entries without the leading `!`)."""
+    includes = [glob for glob in globs if not glob.startswith("!")]
+    excludes = [glob[1:] for glob in globs if glob.startswith("!")]
+    return includes, excludes
+
+
 def _inputs_key_from_entries(entries: list[tuple[str, str]], step: dict[str, Any]) -> str | None:
-    """Compute a gate step's inputs key from pre-listed `(raw_entry, path)` tree entries (#5556)."""
+    """Compute a gate step's inputs key from pre-listed `(raw_entry, path)` tree entries (#5556, #5776)."""
     globs = step.get("paths")
     if not globs:
         return None
+    includes, excludes = _split_step_paths(globs)
     read = [
-        entry for entry, path in entries if any(fnmatch.fnmatchcase(path, glob) for glob in globs)
+        entry
+        for entry, path in entries
+        if (not includes or under(path, includes)) and not (excludes and under(path, excludes))
     ]
     if not read:
         return None

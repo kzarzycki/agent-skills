@@ -225,7 +225,15 @@ def test_the_defaults_are_low_high_and_critical() -> None:
     blank = {"label": None, "when": {}, "rerun": False, "reviewed_by": "either", "angles": []}
     expected = {
         "low": {**blank, "spec": "policy", "merge": "gates"},
-        "high": {**blank, "label": "risk:high", "spec": "policy", "merge": "go"},
+        "high": {
+            **blank,
+            "label": "risk:high",
+            "when": {
+                "paths": [".github/**", "CODEOWNERS", ".gatekeeper.yml"],
+            },
+            "spec": "policy",
+            "merge": "go",
+        },
         "critical": {**blank, "label": "risk:critical", "spec": "policy", "merge": "approval"},
     }
     assert approvals.levels(loop_md()) == expected
