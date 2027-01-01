@@ -519,8 +519,9 @@ def test_default_issue_lint_warns_hyg002_on_public_repo(
         approvals.Refused("gh api repos/{owner}/{repo}: HTTP 502"),
         subprocess.CalledProcessError(1, ["gh", "api", "repos/{owner}/{repo}"], "", "HTTP 502"),
         OSError("gh not found"),
+        ValueError("malformed json"),
     ],
-    ids=["refused", "called-process-error", "os-error"],
+    ids=["refused", "called-process-error", "os-error", "value-error"],
 )
 def test_warn_mode_does_not_crash_when_repo_visibility_unreadable(
     checkout: dict[str, Any],
