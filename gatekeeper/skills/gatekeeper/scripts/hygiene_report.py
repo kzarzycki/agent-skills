@@ -1694,13 +1694,9 @@ def main(argv: list[str]) -> int:
     report = analyze(issues, prs, cfg, now=now, measurements=measurements)
     wakes = plan_wakes(report.goal_governance)
 
-    wake_cmd = args.wake_cmd or os.environ.get("HYGIENE_WAKE_CMD") or cfg.get("wake_command")
-    restart_cmd = (
-        args.restart_cmd or os.environ.get("HYGIENE_RESTART_CMD") or cfg.get("restart_command")
-    )
-    sessions_raw = (
-        args.team_sessions or os.environ.get("HYGIENE_TEAM_SESSIONS") or cfg.get("team_sessions")
-    )
+    wake_cmd = args.wake_cmd or cfg.get("wake_command")
+    restart_cmd = args.restart_cmd or cfg.get("restart_command")
+    sessions_raw = args.team_sessions or cfg.get("team_sessions")
     sessions_path = Path(sessions_raw) if sessions_raw else None
     should_dispatch = args.wake or bool(wake_cmd or restart_cmd)
     wake_results: list[WakeResult] = []
