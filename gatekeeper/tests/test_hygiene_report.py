@@ -1057,3 +1057,37 @@ def test_f24_and_f27_fetch_pr_closing_issues_base_repo_filter_and_410_parent() -
 
     with pytest.raises(subprocess.CalledProcessError):
         hr.fetch_pr_closing_issues(10, runner=runner_502_404)
+
+
+def test_f32_f33_f34_bold_multiword_labels_heading_stops_and_plus_bullets() -> None:
+    for kind, body, expected_missing in (
+        # F32 / F5 / F9: stop at any bold/underscore multi-word label (including punctuation, parens, >5 words, no space)
+        ("goal", "Measure:\n**Target Owner:** @alice\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Target Owner**: @alice\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n__Due Date:__ 2027-06-30\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n__Due Date__: 2027-06-30\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n- **Blast Radius:** ci\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n* **Parent epic:** #12\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Target Owner:**\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Who signs off on the result:** @a\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Owner's team:** x\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Owner / team:** x\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Risks & limits:** x\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**2027 owner:** x\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Parent epic:**#12\nEnd: Q2", ("measure",)),
+        ("goal", "Measure:\n**Target Owner (team):** x\nEnd: Q2", ("measure",)),
+        # Bold value without colon (or colon after closing bold) is NOT a label
+        ("goal", "Measure:\n**p95 latency** under 100ms\nEnd: Q2", ()),
+        ("goal", "Measure:\n**p95** under 10: ok\nEnd: Q2", ()),
+        # F33: under a heading, stop only at known field names (not arbitrary single-word labels)
+        ("goal", "### Measure\n- Target: p95 < 100ms\n### End\nDate: 2027-06-30", ()),
+        ("promise", "## Limit\n- Target: 99.9% uptime\n## Measurement\n- Probe: synthetic", ()),
+        ("goal", "### Measure\n**End:** 2027-06-30", ("measure",)),
+        # F34: + bullet in label_only_re extracts next-line value
+        ("goal", "+ Measure:\np95 under 10 min\n+ End:\nQ2", ()),
+        # F4: URI whose scheme is a known field name is a value, not a field label ((?!//) guard)
+        ("goal", "Measure:\nslo://dash/p95\nEnd: Q2", ()),
+        ("promise", "Limit:\nmetrics://dash/p95\nMeasured by: x", ()),
+        ("promise", "## Limit\nslo://api/latency\n## Measurement\nprobe", ()),
+    ):
+        assert hr.evaluate_goal_governance(_issue(1, body=body), kind).missing == expected_missing
