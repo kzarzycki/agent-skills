@@ -10,8 +10,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from approvals_harness import approvals, authored, gatekeeper_md, loop_md, pull
+from approvals_harness import approvals, authored, gatekeeper_md, loop_md, pull, put_policy
+from test_approvals import OPTED, gate, landing  # noqa: F401
 from test_approvals_gate_step_inputs import PATHS, inputs, step  # noqa: F401
+from test_approvals_issue_lint_gate import (  # noqa: F401
+    approve,
+    build,
+    checkout,
+    policy,
+    spec_issue,
+)
 from test_legacy_layout_fail_closed import GATEKEEPER, init_repo
 
 
@@ -73,6 +81,17 @@ def test_exclusion_with_leading_double_star_matches_root_and_nested(
     assert approvals.inputs_key(third, lint) != key_before
 
 
+def test_positive_leading_double_star_include_matches_root_file(inputs: dict[str, Any]) -> None:
+    """A positive `**/*.py` include glob matches root-level `app.py` (uses `under()`, not raw fnmatch)."""
+    first = inputs["set_paths"](PATHS | {"lint": ["**/*.py"]})
+    lint = step("lint")
+    key_before = approvals.inputs_key(first, lint)
+    assert key_before is not None
+
+    second = inputs["commit"]({"app.py": "value = 123\n"})
+    assert approvals.inputs_key(second, lint) != key_before
+
+
 def test_combined_include_and_exclude_patterns(inputs: dict[str, Any]) -> None:
     """Combined include + exclude matches files matching any include glob and no exclude glob,
     deterministically regardless of pattern order."""
@@ -114,6 +133,13 @@ def test_excluding_every_file_falls_back_to_whole_tree_key(inputs: dict[str, Any
         (["!"], "empty negated `paths` pattern"),
         (["!   "], "empty negated `paths` pattern"),
         (["!!docs/**"], "double-negated `paths` pattern"),
+        ([" !docs/**"], "leading whitespace before `!`"),
+        ([" !"], "leading whitespace before `!`"),
+        (["! docs/**"], "whitespace after `!`"),
+        (["! !x"], "whitespace after `!`"),
+        (["!/docs/**"], "root-prefixed negated `paths` pattern"),
+        (["!./docs/**"], "root-prefixed negated `paths` pattern"),
+        (["!docs/"], "directory-style negated `paths` pattern"),
     ],
 )
 def test_invalid_step_path_patterns_are_refused_by_settings_and_check_policy(
@@ -158,13 +184,13 @@ def test_valid_exclusion_step_passes_check_policy(tmp_path: Path) -> None:
 # --- built-in defaults: risk, bot_lanes, issue_lint ---
 
 
-def test_default_risk_levels_include_high_risk_paths_and_verifier_and_allow_override() -> None:
+def test_default_risk_levels_include_high_risk_paths_and_allow_override() -> None:
     omitted = loop_md()
     table = approvals.risk_table(omitted)
     assert list(table) == ["low", "high", "critical"]
     assert table["high"]["label"] == "risk:high"
     assert table["high"]["merge"] == "go"
-    assert table["high"]["when"]["verifier"] is True
+    assert "verifier" not in table["high"]["when"]
     assert set(table["high"]["when"]["paths"]) == {".github/**", "CODEOWNERS", ".gatekeeper.yml"}
 
     # Default risk rules fire on .github/**, CODEOWNERS, and .gatekeeper.yml when risk: is omitted.
@@ -193,19 +219,19 @@ def test_default_risk_levels_include_high_risk_paths_and_verifier_and_allow_over
     assert approvals.ruled(set(), ["billing/charge.py"], custom) is not None
 
 
-def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_allow_override() -> (
-    None
-):
+def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_allow_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     omitted = loop_md()
     defaults = approvals.bot_lanes_of(omitted)
-    logins = [lane["login"] for lane in defaults]
+    by_login = {lane["login"]: lane for lane in defaults}
     assert {
         "dependabot[bot]",
         "renovate[bot]",
         "renovate",
         "renovate-pack-bump",
         "pack-bump",
-    } <= set(logins)
+    } <= set(by_login)
     assert approvals.bot_lanes_of(None) == []
 
     # Dependabot lockfile PR matches default lane: waives issue+evidence, still requires review.
@@ -217,6 +243,15 @@ def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_all
     assert approvals.bot_waives(dep_pr, omitted) == {"issue", "evidence"}
     assert approvals.exempt(dep_pr, omitted) is False
 
+    # renovate[bot] lockfile PR matches default lane: waives issue+evidence, still requires review.
+    ren_bot_pr = {
+        **pull(files=("package.json",)),
+        "author": {"__typename": "Bot", "login": "renovate"},
+        "authored": {"nodes": [authored("renovate[bot]")]},
+    }
+    assert approvals.bot_waives(ren_bot_pr, omitted) == {"issue", "evidence"}
+    assert approvals.exempt(ren_bot_pr, omitted) is False
+
     # Renovate branch PR matches default lane: waives issue+evidence, still requires review.
     ren_pr = {
         **pull(files=("package.json", "package-lock.json")),
@@ -226,6 +261,19 @@ def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_all
     }
     assert approvals.bot_waives(ren_pr, omitted) == {"issue", "evidence"}
     assert approvals.exempt(ren_pr, omitted) is False
+
+    # renovate-pack-bump requires a verified tag-pin proof (not unconditionally exempt).
+    assert by_login["renovate-pack-bump"]["verifier"] == "tag-pin"
+    monkeypatch.setattr(approvals, "pin_target", lambda _pr: None)
+    pack_pr = {
+        **pull(files=("apm.yml",)),
+        "headRefName": "renovate/agent-packages",
+        "isCrossRepository": False,
+        "author": {"__typename": "Bot", "login": "renovate"},
+        "authored": {"nodes": [authored("renovate[bot]")]},
+    }
+    assert approvals.laning(pack_pr, omitted) is None
+    assert approvals.exempt(pack_pr, omitted) is False
 
     # Explicit `bot_lanes: {}` disables all default bot lanes.
     empty_policy = loop_md("bot_lanes: {}\n")
@@ -242,6 +290,35 @@ def test_default_bot_lanes_waive_issue_and_evidence_while_keeping_review_and_all
         "authored": {"nodes": [authored("dependabot[bot]")]},
     }
     assert approvals.exempt(uv_only, custom_policy) is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "login", "branch", "files"),
+    [
+        ("Bot", "dependabot", "dependabot/uv/x", ("uv.lock",)),
+        ("Bot", "renovate", "renovate/x", ("package.json",)),
+        ("User", "maintainer", "renovate/x", ("pyproject.toml",)),
+    ],
+    ids=["dependabot", "renovate-bot", "renovate-branch"],
+)
+def test_opted_out_repo_with_default_bot_lanes_keeps_bot_prs_outside(
+    landing: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    login: str,
+    branch: str,
+    files: tuple[str, ...],
+) -> None:
+    """With `land.require_trail: false` and omitted `bot_lanes`, built-in default lanes do not pull bot PRs into the loop."""
+    put_policy(Path(), OPTED)
+    mine = landing["pull"]
+    mine.update(pull(files=files))
+    mine.update(headRefName=branch, body="Bump", author={"__typename": kind, "login": login})
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = []
+    mine["authored"] = {"nodes": [authored(login + ("[bot]" if kind == "Bot" else ""))]}
+    code, _lines = gate(capsys, "check", "merge", "7")
+    assert code == approvals.OUTSIDE
 
 
 def test_default_issue_lint_mode_is_warn_and_overrides_cleanly() -> None:
@@ -265,3 +342,63 @@ def test_default_issue_lint_mode_is_warn_and_overrides_cleanly() -> None:
     assert enforce["mode"] == "enforce"
     assert enforce["exempt_kinds"] == ["bug"]
     assert enforce["require_before_merge_checks"] is True
+
+
+@pytest.mark.parametrize("text", ["", policy(mode="warn")], ids=["omitted", "explicit-warn"])
+def test_default_issue_lint_warns_hyg002_on_public_repo(
+    checkout: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+) -> None:
+    """When `issue_lint` is omitted (or explicit `mode: warn`) on a public repo, HYG-002 warns by default."""
+    checkout["write"](text)
+    checkout["issue"] = spec_issue(spec_issue()["body"] + "\nSee /home/alice/private/notes.md\n")
+    monkeypatch.setattr(approvals, "repo_settings", lambda: {"private": False})
+    code, _out, err = approve(capsys)
+    assert code == 0
+    assert any("HYG-002" in line for line in err.splitlines()), err
+
+
+def test_warn_mode_does_not_crash_when_repo_visibility_unreadable(
+    checkout: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under advisory `mode: warn` (omitted `issue_lint`), an unreadable visibility API does not block `approve spec`."""
+    checkout["write"]("")
+    checkout["issue"] = spec_issue(spec_issue()["body"] + "\nSee /home/alice/private/notes.md\n")
+
+    def down() -> dict[str, Any]:
+        raise approvals.Refused("gh api repos/{owner}/{repo}: HTTP 502")
+
+    monkeypatch.setattr(approvals, "repo_settings", down)
+    code, _out, _err = approve(capsys)
+    assert code == 0
+
+
+@pytest.mark.parametrize("verb", ["approve-spec", "check-build", "lint-issue"])
+def test_enforce_and_lint_issue_fail_closed_when_repo_visibility_unreadable(
+    checkout: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    verb: str,
+) -> None:
+    """With `issue_lint.mode: enforce` (and in `lint-issue`), an unreadable repo visibility fails closed (exit 1, no writes)."""
+    checkout["write"](policy(mode="enforce"))
+    checkout["issue"] = spec_issue(spec_issue()["body"] + "\nSee /home/alice/private/notes.md\n")
+    checkout["pull"]["closingIssuesReferences"]["nodes"] = [checkout["issue"]]
+
+    def down() -> dict[str, Any]:
+        raise approvals.Refused("gh api repos/{owner}/{repo}: HTTP 502")
+
+    monkeypatch.setattr(approvals, "repo_settings", down)
+    if verb == "approve-spec":
+        code, _out, _err = approve(capsys)
+    elif verb == "check-build":
+        code, _out, _err = build(capsys, "7")
+    else:
+        code = approvals.main(["lint-issue", "1"])
+        capsys.readouterr()
+    assert code == 1
+    assert checkout["writes"] == []

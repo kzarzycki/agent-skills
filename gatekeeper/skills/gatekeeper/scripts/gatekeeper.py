@@ -450,7 +450,6 @@ DEFAULT_LEVELS: tuple[dict[str, Any], ...] = (
         "name": "high",
         "label": RISK_LABEL,
         "when": {
-            "verifier": True,
             "paths": [".github/**", "CODEOWNERS", ".gatekeeper.yml"],
         },
         "spec": "policy",
@@ -1810,12 +1809,18 @@ VARIABLE = re.compile(r"[A-Za-z_]\w*")
 
 
 def step_paths_checked(steps: list[dict[str, Any]], file: str) -> None:
-    """Validate `checks.steps[].paths` patterns (#5776): refuse empty strings, bare `!`, and double-negated `!!...`."""
+    """Validate `checks.steps[].paths` patterns (#5776): refuse empty strings, bare `!`, double-negated `!!...`, and
+    near-miss exclusions (whitespace around `!`, leading `/` or `./`, or trailing `/`)."""
     for step in steps:
         for pattern in step.get("paths") or ():
             if not pattern.strip():
                 raise Refused(
                     f"{file}'s `checks.steps` step `{step['name']}` has an empty `paths` pattern"
+                )
+            if pattern != pattern.lstrip() and pattern.lstrip().startswith("!"):
+                raise Refused(
+                    f"{file}'s `checks.steps` step `{step['name']}` has leading whitespace before `!` in `paths`"
+                    f" pattern {pattern!r}: remove the leading space"
                 )
             if pattern.startswith("!"):
                 inner = pattern[1:]
@@ -1823,10 +1828,25 @@ def step_paths_checked(steps: list[dict[str, Any]], file: str) -> None:
                     raise Refused(
                         f"{file}'s `checks.steps` step `{step['name']}` has an empty negated `paths` pattern {pattern!r}"
                     )
+                if inner != inner.lstrip():
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has whitespace after `!` in `paths` pattern"
+                        f" {pattern!r}: write `!{inner.lstrip()}` with no space"
+                    )
                 if inner.startswith("!"):
                     raise Refused(
                         f"{file}'s `checks.steps` step `{step['name']}` has a double-negated `paths` pattern {pattern!r}:"
                         " use a positive glob or a single `!` exclusion"
+                    )
+                if inner.startswith(("/", "./")):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a root-prefixed negated `paths` pattern"
+                        f" {pattern!r}: paths are repo-relative without a leading `/` or `./`"
+                    )
+                if inner.endswith("/"):
+                    raise Refused(
+                        f"{file}'s `checks.steps` step `{step['name']}` has a directory-style negated `paths` pattern"
+                        f" {pattern!r}: use `!{inner}**` to exclude a directory"
                     )
 
 
@@ -2124,11 +2144,11 @@ def bot_lanes_of(loop: str | None) -> list[dict[str, Any]]:
     """The policy's `bot_lanes` entries, or `DEFAULT_BOT_LANES` when `.gatekeeper.yml` omits `bot_lanes` (#5776).
     Without `.gatekeeper.yml` (`loop is None`), returns no lanes. An explicit `bot_lanes:` section (including
     `bot_lanes: {}`) replaces the defaults."""
-    if loop is None:
-        return []
     found = settings(loop)
     if "bot" in found:
         return list(found["bot"])
+    if loop is None:
+        return []
     return copy.deepcopy(list(DEFAULT_BOT_LANES))
 
 
@@ -3635,6 +3655,7 @@ def lint_node(
     labels: list[str] | None = None,
     *,
     policy: dict[str, Any],
+    fail_open_visibility: bool = False,
     **options: Any,
 ) -> Any:
     """issue_lint.lint on an issue as the tracker port reads it (its title, body, labels and comments; `title` and
@@ -3646,10 +3667,13 @@ def lint_node(
     if created is not None and since is not None and created < since:
         options["exempt"] = f"since:{policy['since']}"
     elif policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
-        try:
+        if fail_open_visibility:
+            try:
+                is_public = repo_settings().get("private") is False
+            except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+                is_public = False
+        else:
             is_public = repo_settings().get("private") is False
-        except (Refused, OSError, subprocess.CalledProcessError, ValueError):
-            is_public = False
         policy = policy | {"public_repo_hygiene": is_public}
     return issue_lint.lint(
         str(node.get("title") or "") if title is None else title,
@@ -3670,15 +3694,17 @@ def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | Non
     policy = issue_lint_settings(loop)
     if policy["mode"] == "off":
         return []
-    if policy["public_repo_hygiene"] is None and (
-        loop is None or "issue_lint" not in settings(loop)
-    ):
-        policy = policy | {"public_repo_hygiene": False}
     known = label_names(tracker) if tracker is not None else None
     found: list[str] = []
     for issue in issues:
         where = f"#{issue['number']}"
-        result = lint_node(issue, policy=policy, stage="spec", tracker_labels=known)
+        result = lint_node(
+            issue,
+            policy=policy,
+            fail_open_visibility=policy["mode"] == "warn",
+            stage="spec",
+            tracker_labels=known,
+        )
         if (result.exempt or "").startswith("since:"):
             print(
                 f"{where}: issue_lint grandfathers it: created {issue.get('createdAt')}, before"
@@ -7056,7 +7082,9 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     if not opted_out(loop):
         return None
     found = passes(pull)
-    if (isinstance(found, str) or found) or laning(pull, loop) is not None:
+    if (isinstance(found, str) or found) or (
+        "bot" in settings(loop) and laning(pull, loop) is not None
+    ):
         return None
     body = QUOTED.sub("", pull["body"] or "")
     if REVERTS.search(body) or IMPL.search(body):

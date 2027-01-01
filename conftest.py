@@ -484,6 +484,20 @@ def _brief_head_merges(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
 
 @pytest.fixture(autouse=True)
+def _repo_visibility_stub(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`issue_lint` defaults to `warn` and reads `repo_settings()` for HYG-002 on public repos (#5776); unrelated
+    `test_approvals*` modules have strict `gh` stubs that serve no `repos/{owner}/{repo}` read, so they see a private
+    repo unless a test patches `repo_settings` itself."""
+    module = request.module
+    if (
+        module.__name__.startswith("test_approvals")
+        and module.__name__ != "test_approvals_gatekeeper_ports"
+        and hasattr(module, "approvals")
+    ):
+        monkeypatch.setattr(module.approvals, "repo_settings", lambda: {"private": True})
+
+
+@pytest.fixture(autouse=True)
 def _host_has_room(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """A start reads this host's CPU and memory and waits up to 600 s while either is short, so a test's start on a
     host busy with the gate running it waits and fails. Every module that loads omnigent_agent gets a host with room,

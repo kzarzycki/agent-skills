@@ -229,7 +229,6 @@ def test_the_defaults_are_low_high_and_critical() -> None:
             **blank,
             "label": "risk:high",
             "when": {
-                "verifier": True,
                 "paths": [".github/**", "CODEOWNERS", ".gatekeeper.yml"],
             },
             "spec": "policy",

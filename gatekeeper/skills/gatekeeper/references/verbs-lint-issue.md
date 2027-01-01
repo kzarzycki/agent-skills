@@ -46,8 +46,8 @@ issues through, since adding the section to one voids its approval.
 
 `approve spec <n>` (before it posts `Approved: spec` or adds the label) and `check build` (on every issue the PR
 closes, or the one `--issue <n>` names) lint each spec at the `spec` stage under the `issue_lint` section of the
-base's policy (policy.md), the labels checked against `tracker:`'s as `lint-issue <n>` checks them. `mode: off`,
-the default, runs nothing. `warn` prints each finding on stderr, `#<n>: issue_lint <severity> <rule>: <message>`, and
+base's policy (policy.md), the labels checked against `tracker:`'s as `lint-issue <n>` checks them. `mode: off`
+runs nothing. `warn`, the default (#5776), prints each finding on stderr, `#<n>: issue_lint <severity> <rule>: <message>`, and
 changes no exit code. `enforce` makes each error a refusal on stdout in the same words, then one line naming
 `lint-issue <n>` to recheck: `approve spec` exits 1 posting nothing and adding no label, `check build` exits 1 among
 its other refusals and claims nothing; a warning still goes to stderr. An issue created before `issue_lint.since` (both read as instants in UTC, an offset honoured) gets
