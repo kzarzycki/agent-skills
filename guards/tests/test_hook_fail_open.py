@@ -21,9 +21,10 @@ import pytest
 HOOKS_PACKAGE = Path(__file__).resolve().parents[2] / "guards-hooks"
 COMMANDS = [
     hook["command"]
-    for entry in json.loads((HOOKS_PACKAGE / "hooks" / "hooks-claude.json").read_text())["hooks"][
-        "PreToolUse"
-    ]
+    for rows in json.loads((HOOKS_PACKAGE / "hooks" / "hooks-claude.json").read_text())[
+        "hooks"
+    ].values()
+    for entry in rows
     for hook in entry["hooks"]
 ]
 
@@ -43,6 +44,7 @@ def test_the_pack_ships_one_dispatcher_command_per_matcher() -> None:
     assert [c.split("hooks/")[-1] for c in COMMANDS] == [
         'dispatch.py" PreToolUse Bash',
         'dispatch.py" PreToolUse Read',
+        'dispatch.py" PostToolUse Bash',
     ]
 
 

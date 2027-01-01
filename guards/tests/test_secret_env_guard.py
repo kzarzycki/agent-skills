@@ -74,8 +74,8 @@ REFUSED = [
     "python3 -c 'import os\nfor k,v in os.environ.items(): print(k,v)'",
     "python3 -c 'import os\nfor k in os.environ: print(k, os.environ[k])'",
     "python3 -c \"import os; print([f'{k}={v}' for k,v in os.environ.items()])\"",
-    "python3 - <<X\nimport os\nfor k in os.environ: print(k)\nX",
-    "node -e 'for (const k in process.env) console.log(k)'",
+    "python3 - <<X\nimport os\nfor k in os.environ: print(k, os.environ[k])\nX",
+    "node -e 'for (const k in process.env) console.log(k, process.env[k])'",
     "awk 'BEGIN{print ENVIRON[\"GH_TOKEN\"]}'",
     "cat <<< $GH_TOKEN",
     "tee /dev/stdout <<< $GH_TOKEN",
@@ -824,3 +824,279 @@ def test_5780_dispatch_e2e_refuses_heredoc_dump_and_allows_name_only() -> None:
         check=False,
     )
     assert done_ok.returncode == 0
+
+
+# ---- Pass-1 findings F1-F8 regressions (#5780) ----
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F1: Python container mutation, subscript/attr assign, function return/arg, branch merge,
+        # map/alias/lambda/sys.exit/match/generator/default-arg/__import__/exec/eval/subprocess
+        (
+            "VAR= timeout 20 python3 - <<'EOF'\n"
+            "import os\n"
+            "out = []\n"
+            "for k, v in os.environ.items():\n"
+            "    if k.startswith('REL'):\n"
+            "        out.append(f'{k}={v}')\n"
+            "print('\\n'.join(out))\n"
+            "EOF"
+        ),
+        (
+            "python3 - <<'EOF'\n"
+            "import json, os\n"
+            "d = {}\n"
+            "for k, v in os.environ.items():\n"
+            "    if k.startswith('REL'):\n"
+            "        d[k] = v\n"
+            "print(json.dumps(d))\n"
+            "EOF"
+        ),
+        "python3 -c 'import os\nd = {}\nd.update(os.environ)\nprint(d)'",
+        "python3 -c 'import os\ndef load():\n    return {k: v for k, v in os.environ.items()}\nprint(load())'",
+        "python3 -c 'import os\ndef show(d):\n    print(d)\nshow(dict(os.environ))'",
+        "python3 -c 'import os\ntry:\n    e = dict(os.environ)\nexcept Exception:\n    e = {}\nprint(e)'",
+        "python3 -c 'import os\nif True:\n    e = dict(os.environ)\nelse:\n    e = {}\nprint(e)'",
+        "python3 -c 'import os; list(map(print, os.environ.items()))'",
+        "python3 -c 'import os\np = print\np(os.environ)'",
+        "python3 -c 'import os\nf = lambda: dict(os.environ)\nprint(f())'",
+        "python3 -c 'import os\nclass C: pass\nc = C()\nc.e = dict(os.environ)\nprint(c.e)'",
+        "python3 -c 'import os, sys; sys.exit(str(dict(os.environ)))'",
+        "python3 -c 'import os\nmatch 1:\n    case 1:\n        print(os.environ)'",
+        "python3 -c \"import os\nout = []\nout.append(os.environ['RELEASE_TOKEN'])\nprint(out)\"",
+        "python3 -c 'import os\ndef g():\n    for k, v in os.environ.items():\n        yield k, v\nfor k, v in g():\n    print(k, v)'",
+        "python3 -c \"import os\ndef tok():\n    return os.environ['RELEASE_TOKEN']\nprint(tok())\"",
+        "python3 -c \"print(__import__('os').environ)\"",
+        "python3 -c 'import os\ndef f(e=os.environ):\n    print(e)\nf()'",
+        "python3 -c \"import os; exec('print(os.environ)')\"",
+        "python3 -c \"import os; print(eval('os.environ'))\"",
+        "python3 -c 'import os, subprocess\nfor k, v in os.environ.items():\n    subprocess.run([\"echo\", v])'",
+        "python3 -c 'import os\nfor k, v in os.environ.items():\n    os.system(f\"echo {v}\")'",
+        # F2: Node env: process.env outside spawn/exec, destructuring, bracket access
+        "node -e 'console.log({env: process.env})'",
+        "node -e 'console.log(JSON.stringify({env: process.env}))'",
+        "node -e 'console.log({env: {...process.env}})'",
+        "node -e 'const e = process.env; console.log({env: e})'",
+        "node -e 'const {env} = process; console.log(env)'",
+        "node -e 'console.log(process[\"env\"])'",
+        # F3: Perl and Ruby keys-plus-lookup dumps
+        "perl -e 'for (sort keys %ENV) { print \"$_=$ENV{$_}\\n\" }'",
+        "ruby -e 'ENV.keys.each { |k| puts ENV[k] }'",
+        # F4: Interpreter flags (-I, -E, -pe, --print=, --eval=)
+        "python3 -I -c 'import os; print(dict(os.environ))'",
+        "node -pe 'process.env'",
+        "node --print='process.env'",
+        "node --eval='console.log(process.env)'",
+        # F7: write-then-run, echo pipe, uv run
+        "cat > new.py <<'EOF'\nimport os\nprint(dict(os.environ))\nEOF\npython3 new.py",
+        "echo 'import os; print(dict(os.environ))' | python3 -",
+        "uv run python3 -c 'import os; print(dict(os.environ))'",
+        # F8: Mutant-killing tests (m04, m10, m11, m12, m13, m16, m17, m18, m19, m20, m22, m23, m27, m28)
+        "python3 -c \"import os\ne = os.environ.copy()\nprint(e['RELEASE_TOKEN'])\"",  # m04
+        "python3 -c \"import os; raise RuntimeError(os.environ['RELEASE_TOKEN'])\"",  # m10
+        "python3 -c \"import os; assert False, os.environ['RELEASE_TOKEN']\"",  # m11
+        "python3 -c \"import os\ns = ''\ns += os.environ['RELEASE_TOKEN']\nprint(s)\"",  # m12
+        "python3 -c 'import os\nwith ctx(os.environ) as e:\n    print(e)'",  # m13
+        "python3 -c 'import os\ndef main():\n    print(dict(os.environ))\nmain()'",  # m16
+        "python3 -c 'import os\ntry:\n    print(dict(os.environ))\nexcept Exception:\n    pass'",  # m17
+        "python3 -c \"import os; print(getattr(os, 'environ'))\"",  # m18
+        "python3 -c 'import os, sys; sys.stdout.write(str(dict(os.environ)))'",  # m19
+        "python3 -c 'import os\nfrom pprint import pprint as pp_out\npp_out(dict(os.environ))'",  # m20
+        "python3 -c \"from os import getenv as g; print(g('RELEASE_TOKEN'))\"",  # m22
+        "python3 -c 'import os; print(os.environ) ???'",  # m23 (unparseable Python fallback)
+        "python3 -c 'import os\ne: dict = dict(os.environ)\nprint(e)'",  # m27
+        "python3 -c 'import os\nif True:\n    print(dict(os.environ))'",  # m28
+    ],
+)
+def test_5780_pass1_findings_refused(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert code == 2 and "secret_env_guard" in line, command
+
+
+def test_5780_pass1_script_flag_and_stdin_routes_refused(tmp_path: Path) -> None:
+    """F4 (-I/-E script) and F7 (stdin redirect, cat pipe, bash script) refuse dumping scripts."""
+    (tmp_path / "dump.py").write_text("import os\nprint(dict(os.environ))\n")
+    (tmp_path / "d.js").write_text("console.log(Object.entries(process.env))\n")
+    (tmp_path / "dump.sh").write_text("env\n")
+    commands = [
+        "python3 -I dump.py",
+        "python3 -E dump.py",
+        "python3 < dump.py",
+        "cat dump.py | python3 -",
+        "node < d.js",
+        "bash dump.sh",
+    ]
+    for command in commands:
+        code, line = guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        )
+        assert code == 2 and "secret_env_guard" in line, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F6: Python and Node names-only iteration and boolean presence checks
+        "python3 -c 'import os\nfor k in os.environ:\n    print(k)'",
+        "python3 -c \"import os; print([k for k in os.environ if 'KEY' in k])\"",
+        "python3 -c \"import os; print(' '.join(os.environ))\"",
+        "python3 -c \"import os; print(any(k.startswith('REL') for k in os.environ))\"",
+        "node -e 'for (const k in process.env) console.log(k)'",
+        "node -p '!!process.env.RELEASE_KEYSTORE_B64'",
+        # F2: Node spawnSync with env: process.env / alias remains allowed
+        "node -e \"const cp = require('child_process'); console.log(cp.spawnSync('echo', ['hi'], {env: process.env}).status)\"",
+        "node -e \"const cp = require('child_process'); const e = {...process.env, A: '1'}; console.log(cp.spawnSync('echo', ['hi'], {env: e}).status)\"",
+        # F3: Perl / Ruby names-only without value lookup
+        "perl -e 'for (sort keys %ENV) { print \"$_\\n\" }'",
+        "ruby -e 'ENV.keys.each { |k| puts k }'",
+        # F8 (m14): hash hexdigest() without slice
+        "python3 -c \"import hashlib, os; print(hashlib.sha256(os.environ['RELEASE_KEYSTORE_B64'].encode()).hexdigest())\"",
+        "python3 -c \"import hashlib, os\nh = hashlib.sha256()\nh.update(os.environ['RELEASE_KEYSTORE_B64'].encode())\nprint(h.hexdigest())\"",
+    ],
+)
+def test_5780_pass1_findings_allowed(command: str) -> None:
+    code, line = guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert (code, line) == (0, ""), command
+
+
+# ---- F5: PostToolUse Bash output redaction (secret_output_redact.py) ----
+
+redact_spec = importlib.util.spec_from_file_location(
+    "secret_output_redact", HOOKS / "secret_output_redact.py"
+)
+redact = importlib.util.module_from_spec(redact_spec)
+redact_spec.loader.exec_module(redact)
+
+
+def _fake_pem(kind: str = "RSA PRIVATE KEY") -> str:
+    body = (
+        "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhgw4E2+5V7n9Q2A\n"
+        "xK9vT3mR7pL2qW8yN5bC1dF4gH6jK8lM0nP2qR4sT6uV8wX0yZ2aB4cD6eF8gH0i"
+    )
+    return f"-----BEGIN {kind}-----\n{body}\n-----END {kind}-----"
+
+
+def _fake_b64_single(length: int = 160) -> str:
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return "".join(alphabet[(i * 7 + 3) % len(alphabet)] for i in range(length)) + "=="
+
+
+def _fake_b64_wrapped(lines: int = 4) -> str:
+    raw = _fake_b64_single(lines * 76 - 2)
+    return "\n".join(raw[i : i + 76] for i in range(0, len(raw), 76))
+
+
+def test_post_tool_use_redacts_private_key_blocks_in_dict_response() -> None:
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat key.pem"},
+        "tool_response": {
+            "stdout": f"header\n{_fake_pem('OPENSSH PRIVATE KEY')}\nfooter\n",
+            "stderr": "",
+            "interrupted": False,
+        },
+    }
+    res = redact.process(payload)
+    assert res is not None
+    hso = res["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PostToolUse"
+    out = hso["updatedToolOutput"]
+    assert isinstance(out, dict)
+    assert out["interrupted"] is False
+    assert out["stderr"] == ""
+    assert redact.REDACTED_PRIVATE_KEY in out["stdout"]
+    assert "BEGIN OPENSSH PRIVATE KEY" not in out["stdout"]
+    assert "header" in out["stdout"] and "footer" in out["stdout"]
+
+
+def test_post_tool_use_redacts_truncated_private_key() -> None:
+    trunc = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7"
+    out, changed = redact.redact_text(trunc)
+    assert changed is True
+    assert out == redact.REDACTED_PRIVATE_KEY
+
+
+def test_post_tool_use_redacts_single_line_and_wrapped_base64() -> None:
+    single = _fake_b64_single(140)
+    res_single = redact.process(
+        {
+            "tool_name": "Bash",
+            "tool_response": f"KEYSTORE={single}\n",
+        }
+    )
+    assert res_single is not None
+    updated = res_single["hookSpecificOutput"]["updatedToolOutput"]
+    assert isinstance(updated, str)
+    assert updated == f"KEYSTORE={redact.REDACTED_BASE64}\n"
+
+    wrapped = _fake_b64_wrapped(4)
+    res_wrapped = redact.process(
+        {
+            "tool_name": "Bash",
+            "tool_response": [{"type": "text", "text": f"blob:\n{wrapped}\ndone"}],
+        }
+    )
+    assert res_wrapped is not None
+    updated_list = res_wrapped["hookSpecificOutput"]["updatedToolOutput"]
+    assert isinstance(updated_list, list)
+    assert redact.REDACTED_BASE64 in updated_list[0]["text"]
+    assert wrapped[:40] not in updated_list[0]["text"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pytest: 378 passed in 2.1s\n",
+        # SHA-512 hex digest (128 hex chars) must not be redacted
+        "sha512=" + "a1b2c3d4e5f60718" * 8 + "\n",
+        # Repeated divider line must not be redacted
+        "=" * 140 + "\n",
+        # Long filesystem path must not be redacted
+        "/usr/local/lib/python3.12/site-packages/some_package/sub_module/another_module/very_long_directory_name/file_name_here/more_segments/item\n",
+        # Short base64 (< 100 chars) must not be redacted
+        "token=" + _fake_b64_single(40) + "\n",
+    ],
+)
+def test_post_tool_use_leaves_benign_output_untouched(text: str) -> None:
+    assert redact.process({"tool_name": "Bash", "tool_response": {"stdout": text}}) is None
+
+
+def test_post_tool_use_ignores_non_bash_and_malformed_input() -> None:
+    assert redact.process({"tool_name": "Read", "tool_response": _fake_pem()}) is None
+    assert redact.process({"tool_name": "Bash"}) is None
+    done = subprocess.run(
+        [sys.executable, str(HOOKS / "secret_output_redact.py")],
+        input="not json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0 and done.stdout == ""
+
+
+def test_post_tool_use_dispatch_e2e_redacts_via_updated_tool_output() -> None:
+    """Exercise dispatch.py PostToolUse Bash end-to-end."""
+    dispatch = HOOKS / "dispatch.py"
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat secret.pem"},
+        "tool_response": {
+            "stdout": f"ok\n{_fake_pem()}\n",
+            "stderr": _fake_b64_single(150),
+        },
+    }
+    done = subprocess.run(
+        [sys.executable, str(dispatch), "PostToolUse", "Bash"],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    parsed = json.loads(done.stdout)
+    hso = parsed["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PostToolUse"
+    assert redact.REDACTED_PRIVATE_KEY in hso["updatedToolOutput"]["stdout"]
+    assert hso["updatedToolOutput"]["stderr"] == redact.REDACTED_BASE64
