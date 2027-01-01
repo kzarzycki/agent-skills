@@ -1,0 +1,5 @@
+# actionlint 1.7.12 does not yet recognize GitHub's `concurrency.queue` key (added 2026-05-07; rhysd/actionlint#657).
+paths:
+  .github/workflows/hierarchy-repair.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

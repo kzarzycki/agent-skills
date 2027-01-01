@@ -152,6 +152,12 @@ def test_lbl_001_needs_one_known_kind_and_a_known_area_an_error_in_spec_a_warnin
     assert "LBL-001" not in rules(run(body, labels=("size:S",)))  # no tracker, no label rule
 
 
+@pytest.mark.parametrize("kind", ["kind:goal", "kind:promise", "kind:epic"])
+def test_lbl_001_accepts_hierarchy_kinds(kind: str) -> None:
+    found = run(spec(), labels=(kind, "area:web", "size:M"), tracker_labels=KNOWN)
+    assert "LBL-001" not in rules(found)
+
+
 @pytest.mark.parametrize(
     "labels",
     [
