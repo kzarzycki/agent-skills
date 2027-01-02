@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.251 - 2027-01-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.250 - 2027-01-01
 
 - Fix `secret_env_guard.py` so shell `#` comments end at the newline without hiding the next command line, ignoring `<<WORD` in comments when scanning heredocs, stripping `\n` from operator separators like `|\n`, falling back to `shlex` `#` comments on nested-quote `ValueError`, and tracking escapes, `${...}`, backticks, and nested `$(...)` quotes accurately (#5812).
