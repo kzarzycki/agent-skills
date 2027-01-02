@@ -5,8 +5,7 @@ config `.agents/loop.yml`; this machine's own notes go in the gitignored `.agent
 
 ## Cloud workers
 
-The verifier order is `.agents/loop.yml`'s `agents.verifier`; Codex is not in it, so no Codex login is seeded before
-a worker starts. A cloud session clones the pushed branch, so push before starting a worker.
+The verifier order is `.agents/loop.yml`'s `agents.verifier`. A cloud session clones the pushed branch, so push before starting a worker.
 
 ## Live-agent suites
 
