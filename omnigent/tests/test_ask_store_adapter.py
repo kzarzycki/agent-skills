@@ -72,6 +72,7 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> Any:
     module = load()
     server = Server()
     monkeypatch.setattr(module, "client", lambda: server)
+    monkeypatch.delenv("OMNIGENT_QUESTION_SESSION_ID", raising=False)
     monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
     module.server = server
     return module
@@ -253,3 +254,224 @@ def test_card_outside_a_session_or_unread_says_so_and_prints_no_status(
     monkeypatch.setattr(adapter.server, "call", lambda *_args: {"status": "answered"})
     monkeypatch.delenv("OMNIGENT_SESSION_ID")
     assert run(adapter, capsys, "card", "question_1") == (1, None)
+
+
+class LineageServer:
+    """Fake Omnigent client with configurable question responses and session info graph."""
+
+    def __init__(
+        self,
+        questions: dict[str, dict[str, Any] | Exception] | None = None,
+        infos: dict[str, dict[str, Any] | Exception] | None = None,
+    ) -> None:
+        self.questions = questions or {}
+        self.infos = infos or {}
+        self.called: list[str] = []
+        self.info_called: list[str] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
+        assert method == "GET"
+        sid = path.split("/")[3]
+        self.called.append(sid)
+        resp = self.questions.get(sid, {"status": "unknown"})
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+
+    def info(self, sid: str) -> dict[str, Any]:
+        self.info_called.append(sid)
+        resp = self.infos.get(sid, {})
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+
+
+def _clear_card_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "OMNIGENT_SESSION_ID",
+        "OMNIGENT_SESSION_URL",
+        "LOOP_SESSION_URL",
+        "OMNIGENT_QUESTION_SESSION_ID",
+        "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_card_fast_path_skips_info_when_self_has_status(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(questions={ME: {"status": "answered"}})
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME]
+    assert og.info_called == []
+
+
+def test_card_walks_parent_session_id(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    parent = "b" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={ME: {"status": "unknown"}, parent: {"status": "answered"}},
+        infos={ME: {"parent_session_id": parent}},
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME, parent]
+    assert og.info_called == [ME]
+
+
+def test_card_walks_creator_label(adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_card_env(monkeypatch)
+    creator = "c" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={ME: {"status": "unknown"}, creator: {"status": "answered"}},
+        infos={ME: {"labels": {"omnigent.created_by_session_id": creator}}},
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME, creator]
+
+
+def test_card_walks_multi_hop_and_survives_cycles(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    s1, s2, s3 = "1" * 32, "2" * 32, "3" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={s3: {"status": "answered"}},
+        infos={
+            ME: {"parent_session_id": s1},
+            s1: {"parent_session_id": ME, "labels": {"omnigent.created_by_session_id": s2}},
+            s2: {"parent_session_id": s1, "labels": {"omnigent.created_by_session_id": s3}},
+        },
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME, s1, s2, s3]
+
+
+def test_card_exhausted_lineage_and_cycle_return_unknown(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    parent = "b" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        infos={
+            ME: {"parent_session_id": parent},
+            parent: {"parent_session_id": ME},
+        }
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "unknown"})
+    assert og.called == [ME, parent]
+
+
+def test_card_lineage_walk_is_bounded(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "s0")
+    infos = {f"s{i}": {"parent_session_id": f"s{i + 1}"} for i in range(30)}
+    og = LineageServer(infos=infos)
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "unknown"})
+    assert len(og.called) == adapter.MAX_LINEAGE_SESSIONS
+
+
+def test_card_falls_back_to_runner_primary_session_id(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    primary = "d" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", primary)
+    og = LineageServer(questions={primary: {"status": "answered"}})
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME, primary]
+
+
+def test_card_question_session_id_override_without_own_session(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    override = "e" * 32
+    monkeypatch.setenv("OMNIGENT_QUESTION_SESSION_ID", override)
+    og = LineageServer(questions={override: {"status": "answered"}})
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [override]
+    assert og.info_called == []
+
+
+def test_card_question_session_id_override_falls_back_to_own_and_lineage(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    override, parent = "e" * 32, "b" * 32
+    monkeypatch.setenv("OMNIGENT_QUESTION_SESSION_ID", override)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={parent: {"status": "answered"}},
+        infos={ME: {"parent_session_id": parent}},
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [override, ME, parent]
+
+
+def test_card_skips_failing_ancestors_and_continues_walk(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_card_env(monkeypatch)
+    broken_call = "1" * 32
+    broken_info = "2" * 32
+    good = "3" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={
+            broken_call: RuntimeError("403 forbidden"),
+            good: {"status": "answered"},
+        },
+        infos={
+            ME: {
+                "parent_session_id": broken_call,
+                "labels": {"omnigent.created_by_session_id": broken_info},
+            },
+            broken_call: {"parent_session_id": good},
+            broken_info: RuntimeError("404 not found"),
+        },
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": "answered"})
+    assert og.called == [ME, broken_call, broken_info, good]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ({"status": "answered", "resolved_by": "f" * 32}, "resolved_by_session"),
+        ({"status": "waiting"}, "waiting"),
+        ({"status": "cancelled"}, "cancelled"),
+    ],
+)
+def test_card_returns_non_answered_ancestor_status_accurately(
+    adapter: Any, capsys, monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], expected: str
+) -> None:
+    _clear_card_env(monkeypatch)
+    parent = "b" * 32
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
+    og = LineageServer(
+        questions={ME: {"status": "unknown"}, parent: answer},
+        infos={ME: {"parent_session_id": parent}},
+    )
+    monkeypatch.setattr(adapter, "client", lambda: og)
+    assert run(adapter, capsys, "card", "question_1") == (0, {"status": expected})

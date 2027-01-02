@@ -74,6 +74,7 @@ RUNNER += GIT_REPO
 SESSION = (
     "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "OMNIGENT_SESSION_ID",
+    "OMNIGENT_QUESTION_SESSION_ID",
     "OMNIGENT_SESSION_URL",
     "LOOP_SESSION_URL",
     # the harnesses' own marks, by which `approve` says an agent session recorded it (#5304)
