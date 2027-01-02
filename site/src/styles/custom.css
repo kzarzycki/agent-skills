@@ -1,0 +1,12 @@
+:root {
+  --sl-color-accent-low: #1b2a4a;
+  --sl-color-accent: #3b6df0;
+  --sl-color-accent-high: #b9ccff;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbe5ff;
+  --sl-color-accent: #2552d6;
+  --sl-color-accent-high: #1a3a99;
+}
+.sl-markdown-content table { display: table; width: 100%; }
+.sl-markdown-content .mermaid { margin: 1.5rem 0; text-align: center; }
