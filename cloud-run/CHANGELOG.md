@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.252 - 2027-01-02
+
+- **`cloud-run`:** guard macOS Keychain lookups in `claude_environments.py` with a timeout, flock-serialized check-and-probe backoff file shared with `gh-quota`, SIGINT/SIGTERM child cleanup, and ignoring non-finite or future backoff timestamps (#5836).
+
 ## 0.37.251 - 2027-01-02
 
 - No changes in this package; bumped in lockstep.
