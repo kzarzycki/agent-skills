@@ -4371,13 +4371,23 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     elif not any(record.get("by") == "owner" for record in records(node, point)):
         return None
     number = node["number"]
+    if "lastEditedAt" in holder:
+        return (
+            f"#{number}: the approver's `{name}` was added before the {point}'s last edit"
+            f" ({version(holder)}): an approver adds it again"
+        )
+    if added:
+        return (
+            f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit,"
+            f" since GitHub's REST API gives no edit time and the {point} changed at"
+            f" {last_change(holder)}, after it: an approver records it with"
+            f" `approve {point} {number}`, or the check runs where GraphQL answers"
+        )
     return (
-        f"#{number}: the approver's `{name}` was added before the {point}'s last edit ({version(holder)}): an"
-        " approver adds it again"
-        if "lastEditedAt" in holder
-        else f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
-        f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: an approver"
-        f" records it with `approve {point} {number}`, or the check runs where GraphQL answers"
+        f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit,"
+        f" since GitHub's REST API gives no edit time and the {point}'s last update was at"
+        f" {last_change(holder)}: an approver records it with `approve {point} {number}`,"
+        " or the check runs where GraphQL answers"
     )
 
 
@@ -5046,6 +5056,14 @@ def proofs(
             lacking := approvals(where, issue, "spec", spec_holder(issue), pull, loop)
         ):
             found += uncovered + lacking
+            if (
+                not unrowed
+                and (parent := issue.get("parent"))
+                and "lastEditedAt" not in spec_holder(parent)
+                and (line := stale_label(parent, "spec"))
+                and line not in found
+            ):
+                found.append(line)
         elif (
             (parent := issue.get("parent"))
             and (line := stale_label(parent, "spec"))
