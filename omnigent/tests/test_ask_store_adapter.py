@@ -72,6 +72,7 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> Any:
     module = load()
     server = Server()
     monkeypatch.setattr(module, "client", lambda: server)
+    monkeypatch.delenv("OMNIGENT_QUESTION_SESSION_ID", raising=False)
     monkeypatch.setenv("OMNIGENT_SESSION_ID", ME)
     module.server = server
     return module
