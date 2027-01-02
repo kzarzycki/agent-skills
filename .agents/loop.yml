@@ -20,7 +20,7 @@ agents:
     model: gemini-helium-medium
     fallback:
       - {harness: claude-cloud}
-      - {harness: codex, model: gpt-6.3-astra}
+      - {harness: codex, model: gpt-6.2-sol}
       - {harness: agy, model: gemini-helium-medium}
       - {harness: claude}
 
