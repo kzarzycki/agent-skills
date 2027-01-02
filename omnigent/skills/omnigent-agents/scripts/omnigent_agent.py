@@ -8401,21 +8401,35 @@ def harness_signature(env: dict[str, str] | None = None, home: Path | None = Non
     return signature("?", None)
 
 
+_CODEX_FRONTIER_SUFFIXES = frozenset({"astra"})
+
+
 def newer_generation(model: str, listed: list[str]) -> list[str]:
     """The listed models of the newest generation, when it is newer than ``model``'s: Codex's ids
-    are ``gpt-<generation>-<tier>`` and a generation may drop tiers (6.2 lists only sol and
-    astra), so any tier of a newer generation supersedes ``model``. Empty for an id of another
-    shape, since Claude's tiers carry versions of their own (fable 5.2 beside sonnet 5.5) and
-    never supersede each other. ponytail: Codex's naming only; add a family's pattern here when
-    another needs it."""
+    are ``gpt-<generation>-<tier>`` and a generation may drop tiers (6.2 lists only sol), so any
+    tier of a newer generation supersedes a tier ``model``. Frontier models above ``top`` (such as
+    ``astra``) are not tiers, so they compare only against other frontier models and never push a
+    tier model onto an older generation (#5865). Empty for an id of another shape, since Claude's
+    tiers carry versions of their own (fable 5.2 beside sonnet 5.5) and never supersede each other.
+    ponytail: Codex's naming only; add a family's pattern here when another needs it."""
 
-    def generation(i: str) -> tuple[int, ...] | None:
-        found = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-[a-z]+", i)
-        return tuple(map(int, found[1].split("."))) if found else None
+    def parse(i: str) -> tuple[tuple[int, ...], bool] | None:
+        found = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)", i)
+        if not found:
+            return None
+        return tuple(map(int, found[1].split("."))), found[2] in _CODEX_FRONTIER_SUFFIXES
 
-    mine = generation(model)
+    mine = parse(model)
+    if not mine:
+        return []
+    my_gen, my_frontier = mine
     newer = sorted(
-        ((g, i) for i in listed if mine and (g := generation(i)) and g > mine), reverse=True
+        (
+            (g, i)
+            for i in listed
+            if (p := parse(i)) and p[1] == my_frontier and (g := p[0]) > my_gen
+        ),
+        reverse=True,
     )
     return [i for g, i in newer if g == newer[0][0]]
 
