@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.254 - 2027-01-02
+
+- Documented that under a standing owner delegation, a coordinator may record `Approved: pass` (`By: owner`) directly with the delegated reason when converging on bounded findings, escalating to the owner when passes are not converging or an owner-only boundary is crossed (#5874).
+
 ## 0.37.253 - 2027-01-02
 
 - No changes in this package; bumped in lockstep.
