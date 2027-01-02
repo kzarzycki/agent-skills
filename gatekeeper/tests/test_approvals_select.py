@@ -351,6 +351,35 @@ def test_the_narrowed_gate_of_a_docs_change_runs_nothing_and_says_none(
     assert worker["ran"]() == []
 
 
+def test_narrowed_gate_select_checks_preserves_passed_env(
+    worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5859: select.checks branch keeps passed env vars (e.g. LOOP_RERUN) without overriding GATE_BASE."""
+    worker["start"](SELECT)
+    worker["commit"]("docs/guide.md")
+    base = base_of_work()
+    monkeypatch.setenv(approvals.RERUN_VAR, "1")
+    monkeypatch.setenv("GATE_BASE", "wrong-base")
+    monkeypatch.delenv("UNSET_PASSED_VAR", raising=False)
+
+    with approvals.narrowed_to(base):
+        plain_command, _, plain_sets = approvals.narrowed_gate(())
+        rerun_command, _, rerun_sets = approvals.narrowed_gate(
+            (approvals.RERUN_VAR, "GATE_BASE", "UNSET_PASSED_VAR")
+        )
+
+    assert plain_sets == {"GATE_BASE": base}
+    assert plain_command == f"GATE_BASE={base} select.checks: none (narrowed)"
+    assert rerun_sets == {"GATE_BASE": base, approvals.RERUN_VAR: "1"}
+    assert next(iter(rerun_sets)) == "GATE_BASE"
+    assert "UNSET_PASSED_VAR" not in rerun_sets
+    assert (
+        rerun_command == f"GATE_BASE={base} {approvals.RERUN_VAR}=1 select.checks: none (narrowed)"
+    )
+    assert rerun_command != plain_command
+    assert approvals.narrowed_base(rerun_command) == base
+
+
 def test_the_narrowed_gate_of_a_build_input_runs_the_selector(worker: dict[str, Any]) -> None:
     worker["start"](SELECT)
     worker["commit"]("docs/guide.md", "src/app.py")
