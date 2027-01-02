@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.252 - 2027-01-02
+
+- **`gh-quota`:** guard macOS Keychain lookups in the `gh` shim with a bounded `security find-generic-password -s gh:github.com -w` probe (output discarded), flock-serialized check-and-probe backoff, SIGINT/SIGTERM child cleanup, fail-open on unexpected guard errors, and skip non-keychain commands (`--version`, `--help`, `-h`, `help`, `config`, `completion`, `auth login`) (#5836).
+
 ## 0.37.251 - 2027-01-02
 
 - No changes in this package; bumped in lockstep.
