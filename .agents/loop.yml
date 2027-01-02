@@ -13,13 +13,14 @@ agents:
     autocompact: 200k
   verifier:
     # cloud VMs first, the author's own model family last (.claude/skills/engineering-loop/references/placement.md,
-    # Verifier harnesses): a Claude author's PR goes to agy-cloud, an agy author's to claude-cloud, and the hosts take
-    # a pass only when no online host offers the cloud harness. Codex is off: leave it out of this chain.
+    # Verifier harnesses): a Claude author's PR goes to agy-cloud, an agy author's to claude-cloud or codex, and the
+    # host harnesses take a pass when no online host offers the cloud harness.
     cross_family: preferred
     harness: agy-cloud
     model: gemini-helium-medium
     fallback:
       - {harness: claude-cloud}
+      - {harness: codex, model: gpt-6.2-sol}
       - {harness: agy, model: gemini-helium-medium}
       - {harness: claude}
 
