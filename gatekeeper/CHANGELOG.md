@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.253 - 2027-01-02
+
+- gatekeeper: preserve `passed` environment variables (such as `LOOP_RERUN`) in `sets` and `command` on the `select.checks` branch of `narrowed_gate`, keeping `{variable}={base}` first so `narrowed_base()` stays intact and rerun records do not collide with non-rerun records (#5859).
+
 ## 0.37.252 - 2027-01-02
 
 - No changes in this package; bumped in lockstep.
