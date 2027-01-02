@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.254 - 2027-01-02
+
+- Allowed Codex (`gpt-6.3-astra`) as cross-family verifier in `.agents/loop.yml` with `gpt-6.2-sol` as the default fallback (#5858).
+- Excluded frontier `astra` from tier `newer_generation()` checks in `omnigent_agent.py` (#5866).
+- Walked session lineage in `ask_store_adapter.card_status()` and added `OMNIGENT_QUESTION_SESSION_ID` override support (#5870).
+
 ## 0.37.253 - 2027-01-02
 
 - No changes in this package; bumped in lockstep.
