@@ -241,7 +241,9 @@ if [ -z "$back" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
 	auth) [ "${2:-}" = login ] && kc_skip=1 ;;
 	esac
 	if [ -z "$kc_skip" ]; then
+		kc_i=0
 		for kc_arg in "$@"; do
+			kc_i=$((kc_i + 1))
 			case "$kc_arg" in
 			--) break ;;
 			--help)
@@ -249,7 +251,7 @@ if [ -z "$back" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
 				break
 				;;
 			-h)
-				if [ "${1:-}" != auth ]; then
+				if [ "$kc_i" -eq "$#" ]; then
 					kc_skip=1
 					break
 				fi
@@ -299,13 +301,24 @@ def _write_lock(lock: Path, now: float) -> None:
         pass
 
 def _acquire_probe_lock(probe_fd: int, wait_limit: float) -> bool:
+    try:
+        last_progress = os.fstat(probe_fd).st_mtime_ns
+    except OSError:
+        last_progress = 0
     deadline = time.monotonic() + wait_limit
     while True:
         try:
             fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            try:
+                mtime = os.fstat(probe_fd).st_mtime_ns
+            except OSError:
+                mtime = last_progress
+            if mtime != last_progress:
+                last_progress = mtime
+                deadline = time.monotonic() + wait_limit
+            elif time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
 
@@ -343,7 +356,8 @@ def main() -> int:
         raise SystemExit(129)
 
     signal.signal(signal.SIGTERM, _on_sigterm)
-    signal.signal(signal.SIGHUP, _on_sighup)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, _on_sighup)
 
     probe_lock_path = Path(f"{lock}.probe.lock")
     probe_fd = None
@@ -414,6 +428,11 @@ def main() -> int:
         return 0
     finally:
         if probe_fd is not None:
+            if probe_locked:
+                try:
+                    os.utime(probe_fd, None)
+                except OSError:
+                    pass
             try:
                 os.close(probe_fd)
             except OSError:

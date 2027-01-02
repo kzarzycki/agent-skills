@@ -37,7 +37,7 @@ The shim makes each machine keep its own count, and the report names the caller.
   - Real gh: `$GH_QUOTA_REAL`, else the first gh on `PATH` that is not a copy of the shim. A
     failure to write the log never stops the call.
   - macOS keychain guard: skips non-Darwin hosts, `GH_TOKEN`/`GITHUB_TOKEN`, commands that do
-    not need a keychain read (`--version`, `version`, `--help`, `-h`, `help`, `config`,
+    not need a keychain read (`--version`, `version`, `--help`, trailing `-h`, `help`, `config`,
     `completion`, `auth login`), and plain-text `oauth_token` entries under `github.com:` in
     `hosts.yml`. Otherwise it probes `security find-generic-password -s gh:github.com -w` (output
     discarded) under an exclusive sibling flock (`<lock_file>.probe.lock`) so concurrent calls

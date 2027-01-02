@@ -368,12 +368,14 @@ def test_gh_shim_keychain_timeout_fails_open_on_bad_env_or_broken_python(tmp_pat
     [
         ["auth", "token", "-h", "github.com"],
         ["auth", "status", "-h", "github.com"],
+        ["repo", "edit", "-h", "https://example.com"],
+        ["repo", "create", "foo", "--public", "-h", "https://example.com"],
     ],
 )
 def test_gh_shim_keychain_timeout_auth_hostname_flag_is_guarded(
     tmp_path: Path, args: list[str]
 ) -> None:
-    """F9: under `gh auth`, -h means --hostname (not --help) so calls must remain guarded."""
+    """F9 / F15: -h with a following value means --hostname or --homepage, not --help."""
     env, sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", "exit 36")
 
     done = subprocess.run([str(SHIM), *args], env=env, capture_output=True, text=True, check=False)
@@ -410,7 +412,9 @@ def test_gh_shim_keychain_timeout_signal_to_guard_python_exits_and_skips_gh(
         time.sleep(0.02)
     assert pidfile.exists(), "security stub never started"
     sec_pid = int(pidfile.read_text().strip())
-    py_pid = int(Path(f"/proc/{sec_pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    py_pid = int(
+        subprocess.check_output(["ps", "-o", "ppid=", "-p", str(sec_pid)], text=True).strip()
+    )
 
     os.kill(py_pid, sig)
     out, _err = proc.communicate(timeout=5)
@@ -447,3 +451,70 @@ def test_gh_shim_keychain_timeout_flock_wait_is_bounded(tmp_path: Path) -> None:
         assert not gh_calls.exists()
     finally:
         os.close(fd)
+
+
+def test_gh_shim_keychain_timeout_honours_small_clock_jitter(tmp_path: Path) -> None:
+    """F18 (s23/e23): a timestamp 0.5s ahead is within the 1s jitter allowance and still backs off."""
+    env, sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", "exit 0")
+    lock = Path(env["GH_QUOTA_KEYCHAIN_LOCK_FILE"])
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"{time.time() + 0.5!r}\n")
+
+    done = subprocess.run(
+        [str(SHIM), "api", "user"], env=env, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 1
+    assert "locked" in done.stderr.lower()
+    assert not sec_calls.exists()
+    assert not gh_calls.exists()
+
+
+def test_gh_shim_keychain_timeout_preserves_nohup_sighup(tmp_path: Path) -> None:
+    """F17: under nohup (SIGHUP=SIG_IGN), SIGHUP mid-probe must not abort gh with 129."""
+    import signal
+
+    pidfile = tmp_path / "security.pid"
+    env, _sec_calls, gh_calls = _setup_env(
+        tmp_path, "Darwin", f"echo $$ > {pidfile}\nsleep 0.3\nexit 0"
+    )
+    env["GH_QUOTA_KEYCHAIN_TIMEOUT"] = "2"
+
+    proc = subprocess.Popen(
+        ["nohup", str(SHIM), "api", "user"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not pidfile.exists():
+        time.sleep(0.02)
+    assert pidfile.exists(), "security stub never started"
+    os.killpg(proc.pid, signal.SIGHUP)
+    out, _ = proc.communicate(timeout=5)
+    assert proc.returncode == 0, f"expected 0 under nohup, got {proc.returncode}: {out}"
+    assert gh_calls.read_text().strip() == "api user"
+
+
+def test_gh_shim_keychain_timeout_queued_unlocked_probes_make_progress(tmp_path: Path) -> None:
+    """F16: unlocked probes taking longer in total than timeout+1s do not fail as locked while making progress."""
+    env, _sec_calls, gh_calls = _setup_env(tmp_path, "Darwin", "sleep 0.2\nexit 0")
+    env["GH_QUOTA_KEYCHAIN_TIMEOUT"] = "0.5"
+
+    # 10 * 0.2s = 2.0s > timeout + 1.0s (1.5s)
+    procs = [
+        subprocess.Popen(
+            [str(SHIM), "api", "user"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(10)
+    ]
+    for p in procs:
+        _, err = p.communicate(timeout=15)
+        assert p.returncode == 0, f"unlocked busy keychain falsely refused: {err}"
+    assert len(gh_calls.read_text().splitlines()) == 10

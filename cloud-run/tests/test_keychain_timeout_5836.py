@@ -417,3 +417,107 @@ def test_keychain_timeout_flock_wait_is_bounded(
         assert elapsed < 3.0, f"flock wait took {elapsed:.2f}s"
     finally:
         os.close(fd)
+
+
+def test_keychain_timeout_honours_small_clock_jitter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F18 (s23/e23): a timestamp 0.5s ahead is within the 1s jitter allowance and still backs off."""
+    _reset_env(monkeypatch, tmp_path, "darwin")
+    lock = envs._keychain_lock_file()
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"{time.time() + 0.5!r}\n")
+    remaining, _age = envs._keychain_locked_remaining()
+    assert remaining > 0.0
+
+
+def test_keychain_timeout_preserves_ignored_sighup(tmp_path: Path) -> None:
+    """F17: SIGHUP set to SIG_IGN (e.g. under nohup) must not be overridden during security wait."""
+    import signal
+    import sys
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    pidfile = tmp_path / "security.pid"
+    _write_exe(bindir / "security", f"echo $$ > {pidfile}\nsleep 0.3\nexit 0")
+    env = {
+        "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "USER": "tester",
+    }
+    snippet = (
+        "import signal, importlib.util\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"spec = importlib.util.spec_from_file_location('e', {str(SCRIPT)!r})\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        "m.sys.platform = 'darwin'\n"
+        "m.KEYCHAIN_TIMEOUT = 2.0\n"
+        "try:\n"
+        "    m.headers()\n"
+        "except m.Refused:\n"
+        "    pass\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", snippet],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not pidfile.exists():
+        time.sleep(0.02)
+    assert pidfile.exists(), "security stub never started"
+    os.killpg(proc.pid, signal.SIGHUP)
+    proc.communicate(timeout=5)
+    assert proc.returncode == 0, f"expected 0 under SIG_IGN SIGHUP, got {proc.returncode}"
+
+
+def test_keychain_timeout_queued_unlocked_probes_make_progress(tmp_path: Path) -> None:
+    """F16: unlocked probes taking longer in total than timeout+1s do not fail as locked while making progress."""
+    import sys
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _write_exe(bindir / "security", "sleep 0.2\nexit 0")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "tok-access",
+                    "refreshToken": "tok-refresh",
+                    "expiresAt": 4_000_000_000_000,
+                }
+            }
+        )
+    )
+    env = {
+        "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "USER": "tester",
+    }
+    snippet = (
+        f"import importlib.util; spec = importlib.util.spec_from_file_location('e', {str(SCRIPT)!r}); "
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+        "m.sys.platform = 'darwin'; m.KEYCHAIN_TIMEOUT = 0.5; "
+        "m.headers(run=lambda *c, **kw: m._run(*c, **kw))"
+    )
+    # 10 * 0.2s = 2.0s > timeout + 1.0s (1.5s)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", snippet],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(10)
+    ]
+    for p in procs:
+        _, err = p.communicate(timeout=15)
+        assert "locked" not in err.lower(), f"unlocked busy keychain falsely reported locked: {err}"

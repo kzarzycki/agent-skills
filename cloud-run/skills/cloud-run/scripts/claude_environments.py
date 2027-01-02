@@ -98,13 +98,24 @@ def _clear_keychain_locked() -> None:
 
 
 def _acquire_probe_lock(probe_fd: int, wait_limit: float) -> bool:
+    try:
+        last_progress = os.fstat(probe_fd).st_mtime_ns
+    except OSError:
+        last_progress = 0
     deadline = time.monotonic() + wait_limit
     while True:
         try:
             fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            try:
+                mtime = os.fstat(probe_fd).st_mtime_ns
+            except OSError:
+                mtime = last_progress
+            if mtime != last_progress:
+                last_progress = mtime
+                deadline = time.monotonic() + wait_limit
+            elif time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
 
@@ -145,7 +156,8 @@ def _run(
                 raise SystemExit(129)
 
             prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
-            prev_sighup = signal.signal(signal.SIGHUP, _on_sighup)
+            if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+                prev_sighup = signal.signal(signal.SIGHUP, _on_sighup)
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -251,6 +263,11 @@ def headers(run: Run = _run, secret: Callable[..., None] = lambda *_: None) -> d
                             raw = done.stdout
         finally:
             if probe_fd is not None:
+                if probe_locked:
+                    try:
+                        os.utime(probe_fd, None)
+                    except OSError:
+                        pass
                 try:
                     os.close(probe_fd)
                 except OSError:
