@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.252 - 2027-01-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.251 - 2027-01-02
 
 - `ensure_worktree_packs()` bootstraps missing deployed pack files pinned by `apm.lock.yaml` in fresh worktrees or cloud checkouts before `local-ci` runs and records step proofs, copying matching files from a sibling linked worktree when available or falling back to the repo's install script / `apm install --frozen`, and `loop-refs.yml` drops `--depth=1` from parentless commit fetches so shared repositories stay non-shallow (#5834).
