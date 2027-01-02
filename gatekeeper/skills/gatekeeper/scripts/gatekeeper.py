@@ -17575,7 +17575,14 @@ def narrowed_gate(
             base,
         ]
         # the env is the command's own assignment, as gate_record reads it back from the key (command_line)
-        return f"{variable}={base} {said}{NARROWED}", words, {variable: base}
+        sets = {
+            variable: base,
+            **{
+                name: os.environ[name] for name in passed if name in os.environ and name != variable
+            },
+        }
+        assignments = shlex.join(f"{name}={value}" for name, value in sets.items())
+        return f"{assignments} {said}{NARROWED}", words, sets
     _, words, sets = command_line(written, "checks.changed", passed)
     sets = {variable: base, **{name: value for name, value in sets.items() if name != variable}}
     command = shlex.join([*(f"{name}={value}" for name, value in sets.items()), *words])
